@@ -1,19 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { usageModelIdentity } from "../shared/usage-aggregates.js";
-import type { UsageCalendar } from "../shared/usage-calendar.js";
+import { includesUsageDay, type UsageCalendar } from "../shared/usage-calendar.js";
 import { computeLatencyStats, type SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { CostUsageTotals } from "./session-cost-usage.types.js";
 
-/**
- * Report-only numeric companion of each `session-cost-usage-projection-v2` month
- * partition. The partition producer writes it in the same transaction with the
- * same key and `updated_at`; readers join on both, so a partition rewritten by a
- * build that does not know this scope never pairs with a stale summary.
- */
 export const USAGE_COST_QUARTER_SCOPE = "session-cost-usage-quarters-v1";
 
 export const QUARTER_MS = 15 * 60 * 1000;
-const FORMAT = 2;
+const FORMAT = 3;
 
 export const TOTAL_FIELDS = [
   "input",
@@ -27,6 +21,7 @@ export const TOTAL_FIELDS = [
   "cacheReadCost",
   "cacheWriteCost",
   "missingCostEntries",
+  "cacheUnmeasuredInput",
 ] as const;
 export const MESSAGE_FIELDS = [
   "total",
@@ -36,16 +31,10 @@ export const MESSAGE_FIELDS = [
   "toolResults",
   "errors",
 ] as const;
-// Totals vectors: TOTAL_FIELDS in order.
 export const TOTALS_WIDTH = TOTAL_FIELDS.length;
 export const TOKENS = 4;
 export const COST = 5;
 
-// Six column tables, each sorted by its owner row:
-// quarters: index in month, first/last offsets, totals, messages, latency count/sum/min/max/p95;
-// models: quarter row, model id, call count, own totals (0 when they equal the quarter's);
-// model totals (owned rows only); tools: quarter row, tool id, count;
-// missing-cost attribution for quarters and for owned model totals: owner, key id, count.
 export const Q_FIRST = 1;
 export const Q_LAST = 2;
 export const Q_TOTALS = 3;
@@ -62,7 +51,6 @@ const COLUMN_COUNT = TABLE_WIDTHS.reduce((sum, width) => sum + width, 0);
 const tableOf = (columnIndex: number) =>
   TABLE_OFFSETS.findLastIndex((offset) => offset <= columnIndex);
 const COLUMN_TABLES = Uint8Array.from({ length: COLUMN_COUNT }, (_, index) => tableOf(index));
-// Columns that may equal the in-order sum of other columns in their table (code "s").
 const DERIVED = new Map<number, readonly number[]>([
   [TABLE_OFFSETS[QUARTERS]! + Q_TOTALS + TOKENS, [0, 1, 2, 3].map((i) => Q_TOTALS + i)],
   [TABLE_OFFSETS[QUARTERS]! + Q_TOTALS + COST, [6, 7, 8, 9].map((i) => Q_TOTALS + i)],
@@ -70,7 +58,6 @@ const DERIVED = new Map<number, readonly number[]>([
   [TABLE_OFFSETS[MODEL_TOTALS]! + TOKENS, [0, 1, 2, 3]],
   [TABLE_OFFSETS[MODEL_TOTALS]! + COST, [6, 7, 8, 9]],
 ]);
-// Column codes: "0" all zero, "s" derived, "i" unsigned 32-bit section, "d" float64 section.
 type ColumnCode = "0" | "s" | "i" | "d";
 
 export type UsageCostQuarterRow = { valueJson: string; blob: Uint8Array<ArrayBuffer> };
@@ -78,15 +65,13 @@ export type UsageCostQuarterRow = { valueJson: string; blob: Uint8Array<ArrayBuf
 export type UsageCostQuarterBlock = {
   monthStartMs: number;
   rows: readonly number[];
-  /** Section of each column: 0 all zero, 1 integers, 2 floats, 3 derived sums. */
   kinds: Uint8Array;
-  /** Start of each column inside its section. */
   offsets: Int32Array;
   sections: readonly [undefined, Uint32Array, Float64Array, Float64Array | undefined];
-  /** [provider, model] per block model id; null marks a missing part. */
   models: ReadonlyArray<readonly [string | null, string | null]>;
   tools: readonly string[];
   missingKeys: readonly string[];
+  timedUsage?: readonly number[];
 };
 
 function sumParts(parts: readonly (readonly number[] | undefined)[], row: number): number {
@@ -129,7 +114,6 @@ function sameTotals(left: CostUsageTotals, right: CostUsageTotals): boolean {
   );
 }
 
-/** Encode one month partition's quarter buckets into compact numeric columns. */
 export function encodeUsageCostQuarters(
   date: string,
   month: SessionUsageRollupData,
@@ -164,8 +148,15 @@ export function encodeUsageCostQuarters(
   };
   let ownedModels = 0;
   const buckets = Object.values(month.buckets).toSorted((a, b) => a.timestampMs - b.timestampMs);
+  let timedUsage: number[] | undefined;
   for (const [row, bucket] of buckets.entries()) {
     const latency = computeLatencyStats(bucket.latency);
+    if (latency?.timedMs) {
+      timedUsage ??= Array<number>(buckets.length * 3).fill(0);
+      timedUsage[row * 3] = latency.timedMs;
+      timedUsage[row * 3 + 1] = latency.timedTokens ?? 0;
+      timedUsage[row * 3 + 2] = latency.timedCost ?? 0;
+    }
     push(QUARTERS, [
       (bucket.timestampMs - monthStartMs) / QUARTER_MS,
       (bucket.firstTimestampMs ?? bucket.timestampMs) - bucket.timestampMs,
@@ -184,7 +175,6 @@ export function encodeUsageCostQuarters(
         model.provider ?? null,
         model.model ?? null,
       ]);
-      // A quarter answered by one model usually attributes all of its usage to it.
       const owned = bucket.models.length > 1 || !sameTotals(model.totals, bucket.totals);
       push(MODELS, [row, id, model.count, owned ? 1 : 0]);
       if (owned) {
@@ -234,6 +224,7 @@ export function encodeUsageCostQuarters(
       format: FORMAT,
       rows: TABLE_WIDTHS.map((_, table) => columns[TABLE_OFFSETS[table]!]!.length),
       columns: codes.join(""),
+      timedUsage,
       models,
       tools,
       missingKeys,
@@ -257,12 +248,10 @@ const isModelList = (value: unknown): value is Array<[string | null, string | nu
       item.every((part) => part === null || typeof part === "string"),
   );
 
-/** Month start from a `YYYY-MM-01` partition date. */
 function monthStart(date: string): number {
   return Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, 1);
 }
 
-/** Decode a stored quarter row; `undefined` marks a row the refresh owner must rebuild. */
 export function decodeUsageCostQuarters(
   date: string,
   valueJson: string | null,
@@ -276,7 +265,7 @@ export function decodeUsageCostQuarters(
     if (!isRecord(header) || header.format !== FORMAT) {
       return undefined;
     }
-    const { rows, columns: codes, models, tools, missingKeys } = header;
+    const { rows, columns: codes, models, tools, missingKeys, timedUsage } = header;
     if (
       !isCountList(rows) ||
       rows.length !== TABLE_WIDTHS.length ||
@@ -284,7 +273,11 @@ export function decodeUsageCostQuarters(
       codes.length !== COLUMN_COUNT ||
       !isModelList(models) ||
       !isStringList(tools) ||
-      !isStringList(missingKeys)
+      !isStringList(missingKeys) ||
+      (timedUsage !== undefined &&
+        (!Array.isArray(timedUsage) ||
+          timedUsage.length !== rows[QUARTERS]! * 3 ||
+          !timedUsage.every(Number.isFinite)))
     ) {
       return undefined;
     }
@@ -304,7 +297,6 @@ export function decodeUsageCostQuarters(
     if (floatStart + sizes[2]! * 8 !== blob.byteLength) {
       return undefined;
     }
-    // Typed views need an aligned buffer; SQLite blobs normally own one.
     const source = blob.byteOffset % 8 === 0 ? blob : Uint8Array.from(blob);
     const buffer = source.buffer;
     const sections = [
@@ -322,8 +314,8 @@ export function decodeUsageCostQuarters(
       models,
       tools,
       missingKeys,
+      timedUsage,
     };
-    // Derived columns sum stored columns of their table, which may follow them.
     const derived = sections[3];
     if (derived) {
       for (const [index, parts] of DERIVED) {
@@ -347,20 +339,21 @@ export function decodeUsageCostQuarters(
   }
 }
 
-/**
- * Report-calendar facts per quarter. `slot` packs an in-range quarter's report day index
- * (into `dates`, first-seen order), local hour and weekday as `day * 256 + hour * 8 +
- * weekday`; -1 marks a quarter that crosses a local day or the range edge.
- */
 export type UsageQuarterRange = {
   startMs: number;
   endMs: number;
   dates: string[];
-  slot: (quarterStartMs: number) => number;
+  slot: (quarterStartMs: number, block: UsageCostQuarterBlock, row: number) => number;
+  slotAt: (
+    quarterStartMs: number,
+    offsets?: readonly [first: number, last: number],
+  ) => number | undefined;
 };
 
-const SPLIT_QUARTER = -1;
+export const SPLIT_QUARTER = -1;
 const UNKNOWN = -2;
+const OUTSIDE_QUARTER = -3;
+const TRANSITION_QUARTER = -4;
 export const slotHour = (slot: number) => (slot >> 3) & 31;
 export const slotWeekday = (slot: number) => slot & 7;
 
@@ -373,7 +366,6 @@ export function createUsageQuarterRange(params: {
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
   const startSplit = Number.isFinite(startMs) && startMs % QUARTER_MS !== 0;
   const endSplit = Number.isFinite(endMs) && (endMs + 1) % QUARTER_MS !== 0;
-  // Bounded ranges index facts by quarter; open ranges key them by start time.
   const firstQuarter = Math.floor(startMs / QUARTER_MS) - 1;
   const quarterCount = Math.floor(endMs / QUARTER_MS) - firstQuarter + 2;
   const indexed =
@@ -383,16 +375,9 @@ export function createUsageQuarterRange(params: {
   const keyed = indexed ? undefined : new Map<number, number>();
   const dates: string[] = [];
   const dayIndex = new Map<string, number>();
-  const compute = (quarterStartMs: number): number => {
-    const local = params.calendar.at(quarterStartMs);
-    // Modern zone offsets and transitions are quarter-hour aligned; others need transcripts.
-    if (
-      local.minute % 15 !== 0 ||
-      local.second !== 0 ||
-      (startSplit && quarterStartMs < startMs && startMs < quarterStartMs + QUARTER_MS) ||
-      (endSplit && quarterStartMs <= endMs && endMs < quarterStartMs + QUARTER_MS - 1)
-    ) {
-      return SPLIT_QUARTER;
+  const calendarSlot = (local: ReturnType<UsageCalendar["at"]>): number => {
+    if (!includesUsageDay(local.date, params.calendar.civilDays)) {
+      return OUTSIDE_QUARTER;
     }
     let day = dayIndex.get(local.date);
     if (day === undefined) {
@@ -402,33 +387,76 @@ export function createUsageQuarterRange(params: {
     }
     return day * 256 + local.hour * 8 + local.weekday;
   };
+  const compute = (quarterStartMs: number): number => {
+    const local = params.calendar.at(quarterStartMs);
+    if (
+      local.minute % 15 !== 0 ||
+      local.second !== 0 ||
+      (startSplit && quarterStartMs < startMs && startMs < quarterStartMs + QUARTER_MS) ||
+      (endSplit && quarterStartMs <= endMs && endMs < quarterStartMs + QUARTER_MS - 1)
+    ) {
+      return SPLIT_QUARTER;
+    }
+    if (
+      local.offset !== params.calendar.at(quarterStartMs + QUARTER_MS).offset &&
+      local.offset !== params.calendar.at(quarterStartMs + QUARTER_MS - 1).offset
+    ) {
+      return TRANSITION_QUARTER;
+    }
+    return calendarSlot(local);
+  };
+  function cachedSlot(quarterStartMs: number): number {
+    if (indexed) {
+      const index = quarterStartMs / QUARTER_MS - firstQuarter;
+      if (index >= 0 && index < quarterCount) {
+        let found = indexed[index]!;
+        if (found === UNKNOWN) {
+          found = compute(quarterStartMs);
+          indexed[index] = found;
+        }
+        return found;
+      }
+    }
+    let found = keyed?.get(quarterStartMs);
+    if (found === undefined) {
+      found = compute(quarterStartMs);
+      keyed?.set(quarterStartMs, found);
+    }
+    return found;
+  }
+  function slotAt(start: number, offsets?: readonly [number, number]): number | undefined {
+    const slot = cachedSlot(start);
+    if (slot !== TRANSITION_QUARTER) {
+      return slot;
+    }
+    if (!offsets) {
+      return undefined;
+    }
+    const first = params.calendar.at(start + offsets[0]);
+    const last = params.calendar.at(start + offsets[1]);
+    return first.offset === last.offset && first.date === last.date && first.hour === last.hour
+      ? calendarSlot(first)
+      : SPLIT_QUARTER;
+  }
   return {
     startMs,
     endMs,
     dates,
-    slot(quarterStartMs) {
-      if (indexed) {
-        const index = quarterStartMs / QUARTER_MS - firstQuarter;
-        if (index >= 0 && index < quarterCount) {
-          let found = indexed[index]!;
-          if (found === UNKNOWN) {
-            found = compute(quarterStartMs);
-            indexed[index] = found;
-          }
-          return found;
-        }
+    slotAt,
+    slot(start, block, row) {
+      const slot = cachedSlot(start);
+      if (slot !== TRANSITION_QUARTER) {
+        return slot;
       }
-      let found = keyed?.get(quarterStartMs);
-      if (found === undefined) {
-        found = compute(quarterStartMs);
-        keyed?.set(quarterStartMs, found);
-      }
-      return found;
+      const offset = (field: number) => {
+        const column = TABLE_OFFSETS[QUARTERS]! + field;
+        return sectionOf(block, column)?.[block.offsets[column]! + row] ?? 0;
+      };
+      return slotAt(start, [offset(Q_FIRST), offset(Q_LAST)])!;
     },
   };
 }
 
-/** The typed section holding one column, or `undefined` when it is all zero. */
 export function sectionOf(
   block: UsageCostQuarterBlock,
   columnIndex: number,
@@ -445,7 +473,6 @@ export function sectionOf(
   }
 }
 
-// Separate loops per section type keep each element access monomorphic.
 function addUint32(target: Float64Array, data: Uint32Array, offset: number) {
   for (let row = 0; row < target.length; row += 1) {
     target[row] = target[row]! + data[offset + row]!;
@@ -464,7 +491,6 @@ function addSection(target: Float64Array, data: Uint32Array | Float64Array, offs
   }
 }
 
-/** True when an in-range quarter with activity crosses a local day or the range edge. */
 export function usageQuartersNeedTranscript(
   block: UsageCostQuarterBlock,
   range: UsageQuarterRange,
@@ -476,7 +502,7 @@ export function usageQuartersNeedTranscript(
     if (
       start + QUARTER_MS > range.startMs &&
       start <= range.endMs &&
-      range.slot(start) === SPLIT_QUARTER
+      range.slot(start, block, row) === SPLIT_QUARTER
     ) {
       return true;
     }

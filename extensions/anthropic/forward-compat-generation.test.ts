@@ -1,6 +1,6 @@
 import { supportsClaudeAdaptiveThinking } from "openclaw/plugin-sdk/provider-model-shared";
 import { expect, it } from "vitest";
-import { makeModel } from "./model-contract-cases.test-support.js";
+import { createModelRegistry, makeModel } from "./model-contract-cases.test-support.js";
 import { buildAnthropicProvider } from "./register.runtime.js";
 
 function resolveModel(modelId: string, provider = "anthropic", compat?: { codeMode: "capable" }) {
@@ -8,11 +8,8 @@ function resolveModel(modelId: string, provider = "anthropic", compat?: { codeMo
     provider,
     modelId,
     config: {},
-    // Empty registry exercises generation rather than catalog cloning.
-    modelRegistry: { find: () => compat && { compat } },
-  } as unknown as Parameters<
-    NonNullable<ReturnType<typeof buildAnthropicProvider>["resolveDynamicModel"]>
-  >[0]);
+    modelRegistry: createModelRegistry(compat ? [makeModel(modelId, { provider, compat })] : []),
+  });
 }
 
 it.each([
@@ -22,9 +19,9 @@ it.each([
 ] as const)("resolves %s onto the newest known contract", (modelId, canonicalModelId) => {
   const model = resolveModel(modelId);
   expect(model).toBeDefined();
+  expect(model?.family).toBe("anthropic");
   expect(model?.params?.canonicalModelId).toBe(canonicalModelId);
   expect(model?.thinkingLevelMap).toEqual({ minimal: "low", xhigh: "xhigh", max: "max" });
-  // Missing stamps fall back to pre-4.6 request shaping, rejected by these models.
   expect(supportsClaudeAdaptiveThinking({ id: modelId, params: model?.params })).toBe(true);
 });
 
@@ -33,7 +30,6 @@ it("clones released snapshot ids from their dateless manifest template", () => {
     makeModel("claude-haiku-4-5-20251001", {
       mediaInput: { image: { maxSidePx: 1568, preferredSidePx: 1568, tokenMode: "provider" } },
       compat: { codeMode: "capable" },
-      // The Anthropic catalog declares one developer for every model it serves.
       family: "anthropic",
     }),
   );
@@ -47,6 +43,7 @@ it.each([
 ] as const)("preserves the released %s contract on %s", (id, provider, codeMode) => {
   const model = resolveModel(id, provider);
   expect(model?.id).toBe(id);
+  expect(model?.family).toBe("anthropic");
   expect(model?.params?.canonicalModelId).toBeUndefined();
   expect(model?.compat).toEqual(codeMode ? { codeMode } : undefined);
   if (provider === "anthropic") {
@@ -61,12 +58,23 @@ it.each([
   }
 });
 
+it("carries native family metadata for Fable outside the shipped manifest", () => {
+  const model = resolveModel("claude-fable-5-2");
+  expect(model).toMatchObject({
+    id: "claude-fable-5-2",
+    provider: "anthropic",
+    family: "anthropic",
+    contextWindow: 1_000_000,
+    thinkingLevelMap: { minimal: "low", xhigh: "xhigh", max: "max" },
+  });
+  expect(model?.params?.canonicalModelId).toBeUndefined();
+});
+
 it("prefers registry compat over the manifest index", () => {
   const model = resolveModel("claude-opus-5", "anthropic", { codeMode: "capable" });
   expect(model?.compat).toEqual({ codeMode: "capable" });
 });
 
-it("does not claim non-Claude ids", () => {
-  // Third-party models reach the Anthropic-compatible transport too.
-  expect(resolveModel("mimo-v2-flash")).toBeUndefined();
+it.each(["mimo-v2-flash", "opaque-deployment"])("does not claim unknown model %s", (id) => {
+  expect(resolveModel(id)).toBeUndefined();
 });

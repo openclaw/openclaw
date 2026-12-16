@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   normalizeWorkboardSessionsBoardSpec,
+  patchWorkboardSessionsBoardSpec,
   type WorkboardSessionFacts,
 } from "./sessions-board.js";
 
@@ -26,13 +27,64 @@ function specWithMatch(match: unknown) {
 }
 
 describe("Sessions board match normalization", () => {
+  it("keeps an explicit empty selection distinct from an unrestricted board", () => {
+    const scope = (input: unknown) =>
+      normalizeWorkboardSessionsBoardSpec({ ...specWithMatch({}), scope: input }).scope;
+    expect(scope({})).toEqual({});
+    expect(scope({ includeSessionKeys: [] })).toEqual({ includeSessionKeys: [] });
+    expect(
+      scope({ includeSessionKeys: [" key ", "key"], group: "", titleContains: " iOS " }),
+    ).toEqual({ includeSessionKeys: ["key"], group: "", titleContains: "iOS" });
+    for (const invalid of [
+      { includeSessionKeys: "key" },
+      { includeSessionKeys: [""] },
+      { projectId: " " },
+      { group: false },
+      { titleContains: [] },
+    ]) {
+      expect(() => scope(invalid)).toThrow();
+    }
+  });
+
+  it("applies field edits to the current scope without changing the full replacement contract", () => {
+    const current = normalizeWorkboardSessionsBoardSpec({
+      ...specWithMatch({}),
+      scope: { agentIds: ["main"], group: "Mobile", includeSessionKeys: ["one"] },
+    });
+    const patch = (value: unknown) => patchWorkboardSessionsBoardSpec(current, value).scope;
+    expect(patch({ scopeChanges: { group: null, includeSessionKeys: [] } })).toEqual({
+      agentIds: ["main"],
+      includeSessionKeys: [],
+    });
+    expect(patch({ scope: {} })).toEqual({});
+    expect(() => patch({ scope: {}, scopeChanges: { group: null } })).toThrow();
+    expect(() => patch({ scopeChanges: { unknown: null } })).toThrow();
+  });
+
   it.each([
     {},
     { includeAutomation: true, includeHome: true },
     { includeAutomation: false, includeHome: false },
+    { includeSubagents: false },
+    { includeSubagents: true, hiddenSessionKeys: ["agent:main:dashboard:one"] },
   ])("preserves optional scope opt-ins: %j", (scope) => {
     expect(normalizeWorkboardSessionsBoardSpec({ ...specWithMatch({}), scope }).scope).toEqual(
       scope,
+    );
+  });
+
+  it("keeps hidden session keys unique and drops an empty list", () => {
+    const scope = (hiddenSessionKeys: unknown) =>
+      normalizeWorkboardSessionsBoardSpec({ ...specWithMatch({}), scope: { hiddenSessionKeys } })
+        .scope;
+    expect(scope([" agent:main:a ", "agent:main:a", "agent:main:b"])).toEqual({
+      hiddenSessionKeys: ["agent:main:a", "agent:main:b"],
+    });
+    expect(scope([])).toEqual({});
+    expect(() => scope("agent:main:a")).toThrow("scope.hiddenSessionKeys must be an array.");
+    expect(() => scope([""])).toThrow("hidden session key");
+    expect(() => scope(Array.from({ length: 501 }, (_, index) => `agent:main:${index}`))).toThrow(
+      "at most 500 sessions",
     );
   });
 

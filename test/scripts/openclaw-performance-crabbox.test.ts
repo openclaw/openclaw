@@ -124,7 +124,7 @@ function prepareSut(
   writeFileSync(
     join(bin, "curl"),
     `#!${process.execPath}
-const fs = require("node:fs");
+import fs from "node:fs";
 const root = ${JSON.stringify(root)}, options = ${JSON.stringify(options)};
 const args = process.argv.slice(2);
 fs.appendFileSync(root + "/curl-calls", JSON.stringify({args, env:process.env}) + "\\n");
@@ -148,14 +148,11 @@ process.exit(code);
   const prepareName = options.runner ? "prepare_runner" : "prepare_sut";
   const prepareStart = scriptSource.indexOf(`${prepareName}() {`);
   const systemdStart = scriptSource.indexOf(
-    options.runner
-      ? "\n  # The trusted runner can become only B."
-      : '\n  loginctl enable-linger "$SUT_USER"',
+    options.runner ? "\n  printf 'Defaults:" : '\n  loginctl enable-linger "$SUT_USER"',
     prepareStart,
   );
   expect(prepareStart).toBeGreaterThan(0);
   expect(systemdStart).toBeGreaterThan(prepareStart);
-  // Execute the real preparation gates; systemd startup is outside this fixture.
   const preparation = scriptSource.slice(prepareStart, systemdStart);
   const result = shell(
     `
@@ -506,7 +503,6 @@ finish
       const bin = join(root, "bin");
       mkdirSync(join(root, ".crabbox/scripts"), { recursive: true });
       mkdirSync(bin);
-      // The fixture supplies its own filesystem root; production requires the raw lease workspace.
       writeFileSync(
         script,
         readFileSync(SCRIPT, "utf8").replace(

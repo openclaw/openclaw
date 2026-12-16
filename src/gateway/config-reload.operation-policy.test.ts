@@ -47,7 +47,6 @@ describe("Gateway operation policy reload", () => {
     "gateway.nodes.allowSkills",
     "gateway.nodes.browser.mode",
     "gateway.push.apns.relay.baseUrl",
-    "mcp.apps.sandboxOrigin",
     "approvals.exec.enabled",
     "approvals.plugin.targets",
     "auth.order.openai",
@@ -67,6 +66,7 @@ describe("Gateway operation policy reload", () => {
     "update.checkOnStart",
     "update.channel",
     "update.auto.enabled",
+    "update.auto.schedule",
     "telemetry.enabled",
     "telemetry.consentedAt",
   ])("hot-applies operation policy without restarting subsystems: %s", (path) => {

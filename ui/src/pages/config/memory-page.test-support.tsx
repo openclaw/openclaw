@@ -92,6 +92,7 @@ export function createMemoryTestMutationResult(
 
 export function createMemoryPage(params: {
   configObject: Record<string, unknown>;
+  bootstrapConfig?: Record<string, unknown>;
   listCatalog?: (
     call: number,
   ) => Promise<{ plugins: readonly PluginCatalogItem[]; mutationAllowed?: boolean }>;
@@ -172,6 +173,7 @@ export function createMemoryPage(params: {
       configSaving: false,
       configApplying: false,
       configForm: params.configObject,
+      bootstrapConfig: params.bootstrapConfig,
       configSnapshot: null,
     },
     subscribe: (notify: () => void) => {
@@ -336,11 +338,10 @@ export function createMemoryPage(params: {
     () =>
       mountSolid(
         () => {
-          const state = createConfigPage(
-            completeConfigContext(context),
-            () => ({ pageId: "memory", routeData: (revision(), input.routeData) }),
-            () => element,
-          );
+          const state = createConfigPage(completeConfigContext(context), () => ({
+            pageId: "memory",
+            routeData: (revision(), input.routeData),
+          }));
           return (
             <MemorySettingsPage
               configObject={(revision(), input.configObject)}
@@ -453,16 +454,15 @@ export function toggleAddon(element: HTMLElement, label: string, checked: boolea
 
 export function activeEngine(element: HTMLElement): string | null {
   return (
-    element.querySelector<HTMLInputElement>(".settings-segmented__input:checked")?.value ?? null
+    element.querySelector<HTMLSelectElement>("select[aria-label='Memory engine']")?.value ?? null
   );
 }
 
 export function selectEngine(element: HTMLElement, value: string) {
-  const input = [...element.querySelectorAll<HTMLInputElement>(".settings-segmented__input")].find(
-    (candidate) => candidate.value === value,
-  );
-  if (!input) {
+  const select = element.querySelector<HTMLSelectElement>("select[aria-label='Memory engine']");
+  if (!select || ![...select.options].some((option) => option.value === value)) {
     throw new Error(`Missing memory engine: ${value}`);
   }
-  input.click();
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
 }

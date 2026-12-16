@@ -105,10 +105,10 @@ struct GatewayDiscoveryProbeTests {
     @Test func `challenge discovery never sends or retains credentials across peer probes`() async throws {
         let cookieName = "discovery-\(UUID().uuidString)"
         let clientData = LockIsolated(Data())
-        var requests: [String] = []
+        let requests = LockIsolated<[String]>([])
         let server = try await DashboardHTTPFixture.start(
-            rawResponseHandler: { request in
-                requests.append(request)
+            transportResponseHandler: { request in
+                requests.withValue { $0.append(request) }
                 return Self.challengeResponse(request, cookieName: cookieName)
             },
             onPostResponseData: { data in clientData.withValue { $0.append(data) } })
@@ -124,8 +124,8 @@ struct GatewayDiscoveryProbeTests {
             try await server.waitUntilIdle("discovery to close its candidate socket")
         }
 
-        #expect(requests.count == 2)
-        #expect(requests.allSatisfy { request in
+        #expect(requests.value.count == 2)
+        #expect(requests.value.allSatisfy { request in
             let headers = request.lowercased()
             return !headers.contains("cookie:") && !headers.contains("authorization:")
         })
@@ -221,7 +221,7 @@ struct GatewayDiscoveryProbeTests {
         #expect(server.activeConnectionCount == 0)
     }
 
-    private static func challengeResponse(
+    private nonisolated static func challengeResponse(
         _ request: String,
         cookieName: String? = nil,
         event: String = "connect.challenge") -> DashboardHTTPFixture.RawResponse?

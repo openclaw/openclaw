@@ -2,12 +2,14 @@ import { afterAll, afterEach, vi } from "vitest";
 
 const attachmentLookup = vi.hoisted(() => vi.fn());
 vi.mock("node:dns/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:dns/promises")>();
-  return {
-    ...actual,
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
     lookup: (...args: Parameters<typeof actual.lookup>) =>
       attachmentLookup.getMockImplementation() ? attachmentLookup(...args) : actual.lookup(...args),
   };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 export type AttachmentTestTransport = {
@@ -16,8 +18,6 @@ export type AttachmentTestTransport = {
 };
 
 export function useAttachmentTestTransport() {
-  // Cached production namespaces may retain lookup after this suite. Restore
-  // native behavior rather than leaving an empty mock or splitting identities.
   afterEach(() => {
     vi.unstubAllGlobals();
     attachmentLookup.mockReset();

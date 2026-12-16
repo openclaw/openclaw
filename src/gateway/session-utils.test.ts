@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import * as execDefaults from "../agents/exec-defaults.js";
 import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
+import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { applyModelDefaults } from "../config/defaults.js";
 import { retainLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
@@ -18,14 +19,14 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
-import type { CronJob } from "../cron/types.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
+import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.js";
-import { registerSessionAutomationSource } from "./session-automation-index.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { projectSessionActor } from "./session-identity-projection.js";
@@ -48,12 +49,15 @@ import {
   listAgentsForGateway,
   loadGatewaySessionEntryReadOnlyAsync,
 } from "./session-utils-store.js";
-import { withAgentPermissionState } from "./session-utils.permissions.test-support.js";
 import {
+  agentStore,
   closeSessionSqliteDatabasesForTest,
   createModelDefaultsConfig,
   createSingleAgentAvatarConfig,
+  makeSession,
+  seedDeletedMainStores,
   seedSessionEntries,
+  storeConfig,
   useSessionStoreFixture,
   withStateDirEnv,
 } from "./session-utils.test-support.js";
@@ -62,35 +66,6 @@ import { applySessionContextWindowPatch } from "./sessions-patch-context-window.
 const { getSessionProviderArtifactMocks, resetSessionProviderArtifacts } =
   await import("./session-utils-provider.test-support.js");
 const providerArtifactMocks = getSessionProviderArtifactMocks();
-
-function makeSession(sessionId: string, fields: Partial<InternalSessionEntry> = {}) {
-  return { sessionId, updatedAt: 1, ...fields };
-}
-
-function storeConfig(
-  store: string,
-  entries: NonNullable<OpenClawConfig["agents"]>["entries"] = { main: {} },
-): OpenClawConfig {
-  return { session: { mainKey: "main", store }, agents: { entries } };
-}
-
-const agentStore = (root: string, agentId = "{agentId}") =>
-  path.join(root, "agents", agentId, "sessions", "sessions.json");
-
-function seedDeletedMainStores(stateDir: string, mainKey = "main") {
-  const deletedStorePath = agentStore(stateDir, "main");
-  const liveStorePath = agentStore(stateDir, "ops");
-  for (const storePath of [liveStorePath, deletedStorePath]) {
-    fs.mkdirSync(path.dirname(storePath), { recursive: true });
-  }
-  seedSessionEntries(liveStorePath, {
-    [`agent:ops:${mainKey}`]: makeSession("sess-live-default", { updatedAt: 10 }),
-  });
-  seedSessionEntries(deletedStorePath, {
-    "agent:main:main": makeSession("sess-deleted-main", { updatedAt: 20 }),
-  });
-  return { deletedStorePath, storeTemplate: agentStore(stateDir) };
-}
 
 function catalogModel(
   provider: string,
@@ -198,7 +173,6 @@ test("projects a channel avatar route without exposing its media-store reference
     channelAvatarUrl: row.channelAvatarUrl,
   });
 
-  // A changed backing reference must invalidate browser blob/404 caches.
   const replacedRow = readRow(avatarEntry("/private/state/media/inbound/avatar-2.png"));
   expect(replacedRow.channelAvatarUrl).toBeDefined();
   expect(replacedRow.channelAvatarUrl).not.toBe(row.channelAvatarUrl);
@@ -588,25 +562,6 @@ describe("gateway session utils", () => {
     },
   );
 
-  test("session rows project automation bindings and event fields forward them", () => {
-    const cfg = createModelDefaultsConfig({ primary: "openai/gpt-5.4" });
-    registerSessionAutomationSource({
-      getJobs: () => [{ id: "job1", enabled: true, sessionTarget: "isolated" } as CronJob],
-      getDefaultAgentId: () => "main",
-    });
-    try {
-      const bound = buildGatewaySessionRow({ cfg, key: "agent:main:cron:job1" });
-      expect(bound.hasAutomation).toBe(true);
-      expect(buildGatewaySessionSnapshot({ sessionRow: bound }).hasAutomation).toBe(true);
-
-      const plain = buildGatewaySessionRow({ cfg, key: "agent:main:other" });
-      expect(plain.hasAutomation).toBeUndefined();
-      expect(buildGatewaySessionSnapshot({ sessionRow: plain }).hasAutomation).toBe(false);
-    } finally {
-      registerSessionAutomationSource(null);
-    }
-  });
-
   test("session list thinking cache preserves case-distinct model catalog entries", async () => {
     const cfg = createModelDefaultsConfig({ primary: "custom/CaseModel" });
     installConfig(cfg);
@@ -783,7 +738,7 @@ describe("gateway session utils", () => {
       entry: makeSession("fresh-zero-token-session", {
         totalTokens: 0,
         totalTokensFresh: true,
-        totalTokensVersion: 1,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       }),
     });
     expect(row).toMatchObject({ totalTokens: 0, totalTokensFresh: true });
@@ -1285,32 +1240,6 @@ describe("gateway session utils", () => {
     });
   });
 
-  test("listAgentsForGateway resolves only representable permission labels across sandbox callers", async () => {
-    await withAgentPermissionState(async () => {
-      for (const mode of ["all", "off", "non-main", "all"] as const) {
-        using resolve = vi.spyOn(execDefaults, "resolveExecDefaults");
-        const cfg: OpenClawConfig = {
-          tools: { exec: { mode: "ask" } },
-          agents: {
-            defaults: { sandbox: { mode } },
-            entries: {
-              guarded: {},
-              restricted: { tools: { exec: { mode: "allowlist" } } },
-              workspace: { sandbox: { mode: "off" }, tools: { exec: { mode: "auto" } } },
-            },
-          },
-        };
-        const { agents } = await listAgentsForGateway(cfg);
-        expect(agents.map(({ id, defaultPermissionMode }) => [id, defaultPermissionMode])).toEqual([
-          ["guarded", mode === "off" ? "guarded" : undefined],
-          ["restricted", undefined],
-          ["workspace", "workspace"],
-        ]);
-        expect(resolve).toHaveBeenCalledTimes(mode === "off" ? 3 : 1);
-      }
-    });
-  });
-
   test("listAgentsForGateway uses the model catalog for per-agent thinking metadata", async () => {
     const cfg: OpenClawConfig = {
       session: { mainKey: "main" },
@@ -1538,6 +1467,53 @@ describe("resolveGatewayModelSupportsImages", () => {
       },
       modes: [true],
     },
+    ...[
+      catalogModel("microsoft-foundry", "deployment-gpt5", { name: "gpt-5.4" }),
+      catalogModel("claude-cli", "claude-sonnet-4-6"),
+    ].map((entry) => ({
+      name: `honors text-only input over ${entry.provider} vision fallback`,
+      provider: entry.provider === "claude-cli" ? null : entry.provider,
+      model: entry.id,
+      facts: {
+        config: configFor(entry.provider, baseUrl, { models: [modelDefinition(entry.id)] }),
+        entries: [textOnly(entry)],
+      },
+      modes: [true],
+    })),
+    {
+      name: "honors text-only input when queried through a provider-owned catalog alias",
+      model: "gpt-5.4-codex",
+      facts: {
+        config: configFor("openai", baseUrl, { models: [modelDefinition(vision.id)] }),
+        entries: [vision],
+      },
+      modes: [true],
+    },
+    {
+      name: "honors text-only input configured under a provider-owned catalog alias",
+      model: vision.id,
+      facts: {
+        config: configFor("openai", baseUrl, { models: [modelDefinition("gpt-5.4-codex")] }),
+        entries: [textOnly({ ...vision, baseUrl })],
+        staticEntries: [{ ...vision, baseUrl }],
+      },
+      modes: [true],
+    },
+    {
+      name: "prefers exact configured model identity over case-insensitive text-only match",
+      model: "mixedcase",
+      facts: {
+        config: configFor("openai", baseUrl, {
+          models: [
+            modelDefinition("MixedCase", { input: ["text"] }),
+            modelDefinition("mixedcase", { input: ["text", "image"] }),
+          ],
+        }),
+        entries: [catalogModel("openai", "mixedcase", { input: ["text", "image"] })],
+      },
+      expected: true,
+      modes: [true],
+    },
     {
       name: "does not borrow static vision across the agent owner",
       facts: { agentId: "other", staticEntries: [vision] },
@@ -1646,5 +1622,74 @@ describe("resolveGatewayModelSupportsImages", () => {
       }),
     ).resolves.toBe(true);
   });
+
+  test("preserves legacy vision fallback when runtime text input came from defaults", async () => {
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          "microsoft-foundry": {
+            baseUrl,
+            models: [{ id: "deployment-gpt5", name: "gpt-5.4" }],
+          },
+        },
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) {
+      throw new Error("expected raw config");
+    }
+    const runtimeConfig = applyModelDefaults(parsed.config);
+    setRuntimeConfigSnapshot(runtimeConfig, parsed.config);
+    onTestFinished(() => resetConfigRuntimeState());
+    const foundry = catalogModel("microsoft-foundry", "deployment-gpt5", { name: "gpt-5.4" });
+    await expect(
+      resolveGatewayModelSupportsImages({
+        agentId: "qa",
+        provider: "microsoft-foundry",
+        model: "deployment-gpt5",
+        loadGatewayModelCatalog: async () => [],
+        loadGatewayModelCatalogSnapshot: async () =>
+          snapshot({ config: runtimeConfig, entries: [textOnly(foundry)] }),
+      }),
+    ).resolves.toBe(true);
+  });
+
+  test("honors authored text-only alias after runtime canonical-ID normalization", async () => {
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          anthropic: {
+            baseUrl: "https://api.anthropic.com",
+            models: [{ id: "sonnet-4.6", name: "Sonnet 4.6", input: ["text"] }],
+          },
+        },
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) {
+      throw new Error("expected raw config");
+    }
+    const runtimeConfig = applyModelDefaults(parsed.config);
+    setRuntimeConfigSnapshot(runtimeConfig, parsed.config);
+    onTestFinished(() => resetConfigRuntimeState());
+    const canonical = catalogModel("anthropic", "claude-sonnet-4-6", {
+      name: "Claude Sonnet 4.6",
+      baseUrl: "https://api.anthropic.com",
+      input: ["text", "image"],
+    });
+    await expect(
+      resolveGatewayModelSupportsImages({
+        agentId: "qa",
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        loadGatewayModelCatalog: async () => [],
+        loadGatewayModelCatalogSnapshot: async () =>
+          snapshot({
+            config: runtimeConfig,
+            entries: [textOnly(canonical)],
+            staticEntries: [canonical],
+          }),
+      }),
+    ).resolves.toBe(false);
+  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

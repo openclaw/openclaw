@@ -5,7 +5,7 @@ import {
   isManagedOutgoingMediaSource,
   resolveManagedOutgoingMediaSessionKey,
 } from "./chat-message-attachment-availability.ts";
-import { applyResourceBasePath } from "./chat-message-local-media.ts";
+import { buildManagedOutgoingImageVariantUrl } from "./chat-message-local-media.ts";
 import {
   cacheManagedImageBlob,
   clearChatMediaResourceRefresh,
@@ -26,7 +26,6 @@ const MANAGED_OUTGOING_IMAGE_RETRY_MS = 5_000;
 type ManagedImageVariant = "full" | "thumbnail";
 
 export function managedImageInlineVariant(image: ImageBlock): ManagedImageVariant {
-  // Bounded still previews intentionally do not encode GIF animation.
   return image.mimeType?.split(";", 1)[0]?.trim().toLowerCase() === "image/gif"
     ? "full"
     : "thumbnail";
@@ -127,7 +126,6 @@ export function resolveManagedImageResource(
     ) {
       return resource;
     }
-    // A render or explicit retry can beat the queued refresh after its deadline.
     clearChatMediaResourceRefresh(resource);
     resource.retryAttempted = true;
   }
@@ -165,32 +163,6 @@ export function resolveManagedImageResource(
     });
   }
   return resource;
-}
-
-function buildManagedOutgoingImageVariantUrl(
-  source: string,
-  variant: ManagedImageVariant,
-  resourceBasePath?: string,
-  previewWidth: ChatImageRenditionWidth = 960,
-): string {
-  try {
-    const parsed = new URL(source, window.location.origin);
-    parsed.pathname = parsed.pathname.replace(/\/(?:full|thumbnail)$/u, `/${variant}`);
-    if (variant === "thumbnail") {
-      // Thumbnails are immutable in HTTP caches; replace pre-byte-limit renditions.
-      parsed.searchParams.set("v", "4");
-      parsed.searchParams.set("width", String(previewWidth));
-    }
-    if (/^https?:\/\//iu.test(source)) {
-      return parsed.href;
-    }
-    return applyResourceBasePath(
-      `${parsed.pathname}${parsed.search}${parsed.hash}`,
-      resourceBasePath,
-    );
-  } catch {
-    return source.replace(/\/(?:full|thumbnail)(?=$|[?#])/u, `/${variant}`);
-  }
 }
 
 async function fetchManagedImageBlob(
@@ -245,8 +217,6 @@ async function fetchManagedImageBlob(
     controller.abort(new DOMException("managed outgoing image fetch timed out", "TimeoutError"));
   }, MANAGED_OUTGOING_IMAGE_FETCH_TIMEOUT_MS);
   try {
-    // Root deployments use /api directly; subpath deployments expose the same
-    // media route beneath the configured Control UI base path.
     const response = await fetchControlUiResource(requestUrl, {
       method: "GET",
       headers,
@@ -292,7 +262,6 @@ function markManagedImageUnavailable(resource: ChatMediaResource<string | null>)
       if (resource.value !== null) {
         return;
       }
-      // A missing preview gets one lifecycle-owned retry, never a polling loop.
       resource.retryAttempted = true;
       resource.value = undefined;
       resource.unavailableAt = undefined;

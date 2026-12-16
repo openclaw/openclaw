@@ -14,18 +14,21 @@ start waterfall, use the [session-start measurement harness](/reference/session-
 
 - `pnpm test:perf:imports`: enables Vitest import-duration + import-breakdown reporting, while still using scoped lane routing for explicit file/directory targets. `pnpm test:perf:imports:changed` scopes the same profiling to files changed since `origin/main`.
 - `pnpm test:perf:changed:bench -- --ref <git-ref>` benchmarks the routed changed-mode path against the native root-project run for the same committed git diff; `pnpm test:perf:changed:bench -- --worktree` benchmarks the current worktree change set without committing first.
-- `pnpm test:perf:profile:main` writes a CPU profile for the Vitest main thread; `pnpm test:perf:profile:runner` writes CPU + heap profiles for each unit worker. Both print their output directory (a temporary directory by default). Use `-- --output-dir <dir>` or `OPENCLAW_VITEST_PROFILE_DIR` to retain profiles at a chosen location.
+- `pnpm test:perf:profile:main` writes a CPU profile for the Vitest main thread; `pnpm test:perf:profile:runner` writes CPU + heap profiles for each worker. A single explicit repository test file without selection constraints that resolves to one test invocation uses the same routing and compiled-worker preparation as `pnpm test`. Multiple-file requests retain native selection; provide an explicit multi-project config for broader suites. Without targets, profiling defaults to the unit suite; explicit config, root, and project options retain Vitest's standalone selection. Both print their output directory (a temporary directory by default). Use `-- --output-dir <dir>` or `OPENCLAW_VITEST_PROFILE_DIR` to retain profiles at a chosen location.
 - `pnpm test:perf:groups --full-suite --allow-failures --output .artifacts/test-perf/baseline-before.json`: runs every full-suite Vitest leaf config serially and writes grouped duration data plus per-config JSON/log artifacts. Full-suite reports isolate files by default so retained module graphs and GC pauses from earlier files are not charged to later assertions; pass `-- --no-isolate` only when intentionally profiling shared-worker accumulation. `pnpm test:perf:groups:compare .artifacts/test-perf/baseline-before.json .artifacts/test-perf/after-agent.json` compares grouped reports after a performance-focused change.
 - Full, extension, and include-pattern shard runs update local timing data in `.artifacts/vitest-shard-timings.json`; later whole-config runs use those timings to balance slow and fast shards. Include-pattern CI shards append the shard name to the timing key, which keeps filtered shard timings visible without replacing whole-config timing data. Set `OPENCLAW_TEST_PROJECTS_TIMINGS=0` to ignore the local timing artifact.
 - `pnpm ci:timings:refit`: regenerate committed `config/ci-test-timings.json` from up to five completed scheduled main CI runs using their successful jobs; add `--dry-run` to preview the changed-entry table. This file owns per-file UI E2E and per-profile compact-group weights, unlike the gitignored `.artifacts/vitest-shard-timings.json` whole-config timing cache. Independent CI shards use only the committed weights, never that cache. See [CI timing refits](/ci/capacity#measured-shard-weights) for the daily refresh and sampling rules.
 
-Runner profiling preserves the selected `forks` or `threads` pool, isolation, environment, and custom runners extending Vitest's `TestRunner`. Capture starts in a Node preload before Vitest worker imports, spans all files assigned to that worker, and finishes both profile files in awaited worker cleanup before teardown is acknowledged. It does not depend on exit-time profile flushing. Root global setup configures every selected project without replacing its reporters or setup. Main capture spans Vitest/Vite startup through run completion and close. Process termination before cleanup, bootstrap failures before runner construction, and teardown timeouts can still prevent output. Browser/VM pools, custom runners without `onCleanupWorkerContext`, and additional native `--cpu-prof`/`--heap-prof` flags are rejected for runner profiling.
+Runner profiling preserves the selected `forks` or `threads` pool, including the repository's diagnostic fork pool, isolation, environment, and custom runners extending Vitest's `TestRunner`. Capture starts in a Node preload before Vitest worker imports, spans all files assigned to that worker, and finishes both profile files in awaited worker cleanup before teardown is acknowledged. It does not depend on exit-time profile flushing. Root global setup configures every selected project without replacing its reporters or setup. Main capture spans Vitest/Vite startup through run completion and close. Process termination before cleanup, bootstrap failures before runner construction, and teardown timeouts can still prevent output. Browser/VM pools, custom runners without `onCleanupWorkerContext`, and additional native `--cpu-prof`/`--heap-prof` flags are rejected for runner profiling.
 
 Forward Vitest options after the profiler separator. Forwarded options use Vitest's native CLI validation before loading config. Config-only settings, such as `runner` and `globalSetup`, belong in the Vitest config file, not CLI flags. For example:
 
 ```bash
+pnpm test:perf:profile:runner -- --output-dir .artifacts/profiles -- src/commands/health-format.test.ts
 pnpm test:perf:profile:runner -- --output-dir .artifacts/profiles -- --config test/vitest/vitest.unit.config.ts --pool threads
 ```
+
+Multiple-file requests, inherited `OPENCLAW_VITEST_INCLUDE_FILE` constraints, directory selectors, source-file selectors, globs, file-and-line selectors, `--changed`, `--related`, `--exclude`, and explicit `--passWithNoTests` requests retain the native standalone path. Provide the owning `--config` when these select tests outside the default unit suite; source-file selectors do not expand to neighboring test files. Suites requiring environment setup also need an explicit `--config` after their prerequisites are prepared; profiling does not provision browsers or system packages. To profile targets from multiple projects together, use a Vitest config that defines those projects with `--config`.
 
 `pnpm test:extensions:memory` profiles built plugin index entries from `dist/extensions` (including nested `dist` output) and package-local `extensions/<id>/dist` output; TypeScript source entries are excluded. Root artifacts take precedence when both builds exist. Selecting an already-built plugin with `--extension <id>` reuses its output without requiring unrelated plugin builds; build the plugin package first if its output is not supplied by `pnpm build`.
 
@@ -321,6 +324,21 @@ Gateway startup, restart, and agent concurrency benchmark fixtures use temporary
 
 Defaults to the built CLI entry at `dist/entry.js`; run `pnpm build` first. Pass `--entry scripts/run-node.mjs` to measure the source runner instead, and keep those results separate from built-entry baselines.
 
+Use `--exit-listeners` to capture main-thread process-exit registration stacks,
+removals, warnings, and peak/current counts after post-ready maintenance and
+handler prewarming. `--assert-exit-listeners` also fails above Node's default
+listener limit without changing it. The Linux startup regression includes the
+spawn broker, secret-egress proxy, eight agents, and 10,000 synthetic sessions:
+
+```bash
+node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts --case teamBoot --fixture-root .artifacts/exit-fixture --seed-only --bundled-plugin-fixture scripts/fixtures/gateway-startup-exit-listeners.json
+node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts --case teamBoot --fixture-root .artifacts/exit-fixture --runs 1 --warmup 0 --timeout-ms 120000 --assert-exit-listeners --bundled-plugin-fixture scripts/fixtures/gateway-startup-exit-listeners.json --output .artifacts/exit-listeners.json
+```
+
+Use a restrictive umask when creating fixtures so plugin-directory admission
+accepts them. Add `--team-scale` to both commands for the 35 GiB agent database
+and 62,000-file workspace fixture. Use fresh fixture copies for comparisons.
+
 Startup, restart, and concurrency accept `--gateway-runtime <executable>` to
 select only the Gateway executable, leaving the benchmark controller and mock
 provider on the runtime that launched the script. The default is that same
@@ -381,7 +399,10 @@ their ancestors to each preflight. Each preflight still inspects the target
 filesystem again before mutation or acceptance; it does not reuse local node state.
 Independent workspaces can progress while the main thread serves requests. The
 host owns session authority, workspace mutations, Git subprocesses, and durable
-acceptance; cancellation joins outstanding work before cleanup.
+acceptance; cancellation joins outstanding work before cleanup. Raw snapshot imports
+return their tree ID directly, and empty-entry reconciliation reuses the base tree
+instead of importing and diffing it again. Result staging carries repository
+identity into the shared ref-mutation queue instead of repeating discovery.
 
 Node capture reuses this pool and its compiled manifest program rather than
 starting a process per verification. Each capture has a private workspace, hash

@@ -89,7 +89,7 @@ describe("usage route", () => {
     await router.navigate("usage", context);
     expect(usageCalls()).toEqual([]);
     expect(router.getState().matches[0]?.data?.error).toContain(
-      "Ask the person who manages OpenClaw for access.",
+      "This connection doesn’t have read access to usage.",
     );
   });
 
@@ -99,7 +99,6 @@ describe("usage route", () => {
       const { router, context, gateway, current, selection, usageCalls } = createUsageRouter();
       const admitted = gateway.snapshot;
       const loading = router.navigate("usage", context);
-      // These real producers run while the loader is suspended at import(), even when cached.
       if (change === "navigation") {
         await router.navigate("other", context);
       } else if (change === "disconnect" || change === "reconnect") {
@@ -168,7 +167,6 @@ describe("usage route", () => {
       response.resolve(payload);
       await loading;
 
-      // Provider plans load on the page, never in the route loader.
       expect(calls.map(([method]) => method)).toEqual(["sessions.usage"]);
       for (const call of calls) {
         expect(call[2]?.signal).toBe(match.abortController.signal);

@@ -43,13 +43,13 @@ suite.define(() => {
         const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
         const trigger = pane.locator('[data-chat-permission-select="true"]');
         await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("guarded");
+        await expect.poll(async () => (await trigger.textContent())?.trim()).toBe("Ask me");
         const patchMatch = { key: session.key, permissionMode: "workspace" };
         await gateway.deferNext("sessions.patch", patchMatch);
 
         await trigger.click();
         await pane.locator('[data-chat-permission-option="workspace"]').click();
         await gateway.waitForRequest("sessions.patch", { match: patchMatch });
-        // Hydration can observe the old permission while its write is still pending.
         await evaluateControlUiContext(page, async (context) => {
           await context.sessions.list({ agentId: "main" });
         });
@@ -57,7 +57,6 @@ suite.define(() => {
         await gateway.deferNext("sessions.list", rosterMatch);
         await gateway.resolveDeferred("sessions.patch");
         await gateway.waitForRequest("sessions.list", { after: listRequests, match: rosterMatch });
-        // Swarm hydration can finish here; the parent must not appear in its own child query.
         await evaluateControlUiContext(
           page,
           async (application, key) => {
@@ -77,15 +76,16 @@ suite.define(() => {
         });
 
         await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("workspace");
+        await expect.poll(async () => (await trigger.textContent())?.trim()).toBe("Auto-review");
         await expect.poll(() => trigger.isEnabled()).toBe(true);
-        await pane
-          .locator(".chat-error")
-          .getByText("Permissions were saved", { exact: false })
-          .waitFor();
-        await pane
-          .locator(".chat-error")
-          .getByText("Roster refresh unavailable", { exact: false })
-          .waitFor();
+        const notice = pane.locator(".chat-error");
+        await notice.waitFor();
+        await expect
+          .poll(() => notice.locator(".app-toast__message").textContent())
+          .toBe("OpenClaw saved your permissions change but couldn’t refresh this session.");
+        await expect
+          .poll(() => notice.locator(".app-toast__description").textContent())
+          .toBe("Reload to see the saved permissions.");
       },
       async ({ page }) => {
         await page.screenshot({ path: `${artifacts}/final-state.png` });
@@ -226,12 +226,10 @@ suite.define(() => {
       });
       await waitForRequests(gateway, "sessions.list", firstListCount + 1, rosterMatch);
 
-      // Later patch acknowledgements read canonical state, not injected wire snapshots.
       const workspaceList = chatSessionListResponse([
         { ...session, permissionMode: "workspace", updatedAt: 3 },
       ]);
       await gateway.setSessionsListResponse(workspaceList);
-      // Snapshot and emit in one browser turn so an earlier request cannot satisfy this event.
       const workspaceEventListCount = await page.evaluate(
         ({ session: eventSession, match }) => {
           const mockGateway = (
@@ -255,9 +253,8 @@ suite.define(() => {
       await gateway.resolveDeferred("sessions.list", workspaceList);
       await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("workspace");
       await expect.poll(() => trigger.isEnabled()).toBe(true);
-      expect(await trigger.getAttribute("aria-label")).toContain("Workspace");
+      expect(await trigger.getAttribute("aria-label")).toContain("Auto-review");
 
-      // Admit this event's refresh before measuring the next mutation's own roster request.
       await waitForRequests(gateway, "sessions.list", workspaceEventListCount + 1, rosterMatch);
       const secondListCount = (await gateway.getRequests("sessions.list", rosterMatch)).length;
       await gateway.deferNext("sessions.list", rosterMatch);
@@ -285,7 +282,6 @@ suite.define(() => {
       await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("");
       expect(await trigger.getAttribute("aria-label")).toContain("Default");
 
-      // A rejection still belongs to this pane while its physical session remains current.
       await gateway.deferNext("sessions.patch");
       await trigger.click();
       await pane.locator('[data-chat-permission-option="full"]').click();
@@ -301,7 +297,10 @@ suite.define(() => {
       });
       await pane
         .locator(".chat-error")
-        .getByText("Failed to update permissions", { exact: false })
+        .getByText(
+          "Couldn’t confirm the permissions change. Check the selection before trying again.",
+          { exact: false },
+        )
         .waitFor();
       await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("");
       await expect.poll(() => trigger.isEnabled()).toBe(true);

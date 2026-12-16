@@ -42,28 +42,27 @@ export function captureDeliveryQueueHealthContext(): DeliveryQueueHealthContext 
   }
 }
 
-/** Builds redacted inbound pressure and dead-letter health for gateway snapshots. */
 export async function buildDeliveryQueueHealthSummary(
   context: DeliveryQueueHealthContext = captureDeliveryQueueHealthContext(),
 ) {
-  // Queue health reads are diagnostic; a storage failure must not take the
-  // gateway health endpoint down with it.
-  const failed = await readQueueHealth(
-    "outbound delivery queue health read failed",
-    () => {
-      if ("error" in context) {
-        throw context.error;
-      }
-      return countFailedDeliveryQueueEntries(undefined, context.stateContext);
-    },
-    [],
-  );
   const stateContext = "stateContext" in context ? context.stateContext : undefined;
-  const ingress = await readQueueHealth<ChannelIngressQueueHealth>(
-    "channel ingress queue health read failed",
-    () => countChannelIngressQueueHealth(stateContext?.stateDir, stateContext?.workerContext),
-    { failed: [], pressure: [] },
-  );
+  const [failed, ingress] = await Promise.all([
+    readQueueHealth(
+      "outbound delivery queue health read failed",
+      () => {
+        if ("error" in context) {
+          throw context.error;
+        }
+        return countFailedDeliveryQueueEntries(undefined, context.stateContext);
+      },
+      [],
+    ),
+    readQueueHealth<ChannelIngressQueueHealth>(
+      "channel ingress queue health read failed",
+      () => countChannelIngressQueueHealth(stateContext?.stateDir, stateContext?.workerContext),
+      { failed: [], pressure: [] },
+    ),
+  ]);
   if (ingress.errors?.failed) {
     logQueueHealthReadFailure(
       "channel ingress failed queue health read failed",

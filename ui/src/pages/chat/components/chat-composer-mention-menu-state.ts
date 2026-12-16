@@ -1,15 +1,22 @@
 import type { UsersMentionableParams, UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { createStore } from "solid-js";
+import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
+import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 
 export type HumanMentionDirectory = {
   client: GatewayBrowserClient;
   ownerKey: string;
+  connectionEpoch?: number;
   params: UsersMentionableParams;
+  inviteAccessAvailable?: boolean;
+  inviteNew?: boolean;
+  members?: readonly { identityId: string }[];
 };
 
 export type HumanMentionMenuHost = {
@@ -22,13 +29,11 @@ export type HumanMentionMenuHost = {
 
 export type HumanMentionRead = {
   result: UsersMentionableResult;
-  /** False means the scope/entry/editor is no longer eligible; nothing was inserted. */
   insert: (profileId: string) => boolean;
 };
 
 export type HumanMentionAccess = {
   read: (query?: string) => HumanMentionRead | null;
-  /** Explicit interaction only. Rejects on lookup failure; null for a retired scope. */
   request: (query?: string) => Promise<HumanMentionRead | null>;
 };
 
@@ -47,31 +52,35 @@ export function findMentionTarget(value: string, caret: number): MentionTarget |
   }
   const beforeCaret = value.slice(0, caret);
   const line = beforeCaret.slice(beforeCaret.lastIndexOf("\n") + 1);
-  // Code and quoted examples are text, never people-picker invocations.
+  if (/^\s*>/u.test(line)) {
+    return null;
+  }
+  const match =
+    /(?:^|[\s([{])@(?! )([\p{L}\p{N}\p{M}_. -]{0,128}|[\p{L}\p{N}\p{M}_.-]+@[\p{L}\p{N}\p{M}_.-]*)$/u.exec(
+      beforeCaret,
+    );
+  const query = match?.[1] ?? "";
+  if (!match || query.length > 128) {
+    return null;
+  }
+  const start = caret - query.length - 1;
   if (
-    /^\s*>/u.test(line) ||
-    (beforeCaret.match(/```/gu)?.length ?? 0) % 2 !== 0 ||
-    (line.match(/`/gu)?.length ?? 0) % 2 !== 0
+    findMarkdownCodeRegions(value).some((region) => region.start <= start && start < region.end)
   ) {
     return null;
   }
-  // Spaces can separate name parts, but a space immediately after @ ends the
-  // invocation so literal at-signs cannot turn the rest of a prompt into a query.
-  const match = /(?:^|[\s([{])@(?! )([\p{L}\p{N}\p{M}_. -]{0,128})$/u.exec(beforeCaret);
-  if (!match) {
-    return null;
-  }
-  const query = match[1] ?? "";
-  const start = caret - query.length - 1;
-  let end = caret;
-  // Replace the rest of the current word, not later words that may be ordinary prose.
-  while (end < value.length && /[\p{L}\p{N}\p{M}_.-]/u.test(value[end] ?? "")) {
-    end += 1;
-  }
-  return { start, end, query, value };
+  const suffix = /^[\p{L}\p{N}\p{M}_.-]+/u.exec(value.slice(caret))?.[0] ?? "";
+  return { start, end: caret + suffix.length, query, value };
 }
 
 export type MentionPerson = UsersMentionableResult["users"][number];
+
+export function mentionPersonStatus(person: MentionPerson): string | undefined {
+  if (person.invitePending) {
+    return t("chat.mentions.invitePending");
+  }
+  return person.online ? t("chat.mentions.online") : undefined;
+}
 export type MentionInput = Pick<HTMLTextAreaElement, "value" | "selectionStart" | "selectionEnd">;
 export type MentionIntent = "input" | "trigger" | "selection";
 export type MentionMenuState = {
@@ -81,7 +90,6 @@ export type MentionMenuState = {
   selectedProfileId: string | undefined;
 };
 
-/** One bounded suggestion lifecycle shared by existing- and new-session composers. */
 export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => void) {
   let directory: HumanMentionDirectory | undefined;
   let generation = 0;
@@ -93,6 +101,10 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     selectedProfileId: undefined,
   });
   const selectedAvatars = new Map<string, string>();
+  const selectedInviteOptions = new Map<
+    string,
+    NonNullable<MentionPerson["inviteAccessOptions"]>
+  >();
   const selectedAvatarUrls: ReadonlyMap<string, string> = selectedAvatars;
   let latestInput: MentionInput | undefined;
   let engine:
@@ -116,6 +128,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         },
         setState,
         selectedAvatars,
+        selectedInviteOptions,
         cancelSearch,
         update,
         close,
@@ -129,22 +142,22 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     return (
       directory?.client === next?.client &&
       directory?.ownerKey === next?.ownerKey &&
+      directory?.connectionEpoch === next?.connectionEpoch &&
+      directory?.inviteAccessAvailable === next?.inviteAccessAvailable &&
+      directory?.inviteNew === next?.inviteNew &&
       JSON.stringify(directory?.params) === JSON.stringify(next?.params)
     );
   }
 
   function syncDirectory(next: HumanMentionDirectory | undefined) {
-    // Results are query snapshots: unrelated session/presence traffic must not cancel typing.
-    // Owner changes fence them here; admission rechecks current recipient visibility.
     if (matchesDirectory(next)) {
       return;
     }
     setState(close);
+    directory = next ? { ...next } : undefined;
     engine?.clear();
     selectedAvatars.clear();
-    // Each lifetime owns a fresh descriptor, even if a caller reuses A after A → B → A.
-    // Old requests must never become current again or retire a replacement query.
-    directory = next ? { ...next } : undefined;
+    selectedInviteOptions.clear();
   }
 
   function cancelSearch() {
@@ -170,6 +183,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     engineImport.dispose();
     engine?.clear();
     selectedAvatars.clear();
+    selectedInviteOptions.clear();
   }
 
   function update(
@@ -179,10 +193,25 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   ) {
     latestInput = input;
     const { value, selectionStart: caret, selectionEnd } = input;
-    const target = directory ? findMentionTarget(value, caret) : null;
-    // Only typing may extend a full-name query. Moving into untouched prose or
-    // another @ must retire the current invocation, not start a different search.
     const previous = draft.target;
+    if (
+      intent === "input" &&
+      previous &&
+      draft.search?.kind === "error" &&
+      draft.search.reason === "rejected" &&
+      caret === selectionEnd &&
+      caret <= previous.start
+    ) {
+      const deletedEnd = caret + previous.value.length - value.length;
+      if (
+        previous.start < deletedEnd &&
+        value === previous.value.slice(0, caret) + previous.value.slice(deletedEnd)
+      ) {
+        close(draft);
+        return;
+      }
+    }
+    const target = directory ? findMentionTarget(value, caret) : null;
     const leftTarget =
       intent === "selection" &&
       previous !== null &&
@@ -194,8 +223,6 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       return;
     }
     if (previous?.start === target.start && intent !== "trigger") {
-      // Keep later name parts in the replacement range when navigating or editing
-      // an earlier part. Input shifts that range; selection never changes its extent.
       target.end = Math.max(target.end, previous.end + value.length - previous.value.length);
     }
     if (previous?.start !== target.start) {
@@ -243,7 +270,6 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
             close(next);
             return;
           }
-          // Import time overlaps the original debounce; never start a second 150 ms wait.
           engine!.searchPeople(next, Math.max(0, deadline - Date.now()));
         });
       },
@@ -257,6 +283,18 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     );
   }
 
+  function activeId(menu: MentionMenuState, paneId: string) {
+    if (menu.search?.kind !== "ready") {
+      return null;
+    }
+    const users = menu.search.result.users;
+    return users[menu.index]
+      ? paneDomId(paneId, `mention-option-${menu.index}`)
+      : directory?.inviteNew && menu.index === users.length
+        ? paneDomId(paneId, "mention-option-invite")
+        : null;
+  }
+
   function handleKeydown(event: KeyboardEvent, host: HumanMentionMenuHost) {
     let handled = false;
     setState((draft) => {
@@ -267,20 +305,32 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         return;
       }
       const users = draft.search?.kind === "ready" ? draft.search.result.users : [];
+      const invites = canInviteNew(draft, host);
       handled = handleComposerMenuKeydown(event, {
-        count: users.length,
+        count: users.length + (invites ? 1 : 0),
         index: draft.index,
         consumeEmpty: true,
         close: () => close(draft),
         move: (index) => {
           draft.index = index;
           draft.selectedProfileId = users[index]?.profileId;
-          return users[index] ? paneDomId(host.paneId, `mention-option-${index}`) : null;
+          return activeId(draft, host.paneId);
         },
-        select: () => engine?.select(draft, users[draft.index]!, host),
+        select: () =>
+          users[draft.index]
+            ? engine?.select(draft, users[draft.index]!, host)
+            : engine?.inviteNew(draft, host),
       });
     });
     return handled;
+  }
+
+  function canInviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
+    return (
+      directory?.inviteNew === true &&
+      draft.search?.kind === "ready" &&
+      host.getMentions().length < MAX_HUMAN_MENTIONS
+    );
   }
 
   function externalAccess(
@@ -317,6 +367,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     },
     state,
     selectedAvatarUrls,
+    selectedInviteOptions,
     externalAccess,
     syncDirectory,
     update: (input: MentionInput, intent: MentionIntent = "selection") =>
@@ -324,18 +375,29 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     close: () => setState(close),
     dispose,
     handleKeydown,
-    activeId: (paneId: string) =>
-      state.search?.kind === "ready" && state.search.result.users[state.index]
-        ? paneDomId(paneId, `mention-option-${state.index}`)
-        : null,
+    canInviteNew: (host: HumanMentionMenuHost) => canInviteNew(state, host),
+    activeId: (paneId: string) => activeId(state, paneId),
     activeLabel: () =>
-      state.search?.kind === "ready"
-        ? (state.search.result.users[state.index]?.displayName ?? "")
-        : "",
+      state.search?.kind !== "ready"
+        ? ""
+        : (state.search.result.users[state.index]?.displayName ??
+          (directory?.inviteNew && state.index === state.search.result.users.length
+            ? t("chat.mentions.inviteNew")
+            : "")),
+    inviteNew: (host: HumanMentionMenuHost) => setState((draft) => engine?.inviteNew(draft, host)),
     select: (person: MentionPerson, host: HumanMentionMenuHost) =>
       setState((draft) => engine?.select(draft, person, host)),
     hover: (index: number, profileId: string) =>
       setState((draft) => Object.assign(draft, { index, selectedProfileId: profileId })),
+    hoverInvite: () =>
+      setState((draft) => {
+        if (draft.search?.kind === "ready") {
+          Object.assign(draft, {
+            index: draft.search.result.users.length,
+            selectedProfileId: undefined,
+          });
+        }
+      }),
     retry: () => setState(searchPeople),
   };
 }

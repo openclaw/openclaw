@@ -7,15 +7,12 @@ import type { BrowserTabTarget } from "./browser-target.ts";
 
 registerBrowserEnglish();
 
-/** Point in normalized [0..1] coordinates of the captured screenshot. */
 type AnnotationPoint = { x: number; y: number };
 
 export type AnnotationStroke = { points: AnnotationPoint[] };
 
-/** Axis-aligned box in normalized [0..1] screenshot coordinates. */
 export type AnnotationRegion = { x: number; y: number; width: number; height: number };
 
-/** Payload delivered to the active chat pane when an annotation is sent. */
 export type BrowserAnnotationDraft = {
   modelContext: string;
   card: {
@@ -24,21 +21,15 @@ export type BrowserAnnotationDraft = {
     markedRegionCount: number;
     inspectedElement: boolean;
   };
-  /** PNG data URL of the screenshot with the markup composited in. */
   dataUrl: string;
   fileName: string;
 };
 
 export type BrowserAnnotationDispatchResult = "accepted" | "rejected" | "unhandled";
 export type BrowserAnnotationEvent = CustomEvent<BrowserAnnotationDraft> & {
-  /** Synchronous consumer rejection keeps capture state retryable in the browser panel. */
   rejection?: "limit";
 };
 
-/**
- * Hands an annotation to whichever chat pane is active. The result distinguishes
- * a retryable admission rejection from the absence of a mounted chat target.
- */
 export function dispatchBrowserAnnotation(
   draft: BrowserAnnotationDraft,
 ): BrowserAnnotationDispatchResult {
@@ -75,12 +66,6 @@ function percent(value: number): string {
   return String(Math.round(clamp01(value) * 100));
 }
 
-/**
- * Collapse whitespace and cap page-controlled text before it enters the prompt
- * or card so a hostile page cannot smuggle multi-line directives that read as
- * the user's own instructions. The prompt additionally labels the title and
- * element descriptor as page-reported data.
- */
 function sanitizePageText(value: string, maxLength: number): string {
   return truncateUtf16Safe(value.replace(/\s+/g, " ").trim(), maxLength);
 }
@@ -89,13 +74,10 @@ const ANNOTATION_TITLE_MAX_LENGTH = 80;
 const ANNOTATION_CONTEXT_URL_MAX_LENGTH = 500;
 const ANNOTATION_DISPLAY_URL_MAX_LENGTH = 160;
 
-/** Selector fragments (tag/id/class) are page-controlled too: keep only
- * word characters and dashes so they cannot carry quotes or directives. */
 function sanitizeSelectorToken(value: string): string {
   return value.replace(/[^\w-]/g, "").slice(0, 40);
 }
 
-/** Compact human/agent-readable element descriptor, e.g. `button#save.btn "Save"`. */
 function describeInspectedNode(node: BrowserInspectedNode): string {
   const classes = node.classes
     .slice(0, 3)
@@ -114,11 +96,6 @@ function describeInspectedNode(node: BrowserInspectedNode): string {
 
 const MAX_PROMPT_REGIONS = 8;
 
-/**
- * Builds the prepackaged prompt describing the markup. Regions are reported as
- * viewport percentages so the agent can relate them to the attached screenshot
- * without knowing the capture resolution.
- */
 export function buildBrowserAnnotationContent(params: {
   url: string;
   title: string;
@@ -196,12 +173,6 @@ export function buildBrowserAnnotationContent(params: {
 
 const ANNOTATION_STROKE_COLOR = "#e0442d";
 
-/**
- * Draws the strokes (and optional element highlight, both in normalized
- * screenshot coordinates) onto a 2D context sized to the capture resolution.
- * Split from the data-URL export so the panel can also paint the live overlay
- * with the same geometry.
- */
 export function paintAnnotations(
   ctx: CanvasRenderingContext2D,
   params: {
@@ -226,7 +197,6 @@ export function paintAnnotations(
       if (index === 0) {
         ctx.moveTo(x, y);
         if (stroke.points.length === 1) {
-          // A click without movement still deserves a visible dot.
           ctx.lineTo(x + 0.1, y);
         }
       } else {
@@ -246,7 +216,6 @@ export function paintAnnotations(
   }
 }
 
-/** Composites the screenshot and markup into a PNG data URL for the chat attachment. */
 export function composeAnnotatedImage(
   params: Parameters<typeof paintAnnotations>[1] & { image: CanvasImageSource },
 ): string {

@@ -1,6 +1,4 @@
 import { AsyncLocalStorage, createHook } from "node:async_hooks";
-import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { describe, expect, it, vi } from "vitest";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
@@ -10,6 +8,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { expectCollected } from "../test-utils/retention.js";
 import { GatewayScheduler } from "./gateway-scheduler.js";
 
 type Job = Parameters<GatewayScheduler["schedule"]>[0];
@@ -25,7 +24,6 @@ const schedulerLog = vi.hoisted(() => ({
   info: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
-  // Session-controller diagnostics share this mocked subsystem logger.
   isEnabled: () => false,
 }));
 vi.mock("../logging/subsystem.js", () => ({
@@ -54,7 +52,6 @@ function fixture() {
 function withNativeErrorStacks<T>(run: () => T): T {
   const prepareStackTrace = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
   try {
-    // Vite's formatter closures can retain native callsites beyond the closing call.
     Reflect.deleteProperty(Error, "prepareStackTrace");
     return run();
   } finally {
@@ -67,6 +64,18 @@ function withNativeErrorStacks<T>(run: () => T): T {
 }
 
 describe("Gateway timed work", () => {
+  it("reports a scheduled failure with its original stack", async () => {
+    const { time, job } = fixture();
+    schedulerLog.error.mockClear();
+    job("failure", { delayMs: 0 }, async function scheduledFailure() {
+      throw new Error("fixture failure");
+    });
+    await time.wake();
+    expect(schedulerLog.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/failure failed: Error: fixture failure\n.*scheduledFailure/u),
+    );
+  });
+
   it("shares maintenance slots across owners and skips slots missed by async work and sleep", async () => {
     const { time, scheduler, job, at } = fixture();
     const scope = scheduler.scope();
@@ -104,7 +113,6 @@ describe("Gateway timed work", () => {
     const { time, scheduler, job } = fixture();
     const run = job("maintenance", { delayMs: 30_000, everyMs: 30_000, phase: "maintenance" });
     time.setTime(2_001);
-    // Any later schedule re-arms the host timer on the earlier wall-clock slot.
     scheduler.schedule({ id: "later", delayMs: 600_000, run: () => {} });
     await time.advanceBy(27_999);
     expect(run).toHaveBeenCalledOnce();
@@ -129,12 +137,15 @@ describe("Gateway timed work", () => {
           return owner;
         }
       }
+      const callers: WeakRef<RetiredOwner>[] = [];
       const owners = withNativeErrorStacks(() =>
-        Array.from({ length: 12 }, () => new RetiredOwner().close()),
+        Array.from({ length: 12 }, () => {
+          const caller = new RetiredOwner();
+          callers.push(new WeakRef(caller));
+          return caller.close();
+        }),
       );
-      // Collect after the closing call's execution frame has unwound.
-      await nextTurn();
-      expect(queryObjects(RetiredOwner)).toBe(0);
+      await expectCollected(...callers);
       for (const owner of owners) {
         expect(owner.signal).toMatchObject({ aborted: true, reason: { name: "AbortError" } });
       }
@@ -158,7 +169,6 @@ describe("Gateway timed work", () => {
     scheduler.schedule({ id: "sample", delayMs: 20, everyMs: 20, run });
     void time.advanceBy(0.25);
     time.setTime(1_000);
-    // An unrelated registration rearms with 19.75ms left on the elapsed deadline.
     scheduler.schedule({ id: "later", delayMs: 10_000, run: () => {} });
     let allocations = 0;
     const hook = createHook({
@@ -267,6 +277,34 @@ describe("Gateway timed work", () => {
     expect(run).not.toHaveBeenCalled();
     await scope.stop();
     await scheduler.stop();
+  });
+
+  it("fences wakeups before retiring authority and still joins running work", async () => {
+    const { time, scheduler, job, at } = fixture();
+    const scope = scheduler.scope();
+    const release = createDeferredCore();
+    const running = job(
+      "running",
+      { delayMs: 0, everyMs: 100 },
+      vi.fn(() => release.promise),
+      scope,
+    );
+    const wake = time.wake();
+    const waiting = job("waiting", { delayMs: 100 });
+    scheduler.fence();
+    expect(scheduler.signal.aborted).toBe(false);
+    expect(scope.signal.aborted).toBe(false);
+    const late = job("late", { delayMs: 0 }, vi.fn(), scope);
+    await at(1_100, [running, 1], [waiting, 0], [late, 0]);
+    expect(time.armedAtMs).toBeNull();
+    const stopped = vi.fn();
+    const stop = scheduler.stop().then(stopped);
+    expect(scope.signal.aborted).toBe(true);
+    expect(stopped).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([wake, stop]);
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(scheduler.nextWakeAtMs).toBeNull();
   });
 
   it("coalesces sleep and forward jumps into one pass while retaining absolute deadlines", async () => {
@@ -421,8 +459,6 @@ describe("Gateway timed work", () => {
   });
 
   it("keeps request context but admits scheduled work independently after its registering turn", async () => {
-    // A job outlives the turn that registered it; resuming that retired owner would
-    // reject its admission with "Session turn no longer owns controller admission".
     schedulerLog.error.mockClear();
     const { time, scheduler } = fixture();
     const turn = {

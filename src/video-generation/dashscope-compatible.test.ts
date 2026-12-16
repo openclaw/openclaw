@@ -6,7 +6,7 @@ import {
   pollDashscopeVideoTaskUntilComplete as pollTask,
   runDashscopeVideoGenerationTask as generateTask,
 } from "./dashscope-compatible.js";
-import type { VideoGenerationRequest as VideoRequest } from "./types.js";
+import type { VideoGenerationRequest as VideoRequest } from "./provider-types.js";
 
 function videoRequest(overrides: Partial<VideoRequest> = {}): VideoRequest {
   return { provider: "qwen", model: "wan2.6-t2v", prompt: "video", cfg: {}, ...overrides };
@@ -55,7 +55,6 @@ function streamFixture(
     requests.push({ signal: init?.signal, aborted: init?.signal?.aborted });
     return response;
   });
-  // An unread debug clone holds the tee; never await its cancellation.
   const release = () => void (captured ?? response).body?.cancel().catch(() => undefined);
   return { response, fetchFn, requests, release };
 }

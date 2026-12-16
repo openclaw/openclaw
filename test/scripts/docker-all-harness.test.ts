@@ -40,7 +40,6 @@ const parallelEnv = {
   OPENCLAW_DOCKER_ALL_LIVE_CLAUDE_LIMIT: "4",
   OPENCLAW_DOCKER_ALL_LIVE_GEMINI_LIMIT: "4",
 };
-// Embedded in both log probes and the publication barrier. A pending callback owns liveness.
 const callbackGateSource = `
 function callbackGate(readyPath, snapshot = () => {}) {
   let release;
@@ -104,9 +103,13 @@ function signalLeaf(pidPath: string) {
     "process.send('ready'); setInterval(() => {}, 1000);",
   ].join("\n");
 }
-function ownedFixture() {
-  return setupFixture("split", false, true, (prefix, root) =>
-    mkdtempSync(path.join(root!, prefix)),
+function ownedFixture(registryPackages?: readonly string[]) {
+  return setupFixture(
+    "split",
+    false,
+    true,
+    (prefix, root) => mkdtempSync(path.join(root!, prefix)),
+    registryPackages,
   );
 }
 let receipts: FixtureReceiptChannel;
@@ -117,7 +120,6 @@ afterAll(async () => {
   await receipts.close();
 });
 
-// Unlike liveness, this requires even an orphan zombie's PID to have been reaped.
 async function waitForReapedPid(pid: number, signal: AbortSignal) {
   for (;;) {
     try {
@@ -179,7 +181,6 @@ function configureSignalFixtureLanes(
 ) {
   const catalog = path.join(fixture.harness, "scripts/lib/docker-e2e-scenarios.mts");
   const command = `exec ${quote(process.execPath)} "$OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR/marker.cjs"`;
-  // These outcomes belong to the synthetic group leader, not Bash's optional last-command exec.
   writeFileSync(
     catalog,
     `${readFileSync(catalog, "utf8")}\n` +
@@ -201,6 +202,7 @@ function startOwnedScheduler(
   probe = "",
   pidFiles: readonly string[] = [],
   driver?: string,
+  entryArgs?: readonly string[],
 ) {
   const childrenPath = path.join(fixture.root, "scheduler-children.jsonl");
   const events = path.join(fixture.root, "scheduler-events");
@@ -218,8 +220,6 @@ function startOwnedScheduler(
       "import cp from 'node:child_process';",
       "import { syncBuiltinESMExports } from 'node:module';",
       fixtureReceiptClientSource(receipts.endpoint),
-      // Forward fixture publications only after the durable write/rename returns. The
-      // preload reaches Node descendants whose stdio is owned by the real scheduler.
       `const fixtureRoot = ${JSON.stringify(fixture.root + path.sep)};`,
       "const receipt = file => {",
       "  if (typeof file === 'string' && file.startsWith(fixtureRoot) && !file.endsWith('.pending')) sendReceipt(file, 'published');",
@@ -229,7 +229,7 @@ function startOwnedScheduler(
       "const renameFixtureFile = fs.renameSync.bind(fs);",
       "fs.renameSync = (from, to) => { const result = renameFixtureFile(from, to); receipt(to); return result; };",
       "syncBuiltinESMExports();",
-      `if (${JSON.stringify(entries)}.includes(process.argv[1])) {`,
+      `if (${JSON.stringify([...entries, path.join(fixture.harness, "scripts/run-with-env.mts")])}.includes(process.argv[1])) {`,
       "  const spawn = cp.spawn;",
       "  cp.spawn = (...args) => {",
       "    const child = spawn(...args);",
@@ -246,7 +246,7 @@ function startOwnedScheduler(
       "  syncBuiltinESMExports();",
       "}",
       `if (process.argv[1] === ${JSON.stringify(entries[1])}) {`,
-      "  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {",
+      "  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => {",
       `    fs.writeFileSync(${JSON.stringify(events)} + '/' + signal, String(process.pid));`,
       "  });",
       probe,
@@ -255,7 +255,7 @@ function startOwnedScheduler(
   );
   const shim = spawn(
     process.execPath,
-    [
+    entryArgs ?? [
       ...(driver
         ? ["--import", pathToFileURL(path.join(fixture.harness, "scripts/tsx.mjs")).href]
         : []),
@@ -301,8 +301,6 @@ function startOwnedScheduler(
       existsSync(file) &&
       readFileSync(file, "utf8").length > 0 &&
       (expected === undefined || readFileSync(file, "utf8") === expected);
-    // Receipts and process completion use separate pipes. The file is committed before
-    // its receipt, so scheduler settlement consults that record instead of racing delivery.
     const published = Promise.race([receipts.waitFor(file, "published"), closed]).then(() => {
       if (!matches()) {
         throw new Error(`Child exited before writing ${file}`);
@@ -383,7 +381,6 @@ function startOwnedScheduler(
       return group!;
     },
     async cleanup() {
-      // Stop admission, then reread acquisitions. Failed joins retain the inputs.
       await runQaGatewayFixture(
         async () => {
           if (!didClose) {
@@ -437,8 +434,6 @@ function observeCleanupClock() {
     return receipt;
   }
   return {
-    // Keep native polling timers and signals; advance only after the denied
-    // inspection reaches each production grace window in the owned scheduler.
     probe: `
       const cleanupClockAdvances = ${JSON.stringify(advances)};
       const cleanupClockNow = Date.now.bind(Date);
@@ -543,8 +538,6 @@ function observeStaggerTimer(fixture: Pick<ReturnType<typeof setupFixture>, "roo
       "    }",
       "    return nativeClearTimeout(timer);",
       "  };",
-      // A full event-loop turn follows the synchronous signal handler or the
-      // terminal runLane/cleanup rejection's uninterrupted observer microtasks.
       "  const checkpointStagger = () => setImmediate(() => {",
       `    if (stagger) receipt(${JSON.stringify(checkpoint)});`,
       "  });",
@@ -554,8 +547,6 @@ function observeStaggerTimer(fixture: Pick<ReturnType<typeof setupFixture>, "roo
       "    terminalError(...args);",
       "    if ((new Error().stack ?? '').includes('runLane') && String(args[0]).startsWith('==> [gateway-concurrency] fail')) checkpointStagger();",
       "  };",
-      // This release is used only by the fixture's exceptional cleanup, after
-      // assertions have already failed. It cannot produce a passing receipt.
       "  process.on('SIGUSR2', () => {",
       "    if (!stagger || stagger.state.cleared || stagger.state.fired) return;",
       "    stagger.state.fixtureReleased = true;",
@@ -690,6 +681,90 @@ describe("Docker scheduler trusted harness execution", () => {
     },
   );
 
+  posixIt.for(
+    ["published-upgrade-survivor"].flatMap((family) =>
+      (["SIGTERM", "SIGHUP"] as const).map((signal) => ({ family, signal })),
+    ),
+  )(
+    "retains $family package command ownership through $signal cleanup",
+    { timeout: 30_000 },
+    async ({ family, signal }, { signal: abortSignal }) => {
+      const fixture = ownedFixture([
+        "@openclaw/codex",
+        "@openclaw/discord",
+        "@openclaw/matrix",
+        "@openclaw/whatsapp",
+      ]);
+      const lane = family;
+      configureSignalFixtureLanes(fixture, [lane]);
+      writeFileSync(
+        path.join(fixture.harness, "scripts/e2e/upgrade-survivor-docker.sh"),
+        `exec ${quote(process.execPath)} ${quote(path.join(fixture.selectedHarness, "marker.cjs"))}\n`,
+      );
+      const pidFile = path.join(fixture.root, "package-lane.pid");
+      const cleanupReady = path.join(fixture.root, "package-cleanup-ready");
+      const published = path.join(fixture.root, "package-published");
+      writeLaneMarker(fixture, [
+        "let stopping = false;",
+        "for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => {",
+        "  if (stopping) return; stopping = true;",
+        `  setTimeout(() => fs.writeFileSync(${JSON.stringify(cleanupReady)}, String(process.pid)), 5500);`,
+        "});",
+        "process.on('SIGUSR1', () => process.exit(0));",
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        "setInterval(() => {}, 1000);",
+      ]);
+      writeFileSync(
+        path.join(fixture.harness, "scripts/upgrade-survivor-diagnostics.mjs"),
+        [
+          "import assert from 'node:assert/strict';",
+          "import fs from 'node:fs';",
+          `const pid = Number(fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8'));`,
+          "assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });",
+          `fs.writeFileSync(${JSON.stringify(published)}, 'joined');`,
+        ].join("\n"),
+      );
+      const scripts = readJson("package.json").scripts;
+      const [executable, ...args] = scripts[`test:docker:${family}`].split(" ");
+      expect(executable).toBe("node");
+      const owner = startOwnedScheduler(
+        fixture,
+        abortSignal,
+        {
+          OPENCLAW_DOCKER_ALL_PARALLELISM: "1",
+          OPENCLAW_DOCKER_ALL_LANES: "gateway-network",
+          OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: "base",
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: "openclaw@2026.7.1-2",
+        },
+        "",
+        [pidFile],
+        undefined,
+        args.map((arg: string) =>
+          /^(?:\.\/)?scripts\//u.test(arg) ? path.join(fixture.harness, arg) : arg,
+        ),
+      );
+      await withScheduler(owner, async () => {
+        const pid = await owner.ready(pidFile);
+        owner.captureGroup(pid);
+        try {
+          owner.shim.kill(signal);
+          await owner.ready(cleanupReady);
+          expect(owner.shim).toMatchObject({ exitCode: null, signalCode: null });
+          expect(isProcessAlive(pid)).toBe(true);
+          expect(existsSync(published)).toBe(false);
+        } finally {
+          signalIfAlive(pid, "SIGUSR1");
+        }
+        await expectExit(owner, signal === "SIGHUP" ? 129 : 143);
+        expect(isProcessAlive(pid)).toBe(false);
+        const summary = readJson(path.join(fixture.root, "logs/summary.json"));
+        expect(summary.cleanup).toEqual({ joined: true });
+        expect(summary.lanes).toHaveLength(1);
+        expect(summary.lanes[0].cancelled).toBe(true);
+      });
+    },
+  );
+
   posixIt.for([
     ...(["SIGINT", "SIGTERM"] as const).flatMap((signal) =>
       (["failure-first", "signal-first", "success-first"] as const).map((order) => ({
@@ -735,8 +810,6 @@ describe("Docker scheduler trusted harness execution", () => {
         "    console[method] = (...args) => {",
         "      output(...args);",
         "      if (/^==> \\[gateway-concurrency\\] (pass|fail)/.test(String(args[0]))) {",
-        // runLane returns immediately after this diagnostic. Its pool result
-        // observer completes before the next event-loop turn records this receipt.
         `        setImmediate(() => fs.writeFileSync(${JSON.stringify(observed)}, 'observed'));`,
         "      }",
         "    };",
@@ -803,7 +876,6 @@ describe("Docker scheduler trusted harness execution", () => {
     },
   );
 
-  // Outcome, fatal cleanup, fail-fast, parent signal.
   posixIt.for([
     ["fatal rejection", true, false, undefined],
     ["ordinary failure with fail-fast", false, true, undefined],
@@ -895,8 +967,6 @@ describe("Docker scheduler trusted harness execution", () => {
               started: [laneOrder[0]],
             });
           } else if (!checkpoint.fired) {
-            // Slow startup may outlive the real stagger. Until it fires, ordinary
-            // non-fail-fast failure must neither cancel it nor admit the next lane.
             expect(checkpoint).toMatchObject({ cleared: false, started: [laneOrder[0]] });
           }
           if (signal) {
@@ -913,8 +983,6 @@ describe("Docker scheduler trusted harness execution", () => {
             fired: !fatal && !failFast,
             fixtureReleased: false,
           });
-          // Later shutdown can block the command after runLane already wrote its log.
-          // An unstarted lane must not perform that preparation either.
           expect(existsSync(path.join(fixture.root, "logs", `${laneOrder[1]}.log`))).toBe(
             !fatal && !failFast,
           );
@@ -1175,7 +1243,6 @@ describe("Docker scheduler trusted harness execution", () => {
     "preserves foreground admission ownership after %s in actual main",
     { timeout: 30_000 },
     async (failure, { signal: abortSignal }) => {
-      // This process fixture releases its files only after owned children join.
       const fixture = ownedFixture();
       const leaderPath = path.join(fixture.root, "foreground.pid");
       const leafPath = path.join(fixture.root, "leaf.pid");
@@ -1225,8 +1292,6 @@ describe("Docker scheduler trusted harness execution", () => {
         },
         [
           "  const kill = process.kill.bind(process);",
-          // A successful probe still permits Linux's zombie census to certify cleanup.
-          // Deny inspection so the simulated failure survives the real descendant's exit.
           "  process.kill = (pid, signal) => {",
           `    if (signal === 0 && fs.existsSync(${JSON.stringify(groupPath)}) && pid === -Number(fs.readFileSync(${JSON.stringify(groupPath)}, 'utf8'))) {`,
           "      throw Object.assign(new Error('foreground cleanup probe denied'), { code: 'EPERM' });",
@@ -1369,7 +1434,6 @@ describe("Docker scheduler trusted harness execution", () => {
     (failure) => {
       const fixture = setupFixture("split");
       const catalog = path.join(fixture.harness, "scripts/lib/docker-e2e-scenarios.mts");
-      // Keep the real scheduler and catalog policy, with a short fixture-only deadline.
       writeFileSync(
         catalog,
         readFileSync(catalog, "utf8").replace(

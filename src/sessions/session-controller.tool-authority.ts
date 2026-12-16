@@ -5,10 +5,7 @@ import {
   captureReplyToolAuthorityCallerBinding,
   prepareReplyToolAuthorityCallerRead,
 } from "../agents/harness/host-private-capabilities.js";
-import {
-  MessageInjectionPolicyMismatchError,
-  MessageInjectionTargetUnavailableError,
-} from "../auto-reply/reply/message-injection-authority.js";
+import { MessageInjectionTargetUnavailableError } from "../auto-reply/reply/message-injection-authority.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type {
@@ -27,7 +24,6 @@ import {
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
 
-/** Personal targets belong to the admitted turn, independently of its concrete backend attempts. */
 export function createReplyTurnParticipants(
   owner: ReplyToolAuthoritySnapshot["personalToolOwner"],
 ): ReplyTurnParticipants {
@@ -51,10 +47,8 @@ export function createReplyTurnParticipants(
         releases.set(authority.profileId, release);
       }
     } catch {
-      // Accepted input stays ambiguous even if its source was revoked at acceptance.
       retentionFailed = true;
     }
-    // The map owns this record; resolve() publishes a copy.
     participants.set(authority.profileId, {
       profileId: authority.profileId,
       senderId,
@@ -68,12 +62,7 @@ export function createReplyTurnParticipants(
         if (closed) {
           throw new Error("This turn has ended; ask again in a new turn.");
         }
-        try {
-          if (retentionFailed) {
-            throw new Error("Participant authority could not be retained");
-          }
-          authority.assertCurrent();
-        } catch {
+        if (retentionFailed) {
           throw new Error(`${name}'s access changed; ask them again`);
         }
       },
@@ -110,7 +99,6 @@ export function createReplyTurnParticipants(
       ? {
           ...person,
           assertCurrent: () => {
-            // A steer can be accepted while a personal read or write awaits preparation.
             if (user === undefined && participants.size > 1) {
               resolve(user, options);
             }
@@ -161,6 +149,7 @@ type OperationToolAuthority = Pick<
   | "setAutomaticFallbackRoute"
   | "personalToolParticipants"
   | "requesterPrincipalKey"
+  | "questionAnswerPrincipalKey"
 > & {
   bindBackendFingerprint(fingerprint: string | undefined): void;
   bindAttemptSnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
@@ -176,7 +165,6 @@ function normalizeToolAuthorityRoute(value: NonNullable<ReplyOperation["toolAuth
   return { provider, model };
 }
 
-/** Owns frozen policy, concrete attempt routing, and backend authority for one operation. */
 export function createReplyOperationToolAuthority(lifecycle: {
   isOpen: () => boolean;
   readOperation: () => ReplyOperation;
@@ -201,7 +189,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
         getAttachedBackend(operation) !== backend ||
         getAgentEventLifecycleGeneration() !== generation
       ) {
-        throw new Error("Reply operation authority is no longer active");
+        throw new Error("This agent run is no longer active. Start a new turn to retry.");
       }
     };
     assertCurrent();
@@ -309,6 +297,9 @@ export function createReplyOperationToolAuthority(lifecycle: {
     get requesterPrincipalKey() {
       return snapshot?.requesterPrincipalKey;
     },
+    get questionAnswerPrincipalKey() {
+      return snapshot?.questionAnswerPrincipalKey;
+    },
     get personalToolParticipants() {
       return participants;
     },
@@ -336,7 +327,6 @@ export function createReplyOperationToolAuthority(lifecycle: {
         if (snapshot !== value) {
           return;
         }
-        // A direct retry prepares the successor's policy after the old attempt closes.
         value.close?.();
         snapshot = undefined;
         fingerprint = undefined;
@@ -376,7 +366,6 @@ export function createReplyOperationToolAuthority(lifecycle: {
         throw new Error("Reply operation cannot change tool authority after admission");
       }
       try {
-        // Released plugins may still supply the original two-method snapshot.
         if (!value.fingerprintAsync) {
           warnPluginSdkDeprecation({
             family: "reply-tool-authority-sync-preparation",
@@ -437,7 +426,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
         selected.fingerprint(preparedRoute));
       assertCurrent();
       if (snapshot !== selected || route !== previousRoute) {
-        throw new Error("Reply operation tool authority changed during preparation");
+        throw new Error("The reply route changed during preparation. Start a new turn to retry.");
       }
       route = preparedRoute;
       fingerprint = prepared;
@@ -460,7 +449,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
           route !== selectedRoute ||
           fingerprint !== expected
         ) {
-          throw new Error("question creator reply authority is no longer active");
+          throw new Error("The question's reply target changed. Start a new turn to retry.");
         }
       };
       assertCurrent();
@@ -478,7 +467,6 @@ export function createReplyOperationToolAuthority(lifecycle: {
   return result;
 }
 
-/** Bind current caller preparation to this exact captured execution and policy owner. */
 export function bindCapturedReplyToolAuthorityCallerRead(params: {
   projector: object;
   operation: ReplyOperation;
@@ -507,47 +495,12 @@ export function bindCapturedReplyToolAuthorityCallerRead(params: {
       toolAuthority?.assertActive();
     };
     assertCaptured();
-    const selectedBinding = captureReplyToolAuthorityCallerBinding(
+    return captureReplyToolAuthorityCallerBinding(
       toolAuthority?.projectAsync ?? operation.projectToolAuthorityFingerprintAsync,
       caller,
       expected,
-      operation.toolAuthorityRoute,
+      route,
       assertCaptured,
     );
-    if (!selectedBinding) {
-      return undefined;
-    }
-    return {
-      ...selectedBinding,
-      prepare: async () => {
-        if (!attemptAuthority && caller && "kind" in caller) {
-          const selected = operation.requestedToolAuthorityRoute;
-          const active = operation.toolAuthorityRoute;
-          const fallback = operation.automaticFallbackRoute;
-          const selectionChanged =
-            selected !== undefined &&
-            (selected.provider !== caller.selectedRoute.provider ||
-              selected.model !== caller.selectedRoute.model);
-          const activeDiffers =
-            active !== undefined &&
-            (active.provider !== caller.selectedRoute.provider ||
-              active.model !== caller.selectedRoute.model);
-          const compatibleFallback =
-            selected &&
-            !selectionChanged &&
-            caller.fallbackAvailability.kind !== "disabled_by_model_override" &&
-            caller.fallbackAvailability.kind !== "disabled_by_model_selection_lock" &&
-            fallback?.provider === active?.provider &&
-            fallback?.model === active?.model;
-          if (selectionChanged || (activeDiffers && !compatibleFallback)) {
-            throw new MessageInjectionPolicyMismatchError(
-              "model-fallback-changed",
-              "The selected model changed before steering",
-            );
-          }
-        }
-        return selectedBinding.prepare();
-      },
-    };
   });
 }

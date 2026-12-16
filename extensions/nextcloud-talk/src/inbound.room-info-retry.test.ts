@@ -1,14 +1,15 @@
 import {
-  closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
   observeChannelIngressQueueWrite,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { createAccount as fixtureAccount } from "./inbound-media.test-fixtures.js";
 import { handleNextcloudTalkInbound } from "./inbound.js";
+import { throwFixtureErrors, withIngressFixture } from "./ingress.test-support.js";
 import { setNextcloudTalkRuntime } from "./runtime.js";
 import { createNextcloudTalkWebhookSpool } from "./webhook-spool.js";
 
@@ -17,6 +18,7 @@ type Payload = Parameters<Queue["enqueue"]>[1];
 
 type Spool = ReturnType<typeof createNextcloudTalkWebhookSpool>;
 type Fixture = ReturnType<typeof createRuntime> & {
+  stateDir: string;
   queue: Queue;
   spool: Spool;
   requests: string[];
@@ -90,7 +92,7 @@ async function withSpool(
       }
     },
     async (baseUrl) =>
-      withTempDir("openclaw-nextcloud-talk-room-info-", async (stateDir) => {
+      withIngressFixture("openclaw-nextcloud-talk-room-info-", async ({ stateDir, spools }) => {
         const queue = createChannelIngressQueueForTests<Payload>({
           channelId: "nextcloud-talk",
           accountId: "proof",
@@ -123,27 +125,32 @@ async function withSpool(
           adoptionStallTimeoutMs: 5_000,
           legacyReplayStore: null,
         });
-        try {
-          await run({ ...fixture, queue, spool, requests });
-        } finally {
-          await spool.stop();
-        }
+        spools.push(spool);
+        await run({ ...fixture, stateDir, queue, spool, requests });
       }),
   );
 }
 
 afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  const errors: unknown[] = [];
+  try {
+    vi.useRealTimers();
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    vi.restoreAllMocks();
+  } catch (error) {
+    errors.push(error);
+  }
+  throwFixtureErrors(errors);
 });
 
 describe("nextcloud-talk inbound room-kind lookup retry", () => {
   it("retries a failed room lookup in the same running spool and dispatches once", async () => {
     let clock = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => clock);
-    // Advance the spool poll independently of the durable retry clock; HTTP stays real.
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
     await withSpool("retry", async ({ queue, spool, dispatches, requests }) => {
       const completed = observeChannelIngressQueueWrite(queue, "complete", "msg-proof");
       await spool.receive(createRawWebhookEvent("room-durable-direct"));
@@ -194,4 +201,36 @@ describe("nextcloud-talk inbound room-kind lookup retry", () => {
       });
     },
   );
+});
+
+describe("Nextcloud room lookup fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function exerciseFixture(fail: boolean) {
+    const failure = new Error("expected fixture body failure");
+    const task = withSpool("retry", async ({ stateDir, spool }) => {
+      const entry = observeFixture(stateDir);
+      const stop = spool.stop;
+      spool.stop = async () => {
+        await stop();
+        entry.stopped();
+      };
+      await spool.receive(createRawWebhookEvent("room-durable-direct"));
+      await spool.waitForIdle();
+      await entry.finish(fail ? failure : undefined);
+    });
+    if (fail) {
+      await expect(task).rejects.toBe(failure);
+    } else {
+      await task;
+    }
+  }
+
+  it("closes its database before removing a successful fixture", async () => {
+    await exerciseFixture(false);
+  });
+
+  it("closes its database before removing a failed fixture", async () => {
+    await exerciseFixture(true);
+  });
 });

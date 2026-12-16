@@ -3,7 +3,6 @@ import path from "node:path";
 import { expect, vi, type Mock } from "vitest";
 import { writePackageDistInventory } from "../../../scripts/lib/package-dist-inventory.ts";
 import { resolveGatewayTaskScriptPath } from "../../daemon/paths.js";
-import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { runCommandWithTimeout as RunCommandWithTimeout } from "../../process/exec.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { createCommandResult as commandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
@@ -32,6 +31,7 @@ export const writeOpenClawPackageFixture = async (
     git?: boolean;
     builtSha?: string;
     inventory?: boolean;
+    databaseEngines?: string[];
   } = {},
 ) => {
   const entryPath = options.entryPath ?? path.join(root, "dist", "index.js");
@@ -41,7 +41,17 @@ export const writeOpenClawPackageFixture = async (
   if (options.git) {
     await fs.mkdir(path.join(root, ".git"), { recursive: true });
   }
-  await writeJsonFixture(path.join(root, "package.json"), { name: "openclaw", version }, false);
+  await writeJsonFixture(
+    path.join(root, "package.json"),
+    {
+      name: "openclaw",
+      version,
+      ...(options.databaseEngines
+        ? { openclaw: { databaseEngines: options.databaseEngines } }
+        : {}),
+    },
+    false,
+  );
   if (options.entrySource !== undefined) {
     await fs.writeFile(entryPath, options.entrySource, "utf-8");
   }
@@ -69,26 +79,6 @@ export const writeOpenClawPackageFixture = async (
   }
   return entryPath;
 };
-
-export async function writeGitUpdateResultFixture(
-  params: Pick<UpdateRunResult, "before"> & {
-    root: string;
-    after: { sha: string; version: string };
-  },
-): Promise<UpdateRunResult> {
-  await writeOpenClawPackageFixture(params.root, params.after.version, {
-    builtSha: params.after.sha,
-  });
-  const { readGitRuntimeArtifactIdentity } = await import("../../infra/update-git-runtime.js");
-  return {
-    status: "ok",
-    mode: "git",
-    steps: [],
-    durationMs: 100,
-    ...params,
-    gitRuntime: await readGitRuntimeArtifactIdentity(params.root),
-  };
-}
 
 export const writeNpmPackageInstall = async (
   argv: string[],
@@ -144,7 +134,6 @@ export function newerAgentSchemaFixture(databasePath: string) {
   return { kind: "agent" as const, path: databasePath, foundVersion: 999, supportedVersion: 11 };
 }
 
-/** Package bytes, command transport and service lifecycle used by the CLI scenarios. */
 export function createUpdateCliPackageFixtures({
   runCommandWithTimeout,
   serviceStop,
@@ -248,7 +237,6 @@ export function createUpdateCliPackageFixtures({
     const serviceNpm = path.join(params.prefix, "bin", "npm");
     const nodeExecutable = resolveTestNodeExecPath();
     await fs.mkdir(path.dirname(serviceNode), { recursive: true });
-    // Metadata sizing executes the selected path outside the CLI transport mock.
     if (sqliteHostPlatform === "win32") {
       await fs.copyFile(nodeExecutable, serviceNode);
     } else {
@@ -270,7 +258,6 @@ export function createUpdateCliPackageFixtures({
   const mockPackageGatewayLifecycle = () => {
     serviceStop.mockImplementation(async () => {
       serviceReadRuntime.mockResolvedValue({ status: "stopped", state: "stopped" });
-      // macOS stop boots out the job; systemd enablement and task registration remain.
       if (process.platform === "darwin") {
         serviceLoaded.mockResolvedValue(false);
       }
@@ -279,8 +266,6 @@ export function createUpdateCliPackageFixtures({
       if (argv[2] !== "gateway" || (argv[3] !== "install" && argv[3] !== "restart")) {
         return;
       }
-      // Native activation starts the installed package. Changing the probe only
-      // here keeps a missing restart or wrong package visible to real health checks.
       const entrypoint = requireValue(argv[1], "gateway activation entrypoint");
       await fs.access(entrypoint);
       const manifest = JSON.parse(
@@ -415,7 +400,6 @@ export function createUpdateCliPackageFixtures({
   };
 }
 
-/** Stage the package/fresh-process entrypoint responses without depending on a built repository. */
 export function createCurrentProcessFreshDoctorFixture(
   resolveGatewayInstallEntrypoint: typeof import("../../daemon/gateway-entrypoint.js").resolveGatewayInstallEntrypoint,
   freshEntrypoint: string,
@@ -429,8 +413,6 @@ export function createCurrentProcessFreshDoctorFixture(
     const installedEntrypoint = params.packageRoot
       ? vi.fn<typeof resolveGatewayInstallEntrypoint>()
       : vi.mocked(resolveGatewayInstallEntrypoint);
-    // Staged admission and publication probes read the fixture they request;
-    // they must not consume the installed Doctor/finalization responses.
     if (params.packageRoot) {
       vi.mocked(resolveGatewayInstallEntrypoint)
         .mockReset()

@@ -107,6 +107,9 @@ The automation job shape is:
 }
 ```
 
+The full job includes `wakeMode` for compatibility. This deprecated field does
+not change when an event triggers the job.
+
 This example retains results in automation run history without sending a chat
 announcement. Configure the usual [delivery destination](/automation/cron-jobs/delivery)
 when results should be sent to a channel or conversation. Prefer isolated runs
@@ -127,7 +130,9 @@ subscription ID. Verification confirms the callback; it never starts an agent.
 
 Subscriptions have finite leases. OpenClaw refreshes them before the server's
 `refreshBefore` deadline, using the existing Gateway scheduler and the last
-persisted cursor. Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
+persisted cursor. At renewal, OpenClaw reads the event definition again so a provider
+can add optional payload fields without requiring you to recreate the automation.
+Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
 `false` pauses event-run admission as well as the existing trigger surfaces,
 without discarding already accepted events. Subscription
 state survives Gateway restarts; the originating chat turn or app view does not
@@ -161,6 +166,10 @@ A successful webhook response acknowledges durable receipt, not model completion
 or output delivery. OpenClaw verifies the signature over the exact request body,
 checks the signing timestamp and source binding, and stores the event before
 returning `2xx`. One request contains one event, no larger than 256 KiB.
+The signed `webhook-id` identifies the delivered message, as the MCP Events
+specification ([SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md))
+defines it. OpenClaw accepts a `webhook-id` that equals the body's `eventId` or
+differs from it, and deduplicates on `eventId`.
 
 The existing ingress queue retains pending events while an automation is busy.
 Duplicate event IDs are scoped to their source binding; they do not suppress

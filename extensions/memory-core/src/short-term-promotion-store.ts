@@ -1,5 +1,4 @@
 import { asNullableRecord, readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { RecallPruneOperations } from "../recall-operation-api.js";
 import {
   SHORT_TERM_META_NAMESPACE,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
@@ -29,23 +28,17 @@ const SHORT_TERM_STORE_NAMESPACES = {
   phase: SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
 };
 
-// The workspace mutation lock covers source inspection and this atomic cleanup.
 export async function pruneShortTermStore(workspaceDir: string, keys: string[]): Promise<void> {
   if (keys.length === 0) {
     return;
   }
-  const stores = [SHORT_TERM_RECALL_NAMESPACE, SHORT_TERM_PHASE_SIGNAL_NAMESPACE].map(
-    openWorkspaceStore,
-  );
-  await stores[0]!.createOperation!<RecallPruneOperations>(stores, {
-    moduleName: "recall-operation-api.js",
-    exportName: "pruneRecallEntries",
-  }).execute(
+  const recall = openWorkspaceStore(SHORT_TERM_RECALL_NAMESPACE);
+  const phase = openWorkspaceStore(SHORT_TERM_PHASE_SIGNAL_NAMESPACE);
+  await recall.deleteKeys!(
+    keys.map((key) => memoryCoreWorkspaceEntryKey(workspaceDir, key)),
     {
-      type: "prune",
-      input: { keys: keys.map((key) => memoryCoreWorkspaceEntryKey(workspaceDir, key)) },
+      alsoFrom: phase,
     },
-    { writeStores: [0, 1] },
   );
 }
 
@@ -76,8 +69,6 @@ async function writeShortTermStore(
   kind: keyof typeof SHORT_TERM_STORE_NAMESPACES,
   store: ShortTermRecallStore | ShortTermPhaseSignalStore,
 ): Promise<void> {
-  // Settle row mutations before metadata can fail and release the caller's
-  // workspace lock; an unfinished replacement could delete a later writer's rows.
   await writeMemoryCoreWorkspaceEntries({
     namespace: SHORT_TERM_STORE_NAMESPACES[kind],
     workspaceDir,

@@ -6,13 +6,14 @@ import * as readline from "node:readline";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  ClientSideConnection,
   PROTOCOL_VERSION,
+  client as createClientApp,
+  methods,
   ndJsonStream,
-  type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -65,8 +66,6 @@ async function terminateAcpServer(child: ChildProcess): Promise<void> {
   }
 
   if (child.pid) {
-    // This child is not detached, so Unix cleanup must stay on its direct PID.
-    // Windows still reaps descendants; both paths escalate if SIGTERM is ignored.
     killProcessTree(child.pid, {
       detached: false,
       graceMs: ACP_SERVER_KILL_GRACE_MS,
@@ -88,7 +87,6 @@ async function terminateAcpServer(child: ChildProcess): Promise<void> {
 }
 
 function resolveSelfEntryPath(): string | null {
-  // Prefer a path relative to the built module location (dist/acp/client.js -> dist/entry.js).
   try {
     const here = fileURLToPath(import.meta.url);
     const packageRoot = path.resolve(path.dirname(here), "..", "..");
@@ -98,9 +96,7 @@ function resolveSelfEntryPath(): string | null {
     if (path.basename(path.dirname(path.dirname(here))) === "dist" && fs.existsSync(candidate)) {
       return candidate;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
 
   const argv1 = resolveOpenClawCliEntryPath(process.argv[1]);
   if (argv1) {
@@ -246,13 +242,24 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
   });
 
   const permissions = new AbortController();
-  // Close joins stdio as well as process exit; install before the handshake.
   const closed = new Promise<void>((resolve) => {
     agent.once("close", () => resolve());
   });
   agent.on("error", (err) => {
     log(`agent error: ${String(err)}`);
   });
+  let startupSignalCode: number | undefined;
+  let termination: Promise<void> | undefined;
+  const terminate = () => (termination ??= terminateAcpServer(agent));
+  const interruptStartup = (code: number) => {
+    startupSignalCode ??= code;
+    permissions.abort();
+    void terminate().catch(() => {});
+  };
+  const onStartupSigint = () => interruptStartup(130);
+  const onStartupSigterm = () => interruptStartup(143);
+  process.on("SIGINT", onStartupSigint);
+  process.on("SIGTERM", onStartupSigterm);
 
   try {
     if (!agent.stdin || !agent.stdout) {
@@ -263,14 +270,13 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
     const output = Readable.toWeb(agent.stdout) as unknown as ReadableStream<Uint8Array>;
     const stream = ndJsonStream(input, output);
 
-    const client = new ClientSideConnection(
-      () => ({
-        sessionUpdate: async (params: SessionNotification) => {
-          printSessionUpdate(params);
-        },
-        requestPermission: async (
-          params: RequestPermissionRequest,
-        ): Promise<RequestPermissionResponse> => {
+    const client = createClientApp()
+      .onNotification(methods.client.session.update, ({ params }) => {
+        printSessionUpdate(params);
+      })
+      .onRequest(
+        methods.client.session.requestPermission,
+        async ({ params }): Promise<RequestPermissionResponse> => {
           if (permissions.signal.aborted) {
             return { outcome: { outcome: "cancelled" } };
           }
@@ -308,6 +314,13 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
           console.error(
             `\n[permission requested] ${toolTitle}${toolName ? ` (${toolName})` : ""}${toolKind ? ` [${toolKind}]` : ""}`,
           );
+          const rawInput = asOptionalRecord(params.toolCall.rawInput);
+          for (const key of ["command", "host"] as const) {
+            const value = rawInput?.[key];
+            if (typeof value === "string" && value) {
+              console.error(`[permission ${key}] ${sanitizeTerminalText(value)}`);
+            }
+          }
           const approved = await promptUserPermission(toolName, toolTitle, permissions.signal);
           if (permissions.signal.aborted) {
             return { outcome: { outcome: "cancelled" } };
@@ -325,13 +338,12 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
           );
           return { outcome: { outcome: "cancelled" } };
         },
-      }),
-      stream,
-    );
+      )
+      .connect(stream);
 
     void client.closed.then(() => permissions.abort());
     log("initializing");
-    await client.initialize({
+    await client.agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {
         fs: { readTextFile: true, writeTextFile: true },
@@ -339,12 +351,18 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
       },
       clientInfo: { name: "openclaw-acp-client", version: "1.0.0" },
     });
+    if (startupSignalCode !== undefined) {
+      permissions.signal.throwIfAborted();
+    }
 
     log("creating session");
-    const session = await client.newSession({
+    const session = await client.agent.request(methods.agent.session.new, {
       cwd,
       mcpServers: [],
     });
+    if (startupSignalCode !== undefined) {
+      permissions.signal.throwIfAborted();
+    }
 
     return {
       client,
@@ -355,15 +373,24 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
     };
   } catch (error) {
     permissions.abort();
-    await terminateAcpServer(agent);
+    await terminate();
     await closed;
+    if (startupSignalCode !== undefined) {
+      return { exitCode: startupSignalCode };
+    }
     throw error;
+  } finally {
+    process.off("SIGINT", onStartupSigint);
+    process.off("SIGTERM", onStartupSigterm);
   }
 }
 
-/** Runs until the interactive session and its owned server have closed. */
 export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Promise<number> {
-  const { client, agent, sessionId, closed, cancelPermissions } = await createAcpClient(opts);
+  const connection = await createAcpClient(opts);
+  if (connection.exitCode !== undefined) {
+    return connection.exitCode;
+  }
+  const { client, agent, sessionId, closed, cancelPermissions } = connection;
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   let quitting = false;
   let shutdown: Promise<void> | undefined;
@@ -374,20 +401,15 @@ export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Prom
       return shutdown;
     }
     quitting = true;
-    // Readable schedules read-ahead after dispatching the data callback. Closing
-    // readline inside that callback queues stdin's native readStop too early:
-    // read-ahead can restart the pipe even though stdin is already paused.
     shutdown = Promise.resolve().then(async () => {
       cancelPermissions();
       rl.close();
       process.stdin.pause();
       if (!hasChildExited(agent)) {
-        // Let the peer settle a prompt before closing its transport. Keep the
-        // reader alive for final updates and the prompt's cancellation response.
         const activePrompt = promptTask;
         if (activePrompt) {
           await settlesWithin(
-            client.cancel({ sessionId }).catch(() => {}),
+            client.agent.notify(methods.agent.session.cancel, { sessionId }).catch(() => {}),
             ACP_SERVER_KILL_GRACE_MS,
           );
           await settlesWithin(activePrompt, ACP_SERVER_KILL_GRACE_MS);
@@ -433,7 +455,10 @@ export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Prom
       }
       promptTask = (async () => {
         try {
-          const response = await client.prompt({ sessionId, prompt: [{ type: "text", text }] });
+          const response = await client.agent.request(methods.agent.session.prompt, {
+            sessionId,
+            prompt: [{ type: "text", text }],
+          });
           console.log(`\n[${response.stopReason}]\n`);
         } catch (err) {
           console.error(`\n[error] ${String(err)}\n`);
@@ -455,8 +480,6 @@ export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Prom
     );
     return code !== 0 ? code : (signalCode ?? code);
   } finally {
-    // Unexpected server exit takes the same cleanup path, without claiming a
-    // successful client-owned cancellation for its exit status.
     await quit();
     await client.closed;
     await promptTask;

@@ -1,11 +1,3 @@
-/**
- * Real session discovery request preparation + native MessagePort microbenchmark.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-discovery-payload-measure.mjs
- * Run on each revision. Five passes of 2,000 requests per operation, with separate
- * CPU/allocation passes and a 40-plugin synthetic config. The pool is replaced by
- * a native loopback port: measures host preparation, serialization and decoding,
- * not database execution or whole-Gateway latency. No production state is read.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -18,7 +10,7 @@ assert(globalThis.gc, "--expose-gc required");
 mkdirSync(".local", { recursive: true });
 const root = mkdtempSync(path.resolve(".local/session-discovery-payload-"));
 process.env.OPENCLAW_STATE_DIR = root;
-const { withSessionHistoryWorkerReadCandidates, targetDiscoveryLane, rotateDatabaseWorkers } =
+const { withSessionHistoryWorkerReadCandidates, sessionStoreLane, rotateDatabaseWorkers } =
   await import("../../src/config/sessions/session-transcript-worker-resources.ts");
 const config = {
   agents: {
@@ -73,8 +65,8 @@ const replies = {
 const channel = new MessageChannel();
 let postCpuMicros = 0;
 let wireBytes;
-const original = targetDiscoveryLane.pool.run;
-targetDiscoveryLane.pool.run = async (prepare) => {
+const original = sessionStoreLane.pool.run;
+sessionStoreLane.pool.run = async (prepare) => {
   const input = typeof prepare === "function" ? prepare() : prepare;
   if (wireBytes === undefined) {
     wireBytes = serialize(input).byteLength;
@@ -149,14 +141,14 @@ try {
         }
       }
     },
-    targetDiscoveryLane,
+    sessionStoreLane,
   );
 } finally {
   inspector.disconnect();
-  targetDiscoveryLane.pool.run = original;
+  sessionStoreLane.pool.run = original;
   channel.port1.close();
   channel.port2.close();
-  await rotateDatabaseWorkers(targetDiscoveryLane);
+  await rotateDatabaseWorkers(sessionStoreLane);
   rmSync(root, { recursive: true, force: true });
 }
 console.log(JSON.stringify({ node: process.version, rows }));

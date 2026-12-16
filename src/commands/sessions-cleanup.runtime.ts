@@ -1,6 +1,6 @@
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
-import { ExpectedCliError } from "../cli/failure-output.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import {
   createSessionsCleanupFailure,
   resolveSessionCleanupAction,
@@ -21,7 +21,7 @@ import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../state/openclaw-agent-db-lease.js";
+import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../state/openclaw-agent-db-lease-inspection.js";
 import { openDoctorStateSchemaReadAdmission } from "../state/openclaw-state-db-doctor-schema.js";
 import {
   DoctorSqliteMaintenanceLockUnavailableError,
@@ -47,8 +47,6 @@ function prepareCleanupHarnessOwners(config: OpenClawConfig, workspaceDir: strin
       }),
     )
     .toSorted();
-  // Persisted sessions outlive model selection. Include every permitted harness
-  // owner so concurrent rows and legacy entries do not lose their cleanup owner.
   const registry = loadPluginRegistryHandle({
     config: withActivatedPluginIds({ config, pluginIds }),
     activationSourceConfig: config,
@@ -120,7 +118,6 @@ function warnUnavailableCleanupOwners(
   }
 }
 
-/** Local destructive cleanup retains the offline owner through reclamation. */
 export async function runLocalSessionsCleanup(
   params: { cfg: OpenClawConfig; opts: SessionsCleanupOptions; targets: SessionStoreTarget[] },
   runtime: RuntimeEnv,
@@ -140,7 +137,6 @@ export async function runLocalSessionsCleanup(
       let preview: CleanupRunResult["previewResults"][number] | undefined;
       try {
         result = await withPluginRuntimeRegistryScope(owners.registry, async () => {
-          // Only unavailable-owner diagnostics need planned entry identities offline.
           if (owners.excludedOwners.length > 0 && !params.opts.dryRun) {
             preview = (
               await runSessionsCleanup({
@@ -150,8 +146,6 @@ export async function runLocalSessionsCleanup(
               })
             ).previewResults[0];
           }
-          // Reuse the CLI's admitted handle instead of rescanning the whole database
-          // on a fresh reclamation Worker connection for every historical session.
           return runSessionsCleanup({
             ...params,
             targets: [target],
@@ -159,8 +153,6 @@ export async function runLocalSessionsCleanup(
           });
         });
       } catch (cause) {
-        // The local runner changes plugin scope per store, so it owns combining
-        // earlier results with the same partial outcome as the cleanup service.
         if (results.length === 0) {
           throw cause;
         }
@@ -204,9 +196,11 @@ export async function runLocalSessionsCleanup(
         (target) => resolveSqliteTargetFromSessionStorePath(target.storePath, target).path,
       ),
       run: async (authority) => {
-        const owner = readActiveOpenClawAgentDatabaseLeasesReadOnly(
-          {},
-          openDoctorStateSchemaReadAdmission,
+        const owner = (
+          await readActiveOpenClawAgentDatabaseLeasesReadOnly(
+            {},
+            openDoctorStateSchemaReadAdmission,
+          )
         ).find((lease) => lease.owner_pid !== process.pid);
         if (owner) {
           throw cleanupOwnerRefusal(`agent ${owner.agent_id} (PID ${owner.owner_pid})`);

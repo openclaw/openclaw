@@ -43,7 +43,6 @@ it("coalesces a new projected boundary's invocation without borrowing from the p
   expect(rows[0]).toBe(previous);
   expect(extractToolCardsCached(rows[1])[0]).toMatchObject({ callId: "call", completed: true });
 });
-
 it("invalidates replaced blocks and messages without rebuilding unrelated bundles", () => {
   const first = invocation("first");
   const second = invocation("second");
@@ -60,7 +59,6 @@ it("invalidates replaced blocks and messages without rebuilding unrelated bundle
   expect(extractToolCardsCached(initial[0])[0]?.exitCode).toBe(0);
   expect(extractToolCardsCached(replacedBlock[0])[0]?.exitCode).toBe(1);
 });
-
 const activity = (status?: AgentActivityItem["status"]): AgentActivityItem => ({
   itemId: "tool:active",
   toolCallId: "active",
@@ -92,7 +90,6 @@ it.each([false, true])("replaces history placeholders (live first: %s)", (liveFi
   expect(outcomes(liveFirst ? [live, history] : [history, live])).toEqual([activity("running")]);
   expect(outcomes([history])).toEqual([{ ...activity(), unpairedCall: true }]);
 });
-
 it.each([true, false])("retains durable outcomes over stale live (raw=%s)", (hasRawResult) => {
   const terminal = execution(
     hasRawResult ? [{ type: "text", text: "Command ended" }] : [activeCall],
@@ -111,5 +108,69 @@ it.each([true, false])("retains durable outcomes over stale live (raw=%s)", (has
     : [[terminal, live]];
   for (const rows of orders) {
     expect(outcomes(rows)).toEqual([activity()]);
+  }
+});
+
+it.each(["text", "thinking"])("keeps %s apart from its calls and prepared activity", (type) => {
+  const prose = (value: string) => ({ type, text: value, thinking: value });
+  const content = [prose("Now."), activeCall, prose("Then."), toolCall("b")];
+  const rows = messages([execution(content)]);
+  const cards = rows.map(extractToolCardsCached);
+  expect(cards.map((list) => list.map((card) => card.callId))).toEqual([[], ["active"], [], ["b"]]);
+  expect(rows.flatMap(readPreparedActivity)).toEqual([activity()]);
+});
+
+it("keeps a persisted call after its narration when an earlier live echo is present", () => {
+  const prose = { type: "text", text: "Inspecting the project." };
+  const position = { source: "source", rawSeq: 5 };
+  const persisted = execution([prose, activeCall], {
+    __openclaw: { id: "same-assistant", runId: "run", transcriptPosition: position },
+  });
+  const rows = messages([call("completed", true), persisted]);
+  expect(rows.map((row) => extractToolCardsCached(row).map((card) => card.callId))).toEqual([
+    [],
+    ["active"],
+  ]);
+});
+
+it("reads a batch's prepared items once and keeps each call's ordered activity", () => {
+  const ids = Array.from({ length: 16 }, (_, i) => `call-${i}`);
+  let reads = 0;
+  const prepared = ids.map((id) => ({ ...activity(), itemId: id, toolCallId: id }));
+  const tracked = new Proxy(prepared, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) {
+        reads++;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const batch = assistant(
+    ids.map((id) => toolCall(id)),
+    { activity: tracked },
+  );
+  const results = ids.map((id) => item({ role: "toolResult", content: [result(id)] }, id));
+  const rows = messages([item(batch), ...results]);
+  expect(rows).toHaveLength(1);
+  expect(rows.flatMap(readPreparedActivity)).toEqual(prepared);
+  expect(reads).toBe(ids.length);
+  expect(extractToolCardsCached(batch).map((card) => card.activity)).toEqual(prepared);
+});
+
+it("keeps hidden siblings and clears only the call with an unmatched prepared result", () => {
+  const first = { ...activity(), hideFromChannelProgress: true };
+  const second = { ...activity(), itemId: "second" };
+  const suppressed = { ...activity(), itemId: "suppressed", suppressChannelProgress: true };
+  const fallback = { ...activity(), toolCallId: undefined, itemId: "b" };
+  const batch = assistant([activeCall, toolCall("b")], {
+    activity: [first, suppressed, second, fallback, null],
+  });
+  const output = { role: "toolResult", content: [result("b")] };
+  expect(outcomes([item(batch), item(output, "result")])).toEqual([first, second, fallback]);
+  for (const projection of [[], [first]]) {
+    expect(outcomes([item(batch), item({ ...output, activity: projection }, "result")])).toEqual([
+      first,
+      second,
+    ]);
   }
 });

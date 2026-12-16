@@ -1,7 +1,6 @@
-// Decorative long-wait text; the working row owns the accessible status.
 import { createMemo, Show } from "solid-js";
+import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import { registerChatComposerEnglish } from "../i18n/locales/en-chat-composer.ts";
-import { fnv1aUtf16 } from "../lib/fnv1a.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
@@ -58,7 +57,6 @@ defineSolidBridge<WorkingPhraseProps>(
       const bucket = Math.floor(sinceShown / WORKING_PHRASE_ROTATE_EVERY_MS);
       const length = props.phrases?.length ?? PHRASE_KEYS.length;
       const seed = props.seed;
-      // A coprime stride visits every phrase in O(1) per bucket, even for old runs.
       const offset = fnv1aUtf16(`${seed}:offset`) % length;
       let stride = length === 1 ? 0 : 1 + (fnv1aUtf16(`${seed}:stride`) % (length - 1));
       while (greatestCommonDivisor(stride, length) !== 1) {
@@ -69,7 +67,7 @@ defineSolidBridge<WorkingPhraseProps>(
     });
     return (
       <Show when={label() !== undefined}>
-        <span>·</span> {label()}…
+        <span>·</span> {label()}
       </Show>
     );
   },

@@ -336,6 +336,12 @@ worker-owned state:
 | `approval-handler-runtime`                | `createChannelApprovalNativeRuntimeAdapter`        | `createChannelApprovalNativeRuntimeAdapterAsync`        |
 | `approval-handler-adapter-runtime`        | `createLazyChannelApprovalNativeRuntimeAdapter`    | `createLazyChannelApprovalNativeRuntimeAdapterAsync`    |
 
+When another awaited policy check separates a conversation-binding read from
+execution, use `prepareConversationBindingInspections(refs)` from
+`openclaw/plugin-sdk/conversation-binding-inspection-runtime`. Await preparation,
+then call `inspect()` synchronously immediately before the effect. The prepared
+owner rejects changed bindings; release it with `dispose()` in `finally`.
+
 Await inspection and command authorization before consuming their results. The
 approval factories still return adapters synchronously; their async eligibility
 callbacks are awaited by the host. The original APIs preserve their synchronous
@@ -490,6 +496,11 @@ Use `prepareSkillCommandsForAgents` and `prepareSkillCommandsForWorkspace` from
 existing command helpers. Await preparation before registering commands or
 publishing a menu so managed-library selection runs through its database worker.
 
+For a shared native menu, pass a `Set<string>` as `collectReservedNames` to
+`prepareSkillCommandsForAgents`. Pass that set as `reservedSecondaryNames` to
+`mergeNativeCommandSpecs` when adding plugin commands. This keeps a plugin
+from taking a shortcut that belongs to different skills on different agents.
+
 The synchronous `listSkillCommandsForAgents` and `listSkillCommandsForWorkspace`
 methods retain their array results until an announced later stable release. They are
 deprecated and warn once per plugin and capability family on use. Bundled
@@ -635,6 +646,10 @@ its deprecation period, warns once per plugin, and will be removed in a later
 release after stable deprecation. Bundled harnesses use the asynchronous factory.
 
 ## Prepare session catalog identities
+
+This section covers bundled integrations using the private-local transcript helpers.
+For raw events in an external plugin, await `loadTranscriptEvents` from
+`openclaw/plugin-sdk/session-store-runtime`.
 
 Await `readSessionTranscriptCatalogTitleAsync({ agentId, sessionKey, storePath, entry })`
 from `openclaw/plugin-sdk/session-transcript-runtime` when deriving a catalog title.
@@ -808,9 +823,16 @@ Use `await statSessionEntry(path, options)` from
 metadata through the worker. `statSessionEntrySync` remains available through
 2026-12-31; passing already prepared transcript statistics to it
 only projects those values and does not query SQLite. `buildSessionEntry`
-also reads durable snapshots in the worker when an `onTranscriptMessage`
-observer is supplied, then invokes the observer on the caller with the original
-messages and timestamps.
+renders SQLite exports in the worker and assembles the complete entry on the
+caller. With an `onTranscriptMessage` observer, the worker also delivers the
+original messages and timestamps in bounded pages. Because this legacy callback
+cannot retract observations, the caller retains those messages until each entry
+succeeds, discards abandoned attempts, and invokes the observer once per message
+in the successful snapshot. Full builders and streaming calls that supply this
+legacy observer may retain the full original message payloads. Memory engines
+that only need pages, the entry hash or provenance use `streamSessionEntry` or
+`streamSessionEntries` without a legacy observer; these deliver about 1 MiB of
+rendered lines at a time and never hold the complete export.
 
 ## Prepare session entry changes
 
@@ -877,9 +899,14 @@ compatibility route never retries a failed worker mutation.
 
 ## Await locked transcript preparation
 
-Replace `withSessionTranscriptWriteLock` with `withSessionTranscriptWrite` from
-`openclaw/plugin-sdk/session-transcript-runtime`. Pass message preparation and
-the host's prepared source authority in `preparation`.
+The write scope below is for bundled integrations. External plugins can use
+[background session notices](/plugins/sdk-runtime#background-session-notices)
+to post a notice through the host.
+
+In bundled code, replace `withSessionTranscriptWriteLock` with
+`withSessionTranscriptWrite` from the private-local
+`openclaw/plugin-sdk/session-transcript-runtime` subpath. Pass message preparation
+and the host's prepared source authority in `preparation`.
 
 The legacy form runs opaque preparation inside the native transaction:
 

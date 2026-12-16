@@ -4,23 +4,6 @@ import {
   type ChildProcess,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
-// Measure Gateway probes during mock or explicitly selected live streaming turns.
-// Ten-minute workspace stress (TMPDIR must be an existing isolated fixture directory):
-// node --import ./scripts/tsx.mjs scripts/bench-gateway-concurrency.ts --entry dist/entry.js
-//   --duration-ms 600000 --timeout-ms 1800000 --session-count 10000 --concurrency 36
-//   --plugin-count 40 --workspace-fanout --tool-events --subscribers 58 --history-clients 4
-//   --history-burst 1 --cadence-ms 500 --stream-chunk-delay-ms 20 --output /absolute/report.json
-// This keeps 64 protocol clients, repeats read/grep tool turns in 36 managed Git worktrees,
-// and rotates list/search/sidebar reads. It seeds archived inventory, mostly subagents.
-// The duration is the admission window; admitted turns drain before measurement ends.
-// For paired starts, add --start-barrier /shared/fresh-release --runs 1 --warmup 0.
-// Create that release file only after both distinct <output>.ready files appear;
-// all three files must be absent before launch. Waiting uses the setup deadline.
-// Compare matched base/candidate runs. Untraced loadDiagnostics contains GC/loop tails;
-// CPU uses threadCpuUsage, memory uses status, and filesystem counters bracket CPU samples.
-// Fixed-duration profiles sample only the main isolate. Run --heap-prof-dir separately
-// for allocation including collected objects; its timing is profiling context, not
-// acceptance evidence. No real accounts or external model calls.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -46,7 +29,7 @@ import { asFiniteNumber } from "../packages/normalization-core/src/number-coerci
 import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { sliceUtf16Safe } from "../packages/normalization-core/src/utf16-slice.ts";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
-import type { createAgentTurnService } from "../src/gateway/agent-turn/agent-turn-service.js";
+import type { prepareExactAgentTurnWait } from "../src/gateway/agent-turn/agent-wait.js";
 import type { SessionsListResult } from "../src/gateway/session-utils.types.js";
 import { createDeferredCore } from "../src/shared/deferred.ts";
 import { applyMockOpenAiModelConfig } from "./e2e/lib/fixtures/mock-openai-config.mjs";
@@ -197,6 +180,7 @@ type BenchmarkRun = {
   };
   heapProfile?: GatewayHeapProfile & MainProfileArtifacts;
   loadCpuProfile?: GatewayCpuProfile & MainProfileArtifacts;
+  diagnosticsTimelinePath?: string;
   loadDiagnostics?: Awaited<ReturnType<Awaited<ReturnType<typeof startGatewayDiagnostics>>>>;
   controlPlane: Array<TimedProbe & { method: string }>;
   controlUi: ControlUiProbe[];
@@ -295,7 +279,11 @@ type FailedBenchmarkAttempt = Extract<BenchmarkAttempt, { status: "failure" }> &
 };
 
 type CliOptions = GatewayBenchRuntimeOptions & {
-  controlUiLoad?: ControlUiLoadOptions & { cgroupParent: string; transpilerCache: string };
+  controlUiLoad?: ControlUiLoadOptions & {
+    cgroupParent: string;
+    transpilerCache: string;
+    memoryLimitBytes?: number;
+  };
   durationMs?: number;
   provider: "mock" | "openai";
   startBarrier?: string;
@@ -394,6 +382,7 @@ const VALUE_FLAGS = new Set([
   "--duration-ms",
   "--start-barrier",
   "--resource-cgroup",
+  "--gateway-memory-gib",
   "--transpiler-cache",
   "--provider",
   "--agent-count",
@@ -506,6 +495,7 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
       "--drivers",
       "--duration-ms",
       "--resource-cgroup",
+      "--gateway-memory-gib",
       "--transpiler-cache",
       "--gateway-runtime",
       "--gateway-cpus",
@@ -528,6 +518,10 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
         "Control UI load requires --runs 1 --warmup 0; interleave independent invocations",
       );
     }
+    const memoryGiB = flags.get("--gateway-memory-gib")?.[0];
+    if (memoryGiB !== undefined && memoryGiB !== "2" && memoryGiB !== "4") {
+      throw new CliArgumentError("--gateway-memory-gib must be 2 or 4");
+    }
     options.concurrency = activeClients;
     options.controlUiLoad = {
       totalClients,
@@ -536,12 +530,17 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
       durationMs: boundedInt("--duration-ms", 60_000, 600_000),
       timeoutMs: options.timeoutMs,
       cgroupParent: path.resolve(cgroupParent),
+      memoryLimitBytes: memoryGiB === undefined ? undefined : Number(memoryGiB) * 1024 ** 3,
       transpilerCache: path.resolve(transpilerCache),
     };
   } else if (
-    ["--active-clients", "--drivers", "--resource-cgroup", "--transpiler-cache"].some((flag) =>
-      flags.has(flag),
-    )
+    [
+      "--active-clients",
+      "--drivers",
+      "--resource-cgroup",
+      "--gateway-memory-gib",
+      "--transpiler-cache",
+    ].some((flag) => flags.has(flag))
   ) {
     throw new CliArgumentError("Control UI load options require --control-ui-clients");
   }
@@ -628,6 +627,7 @@ Options:
   --duration-ms <ms> Fixed admission window; normal mode repeats turns, then drains (mock only)
   --start-barrier <path> Wait for a fresh shared release file after writing <output>.ready (normal fixed-duration mode only)
   --resource-cgroup <path> Writable delegated cgroup-v2 parent; benchmark owns a unique child
+  --gateway-memory-gib <2|4> Cap just the Gateway and its descendants; requires delegated memory accounting
   --transpiler-cache <path> Explicit Gateway Bun transpiler-cache directory (prime separately)
   --provider <name> mock (default) or openai (live ${LIVE_GATEWAY_MODEL_ID}; requires OPENAI_API_KEY)
   --postgres        Use PostgreSQL from ${POSTGRES_CONNECTION_ENV} (default: SQLite; disposable fixture only)
@@ -820,7 +820,6 @@ async function requestHttp(params: {
       },
     );
     req.once("error", fail);
-    // Request/socket timeouts measure inactivity; this timer owns the wall-clock deadline.
     const timer = setTimeout(
       () => fail(new Error(`${params.path} request timed out`)),
       Math.max(1, Math.ceil(remainingMs(requestDeadlineAt))),
@@ -884,7 +883,6 @@ function captureChildOutput(
   return {
     readOutput: () => output,
     suppressFailureOutput: Boolean(onOutput),
-    // Debug JSON carries arbitrary error metadata; only the bounded projector may retain it.
     readStderrTail: () => (onOutput ? "" : tailLines(stderr, GATEWAY_STDERR_TAIL_LINES)),
     readFailureOutput: () =>
       onOutput ? "Gateway diagnostic output omitted; inspect activitySummaryDiagnostics" : output,
@@ -1041,7 +1039,6 @@ function summarizeMockRequests(checkpoints: readonly MockRequestSnapshot[]) {
       MOCK_INGRESS_KEYS.map((key) => [key, after.ingress[key] - before.ingress[key]]),
     ) as MockRequestSnapshot["ingress"];
   return {
-    // Acknowledged HTTP brackets partition ingress, not causal work or exact CPU windows.
     checkpoints,
     ingress: {
       ...Object.fromEntries(
@@ -1097,8 +1094,6 @@ function createTurnEvidence(toolEvents: boolean) {
         return;
       }
       observed[agentTool ? "agentTool" : "sessionTool"]++;
-      // The WebSocket callback cannot throw into runTurn's promise. Retain bounded
-      // failure state through client teardown, including late duplicate results.
       const data = payload.data;
       if (
         payload.sessionKey !== turn.sessionKey ||
@@ -1118,7 +1113,6 @@ function createTurnEvidence(toolEvents: boolean) {
       } else if (data.phase === "result") {
         const result = isRecord(data.result) ? data.result : {};
         const details = isRecord(result.details) ? result.details : {};
-        // capLiveExecResult removes duplicate aggregated output when live text exists.
         const output =
           typeof details.aggregated === "string"
             ? details.aggregated
@@ -1183,7 +1177,6 @@ function createTurnEvidence(toolEvents: boolean) {
           )}`,
         );
       }
-      // Validate late events from both phases, but keep warmup out of measured totals.
       const phaseTurns = allTurns.filter((turn) => turn.phase === phase);
       return {
         toolTurns: toolEvents ? phaseTurns.length : 0,
@@ -1235,7 +1228,6 @@ function buildConfig(
   if (provider === "openai") {
     configureLiveGatewayBenchmark(config, root, concurrency);
   } else {
-    // The mock emits shell exec calls, not Code Mode JavaScript cells.
     config.tools = { codeMode: false };
     applyMockOpenAiModelConfig(config, {
       mockPort,
@@ -1243,7 +1235,6 @@ function buildConfig(
       utilityModelRef: `openai/${UTILITY_MODEL_ID}`,
     });
     if (workspaceStress) {
-      // The configurable mock toolCall fixture is a Chat Completions contract.
       const model = (config as OpenClawConfig).models?.providers?.openai?.models.find(
         (entry) => entry.id === "gpt-5.6-luna",
       );
@@ -1324,8 +1315,6 @@ async function connectGateway(
     params: unknown,
     requestedTimeoutMs?: number,
   ): Promise<T> => {
-    // A later phase may advance the client's deadline while this request is pending.
-    // Keep its original budget with the failure; transport errors are not timer verdicts.
     const issuedAtMs = performance.now();
     const deadlineAtMs = requestDeadlineAt;
     const remainingAtIssueMs = requireRemainingMs(
@@ -1459,7 +1448,6 @@ async function timeRpcProbe(
 }
 
 function readProviderRequestLog(file: string): string[] {
-  // A live append may have an incomplete final record. Its producer ordinal belongs to the next snapshot.
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1) : [];
 }
 
@@ -1536,8 +1524,6 @@ function summarizeProviderRequests(
     }
     phase.inference += 1;
     let body: unknown;
-    // The mock intentionally replaces oversized or unparseable bodies with bounded evidence.
-    // Keep those arrivals in the denominator even when a turn marker cannot be recovered.
     if (typeof record.body === "string") {
       try {
         body = JSON.parse(record.body);
@@ -1623,13 +1609,11 @@ async function runTurn(
     throw new Error(`agent ${index + 1} was not accepted: ${JSON.stringify(started)}`);
   }
   const remaining = requireRemainingMs(deadlineAt, `waiting for agent ${index + 1} completion`);
-  // Agent waits share the load deadline; a shorter observation cap would abort
-  // an active turn while the benchmark still has time to measure completion.
   const waitTimeoutMs = Math.max(0, Math.floor(remaining - AGENT_WAIT_RPC_GRACE_MS));
   const rpcTimeoutMs = Math.max(1, Math.ceil(remaining));
   const runId = started.runId ?? requestedRunId;
   const completed = await rpc<
-    Awaited<ReturnType<ReturnType<typeof createAgentTurnService>["waitForTurn"]>>["result"]
+    Awaited<ReturnType<ReturnType<typeof prepareExactAgentTurnWait>["wait"]>>["result"]
   >(
     "agent.wait",
     {
@@ -1926,6 +1910,7 @@ async function runGatewaySample(
     deadlineAt: number;
     signal?: AbortSignal;
   },
+  retryPortCollision = true,
 ): Promise<
   | BenchmarkAttempt
   | {
@@ -1974,6 +1959,8 @@ async function runGatewaySample(
     index === 0 ? "main" : `bench-agent-${index + 1}`,
   );
   let gateway: ChildProcess | undefined;
+  let failedGatewayStartupPort: number | undefined;
+  let retryGatewayPort = false;
   let mockProvider: ChildProcessWithoutNullStreams | undefined;
   const spawnedChildren: ChildProcess[] = [];
   let client: Awaited<ReturnType<typeof connectGateway>> | undefined;
@@ -2101,7 +2088,10 @@ async function runGatewaySample(
         config.gateway.auth = { mode: "token", token: controlUiToken };
         config.gateway.controlUi.allowedOrigins = [`http://127.0.0.1:${port}`];
         writeFileSync(configPath, JSON.stringify(config));
-        loadResources = createGatewayLoadResources(options.controlUiLoad.cgroupParent);
+        loadResources = createGatewayLoadResources(
+          options.controlUiLoad.cgroupParent,
+          options.controlUiLoad.memoryLimitBytes,
+        );
         loadResources.start();
         mkdirSync(options.controlUiLoad.transpilerCache, { recursive: true });
       }
@@ -2186,12 +2176,10 @@ async function runGatewaySample(
       if (options.controlUiLoad) {
         gatewayArgs[gatewayArgs.indexOf("--auth") + 1] = "token";
       }
-      if (options.controlUiLoad || options.durationMs) {
-        const stopPreload = new URL("./lib/gateway-bench-stop-preload.mjs", import.meta.url);
-        stopPreload.searchParams.set("parentPid", String(process.pid));
-        stopPreload.searchParams.set("entry", path.resolve(options.entry));
-        gatewayArgs.unshift("--import", stopPreload.href);
-      }
+      const stopPreload = new URL("./lib/gateway-bench-stop-preload.mjs", import.meta.url);
+      stopPreload.searchParams.set("parentPid", String(process.pid));
+      stopPreload.searchParams.set("entry", path.resolve(options.entry));
+      gatewayArgs.unshift("--import", stopPreload.href);
       if (heapProfilePath || loadCpuProfilePath) {
         for (const profilePath of [heapProfilePath, loadCpuProfilePath]) {
           if (profilePath) {
@@ -2232,7 +2220,6 @@ async function runGatewaySample(
         },
       });
       readGatewayProcess = observeBenchmarkChild(gateway);
-      // A failed launch emits error instead of exit; reject into teardown before polling readiness.
       await once(gateway, "spawn");
       spawnedChildren.push(gateway);
       gatewayOutput = captureChildOutput(gateway, activityDiagnostics?.onOutput);
@@ -2247,6 +2234,9 @@ async function runGatewaySample(
         startAt: runStartedAt,
       });
       if (ready.status !== 200) {
+        if (gateway.exitCode !== null) {
+          failedGatewayStartupPort = port;
+        }
         throw new Error(`gateway did not become ready\n${gatewayOutput.readFailureOutput()}`);
       }
       await waitForGatewayDispatchReady(
@@ -2257,6 +2247,12 @@ async function runGatewaySample(
       if (options.controlUiLoad && loadResources && controlUiToken) {
         if (!gateway.pid) {
           throw new Error("Gateway PID missing");
+        }
+        if (
+          options.controlUiLoad.memoryLimitBytes !== undefined &&
+          !loadResources.read().pids.includes(gateway.pid)
+        ) {
+          throw new Error("Ready Gateway is outside its benchmark memory cgroup");
         }
         controlUiRun = await runControlUiLoad({
           ...options.controlUiLoad,
@@ -2287,9 +2283,6 @@ async function runGatewaySample(
       if (options.visibleObserver) {
         await rpc("sessions.observer.visibility", { visible: true });
       }
-      // The first authenticated RPC lazily imports the server-method graph. It measured 6.9s
-      // on an idle M4 Pro (previously 18.4s) and crossed 20s on Linux; hot probes took 15-40ms.
-      // Keep that cold work out of the load-phase deadline and latency distributions.
       const probeWarmupDeadlineAt = performance.now() + PROBE_WARMUP_TIMEOUT_MS;
       client.setDeadlineAt(probeWarmupDeadlineAt);
       const probeWarmup = await warmGatewayProbes({
@@ -2493,8 +2486,6 @@ async function runGatewaySample(
           retainedSessions: retained.totalCount,
         };
       }
-      // Normal inventory maintenance can archive older fixture sessions while seeding.
-      // Active turns and observers use the newest sessions; history still spans the inventory.
       if (browserProbe && browserInventory) {
         partialRun.browser = {
           newPageReadyMs: browserProbe.newPageReadyMs,
@@ -2518,7 +2509,6 @@ async function runGatewaySample(
       if (agentCoverage) {
         partialRun.agentCoverage = agentCoverage;
         for (const agentId of agentIds) {
-          // Require published runtime facts before measuring the configured roster.
           const models = await rpc<ModelsListResult>("models.list", {
             agentId,
             view: "configured",
@@ -2693,7 +2683,6 @@ async function runGatewaySample(
           process.off("SIGTERM", cancel);
         }
       }
-      // Warm turns exercise this Gateway's runtime; they do not prove background queues drained.
       const memoryBefore = await readGatewayMemory(rpc, runStartedAt);
       partialRun.memory.before = memoryBefore;
       if (!live) {
@@ -2711,8 +2700,6 @@ async function runGatewaySample(
       }
       const setupDurationMs = performance.now() - setupStartedAt;
       partialRun.setupDurationMs = setupDurationMs;
-      // Large session fixtures are setup, not benchmarked load. Every measured
-      // run therefore gets its complete timeout after all clients are ready.
       activityDiagnostics?.setPhase("load");
       const loadDeadlineAt = performance.now() + options.timeoutMs;
       client.setDeadlineAt(loadDeadlineAt);
@@ -2769,8 +2756,6 @@ async function runGatewaySample(
         : undefined;
       const turnsStartedAt = performance.now();
       const admitUntil = options.durationMs ? turnsStartedAt + options.durationMs : undefined;
-      // Keep the live artifact intact: buffered setup writes can arrive after this boundary.
-      // Inclusive millisecond timestamps conservatively include events on the boundary.
       const timelineFrom = Date.now();
       const loadStartMonotonicMicros = Number(process.hrtime.bigint() / 1_000n);
       timelineWindow = { from: timelineFrom, through: timelineFrom };
@@ -2912,8 +2897,6 @@ async function runGatewaySample(
           sessionsList.push(sample.sessionsList);
           controlUi.push(sample.controlUi);
           if (performance.now() - lastRssSampleAt >= 1_000) {
-            // Linux reads procfs without spawning a process. Non-Linux hosts use
-            // the shared ps fallback at most once per second to bound perturbation.
             peakRssMb = Math.max(peakRssMb, readGatewayProcessRssMb(gateway?.pid) ?? 0);
             partialRun.memory.peakRssMb = peakRssMb;
             lastRssSampleAt = performance.now();
@@ -3127,26 +3110,10 @@ async function runGatewaySample(
         await captureFailure("cleanup", () => auxiliaryClient.close());
       }
       await captureFailure("cleanup", async () => {
-        if (
-          gateway &&
-          options.cpuProfDir &&
-          !options.controlUiLoad &&
-          !options.durationMs &&
-          gateway.exitCode === null &&
-          gateway.signalCode === null
-        ) {
-          // V8 flushes the main-isolate CPU profile on its normal interrupt path.
-          const profileFlushed = new Promise<void>((resolve) => {
-            gateway!.once("exit", () => resolve());
-          });
-          gateway.kill("SIGINT");
-          await Promise.race([profileFlushed, delay(2_000)]);
-        }
-      });
-      await captureFailure("cleanup", async () => {
         if (gateway) {
+          const exitedBeforeShutdown = gateway.exitCode !== null || gateway.signalCode !== null;
           try {
-            if (options.controlUiLoad || options.durationMs) {
+            if (!exitedBeforeShutdown) {
               shutdown = await stopGatewayGracefully(gateway, GATEWAY_SERVICE_STOP_TIMEOUT_MS);
             }
           } finally {
@@ -3155,17 +3122,15 @@ async function runGatewaySample(
                 forcedCleanup = true;
               },
             });
-            if (shutdown) {
+            if (!exitedBeforeShutdown) {
               gatewayExit.exitedBeforeTeardown = false;
             }
           }
         }
       });
-      // Keep the event client through Gateway drain, then join every acquired task.
       await captureFailure("cleanup", () => client?.close());
       await Promise.allSettled(pendingWork);
     }
-    // close() initiates a handshake; retain late event evidence until it settles.
     await captureFailure("cleanup", () => client?.waitClosed());
     if (!live && mockProvider) {
       await captureFailure("diagnostics", async () => {
@@ -3188,7 +3153,18 @@ async function runGatewaySample(
         }
         return;
       }
-      if (options.diagnosticsTimeline && gateway) {
+      retryGatewayPort =
+        retryPortCollision &&
+        failedGatewayStartupPort !== undefined &&
+        !live &&
+        !activityDiagnostics &&
+        !options.controlUiLoad &&
+        gatewayOutput
+          .readOutput()
+          .includes(
+            `listen EADDRINUSE: address already in use 127.0.0.1:${failedGatewayStartupPort}\n`,
+          );
+      if (options.diagnosticsTimeline && gateway && !retryGatewayPort) {
         if (!gatewayExit || gatewayExit.exitCode !== 0 || gatewayExit.signal !== null) {
           throw new Error(
             formatRunFailure(
@@ -3211,6 +3187,15 @@ async function runGatewaySample(
         }
         if (result) {
           result.pluginMetadataScans = scans;
+        }
+        const profilePath = loadCpuProfilePath ?? heapProfilePath;
+        if (profilePath) {
+          const diagnosticsTimelinePath = `${profilePath}.timeline.jsonl`;
+          copyFileSync(timelinePath, diagnosticsTimelinePath);
+          partialRun.diagnosticsTimelinePath = diagnosticsTimelinePath;
+          if (result) {
+            result.diagnosticsTimelinePath = diagnosticsTimelinePath;
+          }
         }
       }
       if (!result) {
@@ -3264,22 +3249,28 @@ async function runGatewaySample(
     });
     await captureFailure("cleanup", async () => {
       if (loadResources) {
-        resourceReport ??= loadResources.finish();
-        const resourceCleanup = await loadResources.close();
-        forcedCleanup ||= resourceCleanup.forced;
+        try {
+          resourceReport ??= loadResources.finish();
+        } finally {
+          const resourceCleanup = await loadResources.close();
+          forcedCleanup ||= resourceCleanup.forced;
+        }
       }
       if (
         spawnedChildren.some(
           (child) => inspectManagedProcessGroup(child, { errorPolicy: "indeterminate" }) !== "dead",
         )
       ) {
-        // Bounded stop receipts do not prove that every owned process exited.
         throw new Error("Benchmark child group unsettled; isolated fixture retained");
       } else if (root) {
         rmSync(root, { force: true, maxRetries: 3, recursive: true, retryDelay: 100 });
         cleanup.rootRemoved = true;
       }
     });
+  }
+  const memoryBudget = resourceReport?.memoryBudget;
+  if (memoryBudget && (memoryBudget.events.oom > 0 || memoryBudget.events.oom_kill > 0)) {
+    errors.push({ phase: "diagnostics", error: "Gateway cgroup recorded out-of-memory events" });
   }
   if (controlUiRun) {
     if (
@@ -3321,6 +3312,19 @@ async function runGatewaySample(
   }
   if (completedRun && errors.length === 0) {
     return { status: "success", run: completedRun };
+  }
+  if (
+    retryGatewayPort &&
+    options.signal?.aborted !== true &&
+    remainingMs(options.deadlineAt) > 0 &&
+    errors.length === 1 &&
+    errors[0]?.phase === "workload" &&
+    cleanup.rootRemoved === true
+  ) {
+    console.error(
+      "[bench-gateway-concurrency] Gateway startup port occupied; retrying with a fresh port",
+    );
+    return runGatewaySample(options, false);
   }
   partialRun.durationMs = performance.now() - runStartedAt;
   if (options.controlUiLoad) {
@@ -3437,7 +3441,6 @@ function summarizeRuns(
   const subscriptionsDuringLoad = runs.flatMap((run) => run.messageSubscriptionsDuringLoad);
   const sessionUpdates = runs.flatMap((run) => run.sessionUpdates);
   const mockRequests = runs.flatMap((run) => (run.mockRequests ? [run.mockRequests] : []));
-  // Setup subscriptions and warmup probes are not load-phase measurements.
   const controlMethods = ["cron.list", "cron.status"];
   const controlMethodProbes = controlMethods.map((method) => ({
     method,
@@ -3631,8 +3634,6 @@ async function runBenchmarkSamples(params: {
   const warmupRuns: BenchmarkRun[] = [];
   const total = params.options.runs + params.options.warmup;
   for (let index = 0; index < total; index += 1) {
-    // Each sample gets the same budget so earlier runs cannot shrink later agent waits.
-    // runGatewaySample extends this deadline by its probe warmup before load starts.
     const deadlineAt = now() + params.options.timeoutMs;
     const attempt = await runSample({ ...params.options, deadlineAt });
     if (attempt.status === "control-ui") {

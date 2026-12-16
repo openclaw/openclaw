@@ -1,5 +1,4 @@
 import { ok, type Result } from "@openclaw/normalization-core/result";
-// Session-store key canonicalization across default agents, main aliases, and legacy keys.
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -35,6 +34,7 @@ import {
 } from "../routing/session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -48,7 +48,6 @@ export function readSessionRoutingFacts(
 ) {
   const agents = listAgentIds(cfg);
   const identities = targets?.map((target) => resolveSessionStoreIdentity({ ...target, cfg }));
-  // Retired-agent discovery searches the roster; configured targets retain only their own route.
   const scoped = identities?.every(({ agentId }) => agents.includes(agentId));
   return {
     agents: scoped ? undefined : agents,
@@ -65,7 +64,6 @@ export function readSessionRoutingFacts(
   };
 }
 
-/** Canonicalize an opaque session key into the agent-scoped store namespace. */
 export function canonicalizeSessionKeyForAgent(agentId: string, key: string): string {
   const normalized = normalizeSessionKeyPreservingOpaquePeerIds(key);
   return normalized === "global" || normalized === "unknown" || normalized.startsWith("agent:")
@@ -73,8 +71,6 @@ export function canonicalizeSessionKeyForAgent(agentId: string, key: string): st
     : `agent:${normalizeAgentId(agentId)}:${normalized}`;
 }
 
-// Logical unscoped keys must honor the durable fixed-store owner. The physical-store
-// compatibility fallback is intentionally not used here because it can name a retired agent.
 function resolveLogicalSessionStoreAgentId(cfg: OpenClawConfig, sessionKey: string): string {
   const agentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
   if (agentId) {
@@ -98,7 +94,6 @@ function resolveParsedSessionStoreKey(
 ): { agentId: string; sessionKey: string } {
   const parsedAgentId = normalizeAgentId(parsed.agentId);
   const rest = normalizeLowercaseStringOrEmpty(parsed.rest);
-  // Only legacy main aliases need the configured roster to resolve ownership.
   if (
     parsedAgentId !== DEFAULT_AGENT_ID ||
     (rest !== "main" && rest !== normalizeMainKey(cfg.session?.mainKey)) ||
@@ -133,7 +128,6 @@ function canonicalizeParsedSessionStoreKey(
   });
 }
 
-/** Resolve any incoming session key into the canonical key used in persisted session stores. */
 export function resolveSessionStoreKey(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -187,7 +181,6 @@ export function resolveRequestedSessionStoreTarget(
   });
 }
 
-/** Resolve ownership before a prepared agent's main alias collapses to global. */
 export function resolveSessionStoreAgentId(
   cfg: OpenClawConfig,
   canonicalKey: string,
@@ -215,7 +208,6 @@ type SessionStoreIdentityParams = {
 type SessionStoreIdentity = Readonly<{ agentId: string; canonicalKey: string }>;
 const sessionStoreIdentities = new WeakMap<object, Map<string, SessionStoreIdentity>>();
 
-/** Share deterministic routing only; callers still revalidate live sharing authority. */
 export function resolveSessionStoreIdentity(
   params: SessionStoreIdentityParams,
 ): SessionStoreIdentity {
@@ -229,11 +221,7 @@ export function resolveSessionStoreIdentity(
   if (!generation) {
     return deriveSessionStoreIdentity(params);
   }
-  let identities = sessionStoreIdentities.get(generation);
-  if (!identities) {
-    identities = new Map();
-    sessionStoreIdentities.set(generation, identities);
-  }
+  const identities = getOrCreateWeakOwnerMap(sessionStoreIdentities, generation);
   const key = JSON.stringify([
     params.sessionKey,
     params.agentId,
@@ -243,7 +231,6 @@ export function resolveSessionStoreIdentity(
   if (!identity) {
     identity = Object.freeze(deriveSessionStoreIdentity(params));
     identities.set(key, identity);
-    // Bound long-lived publications; retired generations are weakly held.
     if (identities.size > 16_384) {
       pruneMapToMaxSize(identities, 16_384);
     }
@@ -251,7 +238,6 @@ export function resolveSessionStoreIdentity(
   return identity;
 }
 
-/** Preserve raw alias ownership and validate the canonical fixed-store boundary together. */
 function deriveSessionStoreIdentity(params: SessionStoreIdentityParams): SessionStoreIdentity {
   const raw = normalizeOptionalString(params.sessionKey) ?? "";
   const requestedAgentId = normalizeOptionalString(params.agentId);
@@ -277,12 +263,10 @@ function deriveSessionStoreIdentity(params: SessionStoreIdentityParams): Session
     sessionKey,
     storeAgentId: agentId,
   });
-  // Global removes the prefix, but may still belong to a different persisted fixed-store owner.
   resolveSessionStoreAgentId(params.cfg, canonicalKey, agentId);
   return { agentId, canonicalKey };
 }
 
-/** Resolve a session key for lookup inside a specific agent's store. */
 export function resolveStoredSessionKeyForAgentStore(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -322,7 +306,18 @@ export function resolveStoredSessionKeyForAgentStore(params: {
   });
 }
 
-/** Existing stored lineage wins; only absence permits the shipped main-alias lookup. */
+export function resolveIncognitoSessionStoreKey(
+  cfg: OpenClawConfig,
+  agentId: string,
+  sessionKey: string,
+): string | undefined {
+  if (!/:incognito-/i.test(sessionKey) && !/:incognito-/i.test(cfg.session?.mainKey ?? "")) {
+    return undefined;
+  }
+  const key = resolveStoredSessionKeyForAgentStore({ cfg, agentId, sessionKey });
+  return isIncognitoSessionKey(key) ? key : undefined;
+}
+
 export function selectStoredSessionLineage<T>(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -353,7 +348,6 @@ export function selectStoredSessionLineage<T>(params: {
   };
 }
 
-/** Resolve the owner agent for a stored session key, returning null for global/unknown keys. */
 export function resolveStoredSessionOwnerAgentId(params: {
   cfg: OpenClawConfig;
   agentId: string;

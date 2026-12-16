@@ -1,11 +1,12 @@
-/** Builds and revalidates system.run approval plans for cwd and executable paths. */
-import fs from "node:fs";
 import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
-import { resolveCommandResolutionFromArgv } from "../infra/exec-command-resolution.js";
+import {
+  realpathForExec,
+  resolveCommandResolutionFromArgv,
+} from "../infra/exec-command-resolution.js";
 import {
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
@@ -15,12 +16,20 @@ import {
   sanitizeHostExecEnv,
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
-import { resolveMutableFileOperandSnapshotSync } from "../infra/system-run-approval-binding.js";
+import {
+  APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+  resolveMutableFileOperandSnapshot,
+  revalidateSystemRunMutableFileBinding,
+  type SystemRunMutableFileBinding,
+} from "../infra/system-run-approval-binding.js";
 import { formatExecCommand, resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
 import {
   type ApprovedCwdSnapshot,
-  captureApprovedCwdSnapshotSync,
+  captureApprovedCwdSnapshot,
+  APPROVAL_CWD_DRIFT_DENIED_MESSAGE,
+  revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
+import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import type { SystemRunBindingFailure } from "../infra/system-run-mutable-file-operand.js";
 
 type SystemRunPrepareEnv =
@@ -71,25 +80,24 @@ export function buildSystemRunPrepareCoverageEnv(params: {
   });
   return {
     ok: true,
-    // Prepared coverage is durable approval evidence, so keep this in parity
-    // with the env passed to `system.run` policy and execution.
     env: sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
   };
 }
 
-export function hardenApprovedExecutionPaths(params: {
+export async function hardenApprovedExecutionPaths(params: {
   approvedByAsk: boolean;
   argv: string[];
   shellCommand: string | null;
   cwd: string | undefined;
-}):
+}): Promise<
   | {
       ok: true;
       argv: string[];
       cwd: string | undefined;
       approvedCwdSnapshot: ApprovedCwdSnapshot | undefined;
     }
-  | { ok: false; message: string } {
+  | { ok: false; message: string }
+> {
   if (!params.approvedByAsk) {
     return {
       ok: true,
@@ -99,9 +107,7 @@ export function hardenApprovedExecutionPaths(params: {
     };
   }
 
-  // Capture an omitted cwd once on the execution host. Approval, persistence,
-  // revalidation, and process launch must all bind the same directory identity.
-  const canonicalCwd = captureApprovedCwdSnapshotSync(params.cwd ?? process.cwd());
+  const canonicalCwd = await captureApprovedCwdSnapshot(params.cwd ?? process.cwd());
   if (!canonicalCwd.ok) {
     return canonicalCwd;
   }
@@ -112,14 +118,12 @@ export function hardenApprovedExecutionPaths(params: {
     approvedCwdSnapshot: canonicalCwd.snapshot,
   };
 
-  const resolution = resolveCommandResolutionFromArgv(params.argv, hardened.cwd);
+  const resolution = await resolveCommandResolutionFromArgv(params.argv, hardened.cwd);
   if (
     params.argv.length === 0 ||
     params.shellCommand !== null ||
     (resolution?.wrapperChain?.length ?? 0) !== 0
   ) {
-    // Wrapper argv must stay intact: replacing its effective executable can shift
-    // positional arguments and run a different command than the approved one.
     return hardened;
   }
 
@@ -139,7 +143,7 @@ export function hardenApprovedExecutionPaths(params: {
   return { ...hardened, argv };
 }
 
-export function buildSystemRunApprovalPlan(
+export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
     rawCommand?: unknown;
@@ -148,7 +152,7 @@ export function buildSystemRunApprovalPlan(
     sessionKey?: unknown;
   },
   bindApproval = true,
-): { ok: true; plan: SystemRunApprovalPlan } | SystemRunBindingFailure {
+): Promise<{ ok: true; plan: SystemRunApprovalPlan } | SystemRunBindingFailure> {
   const command = resolveSystemRunCommandRequest({
     command: params.command,
     rawCommand: params.rawCommand,
@@ -167,11 +171,9 @@ export function buildSystemRunApprovalPlan(
     };
   }
   let cwd = readNonBlankString(params.cwd);
-  // Node-host cwd preserves whitespace; see resolveExecWorkdir.
   if (!bindApproval) {
-    // Ordinary execution follows aliases once; approval binding keeps its stricter path checks.
     try {
-      cwd = fs.realpathSync(cwd ?? process.cwd());
+      cwd = await realpathForExec(cwd ?? process.cwd());
     } catch {
       return {
         ok: false,
@@ -179,7 +181,7 @@ export function buildSystemRunApprovalPlan(
       };
     }
   }
-  const hardening = hardenApprovedExecutionPaths({
+  const hardening = await hardenApprovedExecutionPaths({
     approvedByAsk: bindApproval,
     argv: command.argv,
     shellCommand: command.shellPayload,
@@ -192,7 +194,7 @@ export function buildSystemRunApprovalPlan(
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
   const mutableFileOperand = bindApproval
-    ? resolveMutableFileOperandSnapshotSync({
+    ? await resolveMutableFileOperandSnapshot({
         argv: hardening.argv,
         cwd: hardening.cwd,
         shellCommand: command.shellPayload,
@@ -213,4 +215,39 @@ export function buildSystemRunApprovalPlan(
       mutableFileOperand: mutableFileOperand.snapshot ?? undefined,
     },
   };
+}
+
+export async function revalidateApprovedExecutionPaths(params: {
+  argv: string[];
+  cwd?: string;
+  approvedCwdSnapshot?: ApprovedCwdSnapshot;
+  mutableFileOperand?: SystemRunApprovalPlan["mutableFileOperand"];
+  executableBinding?: SystemRunMutableFileBinding;
+}): Promise<{ kind: "cwd" | "script" | "executable"; message: string } | undefined> {
+  if (
+    params.approvedCwdSnapshot &&
+    !(await revalidateApprovedCwdSnapshot(params.approvedCwdSnapshot))
+  ) {
+    return { kind: "cwd", message: APPROVAL_CWD_DRIFT_DENIED_MESSAGE };
+  }
+  if (
+    params.mutableFileOperand &&
+    !(await revalidateApprovedMutableFileOperand({
+      snapshot: params.mutableFileOperand,
+      argv: params.argv,
+      cwd: params.cwd,
+    }))
+  ) {
+    return { kind: "script", message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
+  }
+  if (params.executableBinding) {
+    const current = await revalidateSystemRunMutableFileBinding({
+      binding: params.executableBinding,
+      cwd: params.cwd,
+    });
+    if (!current.ok) {
+      return { kind: "executable", message: current.message };
+    }
+  }
+  return undefined;
 }

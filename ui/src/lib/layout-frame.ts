@@ -3,7 +3,6 @@ type LayoutRead = () => (() => void) | void;
 const pending = new Map<object, LayoutRead>();
 let frame = 0;
 
-/** Read every owner's geometry before publishing any layout-changing state. */
 function flushLayout(): void {
   frame = 0;
   const reads = [...pending.values()];
@@ -27,4 +26,15 @@ export function cancelLayout(owner: object): void {
     cancelAnimationFrame(frame);
     frame = 0;
   }
+}
+
+export function yieldAfterLayout(owner?: object): Promise<void> | undefined {
+  // SAFETY: The native scheduler capability is checked before calling it below.
+  const scheduler = (window as Window & { scheduler?: { yield(): Promise<void> } }).scheduler;
+  if (document.hidden || !("chrome" in window) || !scheduler?.yield) {
+    return undefined;
+  }
+  return new Promise<void>((resolve) => {
+    scheduleLayout(owner ?? resolve, () => resolve(scheduler.yield()));
+  });
 }

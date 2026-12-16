@@ -15,8 +15,6 @@ export async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
   if (blob.type === "image/png") {
     return blob;
   }
-  // SVG is decoded in image context, never executed as a document. The lightbox
-  // and clipboard receive raster bytes; the separate file download keeps the original.
   const svg = blob.type.split(";", 1)[0] === "image/svg+xml";
   const url = svg ? URL.createObjectURL(blob) : undefined;
   let bitmap: ImageBitmap | HTMLImageElement;
@@ -85,7 +83,7 @@ export function ChatImageActions(props: {
       const blob = await props.readOriginalBlob();
       downloadImageBlob(blob, props.title);
     } catch {
-      showToast({ message: t("chat.imageLightbox.downloadFailed") });
+      showToast({ severity: "error", message: t("chat.imageLightbox.downloadFailed") });
     }
   };
   const copy = async () => {
@@ -94,9 +92,9 @@ export function ChatImageActions(props: {
     }
     try {
       await copyImageToClipboard(props.readOriginalBlob);
-      showToast({ message: t("common.copied") });
+      showToast({ severity: "success", message: t("common.copied") });
     } catch {
-      showToast({ message: t("chat.imageLightbox.copyFailed") });
+      showToast({ severity: "error", message: t("chat.imageLightbox.copyFailed") });
     }
   };
   const id = `chat-image-actions-${++nextMenuId}`;

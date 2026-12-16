@@ -9,10 +9,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { ExactSessionEntry, SessionAccessScope } from "./session-accessor.sqlite-contract.js";
-import {
-  prepareSqliteSessionEntryRowDecoder,
-  readExactSessionEntryRowValidated,
-} from "./session-accessor.sqlite-entry-read.js";
+import { readExactSessionEntryRowValidated } from "./session-accessor.sqlite-entry-read.js";
 import {
   getSessionKysely,
   resolveSqliteReadScope,
@@ -39,7 +36,6 @@ type ExactSessionEntryReadOnlyResult =
       reason: "database-missing" | "schema-missing" | "row-invalid";
     };
 
-/** Exact persisted-key probe that preserves database and row availability. */
 export function loadExactSessionEntryReadOnlyResult(
   scope: SessionAccessScope,
 ): ExactSessionEntryReadOnlyResult {
@@ -97,7 +93,6 @@ type SessionIdentityEvidenceProbe = {
   agentId: string;
   env?: NodeJS.ProcessEnv;
   sessionId: string;
-  /** Omit for identity-only repair: no exact key may override ambiguous physical ownership. */
   sessionKey?: string;
   storePath: string;
 };
@@ -106,10 +101,8 @@ const SESSION_IDENTITY_EVIDENCE_QUERY_CHUNK_SIZE = 400;
 
 type SessionIdentityEvidenceRow = {
   current_session_id: string;
-  entry_json: string;
   entry_valid: number;
   session_key: string;
-  updated_at: number;
 };
 
 export function readSessionIdentityEvidenceInDatabase(
@@ -125,8 +118,7 @@ export function readSessionIdentityEvidenceInDatabase(
         database.db,
         db
           .selectFrom("session_nodes")
-          .select(["current_session_id", "entry_valid", "session_key", "updated_at"])
-          .select("entry_json")
+          .select(["current_session_id", "entry_valid", "session_key"])
           .where(column, "in", chunk),
       ).rows;
       for (const row of rows) {
@@ -138,8 +130,6 @@ export function readSessionIdentityEvidenceInDatabase(
     [...new Set(items.flatMap((item) => (item.sessionKey ? [item.sessionKey] : [])))],
     "session_key",
   );
-  // Matching headers only avoid redundant reads; the full validator below still owns
-  // validity. Other probes may require the same identity and replace this snapshot.
   const fallbackIds = items.flatMap((item) => {
     const exactRow = item.sessionKey ? rowsByKey.get(item.sessionKey) : undefined;
     return exactRow?.entry_valid === 1 && exactRow.current_session_id === item.sessionId
@@ -149,36 +139,17 @@ export function readSessionIdentityEvidenceInDatabase(
   readChunks([...new Set(fallbackIds)], "current_session_id");
 
   const rowsBySessionId = new Map<string, SessionIdentityEvidenceRow[]>();
-  const readableKeys = new Set<string>();
-  const decodeRow = prepareSqliteSessionEntryRowDecoder(
-    database,
-    [...rowsByKey.values()].filter((row) => row.entry_valid === 1),
-    "list",
-  );
   for (const row of rowsByKey.values()) {
     const rows = rowsBySessionId.get(row.current_session_id) ?? [];
     rows.push(row);
     rowsBySessionId.set(row.current_session_id, rows);
-    if (row.entry_valid === 1) {
-      try {
-        if (decodeRow(row)) {
-          readableKeys.add(row.session_key);
-        }
-      } catch {
-        // A corrupt row must not make unrelated placements in this store indeterminate.
-      }
-    }
   }
   return items.map((item): SessionIdentityEvidenceResult => {
     const exactRow = item.sessionKey ? rowsByKey.get(item.sessionKey) : undefined;
-    if (exactRow && exactRow.entry_valid !== -1 && !readableKeys.has(exactRow.session_key)) {
+    if (exactRow?.entry_valid === 0) {
       return { status: "unknown", reason: "row-invalid" };
     }
-    if (
-      exactRow &&
-      readableKeys.has(exactRow.session_key) &&
-      exactRow.current_session_id === item.sessionId
-    ) {
+    if (exactRow && exactRow.entry_valid === 1 && exactRow.current_session_id === item.sessionId) {
       return { status: "current", sessionKey: exactRow.session_key };
     }
     const fallbackRows = rowsBySessionId.get(item.sessionId) ?? [];
@@ -188,7 +159,7 @@ export function readSessionIdentityEvidenceInDatabase(
         : { status: "unknown", reason: "ambiguous" };
     }
     const fallbackRow = fallbackRows[0];
-    if (fallbackRow?.entry_valid === 1 && readableKeys.has(fallbackRow.session_key)) {
+    if (fallbackRow?.entry_valid === 1) {
       return { status: "current", sessionKey: fallbackRow.session_key };
     }
     return fallbackRow?.entry_valid === -1
@@ -197,7 +168,6 @@ export function readSessionIdentityEvidenceInDatabase(
   });
 }
 
-/** Reads indexed identity evidence once per physical store and in SQLite-sized chunks. */
 export function readSessionIdentityEvidenceBatch(
   probes: readonly SessionIdentityEvidenceProbe[],
 ): SessionIdentityEvidenceResult[] {
@@ -225,9 +195,7 @@ export function readSessionIdentityEvidenceBatch(
         sessionKey: resolved.sessionKey,
       });
       groups.set(databasePath, group);
-    } catch {
-      // The initialized conservative result applies only to this malformed probe.
-    }
+    } catch {}
   }
   for (const group of groups.values()) {
     let read:

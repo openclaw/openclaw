@@ -1,4 +1,3 @@
-// Real-loader fixture; callers own their module mocks.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -6,8 +5,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi } from "vitest";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
+import { closeSwarmScheduler } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import {
+  loadSessionEntry,
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -22,6 +24,7 @@ import { invalidateOperatorRolePolicy } from "../../gateway/operator-role-policy
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import { createGatewayCronAgentDeps } from "../../gateway/server-cron-agent-run.js";
+import { admitGatewayCronOccurrence } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayInstanceRuntime } from "../../gateway/server-instance-runtime.js";
 import { createRequestGatewayMethodRegistry } from "../../gateway/server-methods.js";
 import { resetGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -71,23 +74,19 @@ export type Fixture = {
   registry: PluginRegistry;
   params: (body?: string) => HandleCommandsParams;
   handler: ReturnType<typeof vi.fn<Handler>>;
-  userInputs: () => Promise<unknown[]>;
-  assistantOutputs: () => Promise<unknown[]>;
+  userInputs: (sessionId?: string) => Promise<unknown[]>;
+  assistantOutputs: (sessionId?: string) => Promise<unknown[]>;
   restrictParentTools: () => Promise<unknown>;
   revokeOwner: () => void;
   demoteOwner: () => void;
   removeOwner: () => void;
   installAgentTurnFacade: () => void;
   readJobs: () => Promise<import("../../cron/types.js").CronStoredJob[]>;
-  /** The scheduler of the current Gateway process; replaced by `restart`. */
   readonly cron: CronService;
-  /** Retires the old runtime, applies changes, then recovers a scheduler on the same database. */
   restart: (
     change?: (cfg: OpenClawConfig, pluginDir: string) => Promise<void> | void,
   ) => Promise<void>;
-  /** The live loaded instance identity of the fixture plugin. */
   pluginIncarnation: () => string | undefined;
-  /** For a `bundled` fixture, the build record of the package that ships the plugin. */
   bundledBuildInfoPath?: string;
   scheduledResults: Array<Awaited<ReturnType<CronServiceDeps["runIsolatedAgentJob"]>>>;
   resetParent: () => Promise<unknown>;
@@ -95,8 +94,6 @@ export type Fixture = {
   onExecutionStarted?: (info: CronAgentExecutionStarted) => void;
 };
 
-// Only the application handler crosses the bridge; registration and authority use real owners.
-// Bundled fixtures are discovered in a built package's dist/extensions.
 export async function withCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: {
@@ -110,7 +107,6 @@ export async function withCommandPlugin(
     const { cfg, state, admins, context, gateway, resolveGatewayContext } = ingress;
     const sdkResources = new LegacyPluginSdkResourceHost();
     bindLegacyPluginSdkResourceHost(resolveGatewayContext, sdkResources);
-    // The test state restores both bundled-plugin variables when it ends.
     const bundledDist = options.bundled ? state.path("openclaw-package", "dist") : undefined;
     if (bundledDist) {
       await fs.mkdir(path.join(bundledDist, "extensions"), { recursive: true });
@@ -201,12 +197,14 @@ export async function withCommandPlugin(
     let agentTurnRuntime: ReturnType<typeof createGatewayInstanceRuntime> | undefined;
     const scheduledResults: Fixture["scheduledResults"] = [];
     const sessionEventPrompts: string[] = [];
+    const previousSubagentRuns = new Set(subagentRuns.keys());
     let fixtureRef: Fixture | undefined;
     const runSchedulerOwned = createScheduledGatewayRunner(resolveGatewayContext, () => registry);
+    const resolveCronAgent = () => ({ agentId: "main", cfg });
     const gatewayCronAgentDeps = createGatewayCronAgentDeps({
       deps: {},
       storePath: cronStorePath,
-      resolveCronAgent: () => ({ agentId: "main", cfg }),
+      resolveCronAgent,
       resolveGatewayContext,
       resolvePluginRegistry: () => registry,
     });
@@ -220,7 +218,7 @@ export async function withCommandPlugin(
         log: createNoopLogger(),
         enqueueSystemEvent: vi.fn(),
         runSchedulerOwned,
-        // Present, as in the Gateway, so a misrouted command schedule would be observed here.
+        admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
         runSessionEvent: async ({ text }) => {
           sessionEventPrompts.push(text);
           return { status: "error", error: "ordinary session prompt" };
@@ -272,12 +270,12 @@ export async function withCommandPlugin(
     );
     await state.writeConfig(cfg);
     const params = createPersistedPluginCommandParams(cfg, inbound, state, sessionKey, storePath);
-    const transcriptContents = async (role: "user" | "assistant") => {
+    const transcriptContents = async (role: "user" | "assistant", sessionId = "command-parent") => {
       const events = await loadTranscriptEvents({
         agentId: "main",
         sessionKey,
         storePath,
-        sessionId: "command-parent",
+        sessionId,
       });
       return events.flatMap((event) => {
         const record = asOptionalRecord(event);
@@ -331,8 +329,8 @@ export async function withCommandPlugin(
         reloadPlugin,
         params,
         handler,
-        userInputs: () => transcriptContents("user"),
-        assistantOutputs: () => transcriptContents("assistant"),
+        userInputs: (sessionId) => transcriptContents("user", sessionId),
+        assistantOutputs: (sessionId) => transcriptContents("assistant", sessionId),
         restrictParentTools: () =>
           upsertSessionEntryCore(
             { agentId: "main", sessionKey, storePath },
@@ -375,7 +373,29 @@ export async function withCommandPlugin(
     } finally {
       cron.stop();
       await cron.waitForIdle();
+      const queuedChildCleanups = [...subagentRuns.values()].filter(
+        (entry) =>
+          !previousSubagentRuns.has(entry.runId) &&
+          entry.requesterSessionKey === sessionKey &&
+          entry.collectorLaunchCleanupPending &&
+          entry.execution.outcome?.error ===
+            "Queued channel operator authority changed; submit a new request.",
+      );
+      await closeSwarmScheduler(resolveGatewayContext);
       agentTurnRuntime?.close();
+      for (const child of queuedChildCleanups) {
+        expect
+          .soft(
+            loadSessionEntry({
+              agentId: child.childAgentId ?? "main",
+              sessionKey: child.childSessionKey,
+              storePath,
+            }),
+            "revoked queued child session is physically deleted before fixture retirement",
+          )
+          .toBeUndefined();
+        expect.soft(subagentRuns.get(child.runId)?.collectorLaunchCleanupPending).toBe(false);
+      }
       Reflect.deleteProperty(globalThis, bridge);
       resetGlobalHookRunner();
       resetPluginRuntimeStateForTest();

@@ -15,6 +15,7 @@ enum TalkCustodyCase: Equatable, Sendable {
 
 private actor TalkReplyWire {
     enum Scenario: Equatable, Sendable {
+        case gatewayPCM(truncated: Bool)
         case terminalAck
         case terminalSendFailure
         case startupRefusals
@@ -111,6 +112,10 @@ private actor TalkReplyWire {
         case "talk.config":
             return #"{"config":{"talk":{"resolved":{"provider":"fixture","config":{}},"interruptOnSpeech":false}}}"#
         case "talk.speak":
+            if case let .gatewayPCM(truncated) = self.scenario {
+                let silence = Data(repeating: 0, count: truncated ? 1 : 4800).base64EncodedString()
+                return #"{"provider":"elevenlabs","audioBase64":"\#(silence)","outputFormat":"pcm_24000"}"#
+            }
             // Capture the real TTS wire request without starting desktop audio.
             return #"{"provider":"fixture","audiobase64":""}"#
         case "chat.send":
@@ -309,6 +314,11 @@ private actor TalkReplyWire {
 
 private actor TalkReplySink {
     private var requestedTexts: [String] = []
+    private(set) var usedSystemVoice = false
+
+    func recordSystemVoice() {
+        self.usedSystemVoice = true
+    }
 
     func recordRequest(_ text: String) {
         self.requestedTexts.append(text)
@@ -377,9 +387,18 @@ private func makeTalkReplyFixture(
         stopPCM: { nil },
         stopMP3: { nil },
         stopBuffered: { nil },
-        stopSystem: {},
+        stopSystem: { await sink.recordSystemVoice() },
         stopMLX: {})
-    let runtime = TalkModeRuntime(state: { nil }, controller: { nil }, dependencies: dependencies, gateway: gateway)
+    let preview: AppState? = if case .gatewayPCM = scenario {
+        await AppState(preview: true)
+    } else {
+        nil
+    }
+    let runtime = TalkModeRuntime(
+        state: { nil },
+        controller: { preview?.voiceRuntime.talkController },
+        dependencies: dependencies,
+        gateway: gateway)
     await runtime._test_enableForReply()
     return (runtime, gateway, wire, sink)
 }
@@ -402,7 +421,11 @@ private func withTalkReplyFixture(
 extension TalkModeRuntime {
     fileprivate func _test_enableForReply() async {
         self.isEnabled = true
-        await self.commitTalkConfig(self.fetchTalkConfig(), locale: "en-US")
+        await self.commitTalkConfig(self.fetchTalkConfig())
+    }
+
+    fileprivate func _test_setPhase(_ phase: TalkModePhase) {
+        self.phase = phase
     }
 }
 
@@ -482,6 +505,15 @@ struct TalkModeRuntimeReplyTests {
         }
     }
 
+    @Test(.serialized, arguments: [false, true])
+    func `Gateway PCM falls back to system speech only when no sample is complete`(truncated: Bool) async throws {
+        try await withTalkReplyFixture(.gatewayPCM(truncated: truncated)) { runtime, _, sink in
+            await runtime.sendAndSpeak("synthetic")
+            #expect(await sink.snapshot() == ["Matching reply"])
+            #expect(await sink.usedSystemVoice == truncated)
+        }
+    }
+
     @Test func `terminal send ack never speaks the newer foreign reply`() async throws {
         try await withTalkReplyFixture(.terminalAck) { runtime, wire, sink in
             await runtime.sendAndSpeak("synthetic")
@@ -529,6 +561,29 @@ struct TalkModeRuntimeReplyTests {
             let delivery = await sink.snapshot()
             #expect(delivery.isEmpty)
             #expect(await runtime.recognitionGeneration == 1)
+        }
+    }
+
+    @Test func `unpause after a reply finished while paused resumes listening`() async throws {
+        try await withTalkReplyFixture(.stopWhileWaiting) { runtime, wire, sink in
+            await runtime._test_setPhase(.thinking)
+            let sending = Task { await runtime.sendAndSpeak("synthetic") }
+            do {
+                try await wire.waitUntilHeld()
+                await runtime.setPaused(true)
+                await wire.releaseHeldWait()
+                try await TestWait.value(of: sending, "reply finished while paused")
+            } catch {
+                sending.cancel()
+                await wire.releaseHeldWait()
+                _ = await sending.value
+                throw error
+            }
+            #expect(await sink.snapshot().isEmpty)
+            #expect(await runtime.phase == .idle)
+            let pausedRecognition = await runtime.recognitionGeneration
+            await runtime.setPaused(false)
+            #expect(await runtime.recognitionGeneration == pausedRecognition + 1)
         }
     }
 

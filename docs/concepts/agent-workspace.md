@@ -110,16 +110,19 @@ Standard files OpenClaw expects inside the workspace:
 
 <AccordionGroup>
   <Accordion title="AGENTS.md - operating instructions">
-    Operating instructions for the agent and how it should use memory. Loaded at the start of every session. Good place for rules, priorities, and "how to behave" details. Template: [AGENTS.md](/reference/templates/AGENTS).
+    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness-reference/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
   </Accordion>
   <Accordion title="SOUL.md - persona and tone">
     Persona, tone, and boundaries. Loaded every session. Guide: [SOUL.md personality guide](/concepts/soul).
   </Accordion>
   <Accordion title="USER.md - directive-based user model (optional)">
-    Stable preferences, communication style, relationships, and active-project context. Write entries as dated active or superseded directives. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
+    Stable preferences, communication style, relationships, and active-project context. Write current directives without dates or status labels. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
   </Accordion>
   <Accordion title="IDENTITY.md - name, vibe, emoji">
     The agent's name, vibe, and emoji. Created/updated during the bootstrap ritual. Template: [IDENTITY.md](/reference/templates/IDENTITY).
+
+    Fields are parsed as `- Label: value` lines (labels are case-insensitive); empty fields and placeholder text such as `(pick something you like)` are ignored. For avatars, use a workspace-relative path like `avatars/openclaw.png`, an `http(s)` URL, or a data URI. `Theme`, `Creature`, and `Vibe` all feed the same identity value when `openclaw agents set-identity` reads this file, preferred in that order. The CLI writes identity to agent config; Gateway identity updates may write `Name`, `Theme`, `Emoji`, and `Avatar` back into this file. `Creature` and `Vibe` are read-only inputs.
+
   </Accordion>
   <Accordion title="AGENTS.md Tools section - local tool conventions">
     The `## Tools` section holds local environment notes and conventions. It does not control tool availability; it is only guidance. Template: [AGENTS.md Tools section](/reference/templates/AGENTS#tools).

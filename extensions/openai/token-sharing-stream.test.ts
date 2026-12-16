@@ -1,3 +1,4 @@
+import { buildOpenAIClientHeaders } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -115,9 +116,58 @@ it.each([
   },
 );
 
-it("rejects an unsupported SIWC service tier", async () => {
-  await expect(request({}, { extraParams: { serviceTier: "auto" } })).rejects.toThrow(
-    "Sign in with ChatGPT does not support this service tier",
+it.each([
+  { auth: { mode: "api_key" }, shared: false },
+  { auth: sharingAuth, shared: true },
+] as const)("handles caller compaction controls for $auth.mode", async ({ auth, shared }) => {
+  const contextManagement = [{ type: "compaction", compact_threshold: 12345 }];
+  const { options, payload } = await request(
+    { input: preserved().input },
+    { auth },
+    {
+      onPayload: async (raw) => ({
+        ...(raw as Record<string, unknown>),
+        context_management: structuredClone(contextManagement),
+      }),
+    },
   );
+  expect(options).toMatchObject({ replayResponsesItemIds: !shared });
+  expect(payload).toMatchObject({ store: !shared });
+  if (shared) {
+    expect(payload).not.toHaveProperty("context_management");
+  } else {
+    expect(payload).toHaveProperty("context_management", contextManagement);
+  }
+});
+
+it.each([undefined, false])(
+  "sends the session_id affinity header on SIWC requests unless the model states %s",
+  async (configured) => {
+    let selected: Parameters<StreamFn>[0] | undefined;
+    const streamFn: StreamFn = (requested) => {
+      selected = requested;
+      return createAssistantMessageEventStream();
+    };
+    const siwcModel =
+      configured === undefined ? model : { ...model, compat: { sendSessionIdHeader: configured } };
+    const wrapped = wrapOpenAIResponsesStream({ ...baseContext, model: siwcModel, streamFn });
+    await wrapped!(siwcModel, { messages: [] }, {});
+    const headers = buildOpenAIClientHeaders(
+      selected!,
+      { messages: [] },
+      {},
+      undefined,
+      "siwc-session",
+      "short",
+    );
+    expect(headers.session_id).toBe(configured === false ? undefined : "siwc-session");
+  },
+);
+
+it("rejects an unsupported SIWC service tier", async () => {
+  await expect(request({}, { extraParams: { serviceTier: "auto" } })).rejects.toMatchObject({
+    message: expect.stringContaining("Sign in with ChatGPT does not support this service tier"),
+    type: "invalid_request_error",
+  });
 });
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";

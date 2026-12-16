@@ -21,12 +21,18 @@ import {
   snapshotPluginCommandRuntimeCapabilities,
 } from "./command-registration.js";
 import { bindPluginGatewayAccessPolicy } from "./gateway-access-policy-registration.js";
-import type { PluginGatewayAccessPolicy } from "./gateway-access-policy.types.js";
+import type {
+  PluginGatewayAccessPolicy,
+  PluginGatewayAccessPolicyV2,
+} from "./gateway-access-policy.types.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { WidgetPresenter } from "./plugin-registration.types.js";
+import type { LearnContribution } from "./registry-contribution-types.js";
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord } from "./registry-types.js";
+import { getGatewayContextResolver } from "./runtime/gateway-request-scope.js";
+import { hasKind } from "./slots.js";
 import type {
   OpenClawGatewayDiscoveryService,
   OpenClawPluginCliRegistrationOptions,
@@ -38,6 +44,7 @@ import type {
   OpenClawPluginSecurityAuditCollector,
   OpenClawPluginService,
   OpenClawPluginServiceV2,
+  OpenClawPluginServiceV3,
 } from "./types.js";
 
 function isOfficialCodexPluginRecord(
@@ -196,8 +203,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, "node host command registration missing command");
       return;
     }
-    // Native nodes already own system.notify. A bundled node-host plugin may
-    // supply it on platforms without a native app, while external plugins stay blocked.
     const bundledSystemNotify =
       record.origin === "bundled" && command === NODE_SYSTEM_NOTIFY_COMMAND;
     if (reservedNodeHostCommands.has(command) && !bundledSystemNotify) {
@@ -284,14 +289,19 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     );
   };
 
-  const registerGatewayAccessPolicy = (record: PluginRecord, policy: PluginGatewayAccessPolicy) => {
+  const registerGatewayAccessPolicy = (
+    record: PluginRecord,
+    policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
+  ) => {
     if (typeof policy.authorize !== "function") {
       reportRegistrationError(record, "Gateway access policy requires an authorize handler");
       return;
     }
     registry.gatewayAccessPolicies.push(
       createIdentityRegistration(record, {
-        policy: bindPluginGatewayAccessPolicy(policy, getPluginInstance(record)),
+        policy: bindPluginGatewayAccessPolicy(policy, getPluginInstance(record), () =>
+          getGatewayContextResolver(state.registryParams.runtime)?.(),
+        ),
       }),
     );
   };
@@ -320,8 +330,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       version: 1,
       preparedCapacity: bound.preparedCapacity,
       resolveConnectionIdentity: bound.resolveConnectionIdentity,
-      // Callback arguments are plugin values too; bind their retained callables
-      // before the native credential owner can keep them past this invocation.
       withIdentity: (context, run) =>
         bound.withIdentity(context, (scope) => run(instance.wrap(scope))),
     };
@@ -351,7 +359,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       if (id && !existing) {
         return id;
       }
-      // Snapshot and activating loads can both register the same owner; keep the first.
       if (existing?.pluginId !== record.id) {
         reportRegistrationError(
           record,
@@ -361,7 +368,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
         );
       }
     } catch {
-      // Plugin accessors can throw sensitive values; report only the boundary failure.
       reportRegistrationError(record, `${kind} registration id cannot be normalized`);
     }
     return undefined;
@@ -369,7 +375,7 @@ export function createOperationRegistrars(state: PluginRegistryState) {
 
   const registerService = (
     record: PluginRecord,
-    service: OpenClawPluginService | OpenClawPluginServiceV2,
+    service: OpenClawPluginService | OpenClawPluginServiceV2 | OpenClawPluginServiceV3,
   ) => {
     const id = resolveServiceRegistrationId(record, service, "service");
     if (!id) {
@@ -399,7 +405,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     record.gatewayDiscoveryServiceIds.push(id);
     registry.gatewayDiscoveryServices.push({
       ...createRegistration(record, { id, service }),
-      // The advertiser can be native data; its registration still owns execution and cleanup.
       instance: getPluginInstance(record),
     });
   };
@@ -474,6 +479,41 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     record.commands.push(name);
   };
 
+  const registerLearnContribution = (record: PluginRecord, contribution: LearnContribution) => {
+    if (typeof contribution?.buildGuidance !== "function" || !contribution.toolNames?.length) {
+      reportRegistrationError(record, "learn contribution missing toolNames or buildGuidance");
+      return;
+    }
+    if (
+      contribution.medium === "memory" &&
+      !(hasKind(record.kind, "memory") && record.memorySlotSelected === true)
+    ) {
+      reportRegistrationWarning(
+        record,
+        "memory learn contribution skipped: only the selected memory slot owner may contribute memory lessons",
+      );
+      return;
+    }
+    const instance = getPluginInstance(record);
+    const bind = <T>(callback: T): T => (instance ? instance.wrap(callback) : callback);
+    registry.learnContributions.push({
+      pluginId: record.id,
+      contribution: {
+        ...contribution,
+        buildGuidance: bind(contribution.buildGuidance),
+        ...(contribution.subcommands
+          ? {
+              subcommands: contribution.subcommands.map((subcommand) => ({
+                ...subcommand,
+                handle: bind(subcommand.handle),
+                ...(subcommand.matchArgs ? { matchArgs: bind(subcommand.matchArgs) } : {}),
+              })),
+            }
+          : {}),
+      },
+    });
+  };
+
   return {
     registerWidgetPresenter,
     registerCli,
@@ -486,5 +526,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     registerService,
     registerGatewayDiscoveryService,
     registerCommand,
+    registerLearnContribution,
   };
 }

@@ -4,7 +4,7 @@ import { describeRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { resolveRealpathOrAbsolute } from "../infra/boundary-path.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { compareOpenClawReleaseVersions } from "../infra/npm-registry-spec.js";
+import { isRuntimeAdmissibleForFloor } from "../infra/semver.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import { inspectBundleMcpRuntimeSupport } from "./bundle-mcp.js";
 import {
@@ -12,7 +12,6 @@ import {
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
 import { capabilityCatalogFamilies, resolvePluginCapabilityCatalog } from "./capability-catalog.js";
-import { resolveMemorySlotDecision } from "./config-state.js";
 import {
   PluginDashboardDeclarationError,
   registerPluginDashboardCapabilities,
@@ -21,6 +20,10 @@ import type { PluginCandidate } from "./discovery.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { loadSetupRuntimeChannelCandidate } from "./loader-channel-runtime.js";
 import type { PluginLoadCacheContext } from "./loader-load-context.js";
+import {
+  type PluginLoadLoopState,
+  resolveLoopMemorySlotDecision,
+} from "./loader-load-loop-state.js";
 import {
   formatBundledChannelWrongLoaderError,
   type PluginModuleLoader,
@@ -33,10 +36,10 @@ import {
   recordPluginConfiguredUnavailable,
   recordPluginError,
 } from "./loader-records.js";
-import { resolvePluginRegistrationPlan } from "./loader-registration-plan.js";
+import { memoryBackendPlan, resolvePluginRegistrationPlan } from "./loader-registration-plan.js";
 import {
   type AuthorizedDreamingSidecar,
-  detailPluginStartupTrace,
+  recordPluginStartupDiagnostics,
   preparePluginLoadRecord,
   prepareRuntimePluginConfig,
   type PreparedPluginConfig,
@@ -47,6 +50,7 @@ import {
   resolveManifestOwnerBasePolicyBlock,
 } from "./manifest-owner-policy.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
+import { isMemoryBackendRequested } from "./memory-backend.js";
 import { resolvePluginModuleExport } from "./module-export.js";
 import { resolveExternalPluginRuntimeDependencyRepairHint } from "./official-external-plugin-repair-hints.js";
 import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runtime-plugins.js";
@@ -75,13 +79,6 @@ import type { OpenClawPluginModule, PluginLogger } from "./types.js";
 
 type PluginRegistryBuilder = ReturnType<typeof createPluginRegistry>;
 
-export type PluginLoadLoopState = {
-  seenIds: Map<string, PluginRecord["origin"]>;
-  selectedMemoryPluginId: string | null;
-  memorySlotMatched: boolean;
-  pluginLoadAttemptCount: number;
-};
-
 export function* loadRuntimePluginCandidate(params: {
   pendingStateMigration?: DeferredPluginMigration;
   candidate: PluginCandidate;
@@ -97,8 +94,6 @@ export function* loadRuntimePluginCandidate(params: {
   state: PluginLoadLoopState;
   preparedConfig: PreparedPluginConfig;
 }): Generator<(() => Promise<void>) | undefined, void> {
-  // Undefined steps serialize publication and policy that depends on earlier registrations;
-  // preparation functions may run ahead without evaluating plugin code.
   const { candidate, manifestRecord, context, state } = params;
   const cliMetadata = params.options.mode === "cli-metadata";
   const { registry } = params.registryBuilder;
@@ -126,8 +121,6 @@ export function* loadRuntimePluginCandidate(params: {
   };
   const recovery = params.options.moduleRecoveries?.get(pluginId);
   if (enableState.enabled && params.pendingStateMigration && !recovery) {
-    // Doctor's separate contract loader owns repair; neither full nor fallback CLI
-    // metadata entrypoints may evaluate against data that has not migrated yet.
     yield;
     const message = recordPluginConfiguredUnavailable({
       registry,
@@ -148,8 +141,6 @@ export function* loadRuntimePluginCandidate(params: {
   const clearMismatchedQuarantineAfterLoad =
     enableState.enabled && Boolean(degradedPluginForId) && !degradedPlugin;
   if (enableState.enabled && degradedPlugin) {
-    // Startup verification owns this boot-stable quarantine. Return before
-    // artifact resolution so no top-level plugin code can execute this boot.
     yield;
     recordPluginConfiguredUnavailable({
       registry,
@@ -170,8 +161,6 @@ export function* loadRuntimePluginCandidate(params: {
       normalizedConfig: context.normalized,
     }) ||
       (candidate.origin === "workspace" && activationState.source === "auto"));
-  // Setup-only loads bypass normal activation, so reapply trust before importing
-  // non-bundled local plugins.
   const blockUntrustedLocalScopedChannelSetupImport =
     !cliMetadata &&
     context.includeSetupOnlyChannelPlugins &&
@@ -204,7 +193,6 @@ export function* loadRuntimePluginCandidate(params: {
         enableState.reason ??
         "local plugin requires explicit trust for setup",
     );
-    // Do not claim seenIds: a different-id trusted fallback may still load later.
     registry.plugins.push(record);
     return;
   }
@@ -218,7 +206,7 @@ export function* loadRuntimePluginCandidate(params: {
   const canLoadScopedSetupOnlyChannelPlugin =
     scopedSetupOnlyChannelPluginRequested &&
     (candidate.origin !== "workspace" || enableState.enabled);
-  const registrationPlan = resolvePluginRegistrationPlan({
+  const basePlan = resolvePluginRegistrationPlan({
     canLoadScopedSetupOnlyChannelPlugin,
     enableStateEnabled: enableState.enabled,
     shouldLoadModules: context.shouldLoadModules,
@@ -231,12 +219,13 @@ export function* loadRuntimePluginCandidate(params: {
     toolDiscovery: params.options.toolDiscovery === true,
     cliMetadata,
   });
-  if (!registrationPlan) {
+  if (!basePlan) {
     yield;
     markPluginActivationDisabled(record, enableState.reason);
     finish();
     return;
   }
+  let registrationPlan = basePlan;
   if (!enableState.enabled) {
     markPluginActivationDisabled(record, enableState.reason);
   }
@@ -252,9 +241,8 @@ export function* loadRuntimePluginCandidate(params: {
     minimumCompatibleVersion &&
     manifestRecord.packageName === runtimePackage.npmSpec &&
     packageVersion &&
-    (compareOpenClawReleaseVersions(packageVersion, minimumCompatibleVersion) ?? 0) < 0
+    isRuntimeAdmissibleForFloor(packageVersion, hostVersion, minimumCompatibleVersion) === false
   ) {
-    // A broad pluginApi range cannot prove lazy SDK imports from an older runtime still work.
     yield;
     record.activated = false;
     pushPluginLoadError(
@@ -277,24 +265,24 @@ export function* loadRuntimePluginCandidate(params: {
     return;
   }
   const memorySlot = context.normalized.slots.memory;
+  const asBackend = isMemoryBackendRequested(
+    entry,
+    memorySlot,
+    record.id,
+    registrationPlan.mode,
+    state.memoryBackendsRequested,
+  );
   const memoryDecisionFor = (kind: PluginRecord["kind"]) =>
-    resolveMemorySlotDecision({
-      id: record.id,
-      kind,
-      slot: memorySlot,
-      selectedId: state.selectedMemoryPluginId,
-    });
+    resolveLoopMemorySlotDecision(state, record.id, memorySlot, kind);
   if (
     registrationPlan.runRuntimeCapabilityPolicy &&
     candidate.origin === "bundled" &&
     hasKind(manifestRecord.kind, "memory") &&
     !isDreamingSidecar
   ) {
-    // Skip bundled memory modules already disabled by slot policy. The authorized
-    // dreaming sidecar remains loadable alongside the selected memory plugin.
     yield;
     const earlyMemoryDecision = memoryDecisionFor(manifestRecord.kind);
-    if (!earlyMemoryDecision.enabled) {
+    if (!earlyMemoryDecision.enabled && !asBackend) {
       disableMemoryPlugin(earlyMemoryDecision.reason);
       return;
     }
@@ -307,7 +295,7 @@ export function* loadRuntimePluginCandidate(params: {
   if (!context.shouldLoadModules && registrationPlan.runRuntimeCapabilityPolicy) {
     yield;
     const memoryDecision = memoryDecisionFor(record.kind);
-    if (!memoryDecision.enabled && !isDreamingSidecar) {
+    if (!memoryDecision.enabled && !isDreamingSidecar && !asBackend) {
       disableMemoryPlugin(memoryDecision.reason);
       return;
     }
@@ -315,6 +303,8 @@ export function* loadRuntimePluginCandidate(params: {
       state.selectedMemoryPluginId = record.id;
       state.memorySlotMatched = true;
       record.memorySlotSelected = true;
+    } else if (asBackend && !isDreamingSidecar && hasKind(record.kind, "memory")) {
+      record.memoryBackend = true;
     }
   }
   const beforeConfigValidation = performance.now();
@@ -385,8 +375,6 @@ export function* loadRuntimePluginCandidate(params: {
       }
       const catalog = source.capabilityCatalog.value;
       if (Object.hasOwn(catalog, catalogRequest.family)) {
-        // Index the managed collections: native iterators would yield unbound provider objects.
-        // Catalog callables belong to their shared inventory, not a per-family runtime instance.
         const speechProviders = catalog.speechProviders ?? [];
         for (const index of speechProviders.keys()) {
           params.registryBuilder.registerSpeechProvider(record, speechProviders[index]!);
@@ -402,7 +390,6 @@ export function* loadRuntimePluginCandidate(params: {
         for (const index of voiceProviders.keys()) {
           params.registryBuilder.registerRealtimeVoiceProvider(record, voiceProviders[index]!);
         }
-        // Descriptor coverage must never satisfy full-runtime containment checks.
         record.imported = false;
         record.capabilityCatalog = capabilityCatalogFamilies.filter((key) =>
           Object.hasOwn(catalog, key),
@@ -417,7 +404,6 @@ export function* loadRuntimePluginCandidate(params: {
         { cause: error },
       );
     }
-    // Shipped register()-only plugins and families omitted by a catalog keep runtime discovery.
   }
 
   const runtimeCandidateEntry =
@@ -442,7 +428,6 @@ export function* loadRuntimePluginCandidate(params: {
     runtimeCandidateEntry;
   if (cliMetadata) {
     const source = resolveCliMetadataEntrySource(candidate.rootDir, candidate.source);
-    // Bundled metadata must never initialize a heavy runtime entry just to render CLI help.
     if (!source && candidate.origin === "bundled") {
       yield;
       finish();
@@ -451,7 +436,6 @@ export function* loadRuntimePluginCandidate(params: {
     selectedEntry = { source: source ?? candidate.source, rootDir: pluginRoot };
   }
   const loadEntry = recovery ? selectedEntry : resolvePluginRuntimeExecutionArtifact(selectedEntry);
-  // Preserve the artifact that actually ran; metadata does not complete runtime registration.
   const artifactSelection = bindPluginRuntimeArtifactSelection(record, {
     ...artifactParams,
     source: candidate.source,
@@ -517,8 +501,6 @@ export function* loadRuntimePluginCandidate(params: {
     };
     try {
       if (!recovery) {
-        // Host callers await acquisition after selection and policy checks. Synchronous
-        // CLI consumers skip this step and use the same loader's inline acquisition.
         yield async () => {
           const started = performance.now();
           try {
@@ -529,8 +511,6 @@ export function* loadRuntimePluginCandidate(params: {
         };
       }
     } finally {
-      // Failed acquisition is still a load attempt. Publish it in manifest order,
-      // before evaluation can run top-level code or throw.
       if (!cliMetadata) {
         recordImportedPluginId(record.id);
       }
@@ -602,17 +582,25 @@ export function* loadRuntimePluginCandidate(params: {
     }
     if (registrationPlan.runRuntimeCapabilityPolicy && !isDreamingSidecar) {
       const memoryDecision = memoryDecisionFor(record.kind);
-      if (!memoryDecision.enabled) {
+      if (!memoryDecision.enabled && asBackend) {
+        registrationPlan = memoryBackendPlan();
+        record.memoryBackend = true;
+      } else if (!memoryDecision.enabled) {
         params.registryBuilder.rollbackPluginGlobalSideEffects(record.id, record);
         disableMemoryPlugin(memoryDecision.reason);
         return;
-      }
-      if (memoryDecision.selected && hasKind(record.kind, "memory")) {
+      } else if (memoryDecision.selected && hasKind(record.kind, "memory")) {
         state.selectedMemoryPluginId = record.id;
         record.memorySlotSelected = true;
+      } else if (asBackend && hasKind(record.kind, "memory")) {
+        record.memoryBackend = true;
       }
     }
     if (params.validateOnly) {
+      const ownedDefinition = instance?.wrap(definition) ?? definition;
+      for (const collector of ownedDefinition?.securityAuditCollectors ?? []) {
+        params.registryBuilder.registerSecurityAuditCollector(record, collector);
+      }
       finish();
       return;
     }
@@ -632,8 +620,7 @@ export function* loadRuntimePluginCandidate(params: {
     beforeRegister = performance.now();
     const registerPlugin = () => {
       const ownedDefinition = instance?.wrap(definition) ?? definition;
-      // Headless nodes also use non-activating registries; their commands remain available.
-      if (!cliMetadata) {
+      if (!cliMetadata && registrationPlan.mode !== "memory-backend") {
         for (const command of ownedDefinition?.nodeHostCommands ?? []) {
           params.registryBuilder.registerNodeHostCommand(record, command);
         }
@@ -663,17 +650,12 @@ export function* loadRuntimePluginCandidate(params: {
     } else {
       traceRun(registerPlugin);
     }
-    // Dashboard entries stay inside the same registry snapshot as their RPC handlers.
-    // Non-activating snapshots are private until cached activation; rollback restores both.
     if (!cliMetadata && registrationPlan.runRuntimeCapabilityPolicy) {
       registerPluginDashboardCapabilities({ record, registry });
-      // Publish completion only after the capability-enabled register pass succeeds.
       artifactSelection.runtimeRegistrationComplete = true;
     }
     finish();
     if (clearMismatchedQuarantineAfterLoad) {
-      // Plugin ids can intentionally shadow an installed source via load.paths.
-      // Clear stale install state only after the selected override registers.
       clearActiveDegradedPlugin(pluginId);
     }
   } catch (error) {
@@ -705,23 +687,15 @@ export function* loadRuntimePluginCandidate(params: {
     });
     failed = true;
   } finally {
-    const elapsed = performance.now() - beforeModuleLoad;
-    const registerMs =
-      beforeRegister === undefined ? undefined : performance.now() - beforeRegister;
-    detailPluginStartupTrace(params.options.startupTrace, record.id, [
-      ["configValidationMs", configValidationMs],
-      ["artifactPreparationMs", artifactPreparationMs],
-      ["loadMs", moduleLoadMs || elapsed],
-      ["modulePreparationMs", modulePreparationMs],
-      ["loadFailedCount", failed && beforeRegister === undefined ? 1 : 0],
-      ...(registerMs === undefined
-        ? []
-        : ([
-            ["registerMs", registerMs],
-            ["loadAndRegisterMs", elapsed],
-            ["registerFailedCount", failed ? 1 : 0],
-          ] as const)),
-    ]);
+    recordPluginStartupDiagnostics(params, record, {
+      beforeModuleLoad,
+      beforeRegister,
+      configValidationMs,
+      artifactPreparationMs,
+      moduleLoadMs,
+      modulePreparationMs,
+      failed,
+    });
   }
 }
 

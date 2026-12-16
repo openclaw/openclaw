@@ -1,4 +1,3 @@
-// Read-only Doctor must not rotate a server credential into a discarded database.
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBundleMcpToolRuntime } from "../agents/agent-bundle-mcp-tools.js";
@@ -144,7 +143,9 @@ describe("Doctor OAuth snapshot isolation", () => {
     async ({ lane, rejected }) => {
       await withOpenClawTestState({ prefix: "openclaw-doctor-oauth-" }, async (state) => {
         const cfg = {
-          agents: { entries: { main: { workspace: state.workspaceDir } } },
+          agents: {
+            entries: { main: { workspace: state.workspaceDir, model: "openai/gpt-6-astra" } },
+          },
           mcp: {
             servers: {
               [SERVER_NAME]: {
@@ -159,13 +160,14 @@ describe("Doctor OAuth snapshot isolation", () => {
         const network = rotatingOAuthServer(rejected);
         mocks.fetch.mockImplementation(network.fetch);
         await withMcpOAuthProviderForTest({ identity: IDENTITY }, async (provider) => {
-          await provider.saveClientInformation?.({ client_id: "fixture-client" });
+          await provider.saveClientInformation?.({ client_id: "fixture-client", issuer: ISSUER });
           await provider.saveDiscoveryState?.({ authorizationServerUrl: ISSUER });
           await provider.saveTokens({
             access_token: "fixture-access-0",
             refresh_token: "fixture-refresh-0",
             token_type: "Bearer",
             expires_in: rejected ? 3600 : -1,
+            issuer: ISSUER,
           });
         });
         const databasePath = resolveOpenClawStateSqlitePath(process.env);
@@ -196,7 +198,6 @@ describe("Doctor OAuth snapshot isolation", () => {
           }),
         );
 
-        // Normal runtime probing still rotates exactly once and commits the replacement.
         const liveRuntime = await createBundleMcpToolRuntime({
           cfg,
           workspaceDir: state.workspaceDir,

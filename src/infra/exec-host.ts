@@ -1,15 +1,12 @@
-// Sends HMAC-protected exec host requests over the local socket.
 import crypto from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
 
-// Allow the companion's 15 s approval prompt before execution, then 5 s for its reply.
 const EXEC_HOST_RESPONSE_GRACE_MS = 20_000;
+const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
 
-// Exec host requests cross the local JSONL socket boundary into a privileged
-// runner, so payloads stay explicit and HMAC-protected.
 export type ExecHostRequest = {
   command: string[];
   rawCommand?: string | null;
@@ -44,7 +41,6 @@ export type ExecHostResponse =
   | { ok: true; payload: ExecHostRunResult }
   | { ok: false; error: ExecHostError };
 
-/** Send an authenticated exec request over the host JSONL socket. */
 export async function requestExecHostViaSocket(params: {
   socketPath: string;
   token: string;
@@ -56,18 +52,15 @@ export async function requestExecHostViaSocket(params: {
   if (!socketPath || !token) {
     return null;
   }
-  // Zero disables both command and response deadlines.
   const timeoutMs =
     params.timeoutMs ??
-    (request.timeoutMs === 0
+    (request.timeoutMs !== undefined && (request.timeoutMs ?? 0) === 0
       ? 0
       : addTimerTimeoutGraceMs(request.timeoutMs, EXEC_HOST_RESPONSE_GRACE_MS)) ??
     20_000;
   const requestJson = JSON.stringify(request);
   const nonce = crypto.randomBytes(16).toString("hex");
   const ts = Date.now();
-  // The host validates the exact JSON payload with nonce and timestamp, so the
-  // command body cannot be modified without invalidating the request HMAC.
   const hmac = crypto
     .createHmac("sha256", token)
     .update(`${nonce}:${ts}:${requestJson}`)
@@ -80,6 +73,17 @@ export async function requestExecHostViaSocket(params: {
     hmac,
     requestJson,
   });
+  const payloadBytes = Buffer.byteLength(payload);
+  if (payloadBytes > EXEC_HOST_MAX_REQUEST_BYTES) {
+    return {
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        reason: "too-large",
+        message: `INVALID_REQUEST: macOS app exec host request is ${payloadBytes} bytes (limit ${EXEC_HOST_MAX_REQUEST_BYTES}); write long scripts or data to a file and run that instead`,
+      },
+    };
+  }
 
   return await requestJsonlSocket<ExecHostResponse>({
     socketPath,

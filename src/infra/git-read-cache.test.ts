@@ -14,6 +14,17 @@ import { runGitWorkerOperation } from "./git-worker.js";
 
 vi.mock("./git-worker.js", () => ({ runGitWorkerOperation: vi.fn() }));
 
+const branchChanges = vi.hoisted(() => new Map<string, (file?: string, event?: string) => void>());
+// mock-isolation: drive native ref events without installing watchers on synthetic checkout paths.
+vi.mock("./owned-directory-observation.js", () => ({
+  observeOwnedDirectory: vi.fn(
+    (directory: string, changed: (file?: string, event?: string) => void) => {
+      branchChanges.set(directory, changed);
+      return { close: () => branchChanges.delete(directory), isWatching: () => true };
+    },
+  ),
+}));
+
 const gitRead = vi.fn<typeof runGitWorkerOperation>();
 const readRevision = vi.fn<() => Promise<GitReadOperations["checkout.revision"]["output"]>>();
 
@@ -77,6 +88,114 @@ function collectCheckoutDiffPhases() {
 }
 
 describe("typed Git read ownership", () => {
+  it("returns branch snapshots while one shared Git read is blocked", async () => {
+    const ready = {
+      branches: [{ name: "main", kind: "local" as const }],
+      repositoryStatus: "git" as const,
+    };
+    const held = holdRead("repository.branches", ready);
+    const operation = {
+      type: "repository.branches" as const,
+      input: { repoRoot: "/slow-picker", includeRepositoryStatus: true },
+    };
+    const changed = vi.fn();
+    let replies: unknown;
+    const calls = Promise.all(
+      Array.from({ length: 8 }, () =>
+        runGitReadOperation(operation, { snapshot: true, onRefresh: changed }),
+      ),
+    );
+    void calls.then((value) => {
+      replies = value;
+    });
+    await vi.waitFor(
+      () =>
+        expect(replies).toEqual(
+          Array.from({ length: 8 }, () => ({ branches: [], refreshing: true })),
+        ),
+      { timeout: 200 },
+    );
+    expect(workerCalls("repository.branches")).toHaveLength(1);
+    held.resolve(ready);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(8));
+    expect(await runGitReadOperation(operation, { snapshot: true })).toEqual(ready);
+    expect(workerCalls("repository.branches")).toHaveLength(1);
+
+    branchChanges.get("/slow-picker/.git")!("packed-refs", "rename");
+    const refreshed = { ...ready, branches: [{ name: "next", kind: "local" as const }] };
+    const refresh = holdRead("repository.branches", refreshed);
+    expect(await runGitReadOperation(operation, { snapshot: true, onRefresh: changed })).toEqual({
+      ...ready,
+      refreshing: true,
+    });
+    expect(
+      await runGitReadOperation(
+        { ...operation, input: { repoRoot: "/slow-picker" } },
+        { snapshot: true },
+      ),
+    ).toEqual({ branches: ready.branches, refreshing: true });
+    expect(workerCalls("repository.branches")).toHaveLength(2);
+    const discovered = {
+      ...refreshed,
+      observation: { root: "/slow-picker", gitDir: "/slow-picker/.git", commonDir: "/shared.git" },
+    };
+    refresh.resolve(discovered);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(9));
+    expect(await runGitReadOperation(operation, { snapshot: true })).toEqual(refreshed);
+    branchChanges.get("/shared.git/reftable")!("tables.list", "rename");
+    const failed = holdRead("repository.branches", refreshed);
+    expect(await runGitReadOperation(operation, { snapshot: true, onRefresh: changed })).toEqual({
+      ...refreshed,
+      refreshing: true,
+    });
+    failed.reject(new Error("blocked Git"));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(10));
+    expect(await runGitReadOperation(operation, { snapshot: true })).toEqual({
+      ...refreshed,
+      branchesUnavailable: true,
+    });
+    await drainGlobalSingletonLifecycleState();
+  });
+
+  it.each([0, -3_600_000])("retries discovery after wall step %i", async (step) => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    onTestFinished(() => drainGlobalSingletonLifecycleState());
+    const operation = {
+      type: "repository.branches" as const,
+      input: { repoRoot: "/new-checkout/nested", includeRepositoryStatus: true },
+    };
+    const notGit = { branches: [], repositoryStatus: "not_git" as const };
+    gitRead.mockResolvedValueOnce(notGit);
+    const initial = createDeferredCore();
+    await runGitReadOperation(operation, { snapshot: true, onRefresh: initial.resolve });
+    await initial.promise;
+    expect(await runGitReadOperation(operation, { snapshot: true })).toEqual(notGit);
+    const ready = {
+      branches: [{ name: "main", kind: "local" as const }],
+      repositoryStatus: "git" as const,
+    };
+    const held = holdRead("repository.branches", ready);
+    vi.setSystemTime(Date.now() + step);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(workerCalls("repository.branches")).toHaveLength(1);
+    const refreshed = createDeferredCore();
+    expect(
+      await runGitReadOperation(operation, { snapshot: true, onRefresh: refreshed.resolve }),
+    ).toEqual({ ...notGit, refreshing: true });
+    const discovered = {
+      ...ready,
+      observation: {
+        root: "/new-checkout",
+        gitDir: "/new-checkout/.git",
+        commonDir: "/new-checkout/.git",
+      },
+    };
+    held.resolve(discovered);
+    await refreshed.promise;
+    expect(await runGitReadOperation(operation, { snapshot: true })).toEqual(ready);
+    expect(workerCalls("repository.branches")).toHaveLength(2);
+  });
+
   it("retains interleaved PR histories while sharing checks of the same checkout refs", async () => {
     const read = (sha: string, branch = "feature", refreshIndex = false) =>
       runGitReadOperation({
@@ -100,14 +219,12 @@ describe("typed Git read ownership", () => {
       { creatable: false, stats: null },
     ];
     expect(await Promise.all([read("a"), read("b")])).toEqual(expected);
-    // One worktree check and one refs check, independent of each session's PR receipts.
     expect(readRevision).toHaveBeenCalledTimes(2);
     expect(gitRead).toHaveBeenCalledTimes(2);
     expect(await read("a")).toEqual(expected[0]);
     expect(await read("b")).toEqual(expected[1]);
     expect(gitRead).toHaveBeenCalledTimes(2);
 
-    // The result includes branch and index-refresh policy; neither may cross slots.
     await read("a", "other");
     await read("a", "feature", true);
     expect(gitRead).toHaveBeenCalledTimes(4);
@@ -321,7 +438,6 @@ describe("typed Git read ownership", () => {
     await vi.waitFor(() => expect(gitRead).toHaveBeenCalledOnce());
     vi.advanceTimersByTime(15_000);
     const second = read("second");
-    // Admit the second viewer through its async revision check before settling the scan.
     await vi.advanceTimersByTimeAsync(0);
     expect(gitRead).toHaveBeenCalledOnce();
     held.resolve({ ...emptyDiff, additions: 2 });

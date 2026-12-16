@@ -4,16 +4,19 @@ import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-sessio
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccess,
 } from "../../lib/session-method-access.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import type { SessionPlacementRecovery } from "../../lib/sessions/session-placement-recovery.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { assertUploadsEnabled, uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
-import { CHAT_COMPOSER_DRAFT_STORAGE_ERROR } from "../chat/composer-persistence-feedback.ts";
+import { chatComposerDraftStorageError } from "../chat/composer-persistence-feedback.ts";
 import type { buildLocalUserMessage } from "../chat/user-message-content.ts";
 import { NewSessionAttachmentDraft } from "./attachment-draft.ts";
+import { BackgroundCreatePreview } from "./background-create-preview.ts";
 import { promptNewSessionNotifications } from "./background-session-notice.ts";
 import { NewSessionCapabilities } from "./capabilities.ts";
 import * as catalog from "./catalog-target.ts";
@@ -65,8 +68,6 @@ export class DraftSubmissionFlow {
   private updateMessage(message: string) {
     if (message !== this.messageText) {
       this.messageText = message;
-      // Search is a projection of this draft. Owner changes and acceptance must
-      // retire its pending query just like an explicit edit does.
       this.callbacks.onMessageChange?.(message);
     }
   }
@@ -76,12 +77,11 @@ export class DraftSubmissionFlow {
     message: ReturnType<typeof buildLocalUserMessage>;
   } | null = null;
   private blockedSubmitAttempt = false;
-  private rejectedPromptError: string | null = null;
   submissionOutcomeUnknown: SubmissionOutcomeReason | null = null;
   private readonly startedSession = new StartedSessionNavigation();
+  private readonly backgroundPreview = new BackgroundCreatePreview();
   error: string | null = null;
-  private submitRequest = new AbortController();
-  private readonly sessionStartup: DraftSessionStartup;
+  readonly sessionStartup: DraftSessionStartup;
   readonly pendingPlacement = new PendingSessionPlacementRecoveryState(() => this.read().context);
   readonly attachmentDraft: NewSessionAttachmentDraft;
   readonly composerDraft = createComposerDraftSource(() => ({
@@ -115,7 +115,13 @@ export class DraftSubmissionFlow {
       callbacks.changed,
       () => (this.startedSession.current = null),
     );
-    this.sessionStartup = new DraftSessionStartup(gateway);
+    this.sessionStartup = new DraftSessionStartup(gateway, () => ({
+      context: this.read().context,
+      client: this.gateway.client,
+      params: this.buildDraftSessionCreateParams(),
+      access: this.submissionAccess(),
+      changed: this.callbacks.changed,
+    }));
     this.draftPersistence = new NewSessionDraftPersistence(
       () => ({
         message: this.messageText,
@@ -129,10 +135,9 @@ export class DraftSubmissionFlow {
           ...state,
           visibility: resetVisibility ? "normal" : this.visibilityValue,
         }),
-      () => this.setError(CHAT_COMPOSER_DRAFT_STORAGE_ERROR),
+      () => this.setError(chatComposerDraftStorageError()),
     );
     this.attachmentDraft = new NewSessionAttachmentDraft(this.draftChanged, () => {
-      this.rejectedPromptError = null;
       this.startedSession.current = null;
       this.draftPersistence.noteUserMutation();
     });
@@ -165,7 +170,7 @@ export class DraftSubmissionFlow {
   openSubmittedSession() {
     return this.startedSession.openSubmission(this.read().context, this.completedSubmission, {
       capture: () => {
-        const requestSignal = this.captureSubmitRequest();
+        const requestSignal = this.sessionStartup.captureRequest();
         return () => !requestSignal.aborted;
       },
       publish: (message, error) => {
@@ -191,9 +196,6 @@ export class DraftSubmissionFlow {
   }
 
   setMessage(message: string, mentions?: readonly HumanMention[]) {
-    if (message !== this.messageText) {
-      this.rejectedPromptError = null;
-    }
     this.startedSession.current = null;
     this.mentionsValue =
       mentions ?? updateHumanMentions(this.messageText, message, this.mentionsValue);
@@ -203,7 +205,6 @@ export class DraftSubmissionFlow {
   }
 
   restoreMessage(message: string, mentions: readonly HumanMention[] = []) {
-    this.rejectedPromptError = null;
     this.draftPersistence.noteDraftReplaced();
     this.updateMessage(message);
     this.mentionsValue = mentions;
@@ -264,15 +265,13 @@ export class DraftSubmissionFlow {
     this.callbacks.changed();
   }
 
-  /** Audience retirement needs an explicit choice; other gates follow a submit attempt. */
-  blockedSubmitNotice(): string | undefined {
+  blockedSubmitNotice(options: { includePageRendered?: boolean } = {}): string | undefined {
     const block = this.submitBlock();
     if (block?.gate === "draft-unavailable") {
       return block.reason;
     }
-    return this.blockedSubmitAttempt && block && !PAGE_RENDERED_GATES.has(block.gate)
-      ? block.reason
-      : undefined;
+    const showNotice = options.includePageRendered || !PAGE_RENDERED_GATES.has(block?.gate ?? "");
+    return this.blockedSubmitAttempt && showNotice ? block?.reason : undefined;
   }
 
   private buildDraftSessionCreateParams = (options: DraftSessionCreateOverrides = {}) =>
@@ -304,17 +303,22 @@ export class DraftSubmissionFlow {
     const access = readSessionMethodAccess(this.read().context?.gateway.snapshot, {
       method: "sessions.create",
       params: this.buildDraftSessionCreateParams({ visibility: "incognito" }),
+      missingScopeReasonKey: "newSession.incognitoPermissionDenied",
     });
     return access.allowed ? undefined : access.reason;
   }
 
   canSubmit = (): boolean => this.submitBlock() === undefined;
 
-  /** Single owner for submit state, tooltips, and blocked-Enter notices. */
+  canStartTalk(): boolean {
+    return (
+      !this.pendingPlacement.sessionKey &&
+      this.submitBlock()?.gate === "empty-draft" &&
+      !resolveDraftSessionPlacement(this.pendingPlacement, this.place)
+    );
+  }
+
   submitBlock(): NewSessionSubmitBlock | undefined {
-    if (this.rejectedPromptError) {
-      return { gate: "initial-turn-rejected", reason: this.rejectedPromptError };
-    }
     if (
       !catalog.isTarget(this.read().data) &&
       this.attachmentDraft.reads.pendingReads === 0 &&
@@ -335,22 +339,15 @@ export class DraftSubmissionFlow {
       pendingPlacement: this.pendingPlacement,
     });
 
-  private captureSubmitRequest(): AbortSignal {
-    this.submitRequest.abort();
-    this.submitRequest = new AbortController();
-    return this.submitRequest.signal;
-  }
-
   invalidate(outcomeUnknown: SubmissionOutcomeReason | null = null) {
-    this.submitRequest.abort();
+    this.sessionStartup.clearPreparation();
+    this.sessionStartup.abortRequest();
     this.startedSession.current = null;
     const creating = this.activeSubmission?.phase === "creating";
     const interrupted = outcomeUnknown !== null && creating && this.sessionStartup.interrupt();
     if ((outcomeUnknown && creating && !interrupted) || this.sessionStartup.retireChangedOwner()) {
       this.submissionOutcomeUnknown = outcomeUnknown;
     }
-    // A recoverable reconnect still owns the submission; do not flash the draft
-    // while the same frozen create request waits to resume.
     if (!interrupted) {
       this.activeSubmission = null;
     }
@@ -361,7 +358,7 @@ export class DraftSubmissionFlow {
     this.creationComposerValue?.releaseDraft();
     this.creationComposerValue = undefined;
     this.startedSession.clearSubmission();
-    this.rejectedPromptError = null;
+    this.backgroundPreview.clear();
     this.sessionStartup.clear();
     this.blockedSubmitAttempt = false;
     const preservePendingPlacement = Boolean(this.pendingPlacement.sessionKey);
@@ -405,7 +402,15 @@ export class DraftSubmissionFlow {
     this.applyRecoveryDraft(this.pendingPlacement.restore(gatewayUrl, recoveryScope));
   }
 
-  async submit(startup?: DraftStartupResumption, backgroundRequested = false) {
+  async submit(
+    startup?: DraftStartupResumption,
+    backgroundRequested = false,
+    requestedTalkPlayback?: GatewaySpeechPlayback,
+  ) {
+    if (requestedTalkPlayback && !this.canStartTalk()) {
+      return;
+    }
+    const talkPlayback = startup?.talkPlayback ?? requestedTalkPlayback;
     if (!startup && catalog.isTarget(this.read().data)) {
       return this.startInTerminal();
     }
@@ -413,7 +418,7 @@ export class DraftSubmissionFlow {
     const background =
       startup?.background ?? (backgroundRequested && this.visibilityValue !== "draft");
     const context = this.read().context;
-    if (!context || (!startup && !this.canSubmit())) {
+    if (!context || (!startup && !talkPlayback && !this.canSubmit())) {
       this.noteBlockedSubmitAttempt();
       return;
     }
@@ -433,18 +438,20 @@ export class DraftSubmissionFlow {
       return;
     }
     const preparedTitle = this.callbacks.takePreparedTitle?.();
-    const requestSignal = this.captureSubmitRequest();
+    const requestSignal = this.sessionStartup.captureRequest();
     const submittedDraft = this.draftPersistence.captureSubmission();
     const submittedMessage = this.startedSession.messageForTurn(context, input.agentId, input.turn);
+    const foregroundMessage = background ? null : submittedMessage;
+    if (background) {
+      this.startedSession.clearSubmission();
+    }
     const retainSubmittedSession = this.startedSession.captureSubmission(
       context,
       input.agentId,
-      submittedMessage,
+      foregroundMessage,
       () => !requestSignal.aborted,
     );
-    // The draft keeps custody until creation succeeds; this snapshot only makes
-    // foreground submission visible while the Gateway is still admitting it.
-    this.activeSubmission = { phase: "creating", message: submittedMessage };
+    this.activeSubmission = { phase: "creating", message: foregroundMessage };
     this.error = null;
     this.place.browser.close();
     this.callbacks.closeTransientUi();
@@ -460,6 +467,7 @@ export class DraftSubmissionFlow {
       this.startedSession.current = null;
       if (
         !background &&
+        !talkPlayback &&
         this.callbacks.retainForHandoff &&
         (!this.creationComposer || this.creationComposer.acceptedSessionKey)
       ) {
@@ -475,12 +483,6 @@ export class DraftSubmissionFlow {
         this.creationComposer.incognito = true;
       }
       const placementTarget = startup ? null : resolveDraftSessionPlacement(pending, this.place);
-      promptNewSessionNotifications(
-        context,
-        input.message,
-        Boolean(input.apiAttachments?.length),
-        !startup && !input.pendingPlacement,
-      );
       const remoteProject =
         !this.place.hostedEnvironment &&
         !startup &&
@@ -513,7 +515,7 @@ export class DraftSubmissionFlow {
         context,
         params: createParams,
         resumed: Boolean(startup),
-        enabled: !background && !placementTarget,
+        enabled: !background && !placementTarget && !talkPlayback,
         agentId: input.agentId,
         retainDraft: this.callbacks.retainForHandoff,
         message: this.pendingMessage,
@@ -554,26 +556,33 @@ export class DraftSubmissionFlow {
       if (input.apiAttachments?.length) {
         assertUploadsEnabled(context.config);
       }
-      const createRequest =
-        input.pendingPlacement && pending.phase !== "creating"
-          ? Promise.resolve({ key: pending.sessionKey, initialRun: { status: "idle" as const } })
-          : context.sessions.createResult(
-              placementCreateParams ??
-                startup?.params ??
-                this.sessionStartup.start(createParams, background),
-              {
-                reconciliation: "background",
-                signal: requestSignal,
-              },
-            );
+      if (background && !placementTarget) {
+        this.backgroundPreview.begin({
+          context,
+          agentId: input.agentId,
+          params: createParams,
+          resumed: Boolean(startup),
+          message: submittedMessage,
+          displayName: preparedTitle,
+          retry: () => void this.submit(undefined, true),
+        });
+      }
+      const createRequest = this.sessionStartup.create(context, createParams, {
+        pendingKey:
+          input.pendingPlacement && pending.phase !== "creating" ? pending.sessionKey : undefined,
+        resumedParams: placementCreateParams ?? startup?.params,
+        background,
+        talkPlayback,
+        allowPrepared: !placementTarget && !talkPlayback,
+        signal: requestSignal,
+      });
+      promptNewSessionNotifications(context, input, !startup, background, createRequest);
       instant = beginInstant?.();
       const result = await createRequest;
       if (result && !placementTarget && result.initialRun.status !== "rejected") {
         worktreeNameCleanup = input.consumeWorktreeName?.();
       }
       if (requestSignal.aborted && !placementTarget) {
-        // Leaving the view cancels navigation, not a confirmed send. Retire only
-        // the captured source draft; the current route may already hold new input.
         if (result && result.initialRun.status !== "rejected") {
           await this.clearSubmittedDraft(true, submittedDraft, false);
         }
@@ -633,19 +642,12 @@ export class DraftSubmissionFlow {
               ...result,
               client: input.client,
               agentId: input.agentId,
+              talkPlayback,
             }),
         });
         return;
       }
       await completeInitialSessionTurn({
-        onRejectedPrompt:
-          background && this.callbacks.retainRejectedPrompt
-            ? (error) => {
-                this.rejectedPromptError = error;
-                this.error = error;
-                this.sessionStartup.clear();
-              }
-            : undefined,
         context,
         client: input.client,
         agentId: input.agentId,
@@ -654,6 +656,7 @@ export class DraftSubmissionFlow {
         instant,
         composer: this.creationComposer,
         navigation: this.startedSession,
+        talkPlayback,
         isCurrent: () => !requestSignal.aborted,
         clearDraft: (release, keepPending) => {
           if (keepPending !== false) {
@@ -664,20 +667,19 @@ export class DraftSubmissionFlow {
           }
           return this.clearSubmittedDraft(release, submittedDraft, keepPending);
         },
-        completeInBackground: input.completeInBackground,
+        completeInBackground: this.backgroundPreview.admitBefore(input.completeInBackground),
         onAccepted: () => this.callbacks.onAccepted?.({ ...result, agentId: input.agentId }),
         finishNavigation: () => this.sessionStartup.clear(),
       });
     } catch (error) {
       if (!requestSignal.aborted && this.gateway.client === input.client) {
         this.sessionStartup.clear();
-        this.error = error instanceof Error ? error.message : String(error);
+        this.error = formatUiError(error);
         if (instant) {
           await instant.rollback();
         }
       }
     } finally {
-      // Accepted preference writes outlive the draft; they must not hold chat admission.
       if (worktreeNameCleanup || instant) {
         await Promise.all([worktreeNameCleanup, instant?.finish()]);
       }
@@ -685,6 +687,7 @@ export class DraftSubmissionFlow {
         this.activeSubmission = null;
         this.callbacks.changed();
       }
+      this.backgroundPreview.settle(this.error, this.submitting);
     }
   }
 
@@ -697,7 +700,7 @@ export class DraftSubmissionFlow {
       capture: (client) => {
         this.blockedSubmitAttempt = false;
         this.error = null;
-        const requestSignal = this.captureSubmitRequest();
+        const requestSignal = this.sessionStartup.captureRequest();
         const submitted = this.draftPersistence.captureSubmission();
         const isRequestCurrent = () => !requestSignal.aborted;
         return {
@@ -718,7 +721,6 @@ export class DraftSubmissionFlow {
 
   private clearSubmittedDraft(release: boolean, draft: NewSessionDraftHandoff, keepPending = true) {
     return this.draftPersistence.clearSubmittedDraft(draft, () => {
-      // Acceptance consumes only the captured mutation, not a newer route's input.
       if (!keepPending) {
         this.activeSubmission = null;
       } else if (this.activeSubmission) {
@@ -734,7 +736,8 @@ export class DraftSubmissionFlow {
   }
 
   disconnect() {
-    this.submitRequest.abort();
+    this.sessionStartup.abortRequest();
+    this.backgroundPreview.clear();
     this.creationComposerValue?.releaseDraft();
     this.pendingPlacement.releaseClaim();
     this.startedSession.current = null;

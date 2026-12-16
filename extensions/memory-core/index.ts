@@ -25,7 +25,7 @@ import { registerShortTermPromotionDreaming } from "./src/dreaming.js";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
 import {
   buildMemoryPromptSection,
-  buildProjectMemoryWriteInstruction,
+  buildMemoryFileInstructions,
   MEMORY_GET_TOOL_CONTRACT,
   MEMORY_SEARCH_TOOL_CONTRACT,
   resolveMemoryToolContext,
@@ -33,6 +33,7 @@ import {
   type MemoryToolOptions,
 } from "./src/memory-tool-contract.js";
 import { prepareMemoryManagerReload, retainMemoryIndexingAgents } from "./src/memory/lifecycle.js";
+import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
 
@@ -202,10 +203,7 @@ function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRunti
       return await classifyWorkspaceMemoryPaths(params);
     },
     resolveMemoryBackendConfig,
-    async closeAllMemorySearchManagers() {
-      const { createMemoryRuntime } = await loadRuntimeProviderModule();
-      await createMemoryRuntime(host).closeAllMemorySearchManagers();
-    },
+    closeAllMemorySearchManagers,
     async closeMemorySearchManager(params) {
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
       await createMemoryRuntime(host).closeMemorySearchManager(params);
@@ -229,6 +227,7 @@ export default definePluginEntry({
       runInBackgroundContext: api.lifecycle.runInBackgroundContext,
     } satisfies MemoryCoreRuntimeHost;
     configureMemoryCoreDreamingState(openKeyedStore);
+    const memorySlotSelected = normalizePluginsConfig(api.config.plugins).slots.memory === api.id;
     const memoryRuntime = createLazyMemoryRuntime(host);
     let indexStartup: Promise<void> | undefined;
     const stopIndex = async (close: () => Promise<void> | undefined) => {
@@ -259,13 +258,11 @@ export default definePluginEntry({
         }
       });
     });
-    if (normalizePluginsConfig(api.config.plugins).slots.memory === api.id) {
+    if (memorySlotSelected) {
       api.registerService({
         id: "memory-core-index",
         reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
         start({ config, logger }) {
-          // Restore watched indexes without opening untouched agents' databases
-          // and workers just because another agent used memory before this reload.
           const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
           if (agentIds.length === 0) {
             return;
@@ -282,11 +279,9 @@ export default definePluginEntry({
               }),
             );
           };
-          // Database preparation starts after services return; joining here deadlocks startup.
           indexStartup = api.lifecycle.runInBackgroundContext
             ? api.lifecycle.runInBackgroundContext(activate)
             : activate();
-          // Forced retirement may reject before the cleanup owner reaches this task.
           void indexStartup.catch(() => {});
         },
         stop: () => stopIndex(() => memoryRuntime.closeAllMemorySearchManagers?.()),
@@ -316,14 +311,13 @@ export default definePluginEntry({
       recallToolNames: ["memory_search", "memory_get"],
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
+      ...(memorySlotSelected ? { workspacePromptBuilder: buildMemoryFileInstructions } : {}),
       promptBuilder: (params) => {
-        // Curated writes use file tools, so project guidance is independent of recall availability.
-        const projectInstruction = buildProjectMemoryWriteInstruction(params.projectKey);
         if (
-          !params.availableTools.has("memory_search") &&
-          !params.availableTools.has("memory_get")
+          !memorySlotSelected ||
+          (!params.availableTools.has("memory_search") && !params.availableTools.has("memory_get"))
         ) {
-          return projectInstruction;
+          return [];
         }
         const liveConfig = api.runtime.config?.current ? api.runtime.config.current() : api.config;
         const context = resolveMemoryToolContext({
@@ -332,7 +326,7 @@ export default definePluginEntry({
           agentId: params.agentId,
           agentSessionKey: params.agentSessionKey,
         });
-        return [...(context ? buildMemoryPromptSection(params) : []), ...projectInstruction];
+        return context ? buildMemoryPromptSection(params) : [];
       },
       flushPlanResolver: buildMemoryFlushPlan,
       runtime: memoryRuntime,
@@ -345,19 +339,21 @@ export default definePluginEntry({
       },
     });
 
-    for (const contract of [MEMORY_SEARCH_TOOL_CONTRACT, MEMORY_GET_TOOL_CONTRACT]) {
-      api.registerTool(
-        (ctx) =>
-          createLazyMemoryTool({
-            options: resolveMemoryToolOptions(ctx, host),
-            contract,
-            load: (module, options) =>
-              contract.name === "memory_search"
-                ? module.createMemorySearchTool(options)
-                : module.createMemoryGetTool(options),
-          }),
-        { names: [contract.name], workspaceAccess: "execute" },
-      );
+    if (memorySlotSelected) {
+      for (const contract of [MEMORY_SEARCH_TOOL_CONTRACT, MEMORY_GET_TOOL_CONTRACT]) {
+        api.registerTool(
+          (ctx) =>
+            createLazyMemoryTool({
+              options: resolveMemoryToolOptions(ctx, host),
+              contract,
+              load: (module, options) =>
+                contract.name === "memory_search"
+                  ? module.createMemorySearchTool(options)
+                  : module.createMemoryGetTool(options),
+            }),
+          { names: [contract.name], workspaceAccess: "execute" },
+        );
+      }
     }
 
     api.registerTool(
@@ -395,8 +391,8 @@ export default definePluginEntry({
           agentId,
           prompt: event.prompt,
           assertCurrent: invocation.assertActive,
-          ...((ctx.channelId ?? ctx.chatId)
-            ? { channel: (ctx.channelId ?? ctx.chatId) as string }
+          ...((ctx.chatId ?? ctx.channelId)
+            ? { channel: (ctx.chatId ?? ctx.channelId) as string }
             : {}),
           ...((ctx.channel ?? ctx.messageProvider)
             ? { provider: (ctx.channel ?? ctx.messageProvider) as string }

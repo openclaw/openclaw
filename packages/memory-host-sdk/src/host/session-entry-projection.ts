@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
@@ -8,25 +8,98 @@ import { avoidTrailingHighSurrogateBreak } from "@openclaw/normalization-core/ut
 import type { SessionResetRecallCutoff } from "./session-reset-recall.js";
 import type { MemoryEntryProvenance } from "./types.js";
 
-export function hashSessionEntrySnapshot(params: {
-  content: string;
-  lineMap: readonly number[];
-  messageTimestampsMs: readonly number[];
-  lineProvenance: readonly MemoryEntryProvenance[];
-  resetRecallCutoff: SessionResetRecallCutoff;
-}): string {
-  // Preserve persisted hash bytes without flattening another full export string.
-  return createHash("sha256")
-    .update(params.content)
-    .update("\n")
-    .update(params.lineMap.join(","))
-    .update("\n")
-    .update(params.messageTimestampsMs.join(","))
-    .update("\n")
-    .update(JSON.stringify(params.lineProvenance))
-    .update("\n")
-    .update(JSON.stringify(params.resetRecallCutoff))
-    .digest("hex");
+type SessionEntryLineRun = {
+  sourceLine: number;
+  timestampMs: number;
+  provenance: MemoryEntryProvenance;
+  lines: number;
+};
+
+const HASH_FLUSH_CHARS = 64 * 1024;
+
+export function createSessionEntryHasher(prefixLineCount?: number) {
+  let content = createHash("sha256");
+  let runs: SessionEntryLineRun[] = [];
+  let lineCount = 0;
+  let prefix: Hash | undefined;
+  const capturePrefix = () => {
+    if (prefixLineCount === lineCount) {
+      prefix = content.copy();
+    }
+  };
+  capturePrefix();
+  const digest = (
+    hash: Hash,
+    limit: number,
+    resetRecallCutoff: SessionResetRecallCutoff,
+  ): string => {
+    let buffer = "";
+    const write = (text: string) => {
+      buffer += text;
+      if (buffer.length >= HASH_FLUSH_CHARS) {
+        hash.update(buffer);
+        buffer = "";
+      }
+    };
+    const writeFacts = (encode: (run: SessionEntryLineRun) => string, separator: string): void => {
+      let remaining = limit;
+      let first = true;
+      for (const run of runs) {
+        if (remaining <= 0) {
+          break;
+        }
+        const value = encode(run);
+        const count = Math.min(run.lines, remaining);
+        for (let index = 0; index < count; index++) {
+          write(first ? value : separator + value);
+          first = false;
+        }
+        remaining -= count;
+      }
+    };
+    write("\n");
+    writeFacts((run) => String(run.sourceLine), ",");
+    write("\n");
+    writeFacts((run) => String(run.timestampMs), ",");
+    write("\n[");
+    writeFacts((run) => JSON.stringify(run.provenance), ",");
+    write("]\n");
+    write(JSON.stringify(resetRecallCutoff));
+    hash.update(buffer);
+    return hash.digest("hex");
+  };
+  return {
+    get lineCount() {
+      return lineCount;
+    },
+    append(lines: readonly string[], facts: Omit<SessionEntryLineRun, "lines">): void {
+      for (const line of lines) {
+        content.update(lineCount === 0 ? line : `\n${line}`);
+        lineCount++;
+        capturePrefix();
+      }
+      if (lines.length > 0) {
+        runs.push({ ...facts, lines: lines.length });
+      }
+    },
+    reset(): void {
+      content = createHash("sha256");
+      runs = [];
+      lineCount = 0;
+      prefix = undefined;
+      capturePrefix();
+    },
+    finish(resetRecallCutoff: SessionResetRecallCutoff): { hash: string; prefixHash?: string } {
+      const prefixHash =
+        prefix && prefixLineCount !== undefined
+          ? digest(prefix, prefixLineCount, resetRecallCutoff)
+          : undefined;
+      return {
+        hash: digest(content, lineCount, resetRecallCutoff),
+        ...(prefixHash ? { prefixHash } : {}),
+      };
+    },
+  };
 }
 
 export function collectRawSessionText(content: unknown): string | null {
@@ -46,7 +119,6 @@ export function collectRawSessionText(content: unknown): string | null {
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
-/** Retain memory's input facts, not tool results, attachments, or provider replay payloads. */
 export function projectSessionEntryRecord(
   value: unknown,
   prepareTranscriptText: (message: unknown, text: string | undefined) => string | undefined,
@@ -104,10 +176,6 @@ export function projectSessionEntryRecord(
   };
 }
 
-// Keep the historical one-line-per-message export shape for normal turns, but
-// wrap pathological long messages so downstream indexers never ingest a single
-// toxic line. Wrapped continuation lines still map back to the same JSONL line.
-// This limit applies to content only; the role label adds up to 11 chars.
 const SESSION_EXPORT_CONTENT_WRAP_CHARS = 800;
 
 function splitLongSessionLine(text: string): string[] {

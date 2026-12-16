@@ -10,12 +10,24 @@ scenario:
     secondary:
       - agent-runtime.failure-recovery-retry-policy
       - channels.qa-channel-final-reply
-  objective: Verify a provider HTTP 503 after tool execution produces one safe visible channel reply without replaying the tool.
+  objective: Verify a post-tool HTTP 503 gives a member and the Gateway owner one safe notice each in the same room, without replaying either turn.
   gatewayConfigPatch:
+    # Both synthetic senders use this shared room; only Alice owns the Gateway.
+    channels:
+      qa-channel:
+        groups:
+          qa-provider-http-503:
+            requireMention: true
+    commands:
+      ownerAllowFrom: [qa-channel:alice]
     # Isolate this scenario from model-fallback replay policy. The regression
     # target is the outer channel failure mapping after a post-tool 503.
+    ui:
+      prefs:
+        locale: en-US
     agents:
       defaults:
+        userTimezone: UTC
         model:
           fallbacks: []
       entries:
@@ -24,7 +36,8 @@ scenario:
             fallbacks: []
   successCriteria:
     - The mock provider plans one read before returning HTTP 503 on the post-tool request.
-    - The channel receives the existing sanitized temporary-provider-error reply exactly once.
+    - Each inbound message gets exactly one classified notice on the original account and in the shared room.
+    - Both notices describe the busy service, the provider’s retry deadline and possible completed work; only the owner gets the Models recovery step.
     - OpenClaw does not replay the tool-backed turn after the HTTP 503.
     - Raw provider diagnostics are not delivered to the channel.
   docsRefs:
@@ -37,20 +50,30 @@ scenario:
     kind: flow
     retryCount: 0
     channel: qa-channel
-    summary: Run one channel turn whose mock provider returns HTTP 503 after a tool result, then verify one sanitized reply and no tool replay.
+    summary: Run member and owner turns in the same qa-channel room against mock-openai, then capture their attributed notices and read counts.
     config:
       requiredProviderMode: mock-openai
       conversationId: qa-provider-http-503
       promptSnippet: Provider HTTP 503 after tool QA check
       prompt: "@openclaw Provider HTTP 503 after tool QA check: read QA_KICKOFF_TASK.md, then reply."
-      expectedReply: "⚠️ The model provider returned a temporary internal error before replying. Try again in a moment, or switch to another model if it keeps happening."
+      cause: This assistant’s AI service is busy. Check the conversation for completed work before trying again after
+      retryAfterSeconds: 120
+      cases:
+        - role: member
+          senderId: bob
+          senderName: Bob
+          action: ""
+        - role: owner
+          senderId: alice
+          senderName: Alice
+          action: The Gateway owner can choose another model under Models in the OpenClaw app.
 
 flow:
   steps:
-    - name: surfaces one sanitized failure without replaying the tool
+    - name: captures each sender’s classified notice without replaying the tool
       actions:
         - assert:
-            expr: "env.providerMode === config.requiredProviderMode"
+            expr: "env.providerMode === config.requiredProviderMode && env.mock && transport.id === 'qa-channel'"
             message: this seeded scenario is mock-openai only
         - call: waitForGatewayHealthy
           args:
@@ -61,63 +84,110 @@ flow:
             - ref: env
             - 60000
         - call: reset
-        - set: requestCursorBefore
-          value:
-            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor : 0"
-        - sendInbound:
-            conversation:
-              id:
-                expr: config.conversationId
-              kind: channel
-              title: QA Provider Failure
-            senderId: alice
-            senderName: Alice
-            text:
-              expr: config.prompt
-        - call: state.waitFor
-          saveAs: outbound
-          args:
-            - kind: message-text
-              direction: outbound
-              textIncludes:
-                ref: config.expectedReply
-              timeoutMs:
-                expr: liveTurnTimeoutMs(env, 180000)
+        - set: captures
+          value: []
+        - forEach:
+            items: { ref: config.cases }
+            item: actor
+            actions:
+              # Use the same room and provider state. Give the first real Retry-After time to expire
+              # before asking the owner to start another tool-backed turn.
+              - if:
+                  expr: "captures.length > 0"
+                  then:
+                    - call: sleep
+                      args:
+                        [
+                          {
+                            expr: "Math.max(0, captures.at(-1).postTool503At + (config.retryAfterSeconds + 1) * 1000 - Date.now())",
+                          },
+                        ]
+              - set: requestCursorBefore
+                value:
+                  expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
+              - sendInbound:
+                  conversation:
+                    id: { ref: config.conversationId }
+                    kind: channel
+                    title: QA Provider Failure
+                  senderId: { ref: actor.senderId }
+                  senderName: { ref: actor.senderName }
+                  text: { ref: config.prompt }
+                saveAs: inbound
+              # waitForCompletedQaReply rejects isError replies; wait for its underlying
+              # processing acknowledgment, then inspect the retained message instead.
+              - call: waitForQaInboundCompletion
+                args: [{ ref: state }, { ref: inbound }, { expr: "liveTurnTimeoutMs(env, 180000)" }]
+              - call: sleep
+                args: [{ expr: "liveTurnTimeoutMs(env, 8000)" }]
+              - set: allOutbound
+                value:
+                  expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound')"
+              - set: replies
+                value:
+                  expr: "allOutbound.filter((message) => message.replyToId === inbound.id)"
+              - assert:
+                  expr: "replies.length === 1 && allOutbound.length === captures.length + 1 && !captures.some((capture) => capture.sourceId === inbound.id)"
+                  message:
+                    expr: "`${actor.role}: expected one notice for a fresh inbound, saw ${replies.length} attributed and ${allOutbound.length} total`"
+              - set: reply
+                value: { expr: "replies[0]" }
+              - assert:
+                  expr: |-
+                    !reply.deleted && reply.isError === true && !captures.some((capture) => capture.noticeId === reply.id) &&
+                    inbound.senderId === actor.senderId && reply.accountId === transport.accountId &&
+                    reply.conversation.id === config.conversationId && reply.conversation.kind === 'channel' && reply.threadId == null
+                  message: expected a distinct classified notice for the sender’s turn in the original room and account
+              - set: scenarioRequests
+                value:
+                  expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.promptSnippet))"
+              - set: plannedReads
+                value:
+                  {
+                    expr: "scenarioRequests.filter((request) => request.plannedToolName === 'read')",
+                  }
+              - set: postToolRequests
+                value:
+                  {
+                    expr: "scenarioRequests.filter((request) => String(request.toolOutput ?? '').trim().length > 0)",
+                  }
+              - assert:
+                  expr: |-
+                    plannedReads.length === 1 && !!plannedReads[0].plannedToolCallId &&
+                    plannedReads[0].outcome === 'success' && postToolRequests.length >= 1 &&
+                    scenarioRequests.length === 1 + postToolRequests.length &&
+                    postToolRequests.every((request) => request.toolOutputCallId === plannedReads[0].plannedToolCallId && request.outcome === 'error' && request.httpStatus === 503 && Number.isFinite(request.httpFinishedAt))
+                  message:
+                    expr: "`${actor.role}: expected one read and only HTTP 503 continuations of that read; saw ${plannedReads.length} reads, ${postToolRequests.length} continuations and ${scenarioRequests.length} requests`"
+              # The last HTTP response is the one whose Retry-After reaches the reply. Allow
+              # its displayed second or the next if client processing crosses a second boundary.
+              - set: postTool503At
+                value: { expr: "postToolRequests.at(-1).httpFinishedAt" }
+              - set: retryFormatter
+                value:
+                  expr: "new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })"
+              - set: deliveredText
+                value: { expr: "String(reply.text ?? '').replace(/^⚠️?\\s*/u, '')" }
+              - set: observedDeadline
+                value:
+                  expr: |-
+                    [0, 1].map((i) => retryFormatter.format(postTool503At + (config.retryAfterSeconds + i) * 1000))
+                      .find((deadline) =>
+                        deliveredText === [`${config.cause} ${deadline}.`, actor.action].filter(Boolean).join(' '))
+              - set: captures
+                value:
+                  expr: |-
+                    captures.concat([{ role: actor.role, room: reply.conversation.id, sourceId: reply.replyToId,
+                      noticeId: reply.id, text: reply.text, notices: replies.length, plannedReads: plannedReads.length,
+                      postTool503: postToolRequests.length, postTool503At, retryAt: observedDeadline }])
+        # Collect both attributed wire records first. Only approved copy can leave the lab;
+        # a failure prints roles, counts and copy signals, never an unexpected message body.
         - assert:
-            expr: "!outbound.deleted && outbound.accountId === env.transport.accountId && outbound.conversation.id === config.conversationId && outbound.conversation.kind === 'channel' && outbound.isError === true && outbound.text === config.expectedReply"
-            message: expected one classified provider failure on the original account and conversation
-        - call: sleep
-          args:
-            - expr: liveTurnTimeoutMs(env, 8000)
-        - set: conversationOutbound
-          value:
-            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.conversation.id === config.conversationId && message.conversation.kind === 'channel')"
-        - set: scenarioRequests
-          value:
-            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.promptSnippet)) : []"
-        - set: plannedReads
-          value:
-            expr: "scenarioRequests.filter((request) => request.plannedToolName === 'read')"
-        - set: postToolRequests
-          value:
-            expr: "scenarioRequests.filter((request) => String(request.toolOutput ?? '').trim().length > 0)"
-        - assert:
-            expr: conversationOutbound.length === 1
+            expr: "captures.length === 2 && captures.every((c) => c.retryAt)"
             message:
-              expr: "`expected exactly one channel reply after settling, saw ${conversationOutbound.length}: ${JSON.stringify(conversationOutbound.map((message) => String(message.text ?? '')))}`"
-        - assert:
-            expr: "String(conversationOutbound[0]?.text ?? '') === config.expectedReply"
-            message:
-              expr: "`expected the sanitized provider failure reply, saw ${String(conversationOutbound[0]?.text ?? '')}`"
-        - assert:
-            expr: "!env.mock || plannedReads.length === 1"
-            message:
-              expr: "`provider failure turn must plan the read exactly once, saw ${plannedReads.length}`"
-        - assert:
-            expr: "!env.mock || postToolRequests.length >= 1"
-            message: expected at least one post-tool HTTP 503 request
-        - assert:
-            expr: "conversationOutbound.every((message) => !String(message.text ?? '').includes('Service Unavailable') && !String(message.text ?? '').includes('biscuit_baker'))"
-            message:
-              expr: "`raw provider diagnostics leaked into channel replies: ${JSON.stringify(conversationOutbound.map((message) => String(message.text ?? '')))}`"
-      detailsExpr: "`reply=${conversationOutbound.length}; plannedReads=${plannedReads.length}; postTool503=${postToolRequests.length}`"
+              expr: |-
+                `unexpected room notice: ${JSON.stringify(captures.map((c) => ({ role: c.role, notices: c.notices,
+                  plannedReads: c.plannedReads, postTool503: c.postTool503, exactCopy: !!c.retryAt,
+                  busy: c.text?.includes('AI service is busy'), checkWork: c.text?.includes('Check the conversation for completed work'),
+                  models: c.text?.includes('under Models') })))}`
+      detailsExpr: JSON.stringify(captures)

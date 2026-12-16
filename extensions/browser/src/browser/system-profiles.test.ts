@@ -72,7 +72,6 @@ function createSystemProfileFixture(): string {
         is_httponly INTEGER, has_expires INTEGER, samesite INTEGER)
     `);
     const insert = database.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    // v10 AES-CBC fixtures include the host SHA-256 prefix and use "fixture-value".
     const session = "djEw8FLknA8Ona/SEEK8MTWrp/+ee1iVrGr3X9Yj7z27UVFg6JceGIrbjRVGGZ+bWFdL";
     const other = "djEwp3ELZgi3xCQ4ldhiSMXq3DesWjG+/zPQvHcoUFFBAQnyJofxh4DlFFHdHo97Urjj";
     for (const [host, name, encrypted] of [
@@ -116,6 +115,12 @@ function createManagedProfileFixture() {
   };
 }
 
+function expectSnapshotScratchRemoved() {
+  const root = path.join(profileMocks.tempRoot, "openclaw");
+  const contents = fs.readdirSync(root).map((name) => fs.readdirSync(path.join(root, name)));
+  expect(contents).toEqual([[]]);
+}
+
 beforeEach(() => {
   Object.defineProperty(process, "platform", { ...platformDescriptor, value: "darwin" });
   profileMocks.cookiesSetManyViaPlaywright.mockClear();
@@ -135,11 +140,9 @@ it.skipIf(process.platform === "win32")(
     const homeDir = tempDirs.make("openclaw-system-profile-parked-");
     const root = path.join(homeDir, "Library", "Application Support", "Google", "Chrome");
     fs.mkdirSync(root, { recursive: true });
-    // A FIFO parks open() until a writer arrives, like macOS App Data consent awaiting an answer.
     const localState = path.join(root, "Local State");
     execFileSync("mkfifo", [localState]);
     vi.spyOn(os, "homedir").mockReturnValue(homeDir);
-    // Releases a synchronous reader so a regression fails the assertion instead of hanging.
     const valve = spawn(
       "sh",
       ["-c", 'sleep 3; while :; do printf "{}" > "$1"; done', "sh", localState],
@@ -174,7 +177,7 @@ it("removes cookie snapshot scratch when reading invalid SQLite bytes fails", as
   const cookiesFile = createSystemProfileFixture();
   fs.writeFileSync(cookiesFile, "not a SQLite database");
   await expect(readSystemProfileCookies(source)).rejects.toThrow(/not a database/);
-  expect(fs.readdirSync(path.join(profileMocks.tempRoot, "openclaw"))).toEqual([]);
+  expectSnapshotScratchRemoved();
 });
 
 it("imports decrypted and committed WAL cookies without blocking snapshot writes", async () => {
@@ -208,7 +211,7 @@ it("imports decrypted and committed WAL cookies without blocking snapshot writes
     });
     expect(syncFlush).not.toHaveBeenCalled();
     expect(prepare.mock.calls.some(([sql]) => /\b(?:VACUUM|COMMIT)\b/i.test(sql))).toBe(false);
-    expect(fs.readdirSync(path.join(profileMocks.tempRoot, "openclaw"))).toEqual([]);
+    expectSnapshotScratchRemoved();
   } finally {
     writer.close();
   }

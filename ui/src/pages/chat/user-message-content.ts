@@ -1,6 +1,7 @@
 import type { MediaKind } from "@openclaw/media-core/constants";
+import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
-import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import { hasVideoMediaFileExtension } from "../../lib/media-file-extension.ts";
@@ -25,15 +26,17 @@ type UserChatMessageContentBlock = {
 };
 
 type LocalUserMessageInput = {
+  appContext?: ChatAppContextAttachment[];
   workContext?: ChatWorkContext;
   attachments?: readonly ChatAttachment[];
   mentions?: readonly HumanMention[];
   createdAt: number;
   pending?: {
     error?: string;
-    id: string;
+    id?: string;
     state?: string;
   };
+  queueMode?: ChatQueueItem["queueMode"];
   replyToId?: string;
   runId?: string;
   steerTargetRunId?: string;
@@ -50,10 +53,12 @@ type LocalUserMessage = {
   };
 };
 
-/** Bind initial display bytes to their explicit submission, before releasing the draft. */
 export function buildInitialChatSubmission(
   sessionKey: string,
-  input: Pick<LocalUserMessageInput, "text" | "mentions" | "attachments" | "createdAt" | "sender">,
+  input: Pick<
+    LocalUserMessageInput,
+    "text" | "mentions" | "attachments" | "createdAt" | "sender" | "appContext"
+  >,
   owner: object,
   runId?: string,
 ) {
@@ -66,7 +71,6 @@ export function buildInitialChatSubmission(
     : null;
 }
 
-/** Canonical local user-turn projection shared by optimistic and acknowledged sends. */
 export function buildLocalUserMessage(
   input: LocalUserMessageInput,
   retention?: "available" | "complete",
@@ -78,8 +82,6 @@ export function buildLocalUserMessage(
     content.push({ type: "text", text });
   }
   for (const attachment of attachments ?? []) {
-    // Retained content owns inline bytes before outbox cleanup releases Blob URLs.
-    // Initial prompts allow available previews; delivered turns require every byte.
     const dataUrl = retention ? getChatAttachmentDataUrl(attachment) : undefined;
     if (retention === "complete" && !dataUrl) {
       return null;
@@ -117,22 +119,25 @@ export function buildLocalUserMessage(
     return null;
   }
   const { mentions } = trimHumanMentions(input.text, input.mentions);
+  const pending: LocalUserMessageInput["pending"] =
+    input.pending ?? (input.queueMode === "steer" ? { state: "sending" } : undefined);
   return {
     role: "user",
     content,
     timestamp: input.createdAt,
     __openclaw: {
+      ...(input.appContext ? { appContext: input.appContext } : {}),
       ...(input.workContext
         ? { workContext: { snapshot: input.workContext, text: input.text } }
         : {}),
       ...(input.runId ? { idempotencyKey: `${input.runId}:user` } : {}),
       ...(input.steerTargetRunId ? { steerTargetRunId: input.steerTargetRunId } : {}),
-      ...(input.pending
+      ...(pending
         ? {
             kind: "pending-send",
-            id: input.pending.id,
-            ...(input.pending.state ? { state: input.pending.state } : {}),
-            ...(input.pending.error ? { error: input.pending.error } : {}),
+            ...(pending.id ? { id: pending.id } : {}),
+            ...(pending.state ? { state: pending.state } : {}),
+            ...(pending.error ? { error: pending.error } : {}),
           }
         : {}),
       ...(input.replyToId ? { replyToId: input.replyToId } : {}),

@@ -52,7 +52,6 @@ describe.each(["sqlite", "postgres"] as const)("%s worktree backup discovery", (
       await withWorktreeAllocationLease({ env: state.env, id: recovering.id }, async (guard) => {
         await reservePendingWorktree(state.env, recovering, guard.workerAuthority);
       });
-      // Persist the existing interrupted-allocation state; discovery must not recover it.
       withEngineStoreAdmission(() =>
         writePendingPayload(
           state.env,
@@ -64,7 +63,6 @@ describe.each(["sqlite", "postgres"] as const)("%s worktree backup discovery", (
         await reservePendingWorktree(state.env, pending, guard.workerAuthority);
         const published = createDeferred();
         const execute = stateReads.executeExistingOpenClawStateRead;
-        // Gate transport only: both reads and the atomic pending→live publication stay real.
         const intercept = vi
           .spyOn(stateReads, "executeExistingOpenClawStateRead")
           .mockImplementation(

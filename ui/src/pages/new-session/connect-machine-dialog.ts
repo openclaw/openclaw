@@ -1,5 +1,6 @@
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import type { DevicePairJoinSetup } from "../../lib/device-pair-setup.ts";
@@ -14,12 +15,13 @@ export type ConnectMachineRequest = {
   reportError: (error: unknown) => void;
 };
 
-// Closing, replacing the Gateway, or starting a newer request retires prior setup.
-// Both the request token and open state fence late replies.
 export class ConnectMachineSetupState {
   private openValue = false;
   private loadingValue = false;
-  private errorValue: string | null = null;
+  private errorValue: {
+    kind: "unavailable" | "missing-link" | "request";
+    message: string;
+  } | null = null;
   private setupValue: DevicePairJoinSetup | null = null;
   private requestId = 0;
   private request: ConnectMachineRequest | null = null;
@@ -52,7 +54,6 @@ export class ConnectMachineSetupState {
   }
 
   close(): void {
-    // Release presentation immediately; the admitted RPC still settles at its owner.
     this.retireRequest?.();
     this.retireRequest = undefined;
     this.request = null;
@@ -64,8 +65,11 @@ export class ConnectMachineSetupState {
   }
 
   view(enabled: boolean, onManageDevices: () => void) {
+    const open = this.open && enabled;
+    const gateway = open ? this.gateway() : null;
     return {
-      open: this.open && enabled,
+      open,
+      gatewayConnected: Boolean(gateway?.connected && gateway.client),
       loading: this.loadingValue,
       error: this.errorValue,
       setup: this.setupValue,
@@ -85,7 +89,10 @@ export class ConnectMachineSetupState {
     }
     const { client, connected } = this.gateway();
     if (!connected || !client) {
-      this.errorValue = t("newSession.connectMachineUnavailable");
+      this.errorValue = {
+        kind: "unavailable",
+        message: t("newSession.connectMachineUnavailable"),
+      };
       this.changed();
       return Promise.resolve();
     }
@@ -101,7 +108,7 @@ export class ConnectMachineSetupState {
       isCurrent: () => this.loadingValue && this.stillCurrent(requestId, client),
       reportError: (error) => {
         if (this.stillCurrent(requestId, client)) {
-          this.errorValue = formatUiError(error);
+          this.errorValue = { kind: "request", message: formatUiError(error) };
           this.changed();
         }
       },
@@ -116,7 +123,9 @@ export class ConnectMachineSetupState {
 
   private async load(requestId: number, client: GatewayBrowserClient): Promise<void> {
     try {
-      const { requestDevicePairJoinSetup } = await import("../../lib/device-pair-setup.ts");
+      const { requestDevicePairJoinSetup } = await retryControlUiImport(
+        () => import("../../lib/device-pair-setup.ts"),
+      );
       if (!this.stillCurrent(requestId, client)) {
         return;
       }
@@ -126,13 +135,16 @@ export class ConnectMachineSetupState {
       }
       if (!setup.joinUrl?.trim()) {
         this.setupValue = null;
-        this.errorValue = t("newSession.connectMachineMissingUrl");
+        this.errorValue = {
+          kind: "missing-link",
+          message: t("newSession.connectMachineMissingUrl"),
+        };
         return;
       }
       this.setupValue = setup;
     } catch (error) {
       if (this.stillCurrent(requestId, client)) {
-        this.errorValue = formatUiError(error);
+        this.errorValue = { kind: "request", message: formatUiError(error) };
       }
     } finally {
       if (requestId === this.requestId) {

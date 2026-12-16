@@ -1,3 +1,7 @@
+import type {
+  MediaUnderstandingCapability,
+  MediaUnderstandingProviderMetadata,
+} from "../../packages/media-understanding-common/src/types.js";
 import {
   isRecord,
   omitUndefinedFields,
@@ -26,8 +30,6 @@ import type {
   PluginManifestDangerousConfigFlag,
   PluginManifestDecisionModel,
   PluginManifestMcpServer,
-  PluginManifestMediaUnderstandingCapability,
-  PluginManifestMediaUnderstandingProviderMetadata,
   PluginManifestOnboardingScope,
   PluginManifestProviderAuthChoice,
   PluginManifestProviderBaseUrlGuard,
@@ -53,7 +55,6 @@ export function isPluginManifestOnboardingScope(
   return value === "text-inference" || value === "image-generation" || value === "music-generation";
 }
 
-// Accept only bounded declarative facts; unknown or malformed fields never enter tool guidance.
 function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabilities | undefined {
   if (
     !isRecord(value) ||
@@ -69,7 +70,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   const capabilities: DecisionProviderCapabilities = {
     questionTypes: [...new Set<"boolean" | "choice" | "score">(value.questionTypes)],
   };
-  // Limits are provider facts, not host admission overrides.
   for (const key of [
     "maxQuestions",
     "maxChoiceAlternatives",
@@ -96,7 +96,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   return capabilities;
 }
 
-/** Normalize provider-owned model descriptors without importing provider code. */
 export function normalizeManifestDecisionModels(
   value: unknown,
   providers: readonly string[] | undefined,
@@ -150,7 +149,6 @@ export function normalizeManifestProviderEndpoints(
   });
 }
 
-/** Endpoint restrictions constrain a provider alias without changing stored credential identity. */
 export function normalizeManifestProviderAuthAliases(
   value: unknown,
 ): PluginManifest["providerAuthAliases"] {
@@ -258,20 +256,18 @@ export function normalizeManifestTranscriptSources(
   });
 }
 
-function isMediaUnderstandingCapability(
-  value: string,
-): value is PluginManifestMediaUnderstandingCapability {
+function isMediaUnderstandingCapability(value: string): value is MediaUnderstandingCapability {
   return value === "image" || value === "audio" || value === "video";
 }
 
 function normalizeMediaUnderstandingRecord<T>(
   value: unknown,
   normalizeValue: (value: unknown) => T | undefined,
-): Partial<Record<PluginManifestMediaUnderstandingCapability, T>> | undefined {
+): Partial<Record<MediaUnderstandingCapability, T>> | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const normalized: Partial<Record<PluginManifestMediaUnderstandingCapability, T>> = {};
+  const normalized: Partial<Record<MediaUnderstandingCapability, T>> = {};
   for (const [rawKey, rawValue] of Object.entries(value)) {
     if (!isMediaUnderstandingCapability(rawKey)) {
       continue;
@@ -286,7 +282,7 @@ function normalizeMediaUnderstandingRecord<T>(
 
 function normalizeMediaUnderstandingCapabilities(
   value: unknown,
-): PluginManifestMediaUnderstandingCapability[] | undefined {
+): MediaUnderstandingCapability[] | undefined {
   const values = normalizeTrimmedStringList(value).filter(isMediaUnderstandingCapability);
   return values.length > 0 ? values : undefined;
 }
@@ -298,7 +294,7 @@ function normalizeMediaUnderstandingNativeDocumentInputs(value: unknown): Array<
 
 function normalizeMediaUnderstandingDocumentModels(
   value: unknown,
-): PluginManifestMediaUnderstandingProviderMetadata["documentModels"] | undefined {
+): MediaUnderstandingProviderMetadata["documentModels"] | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -315,7 +311,7 @@ function normalizeMediaUnderstandingDocumentModels(
 
 export function normalizeMediaUnderstandingProviderMetadata(
   value: unknown,
-): Record<string, PluginManifestMediaUnderstandingProviderMetadata> | undefined {
+): Record<string, MediaUnderstandingProviderMetadata> | undefined {
   return normalizeNamedMetadataRecord(value, (rawMetadata) =>
     optionalManifestFields({
       capabilities: normalizeMediaUnderstandingCapabilities(rawMetadata.capabilities),
@@ -424,12 +420,19 @@ export function normalizePluginToolMetadata(
   return normalizeNamedMetadataRecord(value, (rawMetadata) => {
     const providerMetadata = normalizeCapabilityProviderMetadataEntry(rawMetadata);
     const profiles = normalizeTrimmedStringList(rawMetadata.profiles).filter(isPluginToolProfile);
+    const policyOperations = normalizeOptionalTrimmedStringList(rawMetadata.policyOperations);
+    const readOnlyActions = normalizeOptionalTrimmedStringList(rawMetadata.readOnlyActions);
     const metadata = {
       ...providerMetadata,
       ...(rawMetadata.optional === true ? { optional: true } : {}),
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(rawMetadata.loading === "always" || rawMetadata.loading === "deferred"
+        ? { loading: rawMetadata.loading }
+        : {}),
+      ...(policyOperations?.length ? { policyOperations } : {}),
+      ...(readOnlyActions ? { readOnlyActions } : {}),
     } satisfies PluginManifestToolMetadata;
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   });
@@ -443,6 +446,7 @@ export function normalizeManifestCatalog(value: unknown): PluginManifestCatalog 
     featured: typeof value.featured === "boolean" ? value.featured : undefined,
     order:
       typeof value.order === "number" && Number.isFinite(value.order) ? value.order : undefined,
+    sidebar: typeof value.sidebar === "boolean" ? value.sidebar : undefined,
   });
 }
 
@@ -522,7 +526,6 @@ export function normalizeManifestConfigContracts(
   return Object.keys(configContracts).length > 0 ? configContracts : undefined;
 }
 
-/** Only fresh field projections belong here; never mutate the authored manifest. */
 export function optionalManifestFields<T extends object>(fields: T): T | undefined {
   omitUndefinedFields(fields);
   return Object.keys(fields).length > 0 ? fields : undefined;

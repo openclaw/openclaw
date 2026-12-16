@@ -77,11 +77,11 @@ describe("session progress hovercard ownership", () => {
   it.each([
     [
       "rate-limited",
-      "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
+      "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
     ],
     [
       "unavailable",
-      "GitHub status could not be refreshed. Showing the last known state; check GitHub for the latest.",
+      "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
     ],
   ] as const)(
     "updates a held hovercard when only PR lookup status becomes %s",
@@ -108,29 +108,18 @@ describe("session progress hovercard ownership", () => {
     },
   );
 
-  it("updates color and machine facts in a held hovercard", async () => {
+  it("updates location facts in a held hovercard", async () => {
     vi.useFakeTimers();
     const harness = mountHovercard("agent:research:main");
-    harness.updateRow({
-      color: "blue",
-      placementProviderId: "cloud-a",
-      placementProfileId: "standard",
-      placementMachine: { os: "linux", class: "small" },
-    });
+    harness.updateRow({ placementProviderId: "cloud-a", placementProfileId: "standard" });
     await harness.focus();
     await vi.advanceTimersByTimeAsync(0);
     const portal = getPortal();
-    expect(portal?.querySelector(".session-color-dot")?.getAttribute("style")).toContain("blue");
     expect(portal?.textContent).toContain("cloud-a · standard");
-    expect(portal?.textContent).toContain("small");
 
-    harness.updateRow({ color: "red" });
+    harness.updateRow({ placementProfileId: "large" });
     flush();
-    expect(portal?.querySelector(".session-color-dot")?.getAttribute("style")).toContain("red");
-    harness.updateRow({ placementMachine: { os: "windows", class: "medium" } });
-    flush();
-    expect(portal?.textContent).toContain("windows");
-    expect(portal?.textContent).toContain("medium");
+    expect(portal?.textContent).toContain("cloud-a · large");
     expect(getPortal()).toBe(portal);
   });
 

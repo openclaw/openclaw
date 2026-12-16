@@ -25,7 +25,6 @@ export function parseSessionImportReceipt(
   return { recorded, currentDatabaseIdentity, physicalIdentity, stale };
 }
 
-/** Preserve the foreign receipt before releasing its claim on the live database. */
 export function supersedeDeferredPluginSessionImport(params: {
   receipt: LegacyMigrationReceipt;
   databaseIdentity: string;
@@ -63,8 +62,6 @@ export function supersedeDeferredPluginSessionImport(params: {
             "Receipt bound to a different database; it cannot certify the live database's history.",
         }),
       });
-      // Keep this row visible to 9.9: it ignores the marker but still checks the foreign binding.
-      // A verified older recovery may replace the payload; it must not inherit a retirement flag.
       executeSqliteQuerySync(
         db,
         getNodeSqliteKysely<DB>(db)

@@ -23,3 +23,13 @@ export function pickJsonlLineIndex(ast: JsonlAst, addr: string): number {
   const target = Number(match[1]);
   return ast.lines.findIndex((line) => line.line === target);
 }
+
+export function keepOnlyLineAddressInSection(runs: string[][]): string[][] {
+  const lineRun = runs[0];
+  if (lineRun === undefined || lineRun.length <= 1) {
+    return runs;
+  }
+  const rest = runs.slice(1);
+  const [head = [], ...tail] = rest.length < 2 ? [[], ...rest] : rest;
+  return [lineRun.slice(0, 1), [...lineRun.slice(1), ...head], ...tail];
+}

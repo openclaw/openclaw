@@ -11,4 +11,5 @@ export function readPluginSourceDirectory(source: string, originalSource = true)
 export type PluginCapturedSourceFact = {
   contentHash: string;
   sizeBytes: number;
+  mode?: number;
 };

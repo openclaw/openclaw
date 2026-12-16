@@ -24,7 +24,6 @@ function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): string | un
   return encoded.length <= MAX_CURSOR_CHARS ? encoded : undefined;
 }
 
-/** Undefined is a delta cursor; null is a malformed page cursor. Neither grants access. */
 export function decodeChatHistoryPageCursor(
   cursor: string | undefined,
 ): ChatHistoryPageCursor | null | undefined {
@@ -62,7 +61,7 @@ export function resolveChatHistorySelectorError(
     return "sessionId requires messageId";
   }
   if (pageCursor && retainedSessionId && pageCursor.sessionId !== retainedSessionId) {
-    return "history page cursor does not belong to retained transcript";
+    return "history page cursor does not belong to retained chat history";
   }
   return undefined;
 }
@@ -77,8 +76,6 @@ export function resolveChatHistoryPageCursors(
   }
   const firstCapped = readChatHistoryMessageId(capped[0]);
   const cappedOlder = capped.length > 0 && firstCapped !== readChatHistoryMessageId(original[0]);
-  // Hidden rows already consumed by the reader are part of the page boundary.
-  // Only response truncation moves that boundary to the first retained message.
   const oldest = cappedOlder ? firstCapped : (anchor.oldestMessageId ?? firstCapped);
   const newest = readChatHistoryMessageId(capped.at(-1)) ?? anchor.newestMessageId;
   const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) =>

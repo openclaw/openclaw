@@ -86,7 +86,11 @@ function pinFixture(patchResponse: (call: number) => Promise<unknown>, fakeTimer
     ...harness,
     key,
     server,
-    pinned: () => harness.rows()?.find((row) => row.key === key)?.pinned === true,
+    pinned: () => {
+      const row = harness.rows()?.find((candidate) => candidate.key === key);
+      expect(row).toBeDefined();
+      return row?.pinned === true;
+    },
     commit: (reply: ReturnType<typeof createDeferred<unknown>>) =>
       reply.resolve(ack(key, { sessionId: `${key}:session`, updatedAt: 4, pinnedAt: 4 }, "")),
   };
@@ -270,7 +274,6 @@ describe("session pin mutations", () => {
       },
       "sessions.list": (raw) => {
         const params = raw as { archived?: unknown };
-        // No primary baseline: only the all-filtered sidebar holds this row.
         return sessionsResult(
           params?.archived === "all"
             ? [bareRow(key, { updatedAt: 1, pinned: true, pinnedAt: 7 })]

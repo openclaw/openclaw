@@ -20,6 +20,9 @@ export const WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS = {
 export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   WORKER_BUNDLE_CLIENT_CREDENTIAL_PATH,
   "code-mode-node.worker.mjs",
+  "code-mode-quickjs.worker.mjs",
+  "file-log.worker.mjs",
+  "fs-safe-copy.worker.mjs",
   "openclaw-state-read.worker.mjs",
   "worker-native-lifecycle.worker.mjs",
   WORKER_BUNDLE_FILE_TOOL_PLANNING_PATH,
@@ -30,6 +33,7 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   WORKER_BUNDLE_IMAGE_PROCESSOR_PATH,
   "service-child-group-anchor.mjs",
   "service-child-relay.mjs",
+  runtimeProcessDeployEntryFileName("session-transcript.worker"),
   WORKER_BUNDLE_SQLITE_SOURCE_REVISION_PATH,
   WORKER_BUNDLE_SQLITE_STORE_PATH,
   WORKER_BUNDLE_ENTRY_PATH,
@@ -39,7 +43,6 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
 
 export const WORKER_BUNDLE_CHUNK_PATH_PATTERN = /^worker-chunk-[A-Za-z0-9_-]+\.mjs$/u;
 
-/** Immutable source archive within the running node's owning package, outside its dist inventory. */
 export function workerBundleArchiveRelativePath(sha256: string): string {
   if (!/^[a-f0-9]{64}$/u.test(sha256)) {
     throw new Error("Invalid worker bundle archive SHA-256");
@@ -58,7 +61,6 @@ export type WorkerBundleHashEntry = {
   sha256: string;
 };
 
-/** Hashes the canonical worker manifest shared by Gateway bundles and node-local installs. */
 export function hashWorkerBundleManifest(entries: readonly WorkerBundleHashEntry[]): string {
   const hash = createHash("sha256");
   hash.update(`${WORKER_BUNDLE_MANIFEST_VERSION}\0`);

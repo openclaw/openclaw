@@ -107,7 +107,6 @@ async function tick() {
 
 function beginRecoverySession(label: string) {
   const now = Date.now();
-  // Existing six-minute eligibility leaves two normal heartbeat windows for this I/O test.
   vi.setSystemTime(now - 300_000);
   const ref = session(label);
   const operation = createReplyOperation({ ...ref, resetTriggered: false });
@@ -161,7 +160,7 @@ it("keeps recovery and pressure checks running while a Linux footprint read is p
     expect(recover).toHaveBeenCalledWith(
       expect.objectContaining({ operation, allowActiveAbort: true }),
     );
-    expect(critical).toHaveBeenCalledTimes(2);
+    expect(critical).toHaveBeenCalledTimes(4);
     expect(readFile).toHaveBeenCalledTimes(1);
   } finally {
     footprint.resolve("RssAnon:\t1234 kB\nVmSwap:\t0 kB\n");

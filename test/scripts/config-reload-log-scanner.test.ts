@@ -1,4 +1,3 @@
-// Config Reload Log Scanner tests cover config reload log scanner script behavior.
 import { appendFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

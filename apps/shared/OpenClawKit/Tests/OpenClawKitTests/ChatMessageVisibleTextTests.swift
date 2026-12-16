@@ -33,6 +33,37 @@ private func thinkingContent(_ thinking: String) -> OpenClawChatMessageContent {
 
 @Suite("ChatMessageVisibleText")
 struct ChatMessageVisibleTextTests {
+    @Test func `assistant citation controls`() {
+        let marker = "\u{E200}cite\u{E202}turn1view0\u{E202}turn1view1\u{E201}"
+        let link = "[Source](https://example.org/guide)"
+        let raw = "Answer. \(marker)\n\n\(link)"
+        let assistant = OpenClawChatMessage(role: "assistant", content: [textContent(raw)], timestamp: 1)
+        let user = OpenClawChatMessage(role: "user", content: [textContent(raw)], timestamp: 2)
+        let controls = OpenClawChatMessage(role: "assistant", content: [textContent(marker)], timestamp: 3)
+
+        #expect(ChatMessageVisibleText.copyText(in: assistant) == "Answer.\n\n\(link)")
+        #expect(ChatMessageVisibleText.copyText(in: user) == raw)
+        #expect(!ChatMessageVisibleText.hasVisibleText(in: controls))
+        #expect(AssistantTextParser.visibility(in: marker) == .empty)
+        #expect(AssistantTextParser.visibility(in: "<think>Notes</think>\(marker)") == .thinking)
+        #expect(AssistantTextParser.visibleSegments(from: "A \(marker)B").map(\.text) == ["A B"])
+    }
+
+    @Test func `incomplete citation preserves the answer before the next citation`() {
+        let prefix = "\u{E200}cite\u{E202}turn1view0 Answer [Source](https://example.org/guide)"
+        let marker = "\u{E200}cite\u{E202}turn1view1\u{E201}"
+        let message = OpenClawChatMessage(role: "assistant", content: [textContent(prefix + marker)], timestamp: 1)
+
+        #expect(ChatMessageVisibleText.copyText(in: message) == prefix)
+    }
+
+    @Test func `citation delimiters do not hide prose and links`() {
+        let raw = "\u{E200}cite\u{E202}turn1view0 Answer [Source](https://example.org/guide)\u{E201}"
+        let message = OpenClawChatMessage(role: "assistant", content: [textContent(raw)], timestamp: 1)
+
+        #expect(ChatMessageVisibleText.copyText(in: message) == raw)
+    }
+
     @Test func `assistant visible text skips non text blocks`() {
         let message = OpenClawChatMessage(
             role: "assistant",
@@ -224,5 +255,58 @@ struct ChatMessageVisibleTextTests {
         #expect(!ChatMessageVisibleText.hasVisibleText(in: blank))
         #expect(!ChatMessageVisibleText.hasVisibleText(in: thinkingOnly))
         #expect(ChatMessageVisibleText.hasVisibleText(in: spoken))
+    }
+
+    @Test func `desktop failure summary is macOS only and survives message round trip`() throws {
+        let message = try JSONDecoder().decode(
+            OpenClawChatMessage.self,
+            from: Data(#"""
+            {
+              "role": "custom",
+              "content": [{ "type": "text", "text": "Generic failure" }],
+              "openclawRunError": {
+                "runId": "failed-run",
+                "summary": "Generic failure",
+                "desktopSummary": "  Review this chat's permissions before retrying.  "
+              }
+            }
+            """#.utf8))
+        let roundTrip = try JSONDecoder().decode(
+            OpenClawChatMessage.self, from: JSONEncoder().encode(message))
+        #expect(message.content.first?.text == "Generic failure")
+        #if os(macOS)
+        let expected = "Review this chat's permissions before retrying."
+        #else
+        let expected = "Generic failure"
+        #endif
+        #expect(ChatMessageVisibleText.displayText(in: message, includeThinking: false) == expected)
+        #expect(ChatMessageVisibleText.visibleText(in: roundTrip) == expected)
+
+        var ordinaryMessage = message
+        ordinaryMessage.role = "assistant"
+        #expect(ChatMessageVisibleText.visibleText(in: ordinaryMessage) == "Generic failure")
+    }
+
+    @Test(arguments: [
+        #"{}"#,
+        #"{ "desktopSummary": "Unscoped text" }"#,
+        #"{ "runId": "failed-run", "desktopSummary": "Missing shared summary" }"#,
+        #"{ "runId": "failed-run", "summary": " ", "desktopSummary": "Blank shared summary" }"#,
+        #"{ "runId": "failed-run", "summary": 42, "desktopSummary": "Invalid shared summary" }"#,
+        #"{ "runId": "failed-run", "summary": "Generic failure", "desktopSummary": " " }"#,
+        #"{ "runId": "failed-run", "summary": "Generic failure", "desktopSummary": 42 }"#,
+        #"["Unexpected metadata"]"#,
+    ])
+    func `missing or invalid desktop summary preserves shared failure text`(_ metadata: String) throws {
+        let message = try JSONDecoder().decode(
+            OpenClawChatMessage.self,
+            from: Data("""
+            {
+              "role": "custom",
+              "content": [{ "type": "text", "text": "Generic failure" }],
+              "openclawRunError": \(metadata)
+            }
+            """.utf8))
+        #expect(ChatMessageVisibleText.visibleText(in: message) == "Generic failure")
     }
 }

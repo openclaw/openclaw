@@ -1,4 +1,3 @@
-// Error identity and timeout recognition must not load logging or provider runtime.
 import { readErrorName } from "@openclaw/normalization-core/error-coercion";
 import {
   asOptionalObjectRecord,
@@ -6,14 +5,30 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
+import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
 import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
 const ABORT_TIMEOUT_RE = /request was aborted|request aborted/i;
 
 export const CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE = "cli_partial_output_rejected";
-/** Host-authored planner diagnostic that names a saved login; never provider reply copy. */
+export const MODEL_CHAT_UNSUPPORTED_TEXT = "This model doesn't support chat; pick another model.";
+export const MODEL_CHAT_REJECTED_CODE = "model_chat_rejected";
+export const MODEL_CHAT_REJECTED_TEXT =
+  "The provider lists this model but rejected a chat request. It may not be a chat model, or it isn't enabled for this account. Choose another model.";
 export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
+export const CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE = "cli_live_session_host_memory";
+export const CLI_LIVE_SESSION_LIMIT_ERROR_CODE = "cli_live_session_limit";
+export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
+  [
+    CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+    "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.",
+  ],
+  [
+    CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+    "⚠️ This host is already running as many sessions as it allows, so it could not start another one. Try again after active conversations finish.",
+  ],
+]);
 
 export type CliTimeoutContext = {
   mode: "overall" | "no-output";
@@ -21,7 +36,6 @@ export type CliTimeoutContext = {
   observedActivity: boolean;
   activeToolCount: number;
   backgroundTaskCount: number;
-  /** Native compaction (or similar backend maintenance) is running: silent but busy. */
   compactionActive?: boolean;
 };
 
@@ -31,11 +45,15 @@ export type FallbackAttemptRecord = {
   reason: FailoverReason;
   status?: number;
   code?: string;
+  authMode?: string;
   error?: string;
+  /** The attempt's error is the underlying provider diagnostic, not a formatted failure. */
+  errorIsProviderDiagnostic?: true;
   rateLimitRetriesExhausted?: number;
+  rateLimitResetAt?: number;
+  rateLimitAccounts?: RateLimitAccountResets;
 };
 
-/** Structured error used to carry model fallback/failover metadata across layers. */
 export class FailoverError extends Error {
   readonly reason: FailoverReason;
   readonly provider?: string;
@@ -45,20 +63,21 @@ export class FailoverError extends Error {
   readonly status?: number;
   readonly code?: string;
   readonly rawError?: string;
-  /** Controller-owned count exhaustion; zero means retries were disabled. Not a provider fact. */
+  readonly userMessage?: string;
+  readonly providerAuthoredUserMessage?: true;
   readonly rateLimitRetriesExhausted?: number;
-  // Preserve the provider fact before the message becomes user-facing copy.
   readonly requestSizeCeiling: boolean;
   readonly authProfileFailure?: { allInCooldown: boolean };
-  // Preserve request attribution through exhausted-failover wrappers.
   readonly sessionId?: string;
   readonly lane?: string;
   readonly suspend?: boolean;
   readonly cliTimeout?: CliTimeoutContext;
-  // Actual timeout presence is independent of both its phase and the retry category.
   readonly timeout?: Pick<AgentRunTerminalOutcome, "timeoutPhase" | "providerStarted">;
   readonly attempts?: readonly FallbackAttemptRecord[];
+  readonly requested?: { provider: string; model: string };
   readonly soonestCooldownExpiry?: number | null;
+  readonly rateLimitResetAt?: number;
+  readonly rateLimitAccounts?: RateLimitAccountResets;
 
   constructor(
     message: string,
@@ -74,6 +93,8 @@ export class FailoverError extends Error {
     this.status = params.status;
     this.code = params.code;
     this.rawError = params.rawError;
+    this.userMessage = params.userMessage;
+    this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;
     this.rateLimitRetriesExhausted = params.rateLimitRetriesExhausted;
     this.requestSizeCeiling = isProviderRequestSizeCeilingError(params.rawError ?? message);
     this.authProfileFailure = params.authProfileFailure;
@@ -83,11 +104,26 @@ export class FailoverError extends Error {
     this.cliTimeout = params.cliTimeout;
     this.timeout = params.timeout;
     this.attempts = params.attempts;
+    this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
+    this.rateLimitResetAt = params.rateLimitResetAt;
+    this.rateLimitAccounts = params.rateLimitAccounts;
   }
 }
 
-/** Return true for native or serialized failover errors. */
+export function assertModelSupportsChat(
+  chat: boolean | undefined,
+  ref: { provider: string; model: string },
+): void {
+  if (chat === false) {
+    throw new FailoverError(MODEL_CHAT_UNSUPPORTED_TEXT, {
+      reason: "format",
+      code: "model_chat_unsupported",
+      ...ref,
+    });
+  }
+}
+
 export function isFailoverError(err: unknown): err is FailoverError {
   if (err instanceof FailoverError) {
     return true;
@@ -116,7 +152,6 @@ export function findErrorProperty<T>(
   );
 }
 
-/** Preserve the producer's output decision through cancellation and cleanup wrappers. */
 export function isCliPartialOutputRejected(error: unknown): boolean {
   return (
     findErrorProperty(error, (candidate) =>
@@ -149,7 +184,6 @@ export function readDirectErrorCode(err: unknown): string | undefined {
 }
 
 export function getFailoverErrorCode(err: unknown): string | undefined {
-  // A typed failure owns its code, including absence; only raw errors search causes.
   return isFailoverError(err) ? err.code : findErrorProperty(err, readDirectErrorCode);
 }
 
@@ -200,7 +234,6 @@ export function isTimeoutError(err: unknown): boolean {
   return hasTimeoutHint(cause) || hasTimeoutHint(reason);
 }
 
-/** Return true when an abort-signal reason is an intentional timeout; plain AbortError is a cancellation, not a timeout. */
 export function isSignalTimeoutReason(reason: unknown): boolean {
   try {
     return readErrorName(reason) === "TimeoutError";

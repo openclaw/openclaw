@@ -39,14 +39,13 @@ function journal(logs: string) {
       if (!isRecord(row) || typeof row.time !== "string" || typeof row.message !== "string") {
         return [];
       }
-      return [{ message: row.message, path: row.path, check: row.check, at: Date.parse(row.time) }];
+      return [{ message: row.message, path: row.path, at: Date.parse(row.time) }];
     } catch {
       return [];
     }
   });
 }
 
-// The real CLI process, model transport, exec subprocesses, and native deadline belong in E2E.
 it.skipIf(process.platform !== "linux")(
   "hands off within five seconds of its clean-close receipt after plugin cleanup",
   { timeout: 180_000 },
@@ -207,7 +206,6 @@ it.skipIf(process.platform !== "linux")(
           exitedAt = Date.now();
         });
         const signaledAt = Date.now();
-        // Enforce the emulated native supervisor deadline independently of Gateway's own timer.
         nativeDeadline = setTimeout(() => child.kill("SIGKILL"), NATIVE_STOP_MS);
         expect(child.kill("SIGTERM")).toBe(true);
         const exit = await withinTest(closed, signal);
@@ -216,8 +214,6 @@ it.skipIf(process.platform !== "linux")(
           (row) => row.at >= signaledAt && row.at <= exitedAt,
         );
         const agentPath = path.join(instance.state.agentDir(), "openclaw-agent.sqlite");
-        // stdout and stderr are captured separately; accepted writes can also
-        // reopen an idle-closed database and invalidate an earlier receipt.
         const cleanReceipts = rows
           .filter(
             (row) => row.path === agentPath && row.message.includes("clean-close receipt: written"),
@@ -236,7 +232,6 @@ it.skipIf(process.platform !== "linux")(
         expect(deadline, instance.logs()).toBeUndefined();
         expect(serviceStop, instance.logs()).toBeDefined();
         expect(serviceStop!.at).toBeLessThanOrEqual(exitedAt);
-        // The Gateway and test runner use the same runtime and storage policy.
         const artifactSchema = sqliteDatabaseSealSchemaFor("agent")?.schemaIdentity;
         const seal = readSqliteCleanCloseSeal(agentPath, statSync(agentPath, { bigint: true }));
         expect(seal).toMatchObject({ schemaIdentity: artifactSchema });
@@ -271,7 +266,14 @@ it.skipIf(process.platform !== "linux")(
               throw new Error(`Restart lost persisted session ${sessionKey}`);
             }
             const entry: unknown = JSON.parse(row.entry_json);
-            expect(entry).toMatchObject({ resumeAfterRestart: { queuedInputIds: [] } });
+            expect(entry).toMatchObject({
+              resumeAfterRestart: {
+                operatorSource: {
+                  kind: "gateway",
+                  snapshot: { profileId: "gateway-owner", localOperator: true },
+                },
+              },
+            });
           }
         } finally {
           shared.close();

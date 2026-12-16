@@ -30,7 +30,6 @@
   align-items: center;
   gap: 4px;
   padding: 12px;
-  border-bottom: 1px solid var(--border);
 }
 
 .avatar-picker__tab {
@@ -89,9 +88,7 @@
 }
 
 .avatar-picker__ghost {
-  width: 100px;
   color: var(--bg-hover);
-  animation: avatar-picker-ghost-pulse 1.6s ease-in-out infinite;
 }
 
 .avatar-picker__ghost .lobster-pet__svg :is(path, circle, ellipse, rect, polygon, line, polyline) {
@@ -105,9 +102,9 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .avatar-picker__ghost {
-    animation: none;
+@media (prefers-reduced-motion: no-preference) {
+  .avatar-picker__preview .avatar-picker__ghost {
+    animation: avatar-picker-ghost-pulse 1.6s ease-in-out infinite;
   }
 }
 
@@ -177,6 +174,24 @@
   color: var(--danger);
 }
 
+.agent-create-dialog .avatar-picker__panel {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.agent-create-dialog .avatar-picker__tabs {
+  justify-content: center;
+  padding: 4px 0 8px;
+}
+
+:where(.agent-create-dialog) .avatar-picker__grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  max-height: 180px;
+  padding: 8px 20px;
+}
+
 @media (max-width: 560px) {
   .avatar-picker__grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -185,5 +200,9 @@
 
   .avatar-picker__tab {
     padding: 8px;
+  }
+
+  .agent-create-dialog .avatar-picker__grid {
+    padding: 8px 10px;
   }
 }

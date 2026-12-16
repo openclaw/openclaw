@@ -35,7 +35,13 @@ function gateway(
   stop = owner.close,
   hookToken = "synthetic-hook",
 ) {
-  return { port: owner.port, hookToken, stopGateway: stop, cleanup: stop };
+  return {
+    port: owner.port,
+    hookToken,
+    startGateway: async () => {},
+    stopGateway: stop,
+    cleanup: stop,
+  };
 }
 
 function captureSuite() {
@@ -50,14 +56,9 @@ function captureSuite() {
   return { bodies, cleanups };
 }
 
-function mockHarness(
-  spawn: () => unknown,
-  connect: () => unknown,
-  status: () => unknown = vi.fn(),
-) {
+function mockHarness(connect: () => unknown, status: () => unknown = vi.fn()) {
   // mock-isolation: Own acquisition and cleanup failures without spawning real Gateway processes.
   vi.doMock("./gateway-e2e-harness.js", () => ({
-    spawnGatewayInstance: spawn,
     stopGatewayInstance: (instance: { cleanup: () => Promise<void> }) => instance.cleanup(),
     postJson: async () => ({ status: 200, json: { ok: true } }),
     connectNode: connect,
@@ -114,7 +115,6 @@ it.each(["none", "gateway", "both"] as const)(
     const { bodies, cleanups } = captureSuite();
     let nextInstance = 0;
     mockHarness(
-      async () => instances[nextInstance++],
       async () => ({
         nodeId: "synthetic-node",
         client: { stopAndWait: stopClient },
@@ -126,15 +126,15 @@ it.each(["none", "gateway", "both"] as const)(
         stopAndWait: stopClient,
       }),
     );
+    // mock-isolation: Inject owned fixtures instead of creating real Gateway state or processes.
     vi.doMock("./openclaw-test-instance.js", () => ({
-      createOpenClawTestInstance: async () => instances[2],
+      createOpenClawTestInstance: async () => instances[nextInstance++],
     }));
     let passive: Promise<unknown> | undefined;
     let cleanup: Promise<unknown> | undefined;
     try {
       await import("../gateway.multi.e2e.test.js");
       await bodies.get(acquisitionName)!();
-      // The second body fails before spawning its scheduler but still owns a Gateway.
       passive = outcome(bodies.get(passiveName)!());
       await clientStarted.promise;
       expect(events).toEqual([]);
@@ -172,6 +172,9 @@ it.each(["none", "gateway", "both"] as const)(
     } finally {
       heldClient.resolve();
       await passive;
+      if (!cleanup && cleanups[0]) {
+        cleanup = outcome(cleanups[0]());
+      }
       await cleanup;
       await Promise.all(owners.map((owner) => owner.close()));
     }
@@ -199,7 +202,6 @@ it.each(["server", "node"] as const)(
             },
           };
     const siblingAcquisition = sibling.promise.then(() => resource);
-    // Observe both promises before injecting rejection, even if the suite drops them.
     const acquisitions = Promise.allSettled([siblingAcquisition, failure.promise]);
     const servers = ["synthetic-a", "synthetic-b"].map((hookToken) =>
       gateway(owner, async () => {}, hookToken),
@@ -214,19 +216,15 @@ it.each(["server", "node"] as const)(
       return failure.promise;
     };
     let serverIndex = 0;
-    mockHarness(
-      boundary === "server" ? acquire : async () => servers[serverIndex++],
-      boundary === "node" ? acquire : vi.fn(),
-    );
+    mockHarness(boundary === "node" ? acquire : vi.fn());
+    // mock-isolation: Control late acquisition without creating real Gateway state or processes.
     vi.doMock("./openclaw-test-instance.js", () => ({
-      createOpenClawTestInstance: () => {
-        throw new Error("unselected suite must not start a Gateway");
-      },
+      createOpenClawTestInstance:
+        boundary === "server" ? acquire : async () => servers[serverIndex++],
     }));
     let bodyResult: Promise<unknown> | undefined;
     let cleanupResult: Promise<unknown> | undefined;
     try {
-      // Exercise the real suite's acquisition ordering and teardown registry.
       await import("../gateway.multi.e2e.test.js");
       bodyResult = outcome(bodies.get(acquisitionName)!());
       await started.promise;
@@ -250,11 +248,13 @@ it.each(["server", "node"] as const)(
       expect(cleanupSettledBeforeLateAcquisition).toBe(false);
       expect(ownerJoinedAtCleanupSettlement).toBe(true);
     } finally {
-      // Retain native handles even if the actual suite loses its cleanup reference.
       sibling.resolve();
       failure.reject(acquisitionError);
       await acquisitions;
       await bodyResult;
+      if (!cleanupResult && cleanups[0]) {
+        cleanupResult = outcome(cleanups[0]());
+      }
       await cleanupResult;
       await owner.close();
     }

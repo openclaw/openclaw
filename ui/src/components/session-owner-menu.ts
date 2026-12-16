@@ -1,4 +1,5 @@
 import { createProjection, createSignal } from "solid-js";
+import { userProfileDisplayName } from "../../../src/shared/user-profile-display-name.js";
 import { normalizeAgentTargetLabel } from "../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { profileAvatarUrl, profileDirectory } from "../lib/profile-directory.ts";
@@ -9,7 +10,6 @@ import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { sessionSelfOwner, type SessionOwnerOption } from "../lib/session-owner.ts";
 
-/** Assignment uses the Gateway directory, independently of session filters and presence. */
 export function createSessionOwnerMenu(presented: () => boolean = () => true) {
   const context = useOptionalApplication();
   const agents = context ? projectAgents(context.agents) : undefined;
@@ -19,6 +19,7 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
     : undefined;
   const connection = useGatewayPage({ getGateway: () => context?.gateway });
   const [searchGeneration, setSearchGeneration] = createSignal(0);
+  const [showAssignmentRow, setShowAssignmentRow] = createSignal(false);
   let opened = false;
   const load = () => {
     if (opened) {
@@ -29,7 +30,6 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
   };
   const readSnapshot = () => {
     const self = sessionSelfOwner(connection.snapshot?.selfUser);
-    // Keep a same-connection directory during refresh, never a previous Gateway's result.
     const directory = profiles?.read();
     const owners: SessionOwnerOption[] = (directory?.result?.profiles ?? [])
       .filter((profile) => !profile.mergedInto && profile.id !== self?.id)
@@ -38,9 +38,7 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
         id: profile.id,
         identity: { type: "profile", id: profile.id },
         label:
-          profile.displayName?.trim() ||
-          profile.githubIdentity?.login ||
-          profile.emails[0] ||
+          userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login) ||
           profile.id,
         avatarUrl: profileAvatarUrl(profile),
       }));
@@ -78,5 +76,13 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
   const rows = createProjection(snapshot, null, {
     key: (row: { type?: string; id?: string }) => `${row.type}:${row.id}`,
   });
-  return { load, snapshot: () => rows, multipleOwners: () => rows.owners.length > 1 };
+  const open = () => {
+    const directory = profiles?.read();
+    const retry = Boolean(directory?.error);
+    load();
+    setShowAssignmentRow(
+      rows.owners.length > 1 || retry || Boolean(directory?.loading && !directory.result),
+    );
+  };
+  return { open, load, showAssignmentRow, snapshot: () => rows };
 }

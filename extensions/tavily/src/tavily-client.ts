@@ -8,6 +8,7 @@ import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   externalContentStamp,
   normalizeCacheKey,
+  postPinnedTrustedHostWebToolsJson,
   postTrustedWebToolsJson,
   readCache,
   readCachedSearchPayload,
@@ -102,15 +103,12 @@ function normalizeTavilyPublishedDate(value: unknown): string | undefined {
     return undefined;
   }
   if (TAVILY_PUBLISHED_DATE_RE.test(value)) {
-    // Preserve accepted timestamp suffixes while rejecting impossible calendar dates.
     const calendarDate = value.slice(0, 10);
     const timestamp = parseDateStringTimestampMs(calendarDate);
     return timestamp !== undefined && new Date(timestamp).toISOString().startsWith(calendarDate)
       ? value
       : undefined;
   }
-  // Tavily news dates use RFC-style GMT. Exact round-tripping rejects prose,
-  // relative ages, and invalid calendar dates before emitting an unwrapped field.
   const date = new Date(value);
   return Number.isFinite(date.getTime()) && date.toUTCString() === value
     ? date.toISOString()
@@ -119,9 +117,12 @@ function normalizeTavilyPublishedDate(value: unknown): string | undefined {
 
 function resolveEndpoint(baseUrl: string, pathname: string): string {
   const url = new URL(baseUrl);
-  // Append to reverse-proxy path prefixes as well as bare hosts.
   url.pathname = url.pathname.replace(/\/$/, "") + pathname;
   return url.toString();
+}
+
+function usesDefaultTavilyHost(baseUrl: string): boolean {
+  return new URL(baseUrl).hostname === new URL(DEFAULT_TAVILY_BASE_URL).hostname;
 }
 
 async function postTavilyJson(params: {
@@ -134,7 +135,10 @@ async function postTavilyJson(params: {
   responseMaxBytes?: number;
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
-  return postTrustedWebToolsJson(
+  const postJson = usesDefaultTavilyHost(params.baseUrl)
+    ? postTrustedWebToolsJson
+    : postPinnedTrustedHostWebToolsJson;
+  return postJson(
     {
       url: resolveEndpoint(params.baseUrl, params.pathname),
       timeoutSeconds: params.timeoutSeconds,
@@ -316,7 +320,6 @@ export async function runTavilyExtract(params: {
     apiKey,
     body,
     errorLabel: "Tavily Extract",
-    // Extract can include raw page content and image lists, unlike search metadata.
     responseMaxBytes: TAVILY_EXTRACT_RESPONSE_MAX_BYTES,
     ...(params.signal ? { signal: params.signal } : {}),
   });

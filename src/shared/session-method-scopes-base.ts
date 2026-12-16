@@ -18,6 +18,9 @@ const SESSION_READ_METHODS: ReadonlySet<string> = new Set([
   "mentions.dismiss",
   "mentions.list",
   "models.list",
+  "openclawId.status",
+  "plugins.controlUi.list",
+  "plugins.controlUi.report",
   "progressCard.get",
   "projects.list",
   "projects.checkoutOptions",
@@ -42,6 +45,7 @@ const SESSION_READ_METHODS: ReadonlySet<string> = new Set([
   "sessions.search",
   "sessions.files.list",
   "sessions.files.get",
+  "sessions.files.stat",
   "sessions.files.download",
   "sessions.files.assets",
   "sessions.files.preview",
@@ -76,28 +80,74 @@ const SESSION_WRITE_METHODS: ReadonlySet<string> = new Set([
   "question.list",
   "chat.send",
   "chat.abort",
+  "chat.videoUpload",
+  "chat.steerNow",
+  "session.typing",
   "sessions.create",
   "sessions.patch",
   "sessions.patchMany",
   "sessions.fork",
   "sessions.send",
   "sessions.steer",
+  "sessions.steerTarget",
+  "sessions.steerActive",
   "sessions.processes.stop",
   "sessions.abort",
   "sessions.goal.update",
   "sessions.goal.clear",
+  "worktrees.restore",
 ]);
 
-/** Admission only: reads retain sharing policy; mutation owners must bind the caller's own row. */
 export function resolveSessionMethodScope(
   method: string,
   params?: unknown,
 ): SessionOperatorScope | undefined {
-  // Selecting a device filesystem requires the broader operator capability.
+  if (method === "talk.catalog") {
+    return params === undefined ||
+      (isRecord(params) &&
+        typeof params.sessionKey === "string" &&
+        params.sessionKey.trim().length > 0 &&
+        Object.keys(params).every((key) => key === "sessionKey"))
+      ? "operator.sessions.read"
+      : undefined;
+  }
+  if (method === "talk.session.create") {
+    return params === undefined ||
+      (isRecord(params) &&
+        params.mode === "transcription" &&
+        typeof params.sessionKey === "string" &&
+        params.sessionKey.trim().length > 0 &&
+        Object.keys(params).every((key) =>
+          ["sessionKey", "mode", "transport", "brain", "recoverDraft"].includes(key),
+        ))
+      ? "operator.sessions.write"
+      : undefined;
+  }
+  if (method === "talk.dictation.recovery") {
+    return params === undefined ||
+      (isRecord(params) &&
+        typeof params.sessionKey === "string" &&
+        params.sessionKey.trim().length > 0 &&
+        typeof params.recordingId === "string" &&
+        params.recordingId.trim().length > 0 &&
+        Object.keys(params).every((key) => key === "sessionKey" || key === "recordingId"))
+      ? "operator.sessions.write"
+      : undefined;
+  }
+  if (method === "talk.session.appendAudio" || method === "talk.session.close") {
+    return "operator.sessions.write";
+  }
   if (method === "sessions.create" && isRecord(params) && params.deviceFolder !== undefined) {
     return undefined;
   }
-  if (SESSION_READ_METHODS.has(method)) {
+  if (
+    SESSION_READ_METHODS.has(method) ||
+    (method === "board.data.read" &&
+      isRecord(params) &&
+      typeof params.queryName === "string" &&
+      typeof params.ticket === "string" &&
+      Object.keys(params).every((key) => key === "ticket" || key === "queryName"))
+  ) {
     return "operator.sessions.read";
   }
   if (
@@ -120,6 +170,7 @@ const SESSIONS_PATCH_WRITE_SCOPE_MUTATIONS: ReadonlySet<string> = new Set([
   "pinned",
   "sidebarRoot",
   "archived",
+  "requestArchiveUndo",
   "snoozedUntil",
   "unread",
   "model",
@@ -138,9 +189,11 @@ const SESSIONS_PATCH_WRITE_SCOPE_ENVELOPE_FIELDS: ReadonlySet<string> = new Set(
   "expectedLifecycleRevision",
   "expectedPermissionMode",
   "expectedMarkedUnreadAt",
+  "archiveUndoToken",
   "expectedSidebarRoot",
   "expectedCategory",
   "expectedArchived",
+  "expectedArchivedAt",
   "expectedSidebarAncestors",
 ]);
 
@@ -152,7 +205,6 @@ const SESSIONS_DELETE_WRITE_SCOPE_FIELDS: ReadonlySet<string> = new Set([
   "archivedOnly",
 ]);
 
-/** Browser-safe session mutation policy for methods without protocol validation. */
 export function resolveBaseSessionMutationRequiredScope(
   method: string,
   params?: unknown,

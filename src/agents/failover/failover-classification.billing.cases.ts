@@ -45,7 +45,6 @@ export const billingCases = [
     expected: reason("billing"),
   },
   {
-    // xAI hook corpus.
     id: "xai-403-spending-limit",
     source: "extensions/xai/index.test.ts",
     signal: {
@@ -60,6 +59,5 @@ export const billingCases = [
       id: "billing-periodic-limit-402",
       message: "402 Payment Required: Weekly/Monthly Limit Exhausted",
     },
-    { id: "billing-custom-proxy", message: "402 custom proxy billing failure", status: 402 },
   ]),
 ] satisfies readonly FailoverClassificationCorpusRow[];

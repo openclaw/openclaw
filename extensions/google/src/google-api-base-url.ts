@@ -1,4 +1,3 @@
-// Lightweight Google API URL normalization shared by provider contract surfaces.
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const DEFAULT_GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
@@ -13,7 +12,6 @@ function isGoogleGenerativeAiUrl(url: URL): boolean {
   );
 }
 
-/** Exact official AI Studio request root eligible for native provider behavior. */
 export function isOfficialGoogleAiStudioBaseUrl(baseUrl?: string | null): boolean {
   const raw = normalizeOptionalString(baseUrl) ?? DEFAULT_GOOGLE_API_BASE_URL;
   const url = URL.parse(raw);
@@ -41,7 +39,6 @@ export function isGoogleVertexHostname(hostname: string): boolean {
 
 export function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
   const raw = normalizeOptionalString(baseUrl);
-  // Template endpoints retain the explicit option or environment location.
   if (!raw || raw.includes("{location}")) {
     return undefined;
   }
@@ -103,4 +100,19 @@ export function normalizeGoogleGenerativeAiBaseUrl(baseUrl?: string): string | u
   }
 
   return normalized;
+}
+
+export function resolveGoogleGenerativeAiSdkHttpOptions(baseUrl?: string): {
+  baseUrl?: string;
+  apiVersion: string;
+} {
+  const normalized = normalizeGoogleGenerativeAiBaseUrl(baseUrl);
+  if (!normalized) {
+    return { apiVersion: "v1beta" };
+  }
+  const path = URL.parse(normalized)?.pathname ?? normalized;
+  return {
+    baseUrl: normalized,
+    apiVersion: /(?:^|\/)v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/i.test(path) ? "" : "v1beta",
+  };
 }

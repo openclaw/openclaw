@@ -5,7 +5,6 @@ export function renderFindingGroups<T extends { file: string }>(
   limit: number,
   renderFinding: (finding: T) => string,
 ): string[] {
-  // Group before applying the cap so counts stay complete and files keep first-seen order.
   const grouped = groupBy(findings, (finding) => finding.file);
 
   const lines: string[] = [];

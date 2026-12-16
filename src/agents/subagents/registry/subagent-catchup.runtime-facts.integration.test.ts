@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   makeRegistryRun,
@@ -118,7 +117,7 @@ it("reads a cold private envelope without changing delivery or processing receip
   });
   assert(receipt?.completeAsync, "Expected a private processing completion owner");
   await receipt.completeAsync(buildAgentRunTerminalOutcome({ status: "ok" }));
-  receipt.finish("interrupted");
+  receipt.finish("interrupted", "failed");
   await resetSubagentRegistryForTests({ persist: false });
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
@@ -240,7 +239,6 @@ it("refreshes a warm reader after another writer persists a result", async () =>
       runId: "catchup-other-writer",
       requesterStorePath: resolvePhysicalSessionStorePath({ sessionKey: PARENT }),
     });
-    // Use the real durable writer without this reader process's publication/cache bridge.
     saveSubagentRegistryToSqlite(new Map([[child.runId, child]]));
     expect(subagentRuns.size).toBe(0);
     const facts = await buildRuntimeFactsContext(params);
@@ -251,7 +249,7 @@ it("refreshes a warm reader after another writer persists a result", async () =>
   }
 });
 
-it.each(["suppressed", "intentional non-delivery", "already delivered"])(
+it.each(["suppressed", "already delivered"])(
   "does not revive %s obligations",
   async (disposition) => {
     const delivered = disposition === "already delivered";
@@ -272,9 +270,6 @@ it.each(["suppressed", "intentional non-delivery", "already delivered"])(
         delivery: {
           status: delivered ? "delivered" : "failed",
           ...(delivered ? { deliveredAt: Date.now() } : {}),
-          ...(disposition === "intentional non-delivery"
-            ? { disposition: "intentional_non_delivery" as const }
-            : {}),
         },
         suppressCompletionDelivery: disposition === "suppressed",
       }),

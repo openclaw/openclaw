@@ -46,7 +46,10 @@ import {
   onInternalSessionTranscriptUpdate,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
-import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import {
+  drainGlobalSingletonLifecycleState,
+  readGlobalSingleton,
+} from "../../shared/global-singleton.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { cleanupManagedOutgoingMediaRecords } from "../managed-image-attachments.js";
@@ -81,6 +84,7 @@ it.for([
   "image",
   "cache-miss",
   "worktree",
+  "file-link",
   "sender-denied",
   "document",
   "revoked",
@@ -139,12 +143,19 @@ it.for([
     const relativeImage = "./proof/relative.png";
     const absoluteImage = path.join(worktree, "proof", "absolute.png");
     const siblingImage = state.statePath("worktrees", "other", "private.png");
+    const fileLink = scenario === "file-link";
     const localMedia = scenario === "worktree" || scenario === "sender-denied";
+    const remoteFree = localMedia || fileLink;
     if (localMedia) {
       for (const file of [absoluteImage, path.join(worktree, relativeImage), siblingImage]) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, PNG_BYTES);
       }
+    }
+    const pageLink = `[Page](file://${path.join(state.workspaceDir, "hello.html")})`;
+    if (fileLink) {
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(state.workspaceDir, "hello.html"), "<h1>Hi</h1>\n");
     }
     const mediaUrls = localMedia
       ? [absoluteImage, relativeImage, siblingImage]
@@ -194,7 +205,6 @@ it.for([
         : {}),
     });
     const readManaged = () => listManagedImageRecordEntries({ sessionKey: scope.sessionKey });
-    // Prepare the shared media store before the download-sequencing checks.
     expect(await readManaged()).toEqual([]);
     if (scenario === "unrelated-rewrite") {
       expect(
@@ -237,7 +247,9 @@ it.for([
         sessionLoadOptions: { agentId: "main" },
       },
     });
-    const progressText = `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
+    const progressText = fileLink
+      ? `${pageLink} [Gone](file://${path.join(state.workspaceDir, "gone.pdf")})`
+      : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
     const content = [
       signedText(progressText, "progress-image", "commentary"),
       {
@@ -307,6 +319,13 @@ it.for([
         commentarySettled.resolve();
       }
     });
+    const listeners = readGlobalSingleton(
+      Symbol.for("openclaw.internalSessionTranscriptListeners"),
+    );
+    if (!(listeners instanceof Set)) {
+      throw new Error("Transcript listener registry is unavailable");
+    }
+    const listenersBefore = listeners.size;
     let run: Promise<void> | undefined;
     let expectedContent: unknown;
     const expectMaterialized = () => {
@@ -366,16 +385,15 @@ it.for([
         if (scenario === "cache-miss") {
           return;
         }
-        if (!localMedia) {
+        if (!remoteFree) {
           await wait(Promise.race([requestsStarted.promise, commentarySettled.promise]));
         }
         expect(warn).not.toHaveBeenCalled();
-        expect(requestCount).toBe(localMedia ? 0 : mediaUrls.length);
+        expect(requestCount).toBe(remoteFree ? 0 : mediaUrls.length);
         if (scenario === "completion") {
           return;
         }
         if (gcDuringPreparation) {
-          // The second download holds the rewrite while the first original is on disk.
           expect(readMessage()).not.toHaveProperty("openclawDisplayContent");
           const preparedEntries = await readManaged();
           expect(preparedEntries).toHaveLength(1);
@@ -427,8 +445,26 @@ it.for([
           (block) => block?.type === "image" || block?.type === "attachment",
         );
         expect(displayedMedia).toHaveLength(
-          scenario === "sender-denied" ? 0 : scenario === "worktree" || gcDuringPreparation ? 2 : 1,
+          scenario === "sender-denied" || fileLink
+            ? 0
+            : scenario === "worktree" || gcDuringPreparation
+              ? 2
+              : 1,
         );
+        if (fileLink) {
+          expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
+            textBlock(pageLink),
+            {
+              type: "attachment_error",
+              attachment: {
+                code: "file-not-found",
+                kind: "document",
+                label: "gone.pdf",
+                mimeType: "application/pdf",
+              },
+            },
+          ]);
+        }
         if (scenario === "sender-denied") {
           const failures = blocks.filter((block) => block?.type === "attachment_error");
           expect(failures).toHaveLength(3);
@@ -510,7 +546,6 @@ it.for([
       }
       await run;
       if (gcDuringPreparation) {
-        // Committed originals must outlive transient retention even after the run ends.
         await cleanupManagedOutgoingMediaRecords({
           nowMs: Date.now() + 7 * 24 * 60 * 60 * 1000,
         });
@@ -577,6 +612,7 @@ it.for([
         upstream.closeAllConnections();
       }
       await run?.catch(() => {});
+      expect.soft(listeners.size).toBe(listenersBefore);
       stopUpdates();
       await closeHttpServer(upstream);
       hookSpy?.mockRestore();

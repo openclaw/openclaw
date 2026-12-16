@@ -188,6 +188,7 @@ test.each(["reclaim", "resource-close", "shared-state-close"] as const)(
 
 test("periodic vacuum waits for an admitted reclamation to settle", async () => {
   const { database, databaseOptions, freePages } = createFixture();
+  database.db.exec("ANALYZE");
   // sqlite-allow-raw -- Disposable free pages exercise the real incremental vacuum.
   database.db.exec(`CREATE TABLE reclamation_fixture (payload BLOB);
       INSERT INTO reclamation_fixture VALUES (zeroblob(8388608));
@@ -257,7 +258,6 @@ test("periodic vacuum waits for an admitted reclamation to settle", async () => 
         scope,
         async () => {
           if (operation === "session.reclamation.worker-commit") {
-            // Join behind the writer whose admission is already held.
             periodicWork.push(Promise.resolve(periodic()));
           }
           return run();

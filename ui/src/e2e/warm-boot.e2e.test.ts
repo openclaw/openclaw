@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-record.ts";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { captureUiProofEnabled, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
@@ -17,7 +18,6 @@ const suite = createControlUiE2eSuite({
   name: "Control UI warm reload",
   trackBrowserContexts: true,
 });
-// A literal conversation can restore before hello; the shorthand main route needs live defaults.
 const sessionKey = "agent:main:thread:warm-reload";
 const transcriptText = "This conversation is ready before the Gateway reconnects.";
 const reloadProfiles = [
@@ -46,7 +46,6 @@ async function expectOwnMessageAlignment(page: Page): Promise<void> {
 
 type SidebarRecord = { model: { entries: string[] } };
 
-// Passed whole to Playwright: request and transaction helpers stay in the browser realm.
 async function snapshotStorage(operation: "check" | "legacy" | SidebarRecord[]) {
   const name = "openclaw-chat-snapshots";
   const result = <T>(request: IDBRequest<T>, blockedMessage?: string) =>
@@ -199,8 +198,6 @@ suite.define(() => {
         route.fulfill({ contentType: "text/html", body: "Synthetic stable persisted data" }),
       );
       await page.goto(`${suite.server.baseUrl}stable-data-seed`);
-      // Literal v2026.10.8 storage shapes: snapshot schema 4/projection 1 and
-      // the independent schema-2 draft owner plus v4 queue metadata.
       const seeded = await page.evaluate(
         async (stored) => {
           const request = <T>(value: IDBRequest<T>) =>
@@ -402,7 +399,7 @@ suite.define(() => {
             }
           }, seeded.cacheKey),
         )
-        .toBe(13);
+        .toBe(CHAT_SNAPSHOT_PROJECTION_VERSION);
       await page.reload();
       await gateway.waitForRequest("connect");
       await gateway.resolveDeferred("connect");
@@ -487,7 +484,6 @@ suite.define(() => {
           subscriptionInitialHistory: false,
           sessionKey,
           assistantName: "Observatory",
-          // The typed hold applies again after reload and releases the normal hello payload.
           heldMethods: ["connect"],
           authMethod: profile === "trusted-proxy" || profile === "device-token" ? profile : "token",
           authMode: profile === "trusted-proxy" ? "trusted-proxy" : "token",
@@ -551,7 +547,6 @@ suite.define(() => {
             },
           },
         });
-        // Observe the mock's real wire response, without reading renderer-owned runtime fields.
         await page.addInitScript(() => {
           window.WebSocket = new Proxy(window.WebSocket, {
             construct(Target, args) {
@@ -580,7 +575,7 @@ suite.define(() => {
             (profile === "device-token" || profile === "trusted-proxy" ? "" : "#token=test-token"),
         );
         await gateway.waitForRequest("connect");
-        await page.locator(".connect-splash").waitFor();
+        await page.locator(".chat-pane__connection-state", { hasText: /^Connecting…$/u }).waitFor();
         await capture("cold-connecting.png");
         await gateway.resolveDeferred("connect");
         const sidebar = page.locator("openclaw-app-sidebar");
@@ -621,7 +616,11 @@ suite.define(() => {
           modules.release();
           await gateway.waitForRequest("connect");
           await sidebar.locator("aside.sidebar").waitFor();
-          expect(await sidebar.locator(".sidebar-rail__pin").count()).toBe(0);
+          expect(
+            await sidebar
+              .locator(".sidebar-rail__pin")
+              .evaluateAll((pins) => pins.map((pin) => pin.getAttribute("data-sidebar-entry"))),
+          ).toEqual(["route:cron", "route:plugins", "route:usage"]);
           expect(await sidebar.locator("aside.sidebar").getAttribute("data-snapshot-state")).toBe(
             "live",
           );
@@ -663,8 +662,6 @@ suite.define(() => {
           });
         }
         if (profile === "offline" || profile === "matching") {
-          // The service worker's offline document has no embedded bootstrap identity,
-          // and an unreachable Gateway cannot answer the bootstrap config fetch.
           await page.route("**/control-ui-config.json", (route) => route.abort());
           await page.addInitScript(() => {
             const names: string[] = [];
@@ -701,7 +698,6 @@ suite.define(() => {
           return;
         }
         if (profile === "matching") {
-          // A cached reload must render even if the Gateway never sends its challenge.
           await page.addInitScript(() => {
             let heldChallenge = false;
             window.WebSocket = new Proxy(window.WebSocket, {
@@ -786,6 +782,49 @@ suite.define(() => {
           sessionInfo: currentRow,
           metadata: { models: [] },
         });
+        const messages = [
+          ...olderMessages,
+          {
+            ...rememberedMessage,
+            __openclaw: {
+              ...rememberedMessage["__openclaw"],
+              senderProfileAvatarUrl: "/api/users/synthetic/avatar?v=2",
+            },
+          },
+        ];
+        const pageSize = imported ? 50 : 1_000;
+        const heldStart = messages.length - 80;
+        const firstStart = Math.max(0, heldStart - pageSize);
+        const firstPage = messages.slice(firstStart, heldStart);
+        if (profile === "large" || shortTail || imported) {
+          await gateway.setMethodResponse("chat.history", {
+            cases: [
+              {
+                match: { messageId: `older-${heldStart + 1}`, limit: 1 },
+                response: {
+                  messages: [messages[heldStart]],
+                  sessionId: currentRow.sessionId,
+                  olderCursor: "warm-before-held",
+                },
+              },
+              {
+                match: { cursor: "warm-before-held" },
+                response: {
+                  messages: firstPage,
+                  sessionId: currentRow.sessionId,
+                  ...(firstStart ? { olderCursor: "warm-before-first" } : {}),
+                },
+              },
+              {
+                match: { cursor: "warm-before-first" },
+                response: {
+                  messages: messages.slice(0, firstStart),
+                  sessionId: currentRow.sessionId,
+                },
+              },
+            ],
+          });
+        }
         if (profile === "different") {
           const client = isRecord(connect.params) ? connect.params.client : null;
           if (!isRecord(client) || typeof client.instanceId !== "string") {
@@ -794,7 +833,6 @@ suite.define(() => {
           await gateway.deferNext("chat.startup");
           await gateway.resolveDeferred("connect", {
             ...hello,
-            // Presence attribution alone does not change the authenticated storage owner.
             auth: { ...hello.auth, recoveryScope: "e2e-profile-b-recovery-scope" },
             snapshot: {
               ...hello.snapshot,
@@ -841,57 +879,16 @@ suite.define(() => {
         await capture(`warm-${profile}-after-hello.png`);
         if (profile === "large" || shortTail || imported) {
           await waitForChatScrollIdle(page);
-          expect(await gateway.getRequests("chat.history")).toEqual([]);
-          const messages = [
-            ...olderMessages,
-            {
-              ...rememberedMessage,
-              __openclaw: {
-                ...rememberedMessage["__openclaw"],
-                senderProfileAvatarUrl: "/api/users/synthetic/avatar?v=2",
-              },
-            },
-          ];
-          const pageSize = imported ? 50 : 1_000;
-          const heldStart = messages.length - 80;
-          const firstStart = Math.max(0, heldStart - pageSize);
-          const firstPage = messages.slice(firstStart, heldStart);
-          await gateway.setMethodResponse("chat.history", {
-            // Disk trimming retains 80 groups but no certified page edge. Reopen
-            // that held source, then fetch strictly before it without replacing rows.
-            cases: [
-              {
-                match: { messageId: `older-${heldStart + 1}`, limit: 1 },
-                response: {
-                  messages: [messages[heldStart]],
-                  sessionId: currentRow.sessionId,
-                  olderCursor: "warm-before-held",
-                },
-              },
-              {
-                match: { cursor: "warm-before-held" },
-                response: {
-                  messages: firstPage,
-                  sessionId: currentRow.sessionId,
-                  ...(firstStart ? { olderCursor: "warm-before-first" } : {}),
-                },
-              },
-              {
-                match: { cursor: "warm-before-first" },
-                response: {
-                  messages: messages.slice(0, firstStart),
-                  sessionId: currentRow.sessionId,
-                },
-              },
-            ],
-          });
           const messageCount = () =>
             page
               .locator(".chat-pane-cache__pane--active")
               .evaluate((element) => Reflect.get(element, "state").chatMessages.length);
           const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-          await thread.hover();
-          await page.mouse.wheel(0, -100_000);
+          if (!shortTail) {
+            expect(await gateway.getRequests("chat.history")).toEqual([]);
+            await thread.hover();
+            await page.mouse.wheel(0, -100_000);
+          }
           const history = await gateway.waitForRequest("chat.history", {
             match: { messageId: `older-${heldStart + 1}` },
           });
@@ -899,10 +896,14 @@ suite.define(() => {
           expect(history.params).not.toHaveProperty("offset");
           await gateway.waitForRequest("chat.history", { match: { cursor: "warm-before-held" } });
           await expect.poll(messageCount).toBe(firstPage.length + 80);
+          if (shortTail) {
+            expect(await gateway.getRequests("chat.history")).toHaveLength(2);
+          }
           await page
             .getByText(`Older history ${heldStart}`, { exact: true })
             .waitFor({ state: "attached" });
           await waitForChatScrollIdle(page);
+          await thread.hover();
           await page.mouse.wheel(0, -1_000_000);
           if (firstStart) {
             const older = await gateway.waitForRequest("chat.history", {
@@ -911,8 +912,6 @@ suite.define(() => {
             expect(older.params).not.toHaveProperty("offset");
           }
           await expect.poll(messageCount).toBe(messages.length);
-          // An exhausted imported page only scrolls to the top on the second wheel;
-          // otherwise the second prepend preserves its own adjacent source boundary.
           const finalBoundary = Math.max(1, firstStart);
           if (!firstStart) {
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);

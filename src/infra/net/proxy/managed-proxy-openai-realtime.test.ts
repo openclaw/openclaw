@@ -1,16 +1,14 @@
-// Real OpenAI voice sockets must use Proxyline's managed routing, including on Bun.
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "../../../../packages/gateway-client/src/websocket.js";
+import { runCleanups } from "../../../../test/helpers/qa-gateway-cleanup.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/capability-provider.types.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { rawDataToString } from "../../ws.js";
 import { startProxy, stopProxy } from "./proxy-lifecycle.js";
 
-// Vitest aliases bare ws to the installed package, hiding Bun's production adapter.
-// Resolve the runtime's actual package entry so this regression covers that boundary.
 vi.mock("ws", async () => {
   const { createRequire } = await import("node:module");
   const ws: typeof import("ws") = createRequire(import.meta.url)("ws");
@@ -21,13 +19,11 @@ const { buildOpenAIRealtimeVoiceProvider } = await loadBundledPluginFacade<{
   buildOpenAIRealtimeVoiceProvider: () => RealtimeVoiceProviderPlugin;
 }>({ pluginId: "openai", artifactBasename: "api.js" });
 
-const closers: Array<() => Promise<void> | void> = [];
+const closers: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
   try {
-    for (const close of closers.splice(0).toReversed()) {
-      await close();
-    }
+    await runCleanups(closers, "Realtime proxy fixture cleanup failed");
   } finally {
     vi.unstubAllEnvs();
   }
@@ -43,14 +39,13 @@ it.each([true, false])(
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", undefined);
     const handle = await startProxy({ proxyUrl, loopbackMode: admit ? "gateway-only" : "proxy" });
     closers.push(() => stopProxy(handle));
-    // Admission needs proxy DNS; refusal uses a directly reachable target to detect bypass.
     const authority = `${admit ? "realtime.openai.test" : "127.0.0.1"}:${port}`;
     const bridge = buildOpenAIRealtimeVoiceProvider().createBridge({
       providerConfig: { apiKey: "test-realtime-key", baseUrl: `ws://${authority}/v1/realtime` },
       onAudio: vi.fn(),
       onClearAudio: vi.fn(),
     });
-    closers.push(() => bridge.close());
+    closers.push(async () => bridge.close());
     if (admit) {
       await bridge.connect();
       expect(bridge.isConnected()).toBe(true);

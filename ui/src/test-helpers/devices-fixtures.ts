@@ -17,7 +17,7 @@ export const deviceSystemInfo: SystemInfoResult = {
   memoryTotalBytes: 32 * 1024 ** 3,
   memoryFreeBytes: 12 * 1024 ** 3,
 };
-export function createOfflineDeviceNode(nowMs = Date.now()) {
+export function createOfflineDeviceNode() {
   return {
     nodeId: "offline-studio",
     displayName: "Offline Studio",
@@ -33,7 +33,7 @@ export function createOfflineDeviceNode(nowMs = Date.now()) {
       memoryFreeBytes: 41 * 1024 ** 3,
       diskTotalBytes: 2 * 1024 ** 4,
       diskAvailableBytes: Math.round(1.2 * 1024 ** 4),
-      updatedAtMs: nowMs - 27 * 86_400_000,
+      updatedAtMs: Date.now() - 27 * 86_400_000,
     },
   } satisfies DevicesProps["nodes"][number];
 }
@@ -63,9 +63,9 @@ export function createDevicesViewProps(overrides: Partial<DevicesProps> = {}): D
     canManagePairing: true,
     canAdmin: true,
     configForm: null,
+    savedConfig: null,
     configLoading: false,
     configSaving: false,
-    configDirty: false,
     configFormMode: "form",
     execApprovalsTarget: "gateway",
     execApprovalsTargetNodeId: null,
@@ -83,9 +83,7 @@ export function createDevicesViewProps(overrides: Partial<DevicesProps> = {}): D
     onLoadExecApprovals: () => undefined,
     onBindDefault: () => undefined,
     onBindAgent: () => undefined,
-    onSaveBindings: () => undefined,
     onExecApprovalsTargetChange: () => undefined,
-    onExecApprovalsSelectAgent: () => undefined,
     onExecApprovalsPatch: () => undefined,
     onExecApprovalsRemove: () => undefined,
     onSaveExecApprovals: () => undefined,

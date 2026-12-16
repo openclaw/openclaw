@@ -9,7 +9,10 @@ export const EXPECTED_DEMO_IDENTITY = {
 };
 
 export function thinkingLevels(levels: string) {
-  return levels.split(" ").map((id) => ({ id, label: id }));
+  return levels.split(" ").map((level) => {
+    const id = level.replace(/\?$/, "");
+    return id === level ? { id, label: id } : { id, label: id, fallback: true };
+  });
 }
 
 export function claudeOptOutConfig(modelId: string): OpenClawConfig {
@@ -43,3 +46,13 @@ export const EXPECTED_IMPLICIT_OPENCLAW_RUNTIME: GatewayAgentRuntime = {
   devicePlacementSupported: true,
   source: "implicit",
 };
+
+export function withStatedRuntime(models: unknown): unknown {
+  return Array.isArray(models)
+    ? models.map((model: Record<string, unknown>) =>
+        typeof model.asymmetricMatch === "function"
+          ? model
+          : { agentRuntime: EXPECTED_IMPLICIT_OPENCLAW_RUNTIME, ...model },
+      )
+    : models;
+}

@@ -142,7 +142,6 @@ describe.each(["startup", "repair"] as const)("%s consent inventory", (first) =>
           expect(repair.warnings).toEqual([]);
           expect(repair.installRecords).toEqual({});
         });
-        // A completed lifecycle changes the next generation, not the invoking snapshot.
         const persisted = await withPluginCache(createPluginCache(), () =>
           readPersistedInstalledPluginIndexInstallRecordsAsync({ env }),
         );

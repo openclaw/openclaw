@@ -18,10 +18,18 @@ import {
   nonBrowserTestBasenamePattern,
 } from "../vitest/vitest.include-patterns.ts";
 import { matchesVitestGlob } from "../vitest/vitest.pattern-file.ts";
+import {
+  getUiIsolatedTestFiles,
+  isUiIsolatedTestFile,
+} from "../vitest/vitest.ui-isolated-paths.mjs";
 import { createUiIsolatedVitestConfig } from "../vitest/vitest.ui-isolated.config.ts";
 import {
   controlUiTestGlobs,
   controlUiE2eTestGlobs,
+  getUiTimingTestFiles,
+  getUiE2eRealGatewayTestFiles,
+  getUiE2ePrebuiltParallelTestFiles,
+  getUiNodeDrivenBrowserTestFiles,
   isUiBrowserTestFile,
   isUiTestTarget,
   resolveUiTypeScriptPath,
@@ -41,6 +49,32 @@ function fixture(files: Record<string, string>) {
 }
 
 describe("TSX discovery", () => {
+  it("imports CI planner metadata without querying Git inventories", () => {
+    const result = execFileSync(
+      process.execPath,
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "--input-type=module",
+        "--eval",
+        `import cp from 'node:child_process';
+         import { syncBuiltinESMExports } from 'node:module';
+         const spawn = cp.spawnSync;
+         let queries = 0;
+         cp.spawnSync = (...args) => {
+           if (args[0] === 'git') queries++;
+           return spawn(...args);
+         };
+         syncBuiltinESMExports();
+         await import('./scripts/lib/ci-node-test-plan.mts');
+         await import('./scripts/lib/ci-changed-node-test-plan.mts');
+         console.log(JSON.stringify({ queries }));`,
+      ],
+      { encoding: "utf8", env: createNestedGitEnv() },
+    );
+    expect(JSON.parse(result)).toEqual({ queries: 0 });
+  });
+
   it.each([false, true])("retains indexed TSX owners in sparse checkouts (linked=%s)", (linked) => {
     const cwd = fixture({ "ui/src/view.tsx": "export {};\n", "kept/marker": "retained\n" });
     const options = { cwd, env: createNestedGitEnv(), encoding: "utf8" } as const;
@@ -100,14 +134,51 @@ describe("TSX discovery", () => {
         [
           "--input-type=module",
           "--eval",
-          `const { uiIsolatedTestFiles } = await import(${JSON.stringify(moduleUrl)});\n` +
-            "console.log(JSON.stringify(uiIsolatedTestFiles));",
+          `const { getUiIsolatedTestFiles } = await import(${JSON.stringify(moduleUrl)});\n` +
+            "console.log(JSON.stringify(getUiIsolatedTestFiles()));",
         ],
         options,
       ),
     );
     expect(isolated).toContain(renamed);
     expect(isolated).not.toContain(original);
+  });
+
+  it("resolves catalogs per checkout with extension precedence and ignored files intact", () => {
+    const isolated = "ui/src/app/bootstrap.test.ts";
+    const realGateway = "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts";
+    const browser = "ui/src/pages/chat/chat-responsive.browser.test.ts";
+    const timing = "ui/src/components/markdown.progress.node.test.ts";
+    const first = fixture({
+      [`${isolated}x`]: "export {};",
+      [`${realGateway}x`]: "export {};",
+      [`${browser}x`]: "export {};",
+      [`${timing}x`]: "export {};",
+      ".gitignore": `${timing}x\n`,
+    });
+    const second = fixture({
+      [isolated]: "export {};",
+      [`${isolated}x`]: "export {};",
+      [realGateway]: "export {};",
+      [`${realGateway}x`]: "export {};",
+      [browser]: "export {};",
+      [timing]: "export {};",
+    });
+    for (const cwd of [first, second]) {
+      const options = { cwd, env: createNestedGitEnv(), encoding: "utf8" } as const;
+      execFileSync("git", ["init", "-q"], options);
+      execFileSync("git", ["add", "."], options);
+    }
+    for (const cwd of [first, second, first]) {
+      const extension = cwd === first ? "x" : "";
+      expect(getUiIsolatedTestFiles(cwd)).toContain(`${isolated}${extension}`);
+      expect(isUiIsolatedTestFile(`${isolated}${extension}`, cwd)).toBe(true);
+      expect(isUiIsolatedTestFile(extension ? isolated : `${isolated}x`, cwd)).toBe(false);
+      expect(getUiE2eRealGatewayTestFiles(cwd)).toContain(`${realGateway}${extension}`);
+      expect(getUiE2ePrebuiltParallelTestFiles(cwd)).toContain(`${realGateway}${extension}`);
+      expect(getUiNodeDrivenBrowserTestFiles(cwd)).toContain(`${browser}${extension}`);
+      expect(getUiTimingTestFiles(cwd)).toEqual([timing]);
+    }
   });
 
   it("preserves Git pathspec discovery for PR proof planning", () => {
@@ -267,6 +338,43 @@ describe("TSX discovery", () => {
     expect(resolveUiTypeScriptPath("ui/src/view.ts", cwd)).toBe("ui/src/view.tsx");
     expect(resolveUiTypeScriptPath("ui/src/helper.ts", cwd)).toBe("ui/src/helper.ts");
     expect(resolveUiTypeScriptPath("ui/src/missing.ts", cwd)).toBe("ui/src/missing.ts");
+  });
+
+  it("shares the UI source inventory while keeping unrelated owners scoped", () => {
+    const cwd = fixture({
+      "ui/src/pages/chat/view.tsx": "export {};",
+      "ui/src/pages-extra/view.tsx": "export {};",
+      "src/other/view.tsx": "export {};",
+    });
+    const options = { cwd, env: createNestedGitEnv(), encoding: "utf8" } as const;
+    execFileSync("git", ["init", "-q"], options);
+    execFileSync("git", ["add", "."], options);
+    const owner = new URL("../vitest/vitest.ui-paths.mjs", import.meta.url).href;
+    const result = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `import cp from 'node:child_process';
+         import { syncBuiltinESMExports } from 'node:module';
+         const { resolveUiTypeScriptPath } = await import(${JSON.stringify(owner)});
+         const spawn = cp.spawnSync;
+         let queries = 0;
+         cp.spawnSync = (...args) => { queries++; return spawn(...args); };
+         syncBuiltinESMExports();
+         const child = resolveUiTypeScriptPath('ui/src/pages/chat/view.ts', process.cwd());
+         const sibling = resolveUiTypeScriptPath('ui/src/pages-extra/view.ts', process.cwd());
+         const unrelated = resolveUiTypeScriptPath('src/other/view.ts', process.cwd());
+         console.log(JSON.stringify({ child, sibling, unrelated, queries }));`,
+      ],
+      options,
+    );
+    expect(JSON.parse(result)).toEqual({
+      child: "ui/src/pages/chat/view.tsx",
+      sibling: "ui/src/pages-extra/view.tsx",
+      unrelated: "src/other/view.tsx",
+      queries: 2,
+    });
   });
 
   it("preserves explicit extension bounds through overlapping and unioned globs", () => {

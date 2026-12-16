@@ -1,6 +1,8 @@
 import type { SessionsListResult } from "../../api/types.ts";
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
 import { t } from "../../i18n/index.ts";
+import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
@@ -29,6 +31,8 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
   admitChatSubmission,
+  awaitsSteerTranscript,
+  clearConsumedSendStatus,
   retireChatSubmissionDisplay,
   shouldDisplayChatSubmission,
 } from "./history-merge.ts";
@@ -38,11 +42,11 @@ import {
   prepareOutboxPayload,
 } from "./outbox-payloads.ts";
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
-export const OFFLINE_QUEUE_STORAGE_ERROR =
-  "Could not store this message for reconnect. Free browser storage or reconnect before sending.";
+export function chatOfflineQueueStorageError(): string {
+  return t("chat.queue.storageFailed");
+}
 
 export function formatChatQueueAdmissionError(
   result: Exclude<ChatQueueAdmissionResult, "admitted">,
@@ -54,7 +58,7 @@ export function formatChatQueueAdmissionError(
   if (result === "full") {
     return t("chat.queue.full");
   }
-  return editing ? t("chat.queue.editStorageFailed") : OFFLINE_QUEUE_STORAGE_ERROR;
+  return editing ? t("chat.queue.editStorageFailed") : chatOfflineQueueStorageError();
 }
 
 export function isChatResetCommand(text: string) {
@@ -65,12 +69,17 @@ export function isChatResetCommand(text: string) {
   );
 }
 
-/** Commands and Goals have their own terminal receipts; chat needs input consumption. */
+export function acceptsChatAmbientContext(
+  message: string,
+  intent?: ChatQueueItem["intent"],
+): boolean {
+  return !intent && !message.startsWith("/") && !message.startsWith("!");
+}
+
 export function requiresChatInputConsumption(item: ChatQueueItem): boolean {
   return !item.intent && !item.localCommandName && !item.text.trimStart().startsWith("/");
 }
 
-/** Local queue admission does not require the initial turn to have settled. */
 export function chatSendAdmissionHoldReason(
   host: ChatHost,
   sessionKey: string,
@@ -103,13 +112,13 @@ export function chatSendHoldReason(
 }
 
 function chatConnectionPendingReason(host: Pick<ChatHost, "client" | "connected">): string | null {
-  return host.connected && host.client && !host.client.recoveryScopeReady
+  return host.client &&
+    !host.client.recoveryScopeReady &&
+    (host.connected || !readOfflineStorageScope(host))
     ? t("chat.queue.connectionPending")
     : null;
 }
 
-// Sending waits for the authenticated outbox scope and locally owned session creation.
-// Renderers show loading only for these transient holds, never terminal expiry.
 export function chatSendPendingReason(
   host: Pick<ChatHost, "client" | "connected" | "hasPendingInitialTurn">,
   sessionKey: string,
@@ -157,7 +166,6 @@ function preserveDeliveredUserTurn(
 
 type DeliveredTurnRetirement = "retired" | "retained" | "stale";
 
-/** Preserve local display bytes until canonical consumption retires the submission. */
 export function retireDeliveredQueuedUserTurn(
   host: ChatHost,
   runId: string | undefined,
@@ -171,7 +179,8 @@ export function retireDeliveredQueuedUserTurn(
   const stored = readDeliveredQueuedChatSendForRun(host, runId, scope);
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
-    if (remembered && !persistedSteerTargetRunId(remembered.message)) {
+    clearConsumedSendStatus(remembered);
+    if (remembered && !awaitsSteerTranscript(remembered.message)) {
       remembered.pending = false;
     }
     if (
@@ -205,19 +214,16 @@ export function retireDeliveredQueuedUserTurn(
     const current = currentItem();
     if (!current) {
       preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
-      // Consumption can retire the outbox during hydration. A replacement
-      // attempt still owns the row; an absent row must not swallow chat.final.
       return readQueuedMessageById(host, stored.id) ? "stale" : "retired";
     }
     if (!sameQueuedDeliveryVersion(current, stored) || !stored.sendRunId) {
       return "stale";
     }
-    // Every pane receives the terminal. Retain complete message bytes before
-    // the first pane removes the outbox item and releases its Blob/preview URLs.
     const remembered = submissions.readDelivered(deliveryKey, owner);
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
+      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
       sessionKey: stored.sessionKey ?? scope.sessionKey,
       agentId: stored.agentId,
@@ -226,7 +232,7 @@ export function retireDeliveredQueuedUserTurn(
       message:
         remembered?.kind === "delivered" &&
         remembered.pending &&
-        persistedSteerTargetRunId(remembered.message)
+        awaitsSteerTranscript(remembered.message)
           ? remembered.message
           : message,
     });
@@ -281,7 +287,6 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const reason = result.status === "failed" ? result.reason : "missing";
-    // Keep the same key if local projection fails after delivery.
     updateQueuedMessage(host, stored.id, (item) =>
       failOutboxPayload(
         { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
@@ -292,7 +297,6 @@ export function retireDeliveredQueuedUserTurn(
   });
 }
 
-/** Surface a terminal delivery failure in the owning pane or a named toast. */
 export function surfaceChatDeliveryFailure(
   host: Parameters<typeof visibleSessionMatches>[0] & {
     lastError?: string | null;
@@ -318,7 +322,17 @@ export function surfaceChatDeliveryFailure(
         !scopedAgentId ||
         (session.agentId !== undefined && normalizeAgentId(session.agentId) === scopedAgentId)),
   );
-  showToast({ message: `${resolveSessionDisplayName(sessionKey, row)}: ${message}` });
+  showToast({
+    placement: "top-right",
+    severity: "error",
+    message: `${resolveSessionDisplayName(sessionKey, row)}: ${message}`,
+  });
+}
+
+export function annotationMessageContext(attachment: ChatAttachment): string | undefined {
+  return attachment.selectionAnnotation
+    ? formatChatSelectionQuote(attachment.selectionAnnotation)
+    : attachment.browserAnnotation?.modelContext.trim();
 }
 
 export function prependReplyQuote(
@@ -327,12 +341,6 @@ export function prependReplyQuote(
 ): string {
   const label = (replyTarget.senderLabel ?? "User").replace(/([\\`*_{}[\]()#+\-.!|>])/g, "\\$1");
   const text = replyTarget.text.trim();
-  if (!text.includes("\n")) {
-    return `> **${label}:** ${text}\n\n${message}`;
-  }
-  const quoted = text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n");
-  return `> **${label}:**\n${quoted}\n\n${message}`;
+  const excerpt = text.includes("\n") ? `\n> ${text.replaceAll("\n", "\n> ")}` : ` ${text}`;
+  return `> **${label}:**${excerpt}\n\n${message}`;
 }

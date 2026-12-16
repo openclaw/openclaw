@@ -5,7 +5,6 @@ import { throwIfSettledRejected } from "./error-graph-internal.js";
 
 export type AgentDatabaseReadCandidate = { path: string; scope?: "sibling-family" };
 
-/** Close retained readers; a deletion also refuses later opens until the database is revived. */
 export type AgentDatabaseReaderRequest =
   | {
       kind: "close";
@@ -26,7 +25,6 @@ const readers = resolveGlobalSingleton(Symbol.for("openclaw.agentDatabaseReaders
   deleted: new Map<string, string>(),
 }));
 
-/** Match captured read custody without inspecting files or inferring their owners. */
 export function matchesAgentDatabaseReadCandidatePath(
   candidate: AgentDatabaseReadCandidate,
   pathname: string,
@@ -51,7 +49,6 @@ export function matchesAgentDatabaseReadCandidatePath(
   );
 }
 
-/** Every cache that retains agent database connections registers once per isolate. */
 export function registerAgentDatabaseReaderCloser(closer: AgentDatabaseReaderCloser): () => void {
   readers.closers.add(closer);
   return () => {
@@ -59,12 +56,11 @@ export function registerAgentDatabaseReaderCloser(closer: AgentDatabaseReaderClo
   };
 }
 
-/** A deleted agent's database stays closed in this isolate until the roster admits the agent again. */
-export function isDeletedAgentDatabasePath(pathname: string): boolean {
-  return readers.deleted.has(path.resolve(pathname));
+export function isDeletedAgentDatabasePath(pathname: string, agentId?: string): boolean {
+  const deletedAgentId = readers.deleted.get(path.resolve(pathname));
+  return deletedAgentId !== undefined && (agentId === undefined || deletedAgentId === agentId);
 }
 
-/** Task admission carries the parent owner's current fences into every worker generation. */
 export function captureDeletedAgentDatabaseFences(): [string, string][] {
   return [...readers.deleted];
 }
@@ -132,7 +128,6 @@ export function encodeAgentDatabaseReaderRequest(request: AgentDatabaseReaderReq
       );
 }
 
-/** Worker resource keys that name agent databases; other keys belong to their worker's own closer. */
 export function decodeAgentDatabaseReaderRequest(
   key: string | undefined,
 ): AgentDatabaseReaderRequest | undefined {

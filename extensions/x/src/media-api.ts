@@ -5,8 +5,6 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { XAssertActive } from "./fetch.js";
 
-// https://docs.x.com/x-api/media/quickstart/media-upload-chunked
-// Stay below X's recommended 5 MB segment size, including multipart overhead.
 const CHUNK_BYTES = 4 * 1024 * 1024;
 const PROCESSING_TIMEOUT_MS = 5 * 60_000;
 
@@ -34,7 +32,8 @@ function mediaError(message: string, retryable = false) {
 }
 
 async function readUploadResponse(response: Response, allowEmpty = false) {
-  const text = await response.text();
+  const { readProviderTextResponse } = await import("openclaw/plugin-sdk/provider-http");
+  const text = await readProviderTextResponse(response, "X media upload");
   if (allowEmpty && !text.trim()) {
     return undefined;
   }
@@ -94,8 +93,6 @@ export async function uploadXMedia(
     if (data?.id !== mediaId) {
       throw mediaError("X media upload returned an invalid media result; no Post was created");
     }
-    // FINALIZE without processing_info means ready. Once processing starts,
-    // only an explicit succeeded status permits the caller to create a Post.
     if (data.processing_info === undefined && !polling) {
       return mediaId;
     }
@@ -112,8 +109,6 @@ export async function uploadXMedia(
       throw mediaError("X media upload returned an invalid processing state; no Post was created");
     }
     const delay = Math.max(1, asNonNegativeFiniteNumber(processing.check_after_secs) ?? 1) * 1000;
-    // Never poll earlier than X requests. Stop rather than shortening a server
-    // delay that exceeds our bounded processing wait.
     if (performance.now() + delay >= deadline) {
       throw mediaError("X media processing timed out before posting; try again later", true);
     }

@@ -10,7 +10,6 @@ import { createSessionEventState } from "../pages/chat/chat-state.test-support.t
 import { getChatSessionProjection } from "../pages/chat/history-merge.ts";
 import { createTestGatewayClient } from "./gateway-client.ts";
 
-/** Replay real Gateway frames through the same state owners used by mounted pages. */
 export async function createSessionRowDeltaConsumers(initial: SessionsListResult, key: string) {
   const client = createTestGatewayClient((method, params) => {
     if (method === "sessions.list") {
@@ -39,10 +38,8 @@ export async function createSessionRowDeltaConsumers(initial: SessionsListResult
   const gateway = createGatewayHarness(client);
   const sessions = createTestSessionCapability(gateway.gateway);
   await sessions.refresh({ agentId: "main", rowMode: "sidebar", archivedFilter: "all" });
-  const current = createSessionActivity(() => {});
   const history = createSessionActivity(() => {});
-  await current.load(client, "current");
-  await history.load(client, { personId: null, query: "", time: "all" });
+  await history.load(client, { personId: null, query: "", time: "7d" });
   const { state } = createSessionEventState({
     client,
     sessions,
@@ -55,24 +52,19 @@ export async function createSessionRowDeltaConsumers(initial: SessionsListResult
   return {
     dispose() {
       observation.dispose();
-      current.dispose();
       history.dispose();
       sessions.dispose();
     },
     apply(event: GatewayEventFrame) {
       gateway.emitEvent(event);
-      current.invalidate(event.payload);
       history.invalidate(event.payload);
     },
     snapshot() {
       return {
         sidebar: sessions.state.result,
-        current: current.result,
         history: history.result,
-        currentIncomplete: current.incomplete,
         chat: getChatSessionProjection(state),
         archived: state.selectedChatSessionArchived,
-        // These exact samples feed sidebar/subagent elapsed-time and swarm duration rendering.
         runtimeSamples: sessions.state.result?.sessions.map((row) => ({
           key: row.key,
           runtimeMs: row.runtimeMs,

@@ -74,7 +74,7 @@ async function settleFrames(afterFrame?: () => void) {
 }
 
 describe("Workboard column window", () => {
-  it("bounds a large board while retaining menu and focus anchors and logical drop order", () => {
+  it("bounds a large board while retaining menu and focus anchors and logical drop order", async () => {
     const { state, container, renderView } = createWorkboardView({ canWrite: true });
     state.viewMode = "board";
     state.cards = Array.from({ length: 60 }, (_, index) =>
@@ -89,6 +89,14 @@ describe("Workboard column window", () => {
       column.querySelector<HTMLElement>(".workboard-column__cards"),
       "column viewport",
     );
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 600 },
+      clientWidth: { configurable: true, value: 320 },
+    });
+    for (const observer of expectDefined(observers.get(viewport), "observed viewport")) {
+      observer.deliver(viewport, 600);
+    }
+    await settleFrames();
     const row = (id: string) =>
       column.querySelector<HTMLElement>(`.workboard-column__item[data-card-id="${id}"]`);
     expect(column.querySelectorAll(".workboard-card").length).toBeLessThan(20);
@@ -138,7 +146,6 @@ describe("Workboard column window", () => {
     renderView();
     close.click();
     renderView();
-    // The SDK may return focus after inertness clears; its exact target must survive disposal.
     expect(state.detailCardId).toBeNull();
     expect(row("card-45")?.querySelector("article")).toBe(selectedCard);
     expect(selectedCard.isConnected).toBe(true);
@@ -250,7 +257,6 @@ describe("Workboard column window", () => {
       "column spacer",
     );
     let clampedTop = viewport.scrollTop;
-    // Browsers clamp against committed scroll geometry, including between animation frames.
     Object.defineProperty(viewport, "scrollTop", {
       configurable: true,
       get: () => clampedTop,
@@ -277,7 +283,6 @@ describe("Workboard column window", () => {
     await settleFrames(() => {
       const maximum = Number.parseFloat(spacer.style.height) - viewport.clientHeight;
       if (clampedTop > maximum) {
-        // Native layout clamps after the spacer commits, before the next animation frame.
         viewport.scrollTop = maximum;
         viewport.dispatchEvent(new Event("scroll"));
         clampEvents++;
@@ -306,7 +311,6 @@ describe("Workboard column window", () => {
     const beforeRemovalTop = viewport.scrollTop;
     state.cards = state.cards.filter((card) => card.id !== first.id);
     renderView();
-    // Membership commits directly, so native clamping can precede the first layout frame.
     viewport.scrollTop = beforeRemovalTop;
     expect(viewport.scrollTop).toBeLessThan(beforeRemovalTop);
     viewport.dispatchEvent(new Event("scroll"));

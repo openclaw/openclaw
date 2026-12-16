@@ -4,53 +4,10 @@ import Testing
 
 @Suite("Completed work summary")
 struct ChatCompletedWorkSummaryTests {
-    @Test func `no tools`() {
-        #expect(Self.label([]) == "Worked")
-        #expect(Self.label([], duration: 2000) == "Worked for 2s")
-    }
-
-    @Test func `mixed kinds and expansion`() throws {
-        let messages = try Self.decode("""
-        {"role":"assistant","content":[
-          {"type":"toolCall","id":"a","name":"exec","arguments":{}},
-          {"type":"toolCall","id":"b","name":"read","arguments":{}},
-          {"type":"toolResult","id":"a","text":"ok"},
-          {"type":"toolResult","id":"b","text":"ok"}
-        ]}
-        """)
-        #expect(Self.label(messages, duration: 2000) == "Worked for 2s · 1 command · 1 read")
-        #expect(Self.label(messages, expanded: true) == "Worked · 2 tool calls · 1 command · 1 read")
-    }
-
-    @Test func `failed skipped and hidden`() throws {
-        let messages = try Self.decode("""
-        {"role":"assistant","content":[
-          {"type":"toolCall","id":"a","name":"exec"},
-          {"type":"toolCall","id":"b","name":"read"},
-          {"type":"toolCall","id":"c","name":"read"}
-        ],"activity":[
-          {"itemId":"a","toolCallId":"a","kind":"tool","phase":"end","title":"Exec","status":"failed"},
-          {"itemId":"b","toolCallId":"b","kind":"tool","phase":"end","title":"Read","status":"skipped"},
-          {"itemId":"c","toolCallId":"c","kind":"tool","phase":"end","title":"Read",
-           "status":"completed","hideFromChannelProgress":true}
-        ]}
-        """)
-        #expect(Self.label(messages) == "Worked · 1 command · 1 read · 1 failed · 1 skipped")
-        let encoded = try JSONEncoder().encode(messages[0])
-        let restored = try JSONDecoder().decode(OpenClawChatMessage.self, from: encoded)
-        #expect(restored.activity == messages[0].activity)
-        #expect(Self.label([restored]) == Self.label(messages))
-    }
-
-    @Test func `deduplicates calls and unwraps display identity`() throws {
-        let messages = try Self.decode("""
-        {"role":"assistant","content":[
-          {"type":"toolCall","id":"a","name":"dispatch_action",
-           "arguments":{"id":"openclaw:host:read","args":{}}},
-          {"type":"toolResult","id":"a","text":"ok"}
-        ]}
-        """)
-        #expect(Self.label(messages + messages) == "Worked · 1 read")
+    @Test func `names only the elapsed time, in milliseconds below a second and none for zero`() {
+        #expect(Self.label(duration: nil) == "Worked")
+        #expect(Self.label(duration: 400) == "Worked for 400ms")
+        #expect(Self.label(duration: 0) == "Worked")
     }
 
     @Test func `malformed activity preserves message text`() throws {
@@ -63,68 +20,87 @@ struct ChatCompletedWorkSummaryTests {
         #expect(message.activity == nil)
     }
 
-    @Test func `wrapped visible launch is not a subagent`() throws {
+    @Test func `a command group counts calls regardless of exit code or missing result`() throws {
         let messages = try Self.decode("""
         {"role":"assistant","content":[
-          {"type":"toolCall","id":"a","name":"dispatch_action",
-           "arguments":{"id":"openclaw:host:sessions_spawn","args":{"visible":true}}},
-          {"type":"toolResult","id":"a","text":"ok"}
-        ]}
+          {"type":"toolCall","name":"exec","id":"a","arguments":{"command":"pwd"}},
+          {"type":"tool_result","name":"exec","id":"a","text":"ok"},
+          {"type":"toolCall","name":"exec","id":"b","arguments":{"command":"false"}},
+          {"type":"tool_result","name":"exec","id":"b","isError":true,"exitCode":1,"text":"failed"},
+          {"type":"toolCall","name":"exec","id":"c","arguments":{"command":"date"}}]}
         """)
-        #expect(Self.label(messages) == "Worked · 1 other operation")
+        let items = messages.flatMap { ChatToolActivity.items(message: $0) }
+        #expect(items.map(\.exitCode) == [nil, 1, nil])
+        #expect(items.last?.displayState == .unavailable)
+        #expect(ChatCompletedWorkSummary.isCommandGroup(items))
+        #expect(ChatCompletedWorkSummary.headline(items, countingOperations: true) == "Ran 3 commands")
     }
 
-    @Test func `split call uses the recorded outcome across narration`() throws {
-        let messages = try Self.decode("""
-        {"role":"assistant","phase":"final_answer","content":[
-          {"type":"toolCall","id":"read","name":"read"},
-          {"type":"text","text":"Checking the result."},
-          {"type":"tool_result","id":"read","name":"read","text":"Done"},
-          {"type":"text","text":"All checked."}
-        ]}
-        """)
-        let work = try #require(Self.work(messages).first)
-        #expect(ChatCompletedWorkSummary.label(work: work, expanded: false) == "Worked · 1 read")
-    }
-
-    @Test(arguments: [false, true])
-    func `distinct calls keep fallback identities and run scopes`(scoped: Bool) throws {
-        let calls = ["read", "exec"].enumerated().map { index, name in
-            OpenClawChatMessage(
-                role: "assistant",
-                content: [.init(type: "toolCall", id: scoped ? "call" : nil, name: name)],
-                timestamp: nil,
-                transcriptRunID: scoped ? "run-\(index)" : nil)
+    @Test func `activity groups count each kind and leave outcomes on the individual rows`() {
+        let mixed = [
+            call("exec"),
+            call("read"),
+            call("bash"),
+            call("read_file"),
+            call("read"),
+            call("skills_read"),
+            call("shell", .failed),
+        ]
+        #expect(!ChatCompletedWorkSummary.isCommandGroup(mixed))
+        #expect(!ChatCompletedWorkSummary.isCommandGroup([]))
+        #expect(ChatCompletedWorkSummary.isCommandGroup([self.call("run_command"), self.call("run_terminal_cmd")]))
+        let cases: [([ChatToolActivityItem], String)] = [
+            (mixed, "Read 4 files, ran 3 commands"),
+            ([call("read"), call("edit"), call("exec")], "Read 1 file, changed 1 file, ran 1 command"),
+            ([call("exec", .failed), call("bash", .failed)], "Ran 2 commands"),
+            ([call("exec", .unavailable), call("exec", .blocked)], "2 commands"),
+            ([call("exec", .skipped)], "1 command"),
+            (
+                [call("read", .unavailable), call("edit", .blocked), call("exec")],
+                "1 file read, 1 file change, ran 1 command"),
+            ([call("exec", .running), call("bash", .running)], "Running commands"),
+            ([call("sessions_spawn")], "Started 1 subagent"),
+            ([call("sessions_spawn"), call("sessions_spawn"), call("sessions_spawn")], "Started 3 subagents"),
+            ([call("sessions_spawn", .running), call("sessions_spawn", .running)], "Subagent launches"),
+        ]
+        for (items, expected) in cases {
+            #expect(ChatCompletedWorkSummary.headline(items, countingOperations: true) == expected)
         }
-        let answer = OpenClawChatMessage(
-            role: "assistant", content: [.init(type: "text", text: "Finished.")], timestamp: nil)
-        let work = try #require(Self.work(calls + [answer]).first)
-        #expect(ChatCompletedWorkSummary.label(work: work, expanded: true) ==
-            "Worked · 2 tool calls · 1 command · 1 read · 2 unknown")
     }
 
-    private static func work(_ messages: [OpenClawChatMessage]) -> [ChatTranscriptRow.CompletedWork] {
-        ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages)),
-            runWorking: false).compactMap { row in
-            if case let .completedWork(work) = row {
-                return work
-            }
-            return nil
+    @Test func `an activity log names its work in the Control UI's words`() {
+        let cases: [([ChatToolActivityItem], String)] = [
+            ([call("read"), call("edit")], "Read and changed files"),
+            ([call("read"), call("write")], "Read and changed files"),
+            ([call("read", .running), call("edit")], "Reading files, changed files"),
+            ([call("read"), call("grep")], "Read files"),
+            ([call("grep"), call("skills_search")], "Searched"),
+            ([call("read"), call("custom_tool")], "Read files"),
+            ([call("custom_tool")], "Used tools"),
+            ([call("sessions_send"), call("agents_wait")], "Sent messages, waited for agents"),
+            ([call("knowledge_lookup"), call("knowledge_remember")], "Read and updated memory"),
+        ]
+        for (items, expected) in cases {
+            #expect(ChatCompletedWorkSummary.headline(items, countingOperations: false) == expected)
         }
+    }
+
+    private func call(_ name: String, _ state: ChatToolActivityItem.State = .finished) -> ChatToolActivityItem {
+        ChatToolActivityItem(
+            id: UUID().uuidString,
+            name: name,
+            arguments: nil,
+            details: nil,
+            resultText: "ok",
+            state: state,
+            liveDiffStat: nil)
     }
 
     private static func decode(_ json: String) throws -> [OpenClawChatMessage] {
         try [JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))]
     }
 
-    private static func label(
-        _ messages: [OpenClawChatMessage],
-        duration: Double? = nil,
-        expanded: Bool = false) -> String
-    {
-        ChatCompletedWorkSummary.label(
-            work: .init(anchorID: UUID(), messages: messages, durationMilliseconds: duration),
-            expanded: expanded)
+    private static func label(duration: Double?) -> String {
+        ChatCompletedWorkSummary.label(work: .init(anchorID: UUID(), messages: [], durationMilliseconds: duration))
     }
 }

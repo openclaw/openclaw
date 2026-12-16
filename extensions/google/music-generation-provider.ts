@@ -17,9 +17,10 @@ import {
   DEFAULT_GOOGLE_MUSIC_MODEL,
   GOOGLE_MAX_INPUT_IMAGES,
   GOOGLE_PRO_MUSIC_MODEL,
+  resolveGoogleMusicSupportedFormats,
 } from "./generation-provider-metadata.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
-import { resolveGoogleGenerativeAiApiOrigin } from "./provider-policy.js";
+import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 
@@ -45,11 +46,11 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
         `Google music generation supports at most ${GOOGLE_MAX_INPUT_IMAGES} reference images.`,
       );
     }
-    const apiKey = await resolveGoogleGenerationApiKey(req);
+    const apiKey = await resolveGoogleGenerationApiKey(req, "music-generation");
 
     const model = normalizeOptionalString(req.model) || DEFAULT_GOOGLE_MUSIC_MODEL;
     if (req.format) {
-      const supportedFormats = model === GOOGLE_PRO_MUSIC_MODEL ? ["mp3", "wav"] : ["mp3"];
+      const supportedFormats = resolveGoogleMusicSupportedFormats(model);
       if (!supportedFormats.includes(req.format)) {
         throw new Error(
           `Google music generation model ${model} supports ${supportedFormats.join(", ")} output.`,
@@ -58,21 +59,17 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
     }
 
     const configured = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
-    const configuredBaseUrl = configured
-      ? resolveGoogleGenerativeAiApiOrigin(configured)
-      : undefined;
+    const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configured);
     const operationTimeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = createProviderOperationDeadline({
       timeoutMs: operationTimeoutMs,
       label: "Google music generation",
     });
-    // Lyria promises audio for successful Clip responses, but has returned
-    // unblocked text-only payloads transiently. Never retry explicit stops.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const client = createGoogleGenAI({
         apiKey,
         httpOptions: {
-          ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
+          ...httpOptions,
           timeout: resolveProviderOperationTimeoutMs({
             deadline,
             defaultTimeoutMs: operationTimeoutMs,

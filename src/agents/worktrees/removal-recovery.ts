@@ -4,11 +4,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeGitPathForFilesystem } from "../../infra/git-exec.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
-import { withWorktreeAllocationLease, type WorktreeAllocationGuard } from "./allocation.js";
+import { withWorktreeMutationLease, type WorktreeAllocationGuard } from "./allocation.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { lockState } from "./git-lock.js";
 import { rawPathStat, splitNullBuffer } from "./git-path-inventory.js";
-import { commandError, listGitWorktrees, requireGit, requireGitBuffer, runGit } from "./git.js";
+import {
+  commandError,
+  listGitWorktrees,
+  requireGit,
+  requireGitBuffer,
+  requireGitPath,
+  runGit,
+} from "./git.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktree } from "./registry-read.js";
 import {
   createWorktreeRemovalClaimsGuard,
@@ -21,24 +28,21 @@ import {
   withExactStateGitLocks,
 } from "./removal-git.js";
 import { createRemovalRecoveryInventory } from "./removal-recovery-inventory.js";
-import { resolveRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
+import { worktreeSnapshotBase } from "./snapshot-ref.js";
 import type { WorktreeWorkerAuthority } from "./types.js";
 
 const preserved = (reason: string) =>
   new Error(`${reason}; remaining source and original snapshot preserved`);
 
-/** Explicit recovery: reconstitute a clean checkout without replacing any surviving file,
- * then let native non-force Git removal own deletion. Dirty/exact-state captures keep their
- * existing recovery owners; neither their index nor their snapshots can be reconstructed here.
- */
 export async function recoverManagedWorktreeRemoval(
   params: { id: string; snapshot: string; signal?: AbortSignal; commitGuard?: () => void },
   context: { env: NodeJS.ProcessEnv },
 ) {
   return await withGitProcessOperation("worktree.recovery", () =>
-    withWorktreeAllocationLease({ ...params, env: context.env }, async (guard) =>
+    withWorktreeMutationLease({ ...params, env: context.env }, async (guard) =>
       recoverRemovalWithAllocation({ ...params, ...guard, ...context }),
     ),
   );
@@ -61,10 +65,16 @@ async function recoverRemovalWithAllocation(params: {
   const record = await readRegistryWorktree(context, params.id);
   const assertRecordCurrent = accept(record);
   params.commitGuard?.();
-  if (!record || record.snapshotRef !== `refs/openclaw/snapshots/${params.id}`) {
+  if (
+    !record ||
+    ![
+      `refs/openclaw/snapshots/${params.id}`,
+      `refs/openclaw/snapshots/clean-v1/${params.id}`,
+    ].includes(record.snapshotRef ?? "")
+  ) {
     throw preserved("Recovery requires an ordinary removal snapshot");
   }
-  const repository = await resolveRepository(record.repoRoot);
+  const repository = await resolveRegisteredRepository(record.repoRoot);
   if (
     repository.fingerprint !== record.repoFingerprint ||
     repository.repoRoot !== record.repoRoot
@@ -77,8 +87,6 @@ async function recoverRemovalWithAllocation(params: {
     for (const ref of removalRefs) {
       const filename = path.join(repository.commonDir, ref);
       const info = fsSync.lstatSync(filename, { throwIfNoEntry: false });
-      // Packed refs cannot be symbolic. A loose replacement must be an ordinary
-      // direct-ref file; no awaited work separates this check from Git admission.
       if (
         info &&
         (!info.isFile() ||
@@ -97,8 +105,6 @@ async function recoverRemovalWithAllocation(params: {
       }
     }
   };
-  // Listing may retire an absent path before Git finishes its administration.
-  // Keep that lifecycle removed, but resume its original metadata under a claim.
   const retiredRegistration =
     record.removedAt !== undefined &&
     (
@@ -109,8 +115,6 @@ async function recoverRemovalWithAllocation(params: {
       })
     ).some((entry) => path.resolve(entry.path) === record.path);
   if (record.removedAt !== undefined && !retiredRegistration) {
-    // A crash after registry publication can leave only the pending pin. The
-    // allocation lease excludes restore; revalidate its exact lifecycle before CAS.
     const assertTerminal = () => {
       params.commitGuard?.();
       assertDirectRefFiles();
@@ -153,7 +157,7 @@ async function recoverRemovalWithAllocation(params: {
       if (branch.code !== 1) {
         const head = await requireGit(
           record.repoRoot,
-          ["rev-parse", `${params.snapshot}^`],
+          ["rev-parse", worktreeSnapshotBase(record.snapshotRef!, params.snapshot)],
           options,
         );
         if (branch.code !== 0 || branch.stdout.trim() !== head) {
@@ -208,13 +212,16 @@ async function recoverRemovalWithAllocation(params: {
     if (!provisioned || provisioned.length) {
       throw preserved("Provisioned-file recovery requires its original archive owner");
     }
-    // A projection can retain ignored guest data outside the ordinary Git capture.
     const { hasLocalWorkspaceProjection } =
       await import("../../gateway/worker-environments/local-workspace-store.js");
     if (await hasLocalWorkspaceProjection(record.id, params.env)) {
       throw preserved("Projected worktree recovery requires its original archive owner");
     }
-    const head = await requireGit(record.repoRoot, ["rev-parse", `${params.snapshot}^`], options);
+    const head = await requireGit(
+      record.repoRoot,
+      ["rev-parse", worktreeSnapshotBase(record.snapshotRef!, params.snapshot)],
+      options,
+    );
     if (
       (await requireGit(record.repoRoot, ["rev-parse", `${head}^{tree}`], options)) !==
       (await requireGit(record.repoRoot, ["rev-parse", `${params.snapshot}^{tree}`], options))
@@ -248,8 +255,6 @@ async function recoverRemovalWithAllocation(params: {
     if (state.kind === "live" || state.kind === "foreign") {
       throw preserved("Worktree is locked or in use");
     }
-    // A still-present administrative index is the authority for a partial checkout.
-    // Match the exact backlink, never infer administrative ownership from its basename.
     const registrations = await listGitWorktrees(record.repoRoot, options);
     const registered = registrations.some((entry) => path.resolve(entry.path) === record.path);
     const originalRoot = await rawPathStat(record.path);
@@ -293,14 +298,14 @@ async function recoverRemovalWithAllocation(params: {
         ...options,
         env: { ...options.env, GIT_DIR: gitdir, GIT_INDEX_FILE: path.join(gitdir, "index") },
       };
-      const sharedIndex = await requireGit(
+      const sharedIndex = await requireGitPath(
         record.repoRoot,
         ["rev-parse", "--shared-index-path"],
         indexOptions,
       );
       const metadataNames = ["HEAD", "gitdir", "commondir", "index"];
       if (sharedIndex) {
-        const shared = path.resolve(record.repoRoot, normalizeGitPathForFilesystem(sharedIndex));
+        const shared = path.resolve(record.repoRoot, sharedIndex);
         if (
           path.dirname(shared) !== gitdir ||
           !/^sharedindex\.[a-f0-9]+$/u.test(path.basename(shared))
@@ -424,8 +429,6 @@ async function recoverRemovalWithAllocation(params: {
         ],
         "interrupted removal recovery",
       );
-      // Exclusive creation repairs only this backlink. Never rebuild/replace the index,
-      // and never run repository-wide repair or prune as part of recovery.
       if (!(await rawPathStat(gitfile))) {
         assertIdentity();
         await fs.writeFile(gitfile, `gitdir: ${gitdir}\n`, { flag: "wx", mode: 0o600 });
@@ -433,8 +436,6 @@ async function recoverRemovalWithAllocation(params: {
       if (state.kind === "dead") {
         await requireGit(record.repoRoot, ["worktree", "unlock", record.path], options);
       }
-      // checkout-index without --force refuses to overwrite any concurrently created path.
-      // The trusted content view disables repository filters during reconstruction.
       if (missing.length) {
         await withWorktreeGitConfig(
           record.path,
@@ -467,8 +468,6 @@ async function recoverRemovalWithAllocation(params: {
             true,
             options,
             async (git) =>
-              // The trusted status view cannot execute repository filters.
-              // No await separates the final inventory from native admission.
               await removeManagedCheckout(
                 record,
                 git,

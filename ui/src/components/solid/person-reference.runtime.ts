@@ -1,4 +1,5 @@
 import type { UsersMentionableParams, UsersMentionableResult } from "@openclaw/gateway-protocol";
+import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -33,10 +34,8 @@ const SESSION_PEOPLE_RETRY_MS = 30_000;
 const SESSION_PEOPLE_TIMEOUT_MS = 15_000;
 const MAX_SESSION_PEOPLE_READS = 16;
 type SessionPeopleRead = { expiresAt: number; read: Promise<UsersMentionableResult | null> };
-// Keyed by handshake: reconnects and auth changes retire every cached roster.
 const sessionPeople = new WeakMap<object, Map<string, SessionPeopleRead>>();
 
-/** Mentionable people for callers without directory access; one bounded read per form and label. */
 function readMentionablePeople(
   hello: object,
   client: GatewayBrowserClient,
@@ -47,7 +46,6 @@ function readMentionablePeople(
     reads = new Map();
     sessionPeople.set(hello, reads);
   }
-  // Session and agent forms name different fields, so their keys never collide.
   const key = JSON.stringify(params);
   const cached = reads.get(key);
   if (cached && Date.now() < cached.expiresAt) {
@@ -78,7 +76,6 @@ function readMentionablePeople(
   return entry.read;
 }
 
-/** The trigger owns the portal; an opened card owns its directory and activity reads. */
 export function createPersonReferenceCard(options: {
   host: HTMLElement;
   card: HTMLDivElement;
@@ -118,19 +115,19 @@ export function createPersonReferenceCard(options: {
           id: profile.id,
           identity: { type: "profile", id: profile.id },
           name:
-            profile.displayName?.trim() ||
-            profile.githubIdentity?.login ||
-            t("presence.card.person"),
+            userProfileDisplayName(
+              profile.id,
+              profile.displayName,
+              profile.githubIdentity?.login,
+            ) || t("presence.card.person"),
           avatarUrl: profileAvatarUrl(profile),
+          isGuest: profile.isGuest,
           watchedSessions: [],
         };
       } else if (!directory.result) {
-        // Only a refused or failed directory falls back; an answered miss stays unresolved.
         resolved = await resolveSessionPerson(context, scope.client, requestedId);
       }
-    } catch {
-      // An unavailable or unauthorized profile remains an explicit, unresolved reference.
-    }
+    } catch {}
     if (portal.card !== card || profileId() !== requestedId || !connection.isCurrent(scope)) {
       return null;
     }
@@ -138,11 +135,6 @@ export function createPersonReferenceCard(options: {
     return resolved;
   }
 
-  /**
-   * Callers without directory access (guests) still see the mention's person: the session's
-   * mention roster, or outside a session the new-session roster for the selected agent, supplies
-   * an exact profile match; otherwise the transcript label stands in.
-   */
   async function resolveSessionPerson(
     app: ApplicationContext,
     client: GatewayBrowserClient,
@@ -151,15 +143,11 @@ export function createPersonReferenceCard(options: {
     const sessionKey = host.closest<HTMLElement>("[data-chat-session-key]")?.dataset.chatSessionKey;
     const { snapshot } = app.gateway;
     const { hello, selfUser } = snapshot;
-    // Outside a session only callers without directory access fall back; a failed staff
-    // directory read keeps its retry status.
     if (!hello || (!sessionKey && hasOperatorReadAccess(hello.auth ?? null))) {
       return null;
     }
     const name = label().replace(/^@/u, "").trim();
     const query = name.slice(0, 128);
-    // The agent form lists who could join the caller's new session, exactly what the
-    // New Session @ menu offers, so it is read only where that menu is available.
     const params: UsersMentionableParams | undefined = sessionKey
       ? { sessionKey, query }
       : readSessionMethodAccess(snapshot, { method: "sessions.create", sessionScope: true }).allowed
@@ -170,7 +158,6 @@ export function createPersonReferenceCard(options: {
             query,
           }
         : undefined;
-    // The roster excludes the caller, so their own mention never needs the read.
     const user =
       selfUser?.identity?.id === requestedId || !params
         ? undefined
@@ -221,6 +208,7 @@ export function createPersonReferenceCard(options: {
                       ...person,
                       name: presence?.name ?? person.name,
                       avatarUrl: presence?.avatarUrl ?? person.avatarUrl,
+                      isGuest: presence?.isGuest ?? person.isGuest,
                       watchedSessions: presence?.watchedSessions ?? [],
                       entries: presence?.entries ?? (data?.presencePayload ? [] : undefined),
                     },
@@ -234,7 +222,6 @@ export function createPersonReferenceCard(options: {
                       if (!scope || !connection.isCurrent(scope)) {
                         return;
                       }
-                      // Closing retires card reads; a deferred navigation keeps Gateway-owned authority.
                       const { client, hello } = context.gateway.snapshot;
                       const face = resolveSessionPreferredFace(row);
                       close();

@@ -19,22 +19,23 @@ import {
 } from "../../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
+import { encodeOpenClawStateWorkerError } from "../../state/openclaw-state-worker-error.js";
 import {
   prepareSessionActorEntryWrite,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-write.js";
 import { applySessionActorAppend } from "./session-actor-append.worker.js";
-import type { projectSessionActorAuthority } from "./session-actor-command.js";
 import type {
-  SessionActorOutcome,
-  SessionActorPhaseResults,
+  SessionActorAuthorityFacts,
   SessionActorPhase,
+  SessionActorPhaseResults,
 } from "./session-actor-contract.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import {
   applySessionActorPhaseWithBackend,
   type SessionActorMutation,
 } from "./session-actor-phase.js";
+import type { SessionActorCommittedWireOutcome } from "./session-actor-receipt.js";
 import {
   forkSessionActorStoredState,
   withSessionActorTransactionState,
@@ -47,7 +48,6 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export { SessionActorStaleStateError } from "./session-actor-phase.js";
 
-/** The actor lends one transaction; nested kernels retain admission without opening savepoints. */
 export function applySessionActorPhase(
   command: SessionActorMutation,
   state: SessionActorStoredState,
@@ -79,7 +79,6 @@ export function applySessionActorPhase(
       applySessionTurn(input, context, (_database, candidate) => candidate, incarnation),
     append(input) {
       const result = applySessionActorAppend(input, state, context);
-      // Initialization may rehydrate storage; keep the phase's shared hot object current.
       if (state.hot !== hot) {
         Object.assign(hot, state.hot);
         state.hot = hot;
@@ -113,7 +112,6 @@ export function applySessionActorPhase(
   });
 }
 
-/** Prepare a resident no-turn phase once, then use its entry owner's effect certificate. */
 export function applyPreparedSessionActorAdoption({
   database,
   before,
@@ -141,8 +139,6 @@ export function applyPreparedSessionActorAdoption({
   ) => { kind: "committed" };
 }): { kind: "committed" } {
   const requiresTransaction = new Error("Actor receipt requires transaction");
-  // This branch only borrows already resident facts for no-turn adoption.
-  // The phase/reducers run once; entry ownership decides whether their effect is atomic.
   let next: SessionEntry | undefined;
   const applied = applySessionActorPhase(command, working, context, (entry) => {
     next = entry;
@@ -183,8 +179,6 @@ export function applyPreparedSessionActorAdoption({
       }
     }
   }
-  // A rejected size selection has discarded its staged facts. Preserve the
-  // phase result but recreate its private state under ordinary rollback custody.
   const fallback = forkSessionActorStoredState(before);
   return runSqliteImmediateTransactionSync(database.db, () =>
     withSessionActorTransactionState(database, fallback, () =>
@@ -204,7 +198,6 @@ export function applyPreparedSessionActorAdoption({
   );
 }
 
-/** Capture the outcome once and stage its existing inline or transfer publication. */
 export function deferSessionActorOutcome({
   database,
   outcome,
@@ -217,19 +210,29 @@ export function deferSessionActorOutcome({
   requiresTransaction,
 }: {
   database: OpenClawAgentDatabase;
-  outcome: Extract<
-    SessionActorOutcome<SessionActorPhaseResults[SessionActorPhase]>,
-    { kind: "committed" }
-  >;
+  outcome: SessionActorCommittedWireOutcome<SessionActorPhaseResults[SessionActorPhase]>;
   state: SessionActorStoredState;
-  projectAuthority: typeof projectSessionActorAuthority;
+  projectAuthority: (state: SessionActorAuthorityFacts) => SessionActorAuthorityFacts | true;
   publication: unknown;
   admit: AgentWorkerOperationContext["admit"];
   diagnosticContext: Record<string, number | boolean | undefined>;
   recordReceipt: () => void;
   requiresTransaction?: Error;
 }): void {
-  const captured = captureSqliteWorkerCommitReceipt(outcome);
+  let captured: ReturnType<typeof captureSqliteWorkerCommitReceipt>;
+  try {
+    captured = captureSqliteWorkerCommitReceipt(outcome);
+  } catch (error) {
+    const append = outcome.receipt.transcript.append;
+    if (append?.kind !== "metadata" || !append.value.reload?.ok) {
+      throw error;
+    }
+    append.value.reload = {
+      ok: false,
+      error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
+    };
+    captured = captureSqliteWorkerCommitReceipt(outcome);
+  }
   diagnosticContext.actorReceiptBytes =
     captured.kind === "inline" ? captured.payloadBytes : captured.serialized.byteLength;
   if (captured.kind === "oversized") {

@@ -1,14 +1,3 @@
-/**
- * Measure prepareStream's actual subscriber-options expression, without running
- * the subscriber or Gateway. Run on each revision, or pass a saved --source file:
- * node --expose-gc scripts/perf/attempt-stream-options-measure.ts --iterations 5000
- *
- * The synthetic 205-field attempt models the wide attempt passed by the runner.
- * Options remain live through the sampled window and minor GC, as across model
- * awaits. CPU runs untraced; allocation runs separately, including/excluding
- * minor-collected objects. MiB/min uses an explicit 1,000 calls/min normalization,
- * not a claim about production call frequency. Alternate revisions for five pairs.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -34,7 +23,6 @@ assert(start >= 0, "Subscriber call must exist");
 const end = source.indexOf("\n  });", start);
 assert(end > start, "Subscriber options must end at the owner indentation");
 const expression = source.slice(start + marker.length, end + 4);
-// Extract the production expression so the benchmark cannot retain a stale copy.
 // oxlint-disable-next-line typescript/no-implied-eval -- Executes the selected trusted checkout's owner expression, never external input.
 const construct = new Function(
   "attempt",

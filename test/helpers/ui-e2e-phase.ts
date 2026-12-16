@@ -16,7 +16,6 @@ type UiE2ePhase =
 
 const noTiming = () => {};
 
-/** Completed worker-local intervals; nested phases must not be summed. */
 export function beginUiE2ePhase(phase: UiE2ePhase | undefined): () => void {
   if (!phase || !process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR?.trim()) {
     return noTiming;
@@ -29,8 +28,6 @@ export function beginUiE2ePhase(phase: UiE2ePhase | undefined): () => void {
         2,
         `[control-ui-e2e-phase] ${JSON.stringify({ phase, pid: process.pid, startMs, endMs })}\n`,
       );
-    } catch {
-      // Diagnostics must preserve the operation's result, including cleanup failures.
-    }
+    } catch {}
   };
 }

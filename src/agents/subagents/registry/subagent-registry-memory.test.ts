@@ -21,6 +21,7 @@ import {
 } from "./subagent-registry-memory.js";
 import { createSubagentSessionListReadIndex } from "./subagent-registry-read-index.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "./subagent-registry-read.js";
+import { bindSubagentRunRecord, rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import * as runGeneration from "./subagent-run-generation.js";
 import { bindSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -139,6 +140,13 @@ describe("completed subagent payload residency", () => {
     expect(getGatewayContextResolver(resident)).toBe(resolver);
   });
 
+  it("drops a task character instead of splitting an astral character at the preview limit", () => {
+    const resident = compactSubagentRunForMemory(
+      completedRun({ task: `${"y".repeat(159)}\u{1F9EA}tail` }),
+    );
+    expect(resident.task).toBe("y".repeat(159));
+  });
+
   it("keeps settled collector payloads cold while retaining their spawning turn identity", () => {
     const entry = completedRun({
       collect: true,
@@ -162,6 +170,7 @@ describe("completed subagent payload residency", () => {
     ["unfinished cleanup", { cleanupCompletedAt: undefined }],
     ["spawning parent turn", { requesterTurnRunId: "parent-turn" }],
     ["requester wake", { requesterSettleWake: { status: "pending", attemptCount: 0 } }],
+    ["late command correction", { lateExecCompletion: { runId: "command-continuation" } }],
     ["yielded child", { pauseReason: "sessions_yield" }],
     ["kill intent", { killIntent: { requestedAt: 2, reason: "cancel" } }],
     ["kill reconciliation", { killReconciliation: { killedAt: 2 } }],
@@ -446,3 +455,25 @@ describe("subagent run memory indexes", () => {
     },
   );
 });
+
+it.each([false, true])(
+  "never gives a restored participant completion owner authority without custody (collector=%s)",
+  (collect) => {
+    const record = createRun("participant-source-loss", {
+      collect,
+      completion: { required: true },
+      delivery: { status: "pending" },
+      requiresCompletionAuthority: true,
+    });
+    const restored = rowToSubagentRunRecord(bindSubagentRunRecord(record))!;
+    subagentRuns.set(restored.runId, restored);
+    const ownerEffect = vi.fn();
+    expect(() => subagentRuns.runWithCompletionAuthority(restored, ownerEffect)).toThrow(
+      /Constrained/,
+    );
+    expect(() => subagentRuns.runWithCompletionBatchAuthority([restored], ownerEffect)).toThrow(
+      /Constrained/,
+    );
+    expect(ownerEffect).not.toHaveBeenCalled();
+  },
+);

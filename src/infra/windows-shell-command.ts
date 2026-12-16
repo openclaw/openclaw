@@ -18,14 +18,10 @@ const WINDOWS_UNSUPPORTED_TOKENS = new Set([
   "\r",
 ]);
 
-// These stay unsafe inside double quotes: newlines break parsing, cmd.exe
-// expands %VAR%, and PowerShell treats ` as an escape character.
 const WINDOWS_ALWAYS_UNSAFE_TOKENS = new Set(["\n", "\r", "%", "`"]);
 
 function findWindowsUnsupportedToken(command: string): string | null {
   let inDouble = false;
-  // cmd.exe does not recognise single quotes, so they are not treated as safe
-  // quoting for this cross-host safety check.
   for (let i = 0; i < command.length; i++) {
     const ch = command.charAt(i);
     if (ch === '"') {
@@ -128,17 +124,15 @@ function stripWindowsShellWrapperOnce(command: string): string {
       return quote ? match[1].replaceAll(quote + quote, quote) : match[1];
     }
   }
-  // `cmd /c` stays intact because PowerShell execution would change cmd.exe
-  // builtin semantics; callers need explicit trust for cmd itself.
   return command;
 }
 
-export function analyzeWindowsShellCommand(params: {
+export async function analyzeWindowsShellCommand(params: {
   command: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;
-}): ExecCommandAnalysis {
+}): Promise<ExecCommandAnalysis> {
   const effective = stripWindowsShellWrapper(params.command.trim());
   const unsupported = findWindowsUnsupportedToken(effective);
   if (unsupported) {
@@ -158,7 +152,7 @@ export function analyzeWindowsShellCommand(params: {
       {
         raw: params.command,
         argv,
-        resolution: resolveCommandResolutionFromArgv(
+        resolution: await resolveCommandResolutionFromArgv(
           argv,
           params.cwd,
           params.env,
@@ -174,19 +168,17 @@ export function isWindowsPlatform(platform?: string | null): boolean {
   return normalized.startsWith("win");
 }
 
-const WINDOWS_UNSAFE_CMD_META = /[%`]|\$(?=[A-Za-z_{(?$])/;
-
 export function windowsEscapeArg(value: string): { ok: true; escaped: string } | { ok: false } {
   if (value === "") {
     return { ok: true, escaped: '""' };
   }
-  if (WINDOWS_UNSAFE_CMD_META.test(value)) {
+  const escaped = value.replace(/"/g, '""');
+  if (findWindowsUnsupportedToken(`"${escaped}"`)) {
     return { ok: false };
   }
   if (/^[a-zA-Z0-9_./:~\\=-]+$/.test(value)) {
     return { ok: true, escaped: value };
   }
-  const escaped = value.replace(/"/g, '""');
   return { ok: true, escaped: `"${escaped}"` };
 }
 
@@ -215,7 +207,5 @@ export function rebuildWindowsShellCommandFromSource(params: {
   if (!rendered.ok) {
     return { ok: false, reason: rendered.reason };
   }
-  // Prefix with PowerShell call operator (&) so quoted executable paths are
-  // treated as commands, not string literals.
   return { ok: true, command: `& ${rendered.rendered}`, segmentCount: 1 };
 }

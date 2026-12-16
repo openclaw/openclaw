@@ -1,4 +1,3 @@
-// Manifest transaction tests for the remote workspace sync scripts.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -39,7 +38,6 @@ async function expectNoTransactions(root: string) {
 }
 
 function transactionRunner(workspace: string, env = process.env) {
-  // Unlike manifests, transactions take the action before the workspace.
   const runTransaction = (action: string, nonce: string, input?: string) =>
     runCommandWithTimeout(
       [process.execPath, "-e", REMOTE_WORKSPACE_ACCEPTED_TRANSACTION_JS, action, workspace, nonce],
@@ -105,7 +103,6 @@ function spawnTransaction(argv: string[], env: NodeJS.ProcessEnv) {
   child.stderr.on("data", (chunk: string) => {
     stderr += chunk;
   });
-  // close follows stdout drainage, so a readiness line cannot lose to successful settlement.
   const exited = new Promise<{
     code: number | null;
     signal: NodeJS.Signals | null;
@@ -272,7 +269,6 @@ describe("remote workspace manifest script", () => {
     await fs.chmod(path.join(workspace, "parent"), 0o700);
   });
 
-  // The in-flight applied outcome is covered by workspace-accepted-sync.test.ts.
   it.each(["begun", "committed"] as const)(
     "reports strict settlement for %s transactions",
     async (outcome) => {

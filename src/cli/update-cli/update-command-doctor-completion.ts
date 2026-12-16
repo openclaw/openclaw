@@ -3,10 +3,7 @@ import {
   markPackagePostInstallDoctorAdvisory,
 } from "../../infra/package-update-verification-step.js";
 import type { UpdateDatabaseBackup } from "../../infra/update-database-backup.js";
-import {
-  formatUpdateDoctorConfigWriteRefusal,
-  type UpdateDoctorConfigChange,
-} from "../../infra/update-doctor-config.js";
+import { formatUpdateDoctorConfigWriteRefusal } from "../../infra/update-doctor-config.js";
 import type { UpdatePostInstallDoctorResult } from "../../infra/update-doctor-result.js";
 import type { UpdateDoctorSectionTiming } from "../../infra/update-doctor-section-timing.js";
 import {
@@ -27,7 +24,7 @@ export function createPackageUpdateDoctorCompletion(params: {
   progress: UpdateStepProgress;
   results: UpdateStepResult[];
   onConfigSnapshot?: (snapshot: UpdateConfigSnapshot) => void;
-  context?: { changes: UpdateDoctorConfigChange[]; databaseBackup?: UpdateDatabaseBackup };
+  context?: { databaseBackup?: UpdateDatabaseBackup };
   configSnapshot?: UpdateConfigSnapshot;
   sectionTiming: UpdateDoctorSectionTiming;
   assertCurrent: () => void;
@@ -45,23 +42,12 @@ export function createPackageUpdateDoctorCompletion(params: {
       ? recordUpdateDatabaseWrites(context.databaseBackup, doctorResult?.databaseWrites, doctorStep)
       : undefined;
     if (databaseReceipt) {
-      // The verifier attributes thrown completion failures to the last Doctor step.
       params.results.unshift(databaseReceipt);
     }
     try {
       const refusal = doctorResult?.configWriteRefusal;
       const configWriteRefusal = refusal
-        ? {
-            ...refusal,
-            keys: [
-              ...new Set([
-                ...refusal.keys,
-                ...(context?.changes.flatMap((change) =>
-                  change.kind === "key" ? [change.key] : [],
-                ) ?? []),
-              ]),
-            ].toSorted(),
-          }
+        ? { ...refusal, keys: [...new Set(refusal.keys)].toSorted() }
         : undefined;
       Object.assign(
         doctorStep,
@@ -101,7 +87,6 @@ export function createPackageUpdateDoctorCompletion(params: {
         delete doctorStep.advisory;
       }
       if (configSnapshot) {
-        // Only the child writer can attribute bytes to Doctor; a later read may contain an operator save.
         const { hash } = await readUpdateConfigSnapshot(configSnapshot.path);
         const doctorHash = doctorResult?.configHash;
         const doctorInputHash = doctorResult?.configInputHash;
@@ -161,7 +146,6 @@ export function createPackageUpdateDoctorCompletion(params: {
       );
       delete doctorStep.advisory;
     }
-    // Join callback failures with the settled Doctor error; authority checks keep their own outcome.
     const reportCompletion = async (step: Parameters<typeof reportUpdateStepCompletion>[1]) => {
       try {
         await (completionFailure

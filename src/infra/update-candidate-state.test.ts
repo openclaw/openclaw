@@ -14,6 +14,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   generateStoredDeviceIdentity,
   insertStoredDeviceIdentityIfAbsent,
@@ -27,8 +28,12 @@ import {
   prepareUpdateCandidatePlugins,
 } from "./update-candidate-plugins.js";
 import { prepareUpdateCandidateRehearsal } from "./update-candidate-rehearsal.js";
-import { readUpdateStateSchemaVersions } from "./update-candidate-state.js";
 import {
+  readUpdateStateSchemaVersions,
+  snapshotUpdateCandidateState,
+} from "./update-candidate-state.js";
+import {
+  inventoryUpdateCandidateStateWorker,
   materializeUpdateCandidateStateWorker,
   runUpdateCandidateSnapshotWorker,
 } from "./update-candidate-state.test-support.js";
@@ -63,7 +68,6 @@ async function expectRepositoryExcluded(stateDir: string, repository: string) {
       continue;
     }
     const target = await fs.realpath(path.join(stateDir, relativePath));
-    // A nonfollowing inventory must still detect aliases into the repository or its ancestors.
     expect(
       isPathInside(repositoryRoot, target) || isPathInside(target, repositoryRoot),
       relativePath,
@@ -168,6 +172,94 @@ function readEvidence(file: string) {
   return database.prepare("SELECT value FROM evidence").get();
 }
 
+it.for(["alias", "checkpoint", "distinct"] as const)(
+  "snapshots case-equivalent agent directories with %s files",
+  async (layout, { skip }) => {
+    const source = path.join(root, "source");
+    const target = path.join(root, "copy");
+    const relative = (id: string) => path.join("agents", id, "agent", "openclaw-agent.sqlite");
+    const original = path.join(source, relative("Demo"));
+    const configured = path.join(source, relative("demo"));
+    await createDatabase(original);
+    const folded = await fs.realpath(configured).catch((error: unknown) => {
+      if (!hasNodeErrorCode(error, "ENOENT")) {
+        throw error;
+      }
+    });
+    if (layout === "distinct") {
+      if (folded) {
+        skip("Requires a case-sensitive volume");
+      }
+      await createDatabase(
+        configured,
+        "PRAGMA user_version = 4; UPDATE evidence SET value = 'second';",
+      );
+    } else {
+      // Mirror sorts between Demo and demo, but needs its own published copy.
+      await link(path.join(source, "agents", "Demo"), path.join(source, "agents", "Mirror"));
+      if (!folded) {
+        for (const directory of [source, target]) {
+          const actual = path.join(directory, "agents", "Demo");
+          await fs.mkdir(actual, { recursive: true });
+          await link(actual, path.join(directory, "agents", "demo"));
+        }
+      }
+    }
+    const registry = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: source } }).db;
+    registry
+      .prepare(
+        "INSERT INTO agent_databases (agent_id, path, schema_version, last_seen_at) VALUES (?, ?, 3, 0)",
+      )
+      .run("demo", configured);
+    await closeOpenClawStateDatabaseByPathAsync(path.join(source, "state", "openclaw.sqlite"));
+    const config = { agents: { entries: { demo: {} } } };
+    const input = { stateDir: source, targetStateDir: target, config, candidateRoot: root };
+    async function snapshotWithCheckpoint() {
+      const admission = await inventoryUpdateCandidateStateWorker(input);
+      using writer = openNodeSqliteDatabase(original);
+      writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+      const { versions } = await snapshotUpdateCandidateState({
+        ...input,
+        ...admission,
+        onProgress(progress) {
+          if (progress.path === original && progress.snapshot?.status === "completed") {
+            // Commit between the first publication and the next spelling.
+            writer.exec(`
+              UPDATE evidence SET value = 'newer';
+              CREATE TABLE extra_page(value TEXT);
+              PRAGMA wal_checkpoint(TRUNCATE);
+            `);
+          }
+        },
+      });
+      expect(readEvidence(original)).toEqual({ value: "newer" });
+      return versions;
+    }
+    const versions =
+      layout === "checkpoint"
+        ? await snapshotWithCheckpoint()
+        : await runUpdateCandidateSnapshotWorker(input);
+    expect(versions).toEqual(await readUpdateStateSchemaVersions({ stateDir: source, config }));
+    expect(versions).toEqual(
+      expect.arrayContaining([
+        { path: original, userVersion: 3 },
+        { path: configured, userVersion: layout === "distinct" ? 4 : 3 },
+      ]),
+    );
+    using copied = openNodeSqliteDatabase(path.join(target, "state", "openclaw.sqlite"));
+    expect(
+      copied.prepare("SELECT path FROM agent_databases WHERE agent_id = 'demo'").get(),
+    ).toEqual({ path: relative("demo") });
+    if (layout === "alias") {
+      expect(readEvidence(path.join(target, relative("Mirror")))).toEqual({ value: "preserved" });
+    }
+    expect(readEvidence(path.join(target, relative("Demo")))).toEqual({ value: "preserved" });
+    expect(readEvidence(path.join(target, relative("demo")))).toEqual({
+      value: layout === "distinct" ? "second" : "preserved",
+    });
+  },
+);
+
 it.each(["DELETE"])(
   "copies registered databases in %s mode without source process leases or source artifact changes",
   async (journalMode) => {
@@ -226,7 +318,6 @@ it.each(["DELETE"])(
     const expectArtifactsUnchanged = async () => {
       const after = await artifacts();
       expect(after.map(({ entries }) => entries)).toEqual(before.map(({ entries }) => entries));
-      // Keep exact bytes without expanding whole databases through iterable equality.
       for (const [index, { bytes }] of after.entries()) {
         expect(bytes.equals(before[index]!.bytes)).toBe(true);
       }
@@ -583,47 +674,52 @@ it.each(["external-store", "cycle"] as const)(
 );
 
 it("copies external directory and file links under an aliased state root without traversing unrelated siblings", async () => {
-  const source = path.join(root, "source");
-  const plugin = path.join(source, "extensions", "demo");
-  const dependency = path.join(root, "dependency");
-  const fileLinks = process.platform !== "win32";
-  const file = fileLinks
-    ? path.join(root, "assets", "config.txt")
-    : path.join(dependency, "config.txt");
-  const physical = path.join(root, "physical-state");
-  const alias = path.join(root, "state-alias");
-  await fs.mkdir(physical);
-  await link(physical, alias);
-  await writeText(plugin, "package.json", '{"name":"demo"}');
-  await writeText(dependency, "package.json", '{"name":"dependency"}');
-  await writeText(path.dirname(file), path.basename(file), "source");
-  if (fileLinks) {
-    await link(path.join(root, "missing-unrelated-target"), path.join(root, "assets", "unrelated"));
-    await link(file, path.join(dependency, "config.txt"));
-  }
-  await link(dependency, path.join(plugin, "node_modules", "dependency"));
-  const params = {
-    config: pluginConfig([plugin]),
-    stateDir: source,
-    targetStateDir: path.join(alias, "candidate"),
-    candidateRoot: root,
-  } satisfies Parameters<typeof prepareUpdateCandidatePlugins>[0];
-  const paths = await copyUpdateCandidatePlugins(
-    await prepareUpdateCandidatePlugins(params),
-    params,
-  );
-  const copied = path.join(paths[plugin]!, "node_modules", "dependency", "config.txt");
-  expect((await fs.realpath(copied)).startsWith(physical + path.sep)).toBe(true);
-  expect(await fs.readFile(copied, "utf8")).toBe("source");
-  await fs.writeFile(copied, "private");
-  expect(await fs.readFile(file, "utf8")).toBe("source");
-  expect(await fs.realpath(path.join(plugin, "node_modules", "dependency"))).toBe(dependency);
-  if (fileLinks) {
-    expect(await fs.readlink(path.join(dependency, "config.txt"))).toBe(file);
-  }
-  const rehearsal = await rehearse(pluginConfig([plugin]));
-  expect(await readText(privateEntry(rehearsal), "node_modules/dependency/config.txt")).toBe(
-    "source",
+  await withTestDir(
+    { prefix: "candidate-assets-", parentDir: process.platform === "win32" ? undefined : "/tmp" },
+    async (assets) => {
+      const source = path.join(root, "source");
+      const plugin = path.join(source, "extensions", "demo");
+      const dependency = path.join(root, "dependency");
+      const fileLinks = process.platform !== "win32";
+      const file = fileLinks
+        ? path.join(assets, "config.txt")
+        : path.join(dependency, "config.txt");
+      const physical = path.join(root, "physical-state");
+      const alias = path.join(root, "state-alias");
+      await fs.mkdir(physical);
+      await link(physical, alias);
+      await writeText(plugin, "package.json", '{"name":"demo"}');
+      await writeText(dependency, "package.json", '{"name":"dependency"}');
+      await writeText(path.dirname(file), path.basename(file), "source");
+      if (fileLinks) {
+        await link(path.join(root, "missing-unrelated-target"), path.join(assets, "unrelated"));
+        await link(file, path.join(dependency, "config.txt"));
+      }
+      await link(dependency, path.join(plugin, "node_modules", "dependency"));
+      const params = {
+        config: pluginConfig([plugin]),
+        stateDir: source,
+        targetStateDir: path.join(alias, "candidate"),
+        candidateRoot: root,
+      } satisfies Parameters<typeof prepareUpdateCandidatePlugins>[0];
+      const paths = await copyUpdateCandidatePlugins(
+        await prepareUpdateCandidatePlugins(params),
+        params,
+      );
+      const copied = path.join(paths[plugin]!, "node_modules", "dependency", "config.txt");
+      expect((await fs.realpath(copied)).startsWith(physical + path.sep)).toBe(true);
+      expect(await fs.readFile(copied, "utf8")).toBe("source");
+      await fs.writeFile(copied, "private");
+      expect(await fs.readFile(file, "utf8")).toBe("source");
+      expect(await fs.realpath(path.join(plugin, "node_modules", "dependency"))).toBe(dependency);
+      if (fileLinks) {
+        expect(await fs.readlink(path.join(dependency, "config.txt"))).toBe(file);
+      }
+      const rehearsal = await rehearse(pluginConfig([plugin]));
+      expect(await readText(privateEntry(rehearsal), "node_modules/dependency/config.txt")).toBe(
+        "source",
+      );
+    },
   );
 });
 

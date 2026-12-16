@@ -35,6 +35,7 @@ describe("shouldAckReaction", () => {
   });
   it("defaults to group-mentions gating", () => {
     expect(ack({ scope: undefined })).toBe(true);
+    expect(ack({ scope: undefined, effectiveWasMentioned: false })).toBe(false);
   });
   it("requires mention gating for group-mentions", () => {
     expect(ack({})).toBe(true);
@@ -67,6 +68,21 @@ describe("createAckReactionHandle", () => {
     await Promise.resolve();
     expect(remove).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("reports a synchronous scope failure during deferred ack removal", async () => {
+    const error = new Error("Plugin fixture was reloaded or disabled");
+    const { handle } = makeAck({
+      remove: () => {
+        throw error;
+      },
+    });
+    const onError = vi.fn();
+    removeAckReactionHandleAfterReply({ removeAfterReply: true, onError, ackReaction: handle });
+    for (let i = 0; i < 5; i++) {
+      await Promise.resolve();
+    }
+    expect(onError).toHaveBeenCalledWith(error);
   });
 
   it("tracks a failed ack send without throwing", async () => {

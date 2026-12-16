@@ -97,6 +97,7 @@ const qaFlowScenarioExecutionSchema = z
         message: "scenario execution channel ids must be unique",
       })
       .optional(),
+    expectedUpdateOutcome: z.enum(["activation", "preparation", "rollback"]).optional(),
     suiteIsolation: z.literal("isolated").optional(),
     isolationReason: z.string().trim().min(1).optional(),
     transportPolicy: qaScenarioTransportPolicySchema.optional(),
@@ -111,13 +112,16 @@ const qaTestFileScenarioExecutionBaseSchema = z.object({
   config: qaScenarioConfigSchema.optional(),
 });
 
+const qaVitestScenarioExecutionBaseSchema = qaTestFileScenarioExecutionBaseSchema.extend({
+  testNamePattern: z.string().trim().min(1).optional(),
+});
+
 const qaTestFileScenarioExecutionSchema = z.discriminatedUnion("kind", [
-  qaTestFileScenarioExecutionBaseSchema.extend({
+  qaVitestScenarioExecutionBaseSchema.extend({
     kind: z.literal("vitest"),
   }),
-  qaTestFileScenarioExecutionBaseSchema.extend({
+  qaVitestScenarioExecutionBaseSchema.extend({
     kind: z.literal("playwright"),
-    testNamePattern: z.string().trim().min(1).optional(),
   }),
   qaTestFileScenarioExecutionBaseSchema.extend({
     kind: z.literal("script"),
@@ -183,7 +187,6 @@ const qaScenarioGatewayRuntimeSchema = z.object({
   allowUnhealthyStartup: z.boolean().optional(),
   forwardHostHome: z.boolean().optional(),
   preserveDebugArtifacts: z.boolean().optional(),
-  // QA-only child-gateway knobs (for example diagnostic timing overrides).
   env: z.record(z.string().regex(/^QA_[A-Z0-9_]+$/u), z.string()).optional(),
 });
 
@@ -474,7 +477,6 @@ export function readQaScenarioFile(
     parsedScenario.execution ?? {},
     sourcePath,
   );
-  // Keep the authored kind so planning can reject unsupported module flows.
   const flowKind = qaScenarioModuleFlow.resolveKind(parsedScenarioFile.flow);
   const flow = qaScenarioModuleFlow.resolveFlow(parsedScenarioFile.flow, parsedScenarioFile.title);
   qaScenarioModuleFlow.assertDefined({
@@ -500,8 +502,6 @@ export function readQaScenarioPack(): QaScenarioPack {
   }
   const packYaml = readTextFile(QA_SCENARIO_PACK_INDEX_PATH);
   if (!packYaml.trim()) {
-    // The QA scenario pack is absent from some npm distributions. Return an
-    // empty pack so completion cache updates and other consumers remain safe.
     qaScenarioPackCache = {
       version: 1,
       agent: { identityMarkdown: DEFAULT_QA_AGENT_IDENTITY_MARKDOWN },

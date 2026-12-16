@@ -21,7 +21,6 @@ export function isHtmlDocument(mimeType: string, filename: string): boolean {
   );
 }
 
-/** Owns preview toggles; each selected file/line request restores its initial mode. */
 export function createFileHtmlPreview(
   content: () => SidebarContent | null,
   navigation: () => FileSidebarNavigation | null,

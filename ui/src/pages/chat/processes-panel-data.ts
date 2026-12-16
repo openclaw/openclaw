@@ -20,6 +20,7 @@ registerProcessesEnglish();
 
 const REFRESH_INTERVAL_MS = 60_000;
 type ProcessesPanelInput = { sessionKey: string; agentId: string; presented: boolean };
+export type ProcessIdentity = Pick<SessionProcessSummary, "processId" | "instanceId">;
 type ProcessSnapshot = Pick<
   ProcessObservation,
   "rows" | "loading" | "hasResult" | "truncated" | "error" | "readError" | "errorKind" | "stopping"
@@ -37,7 +38,6 @@ const EMPTY_PROCESSES: ProcessSnapshot = {
 type SharedObservation = { data: ProcessObservation; listeners: Set<() => void> };
 const observations = new WeakMap<ApplicationContext["sessions"], Map<string, SharedObservation>>();
 
-/** Visible presentations of the same session share its snapshot, read and timer. */
 export class ProcessesPanelData {
   private readonly entries: Map<string, SharedObservation>;
   private entry: SharedObservation | null = null;
@@ -104,16 +104,15 @@ export class ProcessesPanelData {
     return this.entry?.data.refresh(true) ?? Promise.resolve();
   }
 
-  stop(row: SessionProcessSummary): Promise<void> {
+  stop(row: ProcessIdentity): Promise<void> {
     return this.entry?.data.stop(row) ?? Promise.resolve();
   }
 
-  reportStopError(row: SessionProcessSummary, error: unknown): void {
+  reportStopError(row: ProcessIdentity, error: unknown): void {
     this.entry?.data.reportStopError(row, error);
   }
 
   dispose(): void {
-    // A closed presentation retires independently of other shared consumers.
     this.lifetime.resolve();
     this.lifetime = Promise.withResolvers<void>();
     if (this.entry) {
@@ -128,7 +127,6 @@ export class ProcessesPanelData {
   }
 }
 
-/** Observes the process owner without draining agent output. */
 class ProcessObservation {
   rows: readonly SessionProcessSummary[] = [];
   loading = false;
@@ -178,7 +176,6 @@ class ProcessObservation {
     private readonly input: ProcessesPanelInput,
     private readonly changed: () => void,
   ) {
-    // Connection edges retire observation scopes synchronously, including while hidden.
     this.unsubscribe = context.gateway.subscribe(() => this.reconcile());
     this.unsubscribeEvents = context.gateway.subscribeEvents(({ event, payload }) => {
       if (!isRecord(payload)) {
@@ -312,7 +309,7 @@ class ProcessObservation {
           this.truncated = false;
         }
         this.readError = formatUiError(error);
-        this.readDenied = accessDenied;
+        this.readDenied ||= accessDenied;
       })
       .finally(() => {
         if (this.pending === pending) {
@@ -323,14 +320,10 @@ class ProcessObservation {
         }
         this.loading = false;
         this.changed();
-        // A change arriving during the read needs one trailing snapshot. Otherwise
-        // retain one slow recovery poll, including after transient read failures.
-        if (!accessDenied) {
-          if (this.refreshAgain) {
-            void this.refresh();
-          } else {
-            this.timer = setTimeout(() => void this.refresh(), REFRESH_INTERVAL_MS);
-          }
+        if (this.refreshAgain) {
+          void this.refresh();
+        } else if (!accessDenied) {
+          this.timer = setTimeout(() => void this.refresh(), REFRESH_INTERVAL_MS);
         }
       });
     this.pending = pending;
@@ -338,13 +331,13 @@ class ProcessObservation {
     return pending;
   }
 
-  reportStopError(row: SessionProcessSummary, error: unknown): void {
+  reportStopError(row: ProcessIdentity, error: unknown): void {
     this.actionError = formatUiError(error);
     this.actionInstanceId = row.instanceId;
     this.changed();
   }
 
-  async stop(row: SessionProcessSummary): Promise<void> {
+  async stop(row: ProcessIdentity): Promise<void> {
     const scope = this.scope;
     const sessionId = this.sessionId;
     const generation = this.generation;
@@ -384,8 +377,6 @@ class ProcessObservation {
         this.changed();
         return;
       }
-      // Join a prior snapshot before observing the stop; a stale read must not
-      // be mistaken for its acknowledgment. The owner reports actual exit later.
       await this.pending;
       if (this.current(generation)) {
         await this.refresh();
@@ -404,8 +395,6 @@ class ProcessObservation {
       }
       this.changed();
       if (denied) {
-        // A denied write does not prove read access was revoked. Reconcile the
-        // current output and Stop authority without repeating the mutation.
         await this.pending;
         if (this.current(generation)) {
           await this.refresh();
@@ -443,8 +432,7 @@ class ProcessObservation {
     this.loading = false;
     this.hasResult = false;
     this.truncated = false;
-    this.readError = null;
-    this.readDenied = false;
+    this.readError = this.readDenied ? this.readError : null;
     this.actionError = null;
     this.actionInstanceId = null;
   }

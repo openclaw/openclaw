@@ -4,7 +4,7 @@ import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { z } from "zod";
 import {
   isArchivePathWithin,
@@ -103,7 +103,6 @@ const updateRecoveryManifestSchema = z.strictObject({
 
 export type UpdateRecoveryBackupManifest = z.infer<typeof updateRecoveryManifestSchema>;
 
-/** Update recovery binds every payload; ordinary archive manifests retain their existing contract. */
 export function parseUpdateRecoveryBackupManifest(raw: string): UpdateRecoveryBackupManifest {
   const manifest = updateRecoveryManifestSchema.parse(JSON.parse(raw));
   if (
@@ -183,9 +182,6 @@ export function parseUpdateRecoveryBackupManifest(raw: string): UpdateRecoveryBa
   ) {
     throw new Error("Update recovery manifest is missing its configuration inventory.");
   }
-  // contentPath is the capturing producer's realpath result, which can differ
-  // from the lexical target through symlinked ancestors. It must bind captured
-  // terminal content, never another symlink that stands in for missing bytes.
   for (const pathname of manifest.configPaths) {
     const config = sources.get(pathname);
     const content =
@@ -224,7 +220,69 @@ type BackupManifestSqliteSnapshot = { sourcePath: string } & (
   | { role: "agent"; agentId: string }
 );
 
+export type BackupManifestPostgresAnchor = {
+  sourcePath: string;
+  storeId: string;
+  namespace: string;
+};
+
+function parseBackupManifestPostgresAnchors(value: unknown): BackupManifestPostgresAnchor[] {
+  if (!Array.isArray(value)) {
+    throw new Error("Local-companion manifest requires PostgreSQL anchor inventory.");
+  }
+  const paths = new Set<string>();
+  return value.map((anchor) => {
+    if (
+      !isRecord(anchor) ||
+      Object.keys(anchor).length !== 3 ||
+      typeof anchor.storeId !== "string" ||
+      !anchor.storeId.trim() ||
+      typeof anchor.namespace !== "string" ||
+      !/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(anchor.namespace)
+    ) {
+      throw new Error("Backup manifest contains an invalid PostgreSQL anchor.");
+    }
+    const sourcePath = parseBackupManifestSourcePath(anchor.sourcePath, "PostgreSQL anchor");
+    const key = sourcePath.replaceAll("\\", "/").normalize("NFC").toLowerCase();
+    if (paths.has(key)) {
+      throw new Error("Backup manifest contains duplicate PostgreSQL anchor paths.");
+    }
+    paths.add(key);
+    return { sourcePath, storeId: anchor.storeId, namespace: anchor.namespace };
+  });
+}
+
+function parseLocalCompanionProfile(parsed: Record<string, unknown>): {
+  profile?: "local-companion";
+  postgresAnchors?: BackupManifestPostgresAnchor[];
+} {
+  if (parsed.profile !== undefined && parsed.profile !== "local-companion") {
+    throw new Error("Backup manifest contains an unsupported profile.");
+  }
+  const postgresAnchors =
+    parsed.profile === "local-companion"
+      ? parseBackupManifestPostgresAnchors(parsed.postgresAnchors)
+      : undefined;
+  if (parsed.profile === "local-companion") {
+    if (
+      !Array.isArray(parsed.postgresSnapshots) ||
+      parsed.postgresSnapshots.length !== 0 ||
+      !Array.isArray(parsed.sqliteSnapshots)
+    ) {
+      throw new Error(
+        "Local-companion backups require SQLite inventory and no PostgreSQL exports.",
+      );
+    }
+  } else if (parsed.postgresAnchors !== undefined) {
+    throw new Error("PostgreSQL anchor inventory requires the local-companion profile.");
+  }
+
+  return parsed.profile === "local-companion" ? { profile: parsed.profile, postgresAnchors } : {};
+}
+
 export type BackupManifest = {
+  profile?: "local-companion";
+  postgresAnchors?: BackupManifestPostgresAnchor[];
   schemaVersion: number;
   createdAt: string;
   archiveRoot: string;
@@ -233,13 +291,13 @@ export type BackupManifest = {
   nodeVersion: string;
   options?: {
     includeWorkspace?: boolean;
+    excludeWorktreeTemplates?: boolean;
     onlyConfig?: boolean;
   };
   paths?: {
     stateDir?: string;
     configPath?: string;
     configSourcePath?: string;
-    /** Capture-time canonical identity; payloads retain their archive source spelling. */
     sharedDatabaseSourcePath?: string;
     oauthDir?: string;
     workspaceDirs?: string[];
@@ -250,9 +308,7 @@ export type BackupManifest = {
     sourcePath: string;
     archivePath: string;
   }>;
-  /** Capture-time canonical database inventory; absent in legacy archives. */
   sqliteSnapshots?: BackupManifestSqliteSnapshot[];
-  /** Producer-generated capsules, bound to their captured manifests; absent in legacy archives. */
   postgresSnapshots?: Array<{ archivePath: string; manifestSha256: string }>;
   externalSymbolicLinks?: BackupSymbolicLink[];
   skipped?: Array<{
@@ -263,7 +319,6 @@ export type BackupManifest = {
   }>;
 };
 
-/** Encode the bounded root manifest as the archive's final tar member. */
 export function encodeBackupManifest(manifest: BackupManifest): Buffer {
   const contents = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
   const sizeError = backupManifestSizeError(contents.length);
@@ -372,9 +427,7 @@ function parseBackupManifestSqliteSnapshots(
       }
       identity = { role: "agent", agentId };
     }
-    // Archives must restore portably, even when created on a case-sensitive host.
     const sourceKey = sourcePath.replaceAll("\\", "/").normalize("NFC").toLowerCase();
-    // A moved agent can retain a distinct database at its previous location.
     if ((identity.role === "global" && hasGlobal) || paths.has(sourceKey)) {
       throw new Error("Backup manifest contains duplicate SQLite snapshot ownership.");
     }
@@ -480,6 +533,7 @@ export function parseBackupManifest(raw: string): BackupManifest {
   }
 
   return {
+    ...parseLocalCompanionProfile(parsed),
     schemaVersion: 1,
     archiveRoot,
     createdAt,
@@ -531,11 +585,9 @@ export function isRootBackupManifestEntry(entryPath: string): boolean {
 
 export function verifyBackupManifestEntries(manifest: BackupManifest, entries: Set<string>): void {
   const archiveRoot = normalizeArchiveRoot(manifest.archiveRoot);
-  const manifestEntryPath = path.posix.join(archiveRoot, "manifest.json");
   const normalizedEntries = [...entries];
-
-  if (!entries.has(manifestEntryPath)) {
-    throw new Error(`Archive is missing manifest entry: ${manifestEntryPath}`);
+  if (!entries.has(`${archiveRoot}/manifest.json`)) {
+    throw new Error(`Archive is missing manifest entry: ${archiveRoot}/manifest.json`);
   }
 
   for (const entry of normalizedEntries) {
@@ -559,7 +611,6 @@ export function verifyBackupManifestEntries(manifest: BackupManifest, entries: S
   }
 }
 
-/** The capture-time inventory, never today's filesystem, defines required database coverage. */
 export function verifyBackupSqliteCoverage(
   manifest: BackupManifest,
   requiredSnapshots: readonly BackupManifestSqliteSnapshot[],
@@ -591,14 +642,13 @@ export type NormalizedArchiveEntry = {
   type?: string;
 };
 
-/** Collect during listing; defer content errors until the complete entry inventory is checked. */
 export async function readBackupManifestEntry(entry: tar.ReadEntry): Promise<string | Error> {
   const sizeError = backupManifestSizeError(entry.size);
   if (sizeError) {
     return sizeError;
   }
   try {
-    const content = await entry.concat();
+    const content = Buffer.from(await entry.bytes());
     return isUtf8(content)
       ? content.toString("utf8")
       : new Error("Backup manifest must be valid UTF-8.");
@@ -627,7 +677,6 @@ export function resolvePostgresRestoreEntries(
     (manifest.sqliteSnapshots ?? []).flatMap(({ sourcePath }) => {
       const anchorPath = buildBackupArchivePath(manifest.archiveRoot, sourcePath);
       const directoryPath = `${anchorPath}.postgres`;
-      // Legacy ownership comes from the outer core inventory, never a capsule's shape.
       return entries.some((entry) => isArchivePathWithin(entry.normalized, directoryPath))
         ? [{ anchorPath, directoryPath }]
         : [];

@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChatImageRenditionWidth } from "../../../../src/shared/chat-image-renditions.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { resolveArtifactDownloadSource } from "../../api/artifact-download.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { reconcileSessionHistory } from "../../lib/sessions/reconcile.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
 import {
-  applySelectedSessionProjection,
-  SessionParticipationTracker,
-  createChatPaneRunRecoveryActions,
-} from "./chat-pane-state.ts";
+  createGatewayBrowserClientFixture,
+  createInitializationContext,
+} from "./chat-application-context.test-support.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
+import { createTestPageState } from "./chat-page-state.test-support.ts";
+import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import { applySelectedSessionProjection, SessionParticipationTracker } from "./chat-pane-state.ts";
 
 function projectionState(): Parameters<typeof applySelectedSessionProjection>[0] {
   return {
@@ -86,7 +91,7 @@ describe("applySelectedSessionProjection", () => {
   });
 });
 
-describe("resolveArtifactDownloadSource", () => {
+describe("pane artifact downloads", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const artifact = {
@@ -103,32 +108,54 @@ describe("resolveArtifactDownloadSource", () => {
     data: "cHJldmlldw==",
   };
   const ticket = "/api/artifacts/download/connection/ticket";
+  const legacy = {
+    url: "/api/chat/media/outgoing/main/image/full?mediaTicket=ticket",
+    expiresAt: "2026-07-28T00:00:00.000Z",
+  };
 
-  it.each([
-    { page: "https://control.test", gateway: "wss://control.test", http: true, variant: undefined },
-    {
-      page: "https://control.test",
-      gateway: "wss://control.test",
-      http: true,
-      variant: "thumbnail",
-    },
-    { page: "https://control.test", gateway: "wss://control.test", http: true, variant: "full" },
-    { page: "https://control.test", gateway: "wss://remote.test", http: false, variant: undefined },
-    {
-      page: "https://control.test",
+  function setup(request: GatewayRequestHandler, gatewayUrl = "wss://control.test") {
+    const client = createGatewayBrowserClientFixture({ gatewayUrl, request });
+    const state = createTestPageState(
+      makeChatHost({ client, connected: true, connectionEpoch: 1 }),
+    );
+    const context = createInitializationContext(client);
+    const props = createChatPaneResourceProps();
+    const resolve = props(state, context).resolveArtifactDownload;
+    expect(props(state, context).resolveArtifactDownload).toBe(resolve);
+    return { state, resolve };
+  }
+
+  it.each<{
+    page?: string;
+    gateway?: string;
+    http: boolean;
+    variant?: "full" | "thumbnail";
+    previewWidth?: ChatImageRenditionWidth;
+    legacyUrl?: boolean;
+  }>([
+    { http: true },
+    { http: true, variant: "thumbnail" },
+    { http: true, variant: "full" },
+    { gateway: "wss://remote.test", http: false },
+    { gateway: "wss://remote.test", http: false, variant: "thumbnail" },
+    { page: "http://control.test", gateway: "ws://control.test", http: true, variant: "thumbnail" },
+    { gateway: "wss://remote.test", http: false, legacyUrl: true },
+    ...([480, 1920] as const).map((previewWidth) => ({
       gateway: "wss://remote.test",
       http: false,
-      variant: "thumbnail",
-    },
-    {
-      page: "http://control.test",
-      gateway: "ws://control.test",
-      http: true,
-      variant: "thumbnail",
-    },
+      variant: "thumbnail" as const,
+      previewWidth,
+    })),
   ] as const)(
-    "uses raw HTTP bytes only for $page with $gateway ($variant)",
-    async ({ page, gateway, http, variant }) => {
+    "selects transport for $page -> $gateway (variant=$variant, width=$previewWidth, legacy=$legacyUrl)",
+    async ({
+      page = "https://control.test",
+      gateway = "wss://control.test",
+      http,
+      variant,
+      previewWidth,
+      legacyUrl,
+    }) => {
       vi.stubGlobal("location", new URL(page));
       const blob = new Blob(["preview"], {
         type: variant === "thumbnail" ? "image/webp" : "image/png",
@@ -140,30 +167,34 @@ describe("resolveArtifactDownloadSource", () => {
       }));
       vi.stubGlobal("fetch", fetchMock);
       const request = vi.fn().mockResolvedValue(
-        http
+        legacyUrl
           ? {
-              artifact:
-                variant === "thumbnail" ? { ...artifact, mimeType: "image/jpeg" } : artifact,
-              url: ticket,
+              artifact: { ...artifact, download: { mode: "url" } },
+              url: ` ${legacy.url} `,
+              expiresAt: ` ${legacy.expiresAt} `,
             }
-          : variant === "thumbnail"
-            ? preview
-            : inline,
+          : http
+            ? {
+                artifact:
+                  variant === "thumbnail" ? { ...artifact, mimeType: "image/jpeg" } : artifact,
+                url: ticket,
+              }
+            : variant === "thumbnail"
+              ? preview
+              : inline,
       );
-      const result = await resolveArtifactDownloadSource(
-        {
-          connected: true,
-          resourceBasePath: "/mount",
-          client: { gatewayUrl: gateway, request } as never,
-        },
-        { sessionKey: "agent:main:main", artifactId: artifact.id, variant },
-      );
+      const { state, resolve } = setup(request, gateway);
+      state.resourceBasePath = "/mount";
+      const params = {
+        sessionKey: previewWidth ? "main" : "agent:main:main",
+        artifactId: artifact.id,
+      };
+      const result = await resolve({ ...params, variant, previewWidth });
       expect(request).toHaveBeenCalledExactlyOnceWith(
         "artifacts.download",
         {
-          sessionKey: "agent:main:main",
-          artifactId: artifact.id,
-          ...(variant === "thumbnail" ? { previewWidth: 960 } : {}),
+          ...params,
+          ...(variant === "thumbnail" ? { previewWidth: previewWidth ?? 960 } : {}),
           ...(http ? { transport: "http" } : {}),
         },
         { timeoutMs: 30_000 },
@@ -177,18 +208,37 @@ describe("resolveArtifactDownloadSource", () => {
           signal: expect.any(AbortSignal),
         });
       } else {
-        expect(result).toEqual({
-          url:
-            variant === "thumbnail"
-              ? "data:image/webp;base64,cHJldmlldw=="
-              : "data:image/png;base64,cG5n",
-        });
+        expect(result).toEqual(
+          legacyUrl
+            ? legacy
+            : {
+                url:
+                  variant === "thumbnail"
+                    ? "data:image/webp;base64,cHJldmlldw=="
+                    : "data:image/png;base64,cG5n",
+              },
+        );
         expect(fetchMock).not.toHaveBeenCalled();
       }
     },
   );
 
-  it.each([
+  it.each<{
+    failure: string;
+    mimeType: string;
+    type: string;
+    reject: boolean;
+    variant?: "thumbnail";
+    previewWidth?: ChatImageRenditionWidth;
+  }>([
+    {
+      failure: "preview unavailable",
+      mimeType: "image/png",
+      type: "image",
+      reject: false,
+      variant: "thumbnail",
+      previewWidth: 480,
+    },
     { failure: "network", mimeType: "image/png", type: "image", reject: false, variant: undefined },
     {
       failure: "network",
@@ -212,12 +262,12 @@ describe("resolveArtifactDownloadSource", () => {
     { failure: "non-image artifact", mimeType: "image/png", type: "file", reject: true },
   ])(
     "reauthorizes failed transfers but rejects unsafe blobs: $failure",
-    async ({ failure, mimeType, type, reject, variant }) => {
+    async ({ failure, mimeType, type, reject, variant, previewWidth }) => {
       vi.stubGlobal("location", new URL("https://control.test"));
       vi.stubGlobal(
         "fetch",
         vi.fn(async () => {
-          if (failure === "network") {
+          if (failure === "network" || previewWidth) {
             throw new TypeError("Failed to fetch");
           }
           return {
@@ -236,14 +286,19 @@ describe("resolveArtifactDownloadSource", () => {
       const request = vi
         .fn()
         .mockResolvedValueOnce(download)
-        .mockResolvedValue(variant === "thumbnail" ? preview : reject ? download : inline);
-      const result = await resolveArtifactDownloadSource(
-        { connected: true, client: { gatewayUrl: "wss://control.test", request } as never },
-        { sessionKey: "agent:main:main", artifactId: artifact.id, variant },
-      );
-      if (variant === "thumbnail") {
+        .mockResolvedValue(
+          previewWidth ? null : variant === "thumbnail" ? preview : reject ? download : inline,
+        );
+      const { resolve } = setup(request);
+      const params = {
+        sessionKey: previewWidth ? "main" : "agent:main:main",
+        artifactId: artifact.id,
+        ...(previewWidth ? { previewWidth } : {}),
+      };
+      const result = await resolve({ ...params, variant });
+      if (variant === "thumbnail" && !previewWidth) {
         expect(result).toEqual({ url: "data:image/webp;base64,cHJldmlldw==" });
-        expect(request.mock.calls.map(([, params]) => params)).toEqual([
+        expect(request.mock.calls.map(([, requestParams]) => requestParams)).toEqual([
           {
             sessionKey: "agent:main:main",
             artifactId: artifact.id,
@@ -256,122 +311,59 @@ describe("resolveArtifactDownloadSource", () => {
         expect(result).toBeNull();
         expect(request).toHaveBeenCalledOnce();
       } else {
-        expect(result).toEqual({ url: "data:image/png;base64,cG5n" });
-        expect(request.mock.calls.map(([, params]) => params)).toEqual([
-          { sessionKey: "agent:main:main", artifactId: artifact.id, transport: "http" },
-          { sessionKey: "agent:main:main", artifactId: artifact.id },
+        expect(result).toEqual(previewWidth ? null : { url: "data:image/png;base64,cG5n" });
+        expect(request.mock.calls.map(([, requestParams]) => requestParams)).toEqual([
+          { ...params, transport: "http" },
+          params,
         ]);
       }
     },
   );
 
-  it.each([480, 1920] as const)(
-    "requests a bounded %ipx remote preview without an HTTP probe",
-    async (previewWidth) => {
-      vi.stubGlobal("location", new URL("https://control.test"));
-      const fetchMock = vi.fn();
-      vi.stubGlobal("fetch", fetchMock);
-      const request = vi.fn().mockResolvedValue(preview);
-      const result = await resolveArtifactDownloadSource(
-        { connected: true, client: { gatewayUrl: "wss://remote.test", request } as never },
-        { sessionKey: "main", artifactId: artifact.id, variant: "thumbnail", previewWidth },
-      );
-      expect(result).toEqual({ url: "data:image/webp;base64,cHJldmlldw==" });
-      expect(request).toHaveBeenCalledExactlyOnceWith(
-        "artifacts.download",
-        { sessionKey: "main", artifactId: artifact.id, previewWidth },
-        { timeoutMs: 30_000 },
-      );
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it("keeps a failed HTTP and RPC preview unavailable without requesting originals", async () => {
+  it.each([
+    ["epoch", "transfer", undefined],
+    ["epoch", "transfer", "thumbnail"],
+    ...(["client", "epoch", "abort", "disconnect", "reconnect"] as const).map(
+      (change) => [change, "import", undefined] as const,
+    ),
+  ] as const)("discards downloads on %s during %s (%s)", async (change, during, variant) => {
     vi.stubGlobal("location", new URL("https://control.test"));
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Media route unavailable")));
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce({ artifact, url: ticket })
-      .mockResolvedValueOnce(null);
-    expect(
-      await resolveArtifactDownloadSource(
-        { connected: true, client: { gatewayUrl: "wss://control.test", request } as never },
-        { sessionKey: "main", artifactId: artifact.id, variant: "thumbnail", previewWidth: 480 },
-      ),
-    ).toBeNull();
-    expect(request.mock.calls.map(([, params]) => params)).toEqual([
-      { sessionKey: "main", artifactId: artifact.id, previewWidth: 480, transport: "http" },
-      { sessionKey: "main", artifactId: artifact.id, previewWidth: 480 },
-    ]);
-  });
-
-  it.each([undefined, "thumbnail"] as const)(
-    "discards a failed %s transfer after reconnect without requesting inline bytes",
-    async (variant) => {
-      vi.stubGlobal("location", new URL("https://control.test"));
-      const transfer = createDeferred<Response>();
-      const started = createDeferred();
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(() => {
-          started.resolve();
-          return transfer.promise;
-        }),
-      );
-      const request = vi.fn().mockResolvedValue({ artifact, url: ticket });
-      const state = {
-        connected: true,
-        connectionEpoch: 1,
-        client: { gatewayUrl: "wss://control.test", request } as never,
-      };
-      const pending = resolveArtifactDownloadSource(state, {
-        sessionKey: "main",
-        artifactId: artifact.id,
-        variant,
-      });
-      await started.promise;
-      state.connectionEpoch += 1;
-      transfer.reject(new TypeError("Connection changed"));
-      expect(await pending).toBeNull();
-      expect(request).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("returns a trimmed ticket without exposing a gateway bearer credential", async () => {
-    const requests: Array<{ method: string; params: unknown; options: unknown }> = [];
-    const result = await resolveArtifactDownloadSource(
-      {
-        connected: true,
-        client: {
-          request: async (method: string, params: unknown, options: unknown) => {
-            requests.push({ method, params, options });
-            return {
-              artifact: {
-                id: "artifact-1",
-                type: "image",
-                title: "image",
-                download: { mode: "url" },
-              },
-              url: " /api/chat/media/outgoing/main/image/full?mediaTicket=ticket ",
-              expiresAt: " 2026-07-28T00:00:00.000Z ",
-            };
-          },
-        } as never,
-      },
-      { sessionKey: "agent:main:main", artifactId: "artifact-1" },
+    const transfer = createDeferred<Response>();
+    const started = createDeferred();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        started.resolve();
+        return transfer.promise;
+      }),
     );
-
-    expect(requests).toEqual([
-      {
-        method: "artifacts.download",
-        params: { sessionKey: "agent:main:main", artifactId: "artifact-1" },
-        options: { timeoutMs: 30_000 },
-      },
-    ]);
-    expect(result).toEqual({
-      url: "/api/chat/media/outgoing/main/image/full?mediaTicket=ticket",
-      expiresAt: "2026-07-28T00:00:00.000Z",
-    });
+    const request = vi.fn().mockResolvedValue({ artifact, url: ticket });
+    const { state, resolve } = setup(request);
+    const controller = new AbortController();
+    if (change === "reconnect") {
+      state.connected = false;
+    }
+    const pending = resolve(
+      { sessionKey: "main", artifactId: artifact.id, variant },
+      controller.signal,
+    );
+    if (during === "transfer") {
+      await started.promise;
+    }
+    if (change === "client") {
+      state.client = createGatewayBrowserClientFixture({ request });
+    } else if (change === "epoch") {
+      state.connectionEpoch += 1;
+    } else if (change === "abort") {
+      controller.abort();
+    } else {
+      state.connected = change === "reconnect";
+    }
+    if (during === "transfer") {
+      transfer.reject(new TypeError("Connection changed"));
+    }
+    await expect(pending).resolves.toBeNull();
+    expect(request).toHaveBeenCalledTimes(during === "transfer" ? 1 : 0);
   });
 });
 
@@ -398,7 +390,6 @@ describe("SessionParticipationTracker", () => {
       const tracker = new SessionParticipationTracker();
       expect(resolve(tracker, { session: { visibility, sharingRole } })).toBe(blocked);
       expect(resolve(tracker, { listLoading: true })).toBe(blocked);
-      // Completed absence is not a revocation (filtering, pagination, and deletion).
       expect(resolve(tracker)).toBe(false);
       expect(resolve(tracker, { session: { visibility: "shared", sharingRole: "member" } })).toBe(
         false,
@@ -425,6 +416,119 @@ describe("SessionParticipationTracker", () => {
 });
 
 describe("failed run recovery actions", () => {
+  it.each([
+    { failoverReason: "rate_limit", hasReset: true },
+    { failoverReason: "rate_limit", hasReset: false },
+    { failoverReason: "billing", hasReset: false },
+  ])(
+    "continues $failoverReason (reset: $hasReset) after confirmed switch and explicit current click",
+    ({ failoverReason, hasReset }) => {
+      const state = {
+        sessionKey: "session-a",
+        connected: true,
+        chatRunId: null,
+        chatSending: false,
+        chatStream: null as string | null,
+        handleSendChat: vi.fn(async () => {}),
+      };
+      const failure = {
+        runId: "run-a",
+        summary: "Rate limited",
+        cause: {
+          provider: "openai",
+          model: "large",
+          failoverReason,
+          ...(hasReset ? { rateLimitResetAt: Date.now() + 60_000 } : {}),
+        },
+      };
+      let modelProvider = "openai";
+      let model: string | undefined = "large";
+      let switching = false;
+      let canContinue = true;
+      let latest = "run-a";
+      const { providerFailureContinue } = createChatPaneRunRecoveryActions(state, {
+        canSend: true,
+        isCurrent: () => true,
+        latestFailedRunId: () => latest,
+        canContinue: () => canContinue,
+        readConfirmedModel: () => (switching ? undefined : { modelProvider, model }),
+      });
+      const action = () => providerFailureContinue?.(failure);
+      expect(action()).toBeUndefined();
+      model = "small";
+      // A different model ID doesn't establish that the account's limit was lifted.
+      expect(action()).toBeUndefined();
+      modelProvider = " OpenAI-Codex ";
+      expect(action()).toBeUndefined();
+      if (failoverReason === "rate_limit") {
+        modelProvider = " ";
+        expect(action()).toBeUndefined();
+      }
+      modelProvider = "alternate";
+      model = undefined;
+      expect(action()).toBeUndefined();
+      model = "small";
+      switching = true;
+      expect(action()).toBeUndefined();
+      switching = false;
+      const click = action();
+      expect(click).toBeTypeOf("function");
+      expect(state.handleSendChat).not.toHaveBeenCalled();
+      state.chatStream = "in flight";
+      click?.();
+      state.chatStream = null;
+      canContinue = false;
+      click?.();
+      canContinue = true;
+      latest = "run-b";
+      click?.();
+      latest = "run-a";
+      modelProvider = "openai";
+      click?.();
+      modelProvider = "alternate";
+      model = undefined;
+      click?.();
+      model = "small";
+      switching = true;
+      click?.();
+      expect(state.handleSendChat).not.toHaveBeenCalled();
+      switching = false;
+      click?.();
+      expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
+        "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        { recoveryRunId: "run-a" },
+      );
+    },
+  );
+  it("requires a known elapsed reset to continue on the same route", () => {
+    using now = vi.spyOn(Date, "now");
+    now.mockReturnValue(1_800_000_000_000);
+    const { providerFailureContinue } = createChatPaneRunRecoveryActions(
+      {
+        sessionKey: "session-a",
+        connected: true,
+        chatRunId: null,
+        chatSending: false,
+        handleSendChat: vi.fn(async () => {}),
+      },
+      {
+        canSend: true,
+        isCurrent: () => true,
+        latestFailedRunId: () => "run-a",
+        canContinue: () => true,
+        readConfirmedModel: () => undefined,
+      },
+    );
+    const action = (rateLimitResetAt?: number) =>
+      providerFailureContinue?.({
+        runId: "run-a",
+        summary: "Rate limited",
+        cause: { provider: "acme", failoverReason: "rate_limit", rateLimitResetAt },
+      });
+    expect(action()).toBeUndefined();
+    expect(action(1_800_000_000_000)).toBeTypeOf("function");
+    expect(action(1_800_000_000_001)).toBeUndefined();
+  });
   it("continues once from the current failed run without replaying the original prompt", () => {
     const state = {
       sessionKey: "session-a",
@@ -451,6 +555,84 @@ describe("failed run recovery actions", () => {
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
+  it("binds settings, refresh, and new session only to the current idle failure", () => {
+    const state = {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null as string | null,
+      chatSending: false,
+      handleSendChat: vi.fn(async () => {}),
+    };
+    const openModels = vi.fn();
+    const refresh = vi.fn();
+    const start = vi.fn();
+    let latestFailedRunId = "run-a";
+    const actions = createChatPaneRunRecoveryActions(state, {
+      canSend: true,
+      canRetry: false,
+      isCurrent: () => true,
+      latestFailedRunId: () => latestFailedRunId,
+      runFailureModelsAction: (provider) => (provider === "acme" ? openModels : undefined),
+      onRefreshRunFailure: refresh,
+      onStartNewSession: start,
+    });
+    const modelsAction = actions.runFailureModelsAction?.("run-a", "acme");
+    expect(modelsAction).toBeTypeOf("function");
+    const invoke = () => {
+      modelsAction?.();
+      actions.onRefreshRunFailure?.("run-a");
+      actions.onStartNewSession?.("run-a");
+    };
+    expect(actions.onRetryRun).toBeUndefined();
+    invoke();
+    state.chatSending = true;
+    expect(actions.runFailureModelsAction?.("run-a", "acme")).toBeTypeOf("function");
+    invoke();
+    state.chatSending = false;
+    state.chatRunId = "active-run";
+    expect(actions.runFailureModelsAction?.("run-a", "acme")).toBeUndefined();
+    invoke();
+    state.chatRunId = null;
+    latestFailedRunId = "run-b";
+    invoke();
+    expect(openModels).toHaveBeenCalledExactlyOnceWith();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith();
+    expect(start).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("rejects a retained retry after its provider changes", () => {
+    const state = {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null,
+      chatSending: false,
+      handleSendChat: vi.fn(async () => {}),
+    };
+    let modelProvider = "original-provider";
+    const options = {
+      canSend: true,
+      isCurrent: () => true,
+      latestFailedRunId: () => "run-a",
+      readConfirmedModel: () => ({ modelProvider, model: "same-model-id" }),
+      cancelRetry: vi.fn(),
+      onStartNewSession: vi.fn(),
+    };
+    const actions = createChatPaneRunRecoveryActions(state, options);
+    modelProvider = "replacement-provider";
+    actions.onRetryRun?.("run-a");
+    expect(options.cancelRetry).not.toHaveBeenCalled();
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+    actions.onStartNewSession?.("run-a", "Recover in a new session");
+    expect(options.onStartNewSession).toHaveBeenCalledExactlyOnceWith("Recover in a new session");
+    modelProvider = "original-provider";
+    actions.onRetryRun?.("run-a");
+    expect(options.cancelRetry).toHaveBeenCalledOnce();
+    expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
+      "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      { recoveryRunId: "run-a" },
+    );
+  });
+
   it("does not expose actions without their capabilities", () => {
     const state = {
       sessionKey: "session-a",
@@ -465,6 +647,11 @@ describe("failed run recovery actions", () => {
         isCurrent: () => true,
         latestFailedRunId: () => "run-a",
       }),
-    ).toEqual({ onRetryRun: undefined });
+    ).toMatchObject({
+      onRetryRun: undefined,
+      onStartNewSession: undefined,
+      runFailureModelsAction: undefined,
+      onRefreshRunFailure: undefined,
+    });
   });
 });

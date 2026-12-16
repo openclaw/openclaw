@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle, type QaGatewayStopOptions } from "./gateway-child-lifecycle.js";
 import {
@@ -68,6 +69,7 @@ async function startOwnedGatewayChild(
     configPath,
     gatewayToken,
   } = setup;
+  const acceptedUpdateRunIds: string[] = [];
   let active!: ReturnType<QaGatewayChildLifecycle["register"]>;
   let getChildFailure: (() => QaChildFailure | null) | undefined;
   const requireRpcClient = () => {
@@ -106,17 +108,13 @@ async function startOwnedGatewayChild(
     lifetime.assertOpen();
     try {
       writeSync(2, '[qa-bootstrap] {"command":"gateway","event":"spawn"}\n');
-    } catch {
-      // A diagnostic sink failure must not prevent the owned Gateway spawn.
-    }
+    } catch {}
     const child = spawn(nodeExecPath, gatewayArgs, {
       cwd: gatewayCwd,
       env: prepared?.env ?? launch.env,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
     });
-    // Register synchronously: acceptance/readiness may reject with descendants
-    // still alive, and replacement must immediately supersede its stopped parent.
     const owned = (active = lifetime.register(child, prepared));
     for (const [stream, label, log] of [
       [child.stdout, "stdout", stdoutLog],
@@ -124,8 +122,6 @@ async function startOwnedGatewayChild(
     ] as const) {
       stream.on("data", (buffer: Buffer) => {
         output.push(label, buffer);
-        // A stalled file sink must not turn diagnostic output into an unbounded queue.
-        // Fail through the existing pipe-error owner; it stops the child and settles logs.
         if (log.writableLength + buffer.byteLength > QA_GATEWAY_CHILD_LOG_MAX_PENDING_BYTES) {
           stream.destroy(
             new Error(
@@ -176,6 +172,7 @@ async function startOwnedGatewayChild(
     lifetime.rpcClient = await startQaGatewayRpcClient({
       wsUrl: launch.wsUrl,
       token: gatewayToken,
+      password: params.rpcPassword,
       logs,
     });
     await lifetime.rpcClient.request("config.get", {}, { timeoutMs: 30_000 });
@@ -224,6 +221,9 @@ async function startOwnedGatewayChild(
     cfg,
     baseUrl,
     wsUrl,
+    get acceptedUpdateRunIds(): readonly string[] {
+      return acceptedUpdateRunIds.slice();
+    },
     get evidenceIdentity() {
       return lifetime.rpcClient?.evidenceIdentity ?? null;
     },
@@ -231,18 +231,26 @@ async function startOwnedGatewayChild(
       return active.identity?.pid ?? active.child.pid ?? null;
     },
     getProcessCpuMs: () => readProcessTreeCpuMs(active.identity?.pid ?? active.child.pid ?? null),
-    getProcessRssBytes: () =>
-      readProcessTreeRssBytes(active.identity?.pid ?? active.child.pid ?? null),
+    getProcessRssBytes: () => {
+      const rootPid = active.identity?.pid ?? active.child.pid ?? null;
+      return readProcessTreeRssBytes(rootPid, (reason) => {
+        try {
+          writeSync(2, `[qa-rss] at=${new Date().toISOString()} rootPid=${rootPid} ${reason}\n`);
+        } catch {}
+      });
+    },
     token: gatewayToken,
     workspaceDir,
     tempRoot,
     configPath,
     runtimeEnv: runningEnv,
-    // Verified launchers implement a Gateway-only process boundary, not a direct CLI.
-    cliCommand:
-      params.command && !params.command.processBoundary
-        ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
-        : undefined,
+    readUpdateTrial: lifetime.controller
+      ? (options?: { deadlineMs?: number }) =>
+          requireRpcClient().request("qa-lab.update.trial", {}, options)
+      : undefined,
+    cliCommand: params.command
+      ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
+      : undefined,
     logs,
     ...createQaGatewayChildLogAccess(output),
     runCli(args: readonly string[]) {
@@ -284,7 +292,6 @@ async function startOwnedGatewayChild(
       return lifetime.run(async () => {
         await stopAttempt();
         await mutateState({ configPath, runtimeEnv: runningEnv, stateDir, tempRoot });
-        // Mutation can reopen parent stores; release them before child startup maintenance.
         await closeQaRuntimeStores(tempRoot);
         const replacementLogMark = output.mark();
         try {
@@ -314,8 +321,14 @@ async function startOwnedGatewayChild(
     ) {
       throwActiveChildFailure();
       try {
-        // The RPC client owns unsent reconnects; replaying a sent call can repeat committed work.
-        return await requireRpcClient().request(method, rpcParams, opts);
+        const response = await requireRpcClient().request(method, rpcParams, opts);
+        if (method === "update.run" && isRecord(response) && response.ok === true) {
+          if (typeof response.runId !== "string" || !response.runId) {
+            throw new Error("Gateway accepted an update without a run ID");
+          }
+          acceptedUpdateRunIds.push(response.runId);
+        }
+        return response;
       } catch (error) {
         throwActiveChildFailure();
         throw error;

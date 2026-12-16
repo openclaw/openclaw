@@ -103,6 +103,26 @@ it("preserves the previous exact call across a zero-usage retry", () => {
   ).toEqual({ currentAttempt: undefined, latest: previous });
 });
 
+it("keeps an interrupted call ahead of cached and carried context across retries", () => {
+  const previous = { input: 12, output: 3, total: 15 };
+  const interrupted = {
+    usageReport: { state: "unavailable" },
+    contextUsage: { state: "unavailable" },
+  } as const;
+  const first = resolveLatestCallUsage({
+    currentAttemptCandidates: [interrupted, previous],
+    carriedUsage: previous,
+    transcriptFallback: previous,
+  });
+  expect(first.latest).toEqual(interrupted);
+  const retry = resolveLatestCallUsage({
+    currentAttemptCandidates: [undefined],
+    carriedUsage: first.latest,
+    transcriptFallback: previous,
+  });
+  expect(errorMeta({ lastRunPromptUsage: retry.latest }).lastCallUsage).toEqual(interrupted);
+});
+
 describe("buildUsageAgentMetaFields", () => {
   it("keeps cumulative usage separate from the latest context snapshot", () => {
     const latestCallUsage = {
@@ -155,6 +175,20 @@ describe("buildUsageAgentMetaFields", () => {
 });
 
 describe("buildErrorAgentMeta", () => {
+  it.each(["available", "unavailable"] as const)(
+    "does not reuse a prior prompt size when the latest report is %s with zero counters",
+    (state) => {
+      const fields = errorMeta({
+        lastRunPromptUsage: { input: 42_000, output: 1_000, total: 43_000 },
+        currentAttemptAssistant: {
+          usage: { input: 0, output: 0, totalTokens: 0, usageReport: { state } },
+        },
+      });
+      expect(fields.promptTokens).toBe(state === "available" ? 0 : undefined);
+      expect(fields.lastCallUsage?.usageReport?.state).toBe(state);
+    },
+  );
+
   it("does not promote current CLI usage without context provenance", () => {
     const fields = errorMeta({
       lastRunPromptUsage: { input: 42_000, output: 1_000, total: 43_000 },

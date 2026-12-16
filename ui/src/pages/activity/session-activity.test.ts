@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
-import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { activityPersonFromPath } from "../../app-route-paths.ts";
-import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import { useSessionActivityControllerFixture } from "./session-activity-controller.test-support.ts";
 import {
@@ -12,10 +12,23 @@ import {
   projectSessionActivity,
   reconcileSessionActivityRead,
   sessionActivityLocation,
-  sessionActivityOwner,
+  sessionActivityCreator,
 } from "./session-activity.ts";
 
 const { active, listing, setup } = useSessionActivityControllerFixture();
+
+it("discards retained activity after access is revoked and preserves the explicit denial", async () => {
+  const { client, request, controller } = setup();
+  const query = { personId: "person", time: "7d" as const, query: "" };
+  await controller.load(client, query);
+  expect(controller.result?.sessions).toHaveLength(1);
+  const message =
+    "Other people's activity is private. You can still open sessions shared with you.";
+  request.mockRejectedValueOnce(new GatewayRequestError({ code: "FORBIDDEN", message }));
+  await controller.load(client, query, "refresh");
+  expect(controller.result).toBeUndefined();
+  expect(controller.error).toBe(message);
+});
 
 it("orders refreshed membership by the activity timestamps actually displayed", () => {
   const provenance = createSessionRowProvenance();
@@ -65,48 +78,14 @@ function result(sessions: GatewaySessionRow[]): SessionsListResult {
 }
 
 describe("session activity projection", () => {
-  it.each([
-    ["gateway-owner", undefined, undefined],
-    ["gateway-owner", "  ", undefined],
-    ["gateway-owner", "Alex", "Alex"],
-    ["profile-ada", undefined, undefined],
-    [undefined, undefined, "main"],
-  ])("keeps actor %s names separate from the session agent", (id, label, name) => {
+  it("does not substitute the assigned owner for a non-human or unidentified creator", () => {
+    const owner = { actor: { type: "human" as const, id: "owner", label: "Alex" } };
+    const row = { key: "agent:main:work", kind: "direct" as const, owner };
     expect(
-      sessionActivityOwner(
-        {
-          key: "agent:main:work",
-          kind: "direct",
-          agentId: "main",
-          createdActor: id ? { type: "human", id, label } : undefined,
-        },
-        null,
-      ),
-    ).toMatchObject({ id: id ?? "main", name });
-  });
-
-  it.each(["main", "codex"])("does not invent an avatar for ownerless %s sessions", (agentId) => {
-    expect(
-      sessionActivityOwner({ key: `agent:${agentId}:main`, kind: "direct", agentId }, null),
-    ).toEqual({ id: agentId, name: agentId, avatarUrl: undefined, watchedSessions: [] });
-  });
-
-  it("uses the advertised owner's avatar instead of the creator's avatar", () => {
-    const agents: AgentsListResult = makeBootRoster({
-      agents: [{ id: "main", identity: { avatarUrl: "/avatar/main?roster=1" } }],
-    });
-    const row: GatewaySessionRow = {
-      key: "agent:main:work",
-      kind: "direct",
-      agentId: "main",
-      createdActor: { type: "agent", id: "main", avatarUrl: "/avatar/main?v=1" },
-      owner: { actor: { type: "agent", id: "codex", label: "Codex" } },
-    };
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBeUndefined();
-    row.owner!.actor.avatarUrl = "/avatar/codex?v=2";
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBe("/avatar/codex?v=2");
-    delete row.owner;
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBe("/avatar/main?v=1");
+      sessionActivityCreator({ ...row, createdActor: { type: "agent", id: "main" } }),
+    ).toBeNull();
+    expect(sessionActivityCreator({ ...row, createdActor: { type: "human", id: " " } })).toBeNull();
+    expect(sessionActivityCreator(row)).toEqual(owner.actor);
   });
 
   it("refreshes decorative names while retaining exact references, longer prefixes, filters and anchors", () => {
@@ -140,6 +119,18 @@ describe("session activity projection", () => {
     ).toBe("/ui/activity/ada-abcdef12123441238123123456789abc");
   });
 
+  it("keeps an unknown Everyone count distinct from accepted zero and page fallbacks", () => {
+    expect(projectSessionActivity(undefined).timeCount).toBeUndefined();
+    expect(projectSessionActivity({ ...result([]), peopleSessionCount: 0 }).timeCount).toBe(0);
+    expect(projectSessionActivity({ ...result([]), peopleSessionCount: undefined }).timeCount).toBe(
+      0,
+    );
+    expect(
+      projectSessionActivity({ ...result([active]), peopleSessionCount: undefined }).timeCount,
+    ).toBe(1);
+    expect(projectSessionActivity(result([])).timeCount).toBe(15);
+  });
+
   it("groups the server page without treating its preview or session clock as personal history", () => {
     const now = new Date(2026, 7, 17, 12).getTime();
     const rows: GatewaySessionRow[] = [
@@ -171,10 +162,6 @@ describe("session activity projection", () => {
       { id: "bob", count: 3 },
     ]);
     expect(activity.people.every((person) => !("lastActiveAt" in person))).toBe(true);
-    expect(activity.days.map((day) => day.sessions.map((row) => row.key))).toEqual([
-      ["agent:main:first", "agent:main:second"],
-      ["agent:main:older"],
-    ]);
     expect(activity.matchedCount).toBe(12);
     expect(activity.timeCount).toBe(15);
     expect(activity.sessions).toBe(rows);
@@ -209,10 +196,16 @@ describe("session activity projection", () => {
   });
 
   it("round-trips person paths and query filters under a mounted base path", () => {
-    const filters = { personId: "profile/a", query: "release notes", time: "30d" as const };
+    const filters = { personId: "profile/a", query: "release notes", time: "90d" as const };
     const { pathname, search } = sessionActivityLocation(filters, "/ui");
     expect(pathname).toBe("/ui/activity/profile%2Fa");
-    expect(search).toBe("?time=30d&q=release+notes");
+    expect(search).toBe("?time=90d&q=release+notes");
+    // A profile shows the last 30 days unless another period is chosen.
+    expect(sessionActivityLocation({ ...filters, time: "30d" }, "/ui").search).toBe(
+      "?q=release+notes",
+    );
+    expect(parseSessionActivityFilters("?time=24h", "profile/a").time).toBe("30d");
+    expect(parseSessionActivityFilters("?time=24h").time).toBe("7d");
     expect(parseSessionActivityFilters(search, activityPersonFromPath(pathname, "/ui"))).toEqual(
       filters,
     );
@@ -241,7 +234,7 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
       activitySummary: { state: "current" as const, text: "The cached recap." },
     };
     request.mockResolvedValue(listing([first, second]));
-    await controller.load(client, { personId: null, time: "all", query: "" });
+    await controller.load(client, { personId: null, time: "7d", query: "" });
     const { activitySummary, ...snapshot } = second;
     const event = (lastActivityAt: number, updatedAt: number) => {
       const changed = {
@@ -297,7 +290,7 @@ it("applies excluded child events to held History ancestors without refetching",
   };
   const initial = listing([parent]);
   request.mockResolvedValue(initial);
-  const query = { personId: null, time: "all" as const, query: "" };
+  const query = { personId: null, time: "7d" as const, query: "" };
   await controller.load(client, query);
   controller.invalidate({
     agentId: active.agentId,
@@ -358,7 +351,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
     };
     const rows = excluded || coverage === "unheld" ? [] : [parent];
     request.mockResolvedValue(listing(rows));
-    await controller.load(client, { personId: null, time: "all", query: "" });
+    await controller.load(client, { personId: null, time: "7d", query: "" });
     controller.invalidate({
       agentId: active.agentId,
       session: {

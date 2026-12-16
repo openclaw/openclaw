@@ -116,7 +116,7 @@ it("clears retained details and preserves read authorization errors while draini
   await Promise.all([timeline, conversation]);
 
   const error =
-    "You don't have permission to view usage details. Ask the person who manages OpenClaw for access.";
+    "This connection doesn’t have read access to usage details. Ask the person who manages your access to grant it.";
   for (const detail of [details.timeSeries, details.sessionLogs]) {
     expect(detail.data).toBeNull();
     expect(detail.status).toEqual(status(error, false));

@@ -1,4 +1,3 @@
-// Owns include-file reads, publication, and compensation for config mutations.
 import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +8,7 @@ import {
 } from "../infra/deferred-plugin-migrations.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { root as createFsRoot, type Root as FsSafeRoot } from "../infra/fs-safe.js";
-import { recordUpdateDoctorConfigFileWrite } from "../infra/update-doctor-result.js";
+import { recordUpdateDoctorConfigFileWrite } from "../infra/update-doctor-config-capture.js";
 import { isPathInside } from "../security/scan-paths.js";
 import { prepareConfigFileWrite } from "./backup-rotation.js";
 import {
@@ -150,8 +149,6 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
     const target = await resolveExpectedRootBoundIncludeFile({
       configPath: params.snapshot.path,
       includePath,
-      // Dependencies may be read-only external includes. Pin each read to its
-      // captured target; the selected write still requires the config directory.
       allowedRoots: [path.dirname(expectedTarget)],
       expectedAbsolutePath: expectedTarget,
     });
@@ -246,8 +243,6 @@ export async function writeRootBoundJsonFile(params: {
     pathProof.assertCurrent();
   });
   const content = formatJsonFileValue(params.value);
-  // The include fast path bypasses writeConfigFile(); preserve config-path
-  // ownership and the comment warning on the conflict-checked target.
   params.assertConfigPathForWrite();
   warnIfJSON5CommentsWillBeStripped({
     raw: currentRaw,
@@ -262,6 +257,7 @@ export async function writeRootBoundJsonFile(params: {
     {
       snapshot: { path: targetAtCommit.absolutePath, exists: currentRaw !== null, raw: currentRaw },
       includeGraph: params.includeGraph,
+      validateUtf8: true,
       targetPathProof: pathProof,
       preserveDirectoryMode: true,
       onRootRemoved: () => {

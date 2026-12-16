@@ -4,14 +4,21 @@ import {
   validateDecisionBatchV2,
   validateDecisionResultV2,
   type DecisionBatchV2,
+  type JsonValue,
   type ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+
+function isParallelDecisionModel(modelId: string): boolean {
+  return modelId === "parallel/decisions-fast" || modelId === "parallel/decisions-fast:free";
+}
 
 export function isOpenRouterDecisionModel(modelId: string): boolean {
   return (
     modelId === "typesafe/jev-1.13" ||
     modelId === "typesafe/jev-1.14" ||
-    modelId === "~typesafe/jev-latest"
+    modelId === "~typesafe/jev-latest" ||
+    isParallelDecisionModel(modelId)
   );
 }
 
@@ -19,8 +26,10 @@ export function supportsOpenRouterDecisionBatch(batch: DecisionBatchV2, modelId:
   if (!validateDecisionBatchV2(batch)) {
     return false;
   }
-  // Jev accepts PNG/JPEG only. The shared validator bounds and checks inline data;
-  // neither this adapter nor the host fetches image URLs or resizes caller evidence.
+  const parallel = isParallelDecisionModel(modelId);
+  if (parallel && (batch.state.type === "image" || Object.keys(batch.questions).length > 100)) {
+    return false;
+  }
   if (
     batch.state.type !== "image" &&
     batch.state.type !== "text" &&
@@ -84,8 +93,44 @@ export function decodeOpenRouterDecisionResult(
   value: unknown,
   capabilities: Parameters<typeof validateDecisionResultV2>[2],
 ): ProviderDecisionOutcomeV2 {
-  const result = decodeSystemOneResponse(batch, value);
-  return validateDecisionResultV2(batch, result, capabilities)
-    ? { status: "ok", result }
+  const result = asOptionalRecord(
+    decodeSystemOneResponse(batch, value, { confidence: "optional" }),
+  );
+  if (!result) {
+    return { status: "unavailable", reason: "invalid-response" };
+  }
+  const record = asOptionalRecord(value);
+  const annotations: JsonValue[] = [];
+  if (record?.annotations !== undefined) {
+    if (!Array.isArray(record.annotations)) {
+      return { status: "unavailable", reason: "invalid-response" };
+    }
+    for (const annotationValue of record.annotations) {
+      const annotation = asOptionalRecord(annotationValue);
+      const citation = asOptionalRecord(annotation?.url_citation);
+      if (
+        annotation?.type !== "url_citation" ||
+        typeof citation?.url !== "string" ||
+        (citation.title !== undefined && typeof citation.title !== "string") ||
+        (citation.content !== undefined && typeof citation.content !== "string")
+      ) {
+        return { status: "unavailable", reason: "invalid-response" };
+      }
+      annotations.push({
+        type: "url_citation",
+        url_citation: {
+          url: citation.url,
+          ...(typeof citation.title === "string" ? { title: citation.title } : {}),
+          ...(typeof citation.content === "string" ? { content: citation.content } : {}),
+        },
+      });
+    }
+  }
+  const sourcedResult =
+    record?.annotations !== undefined
+      ? { ...result, metadata: { ...asOptionalRecord(result.metadata), annotations } }
+      : result;
+  return validateDecisionResultV2(batch, sourcedResult, capabilities)
+    ? { status: "ok", result: sourcedResult }
     : { status: "unavailable", reason: "invalid-response" };
 }
