@@ -23,7 +23,6 @@ import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   canIsolateAgentDatabase,
-  isAgentDatabaseCorruptionRefusal,
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
@@ -502,9 +501,7 @@ export async function prepareGatewayKernelState(params: {
       const cfg = getRuntimeConfig();
       return listAgentDatabaseAdmissionRefusals().filter(
         (refusal) =>
-          refusal.code === "agent-deletion" ||
-          isAgentDatabaseCorruptionRefusal(refusal) ||
-          !canIsolateAgentDatabase(cfg, refusal.agentId),
+          refusal.code === "agent-deletion" || !canIsolateAgentDatabase(cfg, refusal.agentId),
       );
     },
     getPluginReloadStatus: params.getPluginReloadStatus,

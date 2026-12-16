@@ -1605,6 +1605,24 @@ continue to be attempted. A different error, or a failure after a successful
 health-state write, is reported again. Suppressing duplicates does not resolve
 the underlying database error.
 
+### An agent database reports SQLite corruption
+
+When SQLite reports `SQLITE_CORRUPT` or `SQLITE_NOTADB` for an agent database,
+the Gateway keeps running and does not restart itself. That agent's sessions stay
+unavailable; the database and its sidecars are left unchanged. The Gateway logs
+one `Agent <id> database is corrupt` line with the repair command.
+
+For the default agent (and any agent that cannot be isolated), `/readyz` returns
+`503` with `agent-database:<id>` in `failing`. Other agents keep serving, and an
+isolatable agent is reported as degraded in `agents.list` and `openclaw status`.
+
+To recover, stop the Gateway and run the command from the log, for example
+`openclaw doctor --session-sqlite recover --session-sqlite-agent main`. It
+repairs supported index damage or moves the damaged files aside with a
+`.corrupt-<timestamp>` suffix. You can also replace the file with a verified
+backup. Then restart the Gateway. The shared state database is not covered by
+this mode.
+
 ### A database is quarantined after integrity verification failed
 
 A recorded corruption refusal makes opens fail fast instead of rescanning. Restore the database from a backup or repair it, then run `openclaw doctor --fix` to clear the quarantine record. Doctor reports an explicit error if the quarantine record itself cannot be cleared; rerun it until it reports clean.

@@ -353,8 +353,13 @@ export async function hasLegacyStateSources(
         if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
             artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
+          }).catch((error: unknown) => {
+            if (isSqliteCorruptionError(error)) {
+              return undefined;
+            }
+            throw error;
           });
-          if (rows.store || rows.state) {
+          if (rows?.store || rows?.state) {
             hasLegacySource = true;
             break;
           }

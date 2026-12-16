@@ -294,7 +294,7 @@ it.each(["direct", "artifact-preserving"] as const)(
       const discover = () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
       await expect(
         read === "direct" ? discover() : withArtifactPreservingStateReads(discover),
-      ).rejects.toThrow(`Cannot inspect database ${shared}. Run openclaw doctor`);
+      ).rejects.toMatchObject({ errcode: 26 });
       expect(fs.readFileSync(shared, "utf8")).toBe(bytes);
     }
   },
@@ -529,4 +529,39 @@ it("inventories a state database reached through a file symlink under its locato
       }),
     ]),
   );
+});
+
+it("leaves corrupt agent databases to runtime admission instead of failing startup", async () => {
+  const root = dirs.make("state-corrupt-agent-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  {
+    using db = new DatabaseSync(shared);
+    db.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  }
+  const agentPath = (agentId: string) =>
+    path.join(root, "agents", agentId, "agent", "openclaw-agent.sqlite");
+  for (const agentId of ["main", "malformed", "healthy"]) {
+    fs.mkdirSync(path.dirname(agentPath(agentId)), { recursive: true });
+    using db = new DatabaseSync(agentPath(agentId));
+    db.exec(
+      `CREATE TABLE filler(value TEXT); PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`,
+    );
+    db.prepare("INSERT INTO filler VALUES (?)").run("x".repeat(20_000));
+  }
+  fs.writeFileSync(agentPath("main"), "not a SQLite database".padEnd(4096, "!"));
+  const malformed = fs.openSync(agentPath("malformed"), "r+");
+  fs.writeSync(malformed, Buffer.alloc(3996, 0xa5), 0, 3996, 100);
+  fs.closeSync(malformed);
+  const bytes = fs.readFileSync(agentPath("malformed"));
+
+  const inventory = await discoverDatabases(root, {}, env);
+
+  expect(inventory.targets.map((target) => target.agentId ?? target.kind).toSorted()).toEqual([
+    "healthy",
+    "state",
+  ]);
+  expect(fs.readFileSync(agentPath("malformed"))).toEqual(bytes);
 });

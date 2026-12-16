@@ -419,12 +419,23 @@ it.for([
         return started;
       });
       if (agentId === "main" && outcome === "physical-corrupt") {
-        await expect(startup).rejects.toMatchObject({
-          name: "AgentDatabaseAdmissionError",
-          refusal: { agentId, code: "agent-database-inspection-failed", paths: [agentPath] },
+        server = await startup;
+        await server.startupSettled;
+        expect((await probeGateway(port, "/healthz")).status).toBe(200);
+        const readiness = await probeGateway(port, "/readyz");
+        expect(readiness.status).toBe(503);
+        await expect(readiness.json()).resolves.toMatchObject({
+          ready: false,
+          failing: ["agent-database:main"],
         });
+        expect(refusal()).toMatchObject({
+          code: "agent-database-inspection-failed",
+          paths: [agentPath],
+          repairHint: expect.stringContaining("openclaw doctor --session-sqlite recover"),
+        });
+        await waitForHealthyAgent();
+        expect(readAgentDatabaseAdmissionRefusal(healthyAgentId, { env })).toBeUndefined();
         expect(fs.readFileSync(agentPath)).toEqual(agentBytes);
-        await expect(probeGateway(port, "/readyz")).rejects.toThrow();
         return;
       }
       server = await startup;
