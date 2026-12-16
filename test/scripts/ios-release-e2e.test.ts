@@ -1219,7 +1219,10 @@ it.each(["none", "source", "cleanup", "cancel"] as const)(
           cleanup: async () => {
             if (${JSON.stringify(failure)} === "cleanup") throw new Error("cleanup failed");
             if (${JSON.stringify(failure)} === "cancel") {
-              const cancelled = new Promise(resolve => process.once("SIGTERM", resolve));
+              const cancelled = new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error("signal not received")), 1_000);
+                process.once("SIGTERM", () => { clearTimeout(timer); resolve(); });
+              });
               process.kill(process.pid, "SIGTERM");
               await cancelled;
             }
