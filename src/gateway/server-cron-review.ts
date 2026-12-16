@@ -103,7 +103,8 @@ async function reviewCronRun(
     agentId,
     assertActive: assertCurrent,
   });
-  if (!target.entry || target.entry.sessionId !== run.session.sessionId) {
+  const { entry } = target;
+  if (entry?.sessionId !== run.session.sessionId) {
     log.info(`automation review of job ${job.id} skipped: its run session was replaced`);
     return;
   }
@@ -121,8 +122,8 @@ async function reviewCronRun(
       session: {
         key: target.canonicalKey,
         storePath: target.storePath,
-        sessionId: target.entry.sessionId,
-        entry: target.entry,
+        sessionId: entry.sessionId,
+        entry,
       },
       prompt,
       tools,
