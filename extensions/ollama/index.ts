@@ -456,20 +456,6 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   const apiBase = resolveOllamaApiBase(baseUrl);
   const matchesServer = (url?: string) => !url || resolveOllamaApiBase(url) === apiBase;
   const configuredModels = new Map(configuredProvider?.models?.map((model) => [model.id, model]));
-  type Entry = ProviderAugmentModelCatalogContext["entries"][number];
-  // Refs lack a route. Reconcile them with the catalog before queuing any probes,
-  // preferring a matching variant when more than one server lists the same ID.
-  const catalog = new Map<string, Entry>();
-  for (const entry of params.entries ?? []) {
-    if (entry.provider.toLowerCase() !== params.provider.toLowerCase()) {
-      continue;
-    }
-    const id = entry.id.trim();
-    const previous = catalog.get(id);
-    if (!previous || (!matchesServer(previous.baseUrl) && matchesServer(entry.baseUrl))) {
-      catalog.set(id, entry);
-    }
-  }
   const ids = new Set<string>();
   for (const ref of collectConfiguredModelRefValues(params.config)) {
     if (typeof ref !== "string") {
@@ -480,28 +466,42 @@ async function augmentConfiguredOllamaCatalogModels(params: {
       ids.add(trimmed.slice(providerPrefix.length).trim());
     }
   }
-  for (const [id, entry] of catalog) {
-    if (needsOllamaCatalogMetadata(entry)) {
+  type Entry = ProviderAugmentModelCatalogContext["entries"][number];
+  // Refs come first but lack a route. Null marks a foreign-only ID. The first
+  // incomplete row on this server wins the single probe, even after a complete variant.
+  const catalog = new Map<string, Entry | null>();
+  for (const entry of params.entries ?? []) {
+    if (entry.provider.toLowerCase() !== params.provider.toLowerCase()) {
+      continue;
+    }
+    const id = entry.id.trim();
+    const previous = catalog.get(id);
+    if (!matchesServer(entry.baseUrl)) {
+      if (previous === undefined) {
+        catalog.set(id, null);
+      }
+      continue;
+    }
+    const incomplete = needsOllamaCatalogMetadata(entry);
+    if (!previous || (incomplete && !needsOllamaCatalogMetadata(previous))) {
+      catalog.set(id, entry);
+    }
+    if (incomplete) {
       ids.add(id);
     }
   }
   const models = [...ids].flatMap((id) => {
     const configured = configuredModels.get(id);
     const entry = catalog.get(id);
-    if (
-      !id ||
-      id === "*" ||
-      !matchesServer(configured?.baseUrl) ||
-      !matchesServer(entry?.baseUrl)
-    ) {
+    if (!id || id === "*" || entry === null || !matchesServer(configured?.baseUrl)) {
       return [];
     }
     return [
       {
         id,
         name: entry?.name?.trim() || undefined,
-        api: configured?.api ?? entry?.api,
-        baseUrl: configured?.baseUrl || entry?.baseUrl || baseUrl,
+        api: entry?.api ?? configured?.api,
+        baseUrl: entry?.baseUrl || configured?.baseUrl || baseUrl,
       },
     ];
   });

@@ -896,6 +896,48 @@ describe("ollama plugin", () => {
     ]);
   });
 
+  it("probes the first incomplete variant per ID in reference then discovery order", async () => {
+    const complete = {
+      provider: "ollama",
+      name: "Native",
+      api: "ollama",
+      baseUrl: localBaseUrl,
+      parameterCount: 70_000_000_000,
+      contextWindow: 128_000,
+      reasoning: false,
+      input: ["text"],
+      compat: { supportsTools: false },
+    };
+    const compatible = {
+      provider: "ollama",
+      name: "Compatible",
+      api: "openai-completions",
+      baseUrl: `${localBaseUrl}/v1`,
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config: configuredRefs("ollama/explicit"),
+      entries: [
+        { ...complete, id: "first-complete" },
+        { ...compatible, id: "first-incomplete" },
+        { ...complete, id: "first-incomplete" },
+        { ...compatible, id: "first-complete" },
+        { ...compatible, id: "two-incomplete" },
+        { ...complete, id: "two-incomplete", parameterCount: undefined },
+        { ...complete, id: "explicit" },
+        { ...complete, id: "skipped" },
+      ],
+    });
+    const expected = ["explicit", "first-incomplete", "first-complete", "two-incomplete"];
+    expect(showMock.mock.calls).toEqual(expected.map((id) => [localBaseUrl, id, {}]));
+    expect(rows).toMatchObject(
+      expected.map((id) => {
+        const { name, api, baseUrl } = id === "explicit" ? complete : compatible;
+        return { id, name, api, baseUrl, parameterCount: 500_000_000 };
+      }),
+    );
+  });
+
   it("reconciles configured refs and incomplete catalog rows without probing complete rows", async () => {
     showMock.mockResolvedValue({
       contextWindow: 1_048_576,
