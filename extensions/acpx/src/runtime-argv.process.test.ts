@@ -89,6 +89,12 @@ it("continues an explicitly resumed native session after the chat directory chan
       };
       const original = await runtime.ensureSession(target);
       expect(await prompt(runtime, original, "before")).toMatchObject({ history: ["before"] });
+      const saved = await runtime.ensureSession({
+        ...target,
+        sessionKey: harnessSessionKey(chat.agentId, "acp-opencode", "saved-chat"),
+        bridgeSession: { agentId: chat.agentId, sessionKey: "agent:main:saved-chat", native: true },
+      });
+      expect(await prompt(runtime, saved, "saved")).toMatchObject({ history: ["saved"] });
       const controls = createAcpNativeSessionControls({
         agent: "opencode",
         label: "OpenCode",
@@ -101,12 +107,25 @@ it("continues an explicitly resumed native session after the chat directory chan
         }),
         getRuntime: async () => runtime,
       });
-      await controls.bind({ ...chat, cwd: nextCwd }, original.backendSessionId!);
+      await controls.bind({ ...chat, cwd: nextCwd }, saved.backendSessionId!);
       const resumed = await runtime.ensureSession({ ...target, cwd: nextCwd });
-      expect(resumed.backendSessionId).toBe(original.backendSessionId);
+      expect(resumed.backendSessionId).toBe(saved.backendSessionId);
       expect(resumed.cwd).toBe(nextCwd);
       expect(await prompt(runtime, resumed, "after")).toMatchObject({
-        history: ["before", "after"],
+        history: ["saved", "after"],
+      });
+      const previous = await runtime.ensureSession({
+        ...target,
+        sessionKey: harnessSessionKey(chat.agentId, "acp-opencode", "previous-chat"),
+        bridgeSession: {
+          agentId: chat.agentId,
+          sessionKey: "agent:main:previous-chat",
+          native: true,
+        },
+        resumeSessionId: original.backendSessionId,
+      });
+      expect(await prompt(runtime, previous, "check")).toMatchObject({
+        history: ["before", "check"],
       });
     },
     { agent: "opencode" },
