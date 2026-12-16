@@ -191,12 +191,12 @@ describe("kimi tool-call markup wrapper", () => {
     expectPayload({ modelId, api: "openai-completions" }, { thinking: { type: "disabled" } });
   });
 
-  it("uses a changed K3 manifest default for policy and omitted Anthropic intent only", async () => {
+  it.each(["k3", "k3-256k"])("isolates %s policy and default effort", async (changedId) => {
     vi.resetModules();
     vi.doMock("./openclaw.plugin.json", async (importOriginal) => {
       const actual = await importOriginal<{ default: typeof manifest }>();
       const changed = structuredClone(actual.default);
-      const row = changed.modelCatalog.providers.kimi.models.find(({ id }) => id === "k3");
+      const row = changed.modelCatalog.providers.kimi.models.find(({ id }) => id === changedId);
       assert(row?.compat);
       row.compat.defaultThinkingLevel = "low";
       return { ...actual, default: changed };
@@ -204,10 +204,12 @@ describe("kimi tool-call markup wrapper", () => {
     try {
       const { resolveThinkingProfile } = await import("./provider-policy-api.js");
       const runtime = await import("./stream.js");
+      const standard = changedId === "k3" ? "low" : "high";
+      const compact = changedId === "k3-256k" ? "low" : "high";
       for (const [modelId, defaultLevel, effort] of [
-        ["k3", "low", "low"],
-        ["k3[1m]", "low", "low"],
-        ["k3-256k", "high", "high"],
+        ["k3", standard, standard],
+        ["k3[1m]", standard, standard],
+        ["k3-256k", compact, compact],
         ["k3.1-pro", "high", "high"],
         ["k3.1-pro-highspeed", "high", "high"],
         ["kimi-k3", "off", "high"],
