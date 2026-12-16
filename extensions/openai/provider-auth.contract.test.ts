@@ -1,4 +1,3 @@
-// Openai tests cover provider auth.contract plugin behavior.
 import { describeOpenAICodexProviderAuthContract } from "openclaw/plugin-sdk/provider-test-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { OPENAI_CODEX_DEFAULT_MODEL } from "./default-models.js";
@@ -6,7 +5,6 @@ import { resolveModelAuthPolicy } from "./provider-policy-api.js";
 
 const loginOpenAICodexOAuthMock = vi.hoisted(() => vi.fn());
 
-// Codex login tries device code first; a disabled endpoint (null) reaches the browser flow.
 vi.mock("./openai-chatgpt-device-code.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./openai-chatgpt-device-code.js")>()),
   loginOpenAICodexDeviceCode: async () => null,

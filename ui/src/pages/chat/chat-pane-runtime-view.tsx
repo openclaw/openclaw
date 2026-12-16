@@ -31,6 +31,7 @@ import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { projectTheme } from "../../lib/reactive/theme.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { chatGoalOperations } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -43,15 +44,13 @@ import { chatPanePropertyKeys } from "./chat-pane-inputs.ts";
 import { PaneLayout } from "./chat-pane-layout-view.tsx";
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
-import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
+import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
-import { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { notifyRenderLifecycleForTest } from "./render-lifecycle.ts";
-import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { waitForPrewarmedChatSnapshot } from "./session-snapshot-store.ts";
@@ -65,7 +64,6 @@ const ChatProviderReviewHost = lazy(() => import("./chat-provider-review-control
   export: "ChatProviderReviewHost",
 });
 
-/** One Solid owner publishes, mounts, and retires the synchronous pane runtime. */
 export function createChatPaneView(runtime: ChatPaneRuntime) {
   for (const owner of [
     runtime.publication,
@@ -114,7 +112,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     configurable: true,
     get: () =>
       new Promise<boolean>((resolve) => {
-        // Bridge property effects enter the frame before this settled-DOM observation.
         queueMicrotask(() => onSettled(() => resolve(pendingCommit?.promise ?? true)));
       }),
   });
@@ -122,7 +119,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     const promise = waitForCommit();
     queueMicrotask(() =>
       onSettled(() => {
-        // Explicit DOM tasks may need no new frame. Parked tasks wait for reveal or disposal.
         if (
           pendingCommit?.promise === promise &&
           (disposed ||
@@ -160,7 +156,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         preparedInlineCommands = await inlineCommandPresentation();
       }
     };
-    // No live subscription starts until an enabled renderer can consume stdout.
     void prepare()
       .catch((error: unknown) => {
         preparationError = formatUiError(error);
@@ -183,9 +178,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     void waitForCommit();
     focusPending ||= runtime.focusComposer !== previousFocusComposer;
     previousFocusComposer = runtime.focusComposer;
-    // Other source frames may show a buffered stream before its normal RAF publishes it.
     runtime.chatState.captureRenderChanges();
-    // Target/activation checks make reconciliation idempotent; apply layout before sampling it.
     runtime.synchronizeInputs({});
   }
   function commitRender() {
@@ -206,13 +199,10 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
   }
 
   function PreparedPane() {
-    // Projections created by start belong to this retained component.
     if (!runtime.isConnected) {
-      // The ready gate defers connection until settlement; its projections belong to this view.
       runtime.start(preparedInlineCommands, preparationError);
     }
     const initialState = runtime.state;
-    // Freeze admission before yielding: live refill must not turn a cold load warm.
     const initialCachedSession = Boolean(
       initialState &&
       readChatSessionSnapshot(initialState.chatMessagesBySession, initialState, {
@@ -227,8 +217,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     if (runtime.ownsRouteComposer && !initialCachedSession) {
       finishBootFrame();
     }
-    // Split localized cached panes too, after their catalogs are ready. Only
-    // document boot has a retained composer; route handoffs stay immediate.
     if (
       !splitColdBoot &&
       (!initialCachedSession || i18n.getLocale() !== "en") &&
@@ -241,7 +229,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     }
     const [mounted, setMounted] = createSignal(false);
     void waitForCommit();
-    // Mount the pane, composer and Details together after the loading frame.
     void pendingLayout.then(() => {
       if (!disposed) {
         setMounted(true);
@@ -250,7 +237,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     function PreparedFrame() {
       pendingLayout = undefined;
       const context = runtime.context;
-      // The pane retains mobile presentation while its optional host is absent.
       onSettled(() => runtime.observeMobileViewport());
       const parentSession = projectOwner(runtime.parentSession, (owner) => owner.read(), Object.is);
       const transcriptPosition = projectOwner(
@@ -270,7 +256,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       });
       const gateway = projectGateway(context.gateway);
       const theme = projectTheme(context.theme);
-      // Startup attaches one host for this mounted pane's lifetime.
       const state = runtime.state;
       const realtime = createMemo(() => {
         const owner = runtime.state?.realtimeTalk;
@@ -295,7 +280,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         );
       });
       const readRealtimeTalkConversation = () => realtime()?.conversation.read() ?? [];
-      // Ordinary keystrokes stay in the composer; command intent changes the pane's submit gate.
       const composerDraft = projectOwner(
         runtime.chatState.composerDraft,
         (source) => source.read(),
@@ -347,7 +331,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         }
       };
       onSettled(() => {
-        // Parking may stop rendering, but reset/delete events must still retire card lifetimes.
         const stop = progress.subscribe(cacheProgress);
         cacheProgress();
         return stop;
@@ -374,44 +357,23 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         runtime.sessionCompanionThreads,
         nativeGatewaysCapability(),
       ].map((source) => source && projectOwner(source, (capability) => capability));
-      const retry = createChatRetryTimer(
-        () => {
-          const draft = composerDraft.read();
-          const current = runtime.state;
-          if (!current) {
-            return undefined;
-          }
-          return {
-            connected: current.connected,
-            sessionKey: current.sessionKey,
-            currentSessionId: current.currentSessionId,
-            currentAgentId: resolveChatAgentId(current),
-            draft: draft.draft,
+      const retry = createMemo(() =>
+        readFailedReply()?.createChatPaneRetryTimer(
+          state,
+          () => runtime.state,
+          () => ({
+            draft: composerDraft.read().draft,
             draftRevision: runtime.chatState.composerPersistence.draftRevision,
             ownsComposer: runtime.active && runtime.presented,
-            modelSwitching: Boolean(current.chatModelSwitchPromises[current.sessionKey]),
-            selectedSession: selectedChatSessionRow(current),
-            runActive: hasDirectSessionRun(current),
-            sending: current.chatSending || runtime.collaboration.addOperation !== undefined,
-            runError: current.chatRunError,
-          };
-        },
-        () => {
-          const current = gateway.read();
-          return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
-        },
+            addingCollaborator: runtime.collaboration.addOperation !== undefined,
+          }),
+          () => {
+            const current = gateway.read();
+            return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
+          },
+        ),
       );
-      onSettled(() => {
-        if (!state) {
-          return undefined;
-        }
-        state.cancelScheduledRetry = retry.cancel;
-        return () => {
-          state.cancelScheduledRetry = undefined;
-        };
-      });
       onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
-      // Relative labels tick only while this retained pane is presented.
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
       const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
       const historyPoll = useVisiblePoll(5_000, () => {
@@ -439,7 +401,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(providerReview, readRealtimeTalkConversation, retry.retryTimer);
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry()?.retryTimer);
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );
@@ -447,7 +409,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         () => ({ layout: sessionFrame().layout }),
         () => runtime.presented && runtime.presentation.documentVisible,
       );
-      // Keep an admitted review alive after its row clears or its dialog closes.
       const reviewVisited = createMemo<boolean>((previous) => {
         const source = sessionFrame().providerReviewSource;
         return previous || Boolean(source && selectedChatSessionRow(source.state)?.providerReview);
@@ -457,8 +418,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         () => sessionFrame().sessionChat ?? null,
         () => frame().layout?.primary.chat.transcriptVisible,
       );
-      // Only cold boot already exposes a loading frame. Restored panes keep their
-      // synchronous construction even after the warm-frame deadline expires.
       if (!splitColdBoot) {
         return <MountedPane />;
       }
@@ -481,7 +440,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         </Show>
       );
       function MountedPane() {
-        // Commit transcript geometry and control the browser timer after Solid publishes the frame.
         createEffect(
           () => ({
             frame: frame(),
@@ -513,8 +471,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             }
           },
         );
-        // Keep this passthrough host cold: the shared hover bootstrap upgrades it on intent.
-        // Importing its renderer here makes the optional runtime a required boot dependency.
         return (
           <openclaw-link-reader-hovercard-provider
             data-cached-session={initialCachedSession ? "true" : "false"}

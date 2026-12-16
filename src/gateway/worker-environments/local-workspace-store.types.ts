@@ -31,6 +31,7 @@ export type LocalWorkspaceManifestAction =
       canonicalRoot: string;
       capture?: LocalWorkspaceCapture;
       prehash?: true;
+      omitOversizedFiles?: true;
       preparedEntries?: LocalWorkspacePreparedEntry[];
     }
   | { kind: "archive"; canonicalRoot: string; archiveRoot: string; snapshotCommit: string }
@@ -50,7 +51,10 @@ export type LocalWorkspaceManifestAction =
 export type LocalWorkspaceManifestCheckpoint = Omit<
   LocalWorkspaceManifestScan,
   "observation" | "preparations" | "preparedEntries" | "existingObjects" | "oversizedFiles"
->;
+> & {
+  /** Only the local guest-to-canonical checkpoint can own a Files resolution. */
+  fileResolutions?: { path: string; sha256: string; mode: number }[];
+};
 
 export type LocalWorkspaceManifestInput = {
   id: string;
@@ -95,7 +99,7 @@ export type LocalWorkspacePreparedUpdate = {
 
 export type LocalWorkspaceManifestScan = {
   existingObjects?: Array<[string, string]>;
-  oversizedFiles?: Array<[path: string, inCanonical: boolean]>;
+  oversizedFiles?: Array<[path: string, inCanonical: boolean, change: string]>;
   preparedEntries?: LocalWorkspacePreparedEntry[];
   version: 1;
   kind: "scan";

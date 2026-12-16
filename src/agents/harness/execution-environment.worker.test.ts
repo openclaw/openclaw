@@ -24,7 +24,7 @@ const harness: AgentHarness = {
 };
 const sandbox = { mode: "all" as const };
 const check = (params: Parameters<typeof assertAgentHarnessExecutionEnvironment>[1]) =>
-  expect(assertAgentHarnessExecutionEnvironment(harness, params));
+  expect(assertAgentHarnessExecutionEnvironment(harness, params).then((r) => r.consented));
 
 async function createSession(
   sessionId: string,
@@ -333,5 +333,49 @@ it("does not treat a schedule as a live owner grant", async () => {
       await check({ ...scheduled, ...overrides }).resolves.toBe(false);
     }
     await check({ ...params, permissionMode: undefined }).resolves.toBe(false);
+  });
+});
+
+it("offers native consent only to a live owner turn that consent would admit", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const nativeRuntimeConsent: string[] = [];
+    const config = { agents: { entries: { main: { nativeRuntimeConsent } } } };
+    setRuntimeConfigSnapshot(config);
+    const { params, update } = await createSession("offer-native", config, {
+      sandboxMode: undefined,
+      permissionMode: undefined,
+    });
+    const owner = { ...params, provider: "fixture", modelId: "selected", senderIsOwner: true };
+    type Overrides = Partial<Parameters<typeof assertAgentHarnessExecutionEnvironment>[1]>;
+    const offer = (overrides: Overrides = {}) =>
+      assertAgentHarnessExecutionEnvironment(harness, { ...owner, ...overrides });
+    await expect(offer()).resolves.toEqual({ consented: false, canOfferConsent: true });
+    for (const overrides of [
+      { senderIsOwner: false },
+      { disableTools: true },
+      { toolsAllow: ["read"] },
+      { sessionId: "another-session" },
+      { config: { tools: { byProvider: { "fixture/selected": { exec: { mode: "deny" } } } } } },
+      { config: { tools: { deny: ["web_search"] } } },
+      { scheduledToolPolicy: { version: 1, mode: "trusted" } },
+    ] satisfies Overrides[]) {
+      await expect(offer(overrides)).resolves.toEqual({
+        consented: false,
+        canOfferConsent: false,
+      });
+    }
+    await update({ permissionMode: "full", sandboxMode: "off" });
+    const handoff = (sessionId: string) =>
+      assertAgentHarnessExecutionEnvironment(harness, { ...owner, sessionId }, undefined, true);
+    await expect(handoff(owner.sessionId)).resolves.toEqual({
+      consented: true,
+      canOfferConsent: false,
+    });
+    await expect(handoff("another-session")).resolves.toEqual({
+      consented: false,
+      canOfferConsent: false,
+    });
+    nativeRuntimeConsent.push(harness.id);
+    await expect(offer()).resolves.toEqual({ consented: true, canOfferConsent: false });
   });
 });

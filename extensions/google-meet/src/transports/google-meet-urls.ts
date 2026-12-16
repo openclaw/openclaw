@@ -1,7 +1,5 @@
 import type { MeetingBrowserCandidateTab } from "openclaw/plugin-sdk/meeting-runtime";
 
-// Meet automation scripts match English UI labels. Pin the page language while
-// preserving authuser and every other caller-supplied query parameter.
 export function forceMeetEnglishUi(url: string): string {
   const parsed = URL.parse(url);
   if (!parsed) {

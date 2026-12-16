@@ -83,7 +83,30 @@ it("shows the refresh grant deadline in the account row, then sign-in recovery",
       ],
     }),
   );
-  expectContent(h.container, ["Sign-in expired"], ["Sign in again by"]);
+  expectContent(h.container, ["Sign-in expired"], ["Access unconfirmed", "Sign in again by"]);
+  h.update(
+    card({
+      profiles: [{ ...profile, status: "expired", reasonCode: "refresh_failed" }],
+    }),
+  );
+  expectContent(
+    h.container,
+    ["Access unconfirmed", "Sign in again by Sun, Dec 6"],
+    ["Sign-in expired"],
+  );
+  h.update(
+    card({
+      profiles: [
+        {
+          ...profile,
+          status: "expired",
+          reasonCode: "refresh_failed",
+          refreshExpiresAt: Date.now(),
+        },
+      ],
+    }),
+  );
+  expectContent(h.container, ["Sign-in expired"], ["Access unconfirmed", "Sign in again by"]);
 });
 
 function reorderCard() {
@@ -497,13 +520,19 @@ it.each([undefined, "auth-rejected"] as const)(
     flush();
     for (const root of [container, summary]) {
       expectContent(rowFor(root, expiring.profileId), ["Account access expires in 1h"]);
-      expectContent(rowFor(root, expired.profileId), ["Sign-in expired"]);
+      const expiredRow = rowFor(root, expired.profileId);
+      expectContent(expiredRow, ["Access token expired", "Access unconfirmed"]);
+      expect(text(expiredRow).match(/Access unconfirmed/gu)).toHaveLength(1);
       expectContent(rowFor(root, refreshing.profileId), ["Refreshing"], ["Sign in again"]);
-      expectContent(rowFor(root, failed.profileId), ["Sign-in expired"]);
+      expectContent(
+        rowFor(root, failed.profileId),
+        ["Access unconfirmed"],
+        ["Access token expired"],
+      );
       expectContent(rowFor(root, missing.profileId), ["A credential needs attention"]);
       expectContent(
         rowFor(root, external.profileId),
-        [root === container ? "External CLI" : "Managed externally"],
+        [root === container ? "External CLI" : "Managed externally", "Access token expired"],
         ["Signed in"],
       );
       expectContent(rowFor(root, staticToken.profileId), ["Expired"]);
@@ -547,7 +576,6 @@ it.each([
     await waitForSolid(() =>
       expect(container.querySelectorAll(".model-providers__credit > :empty")).toHaveLength(1),
     );
-    // No returned account still looks pending, even if it omitted a common window entirely.
     for (const slot of container.querySelectorAll(".model-providers__usage-track")) {
       expect(slot.firstElementChild?.matches(waiting)).toBe(false);
     }
@@ -628,7 +656,7 @@ it("moves a key across collapsed subscriptions and keeps credit and recovery det
   }
   expect(rowFor(container, failed.profileId)).toBeNull();
   const name = container.querySelector<HTMLButtonElement>(".model-providers__segment-name")!;
-  expect(name.textContent).toContain("Sign-in expired");
+  expect(name.textContent).toContain("Access unconfirmed");
   name.click();
   flush();
   const row = rowFor(container, failed.profileId);
@@ -640,7 +668,7 @@ it("moves a key across collapsed subscriptions and keeps credit and recovery det
   expect(onRequestLogout).toHaveBeenCalledWith(
     expect.objectContaining({ target: { provider: "openai", profileIds: [failed.profileId] } }),
   );
-  expectContent(row, ["Pro"], ["0 credits", "Sign-in expired", "Partial reading"]);
+  expectContent(row, ["Pro"], ["0 credits", "Access unconfirmed", "Partial reading"]);
   expect(rowFor(container, healthy.profileId)).toBeNull();
 });
 
@@ -652,17 +680,15 @@ it("disables account recovery while busy or read-only and hides unavailable sign
   expect(button()?.textContent).toBe("Sign in again");
   expect(button()?.getAttribute("aria-label")).toBe("Sign in again as failed@example.com");
 
-  // One sign-in at a time, and only with write access.
   update(providerCard, { ...viewProps, loginBusy: true });
   expect(button()?.disabled).toBe(true);
   update(providerCard, { ...viewProps, canMutate: false, mutationBlockedReason: "Read-only" });
   expect(button()?.disabled).toBe(true);
   expect(button()?.title).toBe("Read-only");
 
-  // A provider without a startable sign-in keeps the status but offers no dead button.
   update(providerCard, { ...viewProps, canSignInAgain: () => false });
   expect(button()).toBeNull();
-  expect(text(rowFor(container, failed.profileId))).toContain("Sign-in expired");
+  expect(text(rowFor(container, failed.profileId))).toContain("Access unconfirmed");
 });
 
 it("starts the account's provider sign-in from its row", () => {

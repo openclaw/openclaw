@@ -1,9 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Strings of the OpenClaw ID dialogs (Make reachable, Signed-in devices, device sign-in) and the
-// member welcome. They load with those views, not with the sidebar, and merge into the
-// openclawId namespace.
 const enOpenClawIdDialogs = {
   openclawId: {
     approvalWaiting: "Waiting for the other device’s verification number…",
@@ -178,7 +175,6 @@ const enOpenClawIdDialogs = {
   },
 } satisfies TranslationMap;
 
-/** Registers the OpenClaw ID dialog strings. */
 export const registerOpenClawIdDialogsEnglish = Object.assign(
   () => Object.assign(en.openclawId, enOpenClawIdDialogs.openclawId),
   { catalog: enOpenClawIdDialogs },

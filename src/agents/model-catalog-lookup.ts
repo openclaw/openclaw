@@ -30,6 +30,7 @@ type ModelRunCapabilityEntry = {
   baseUrl?: string;
   input?: readonly ModelInputType[];
   compat?: unknown;
+  catalogReasoningEfforts?: boolean;
 };
 
 export type PreparedModelThinkingCapability = Readonly<{
@@ -37,6 +38,7 @@ export type PreparedModelThinkingCapability = Readonly<{
   modelId: string;
   agentRuntime: string;
   route?: Readonly<{ api: string; baseUrl: string }>;
+  catalogReasoningEfforts?: boolean;
   compat: ModelThinkingCompat;
 }>;
 
@@ -80,6 +82,7 @@ function prepareModelThinkingCapability(params: {
     modelId,
     agentRuntime,
     ...(api && baseUrl ? { route: { api, baseUrl } } : {}),
+    ...(params.entry?.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
     compat,
   };
 }
@@ -110,6 +113,12 @@ export function resolvePreparedModelThinkingCompat(params: {
     return compat;
   }
   const routeEfforts = projectModelThinkingCompat(params.model.compat)?.supportedReasoningEfforts;
+  if (capability.catalogReasoningEfforts && routeEfforts !== undefined) {
+    return {
+      ...compat,
+      supportedReasoningEfforts: routeEfforts === null ? undefined : routeEfforts.slice(),
+    };
+  }
   const enabledEfforts = efforts?.filter((effort) => effort !== "none");
   return {
     ...compat,

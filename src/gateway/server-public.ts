@@ -48,6 +48,7 @@ export type GatewayServer = {
 };
 
 export type GatewayServerOptions = {
+  dangerouslyAllowSessionsAsUser?: string;
   stateSchemaReader?: ReturnType<
     typeof import("../state/openclaw-agent-schema-inspection-worker.js").prestartGatewayStateSchemaReader
   >;

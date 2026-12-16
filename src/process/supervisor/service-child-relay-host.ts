@@ -40,6 +40,7 @@ import {
 import {
   createServiceChildRelayRetirement,
   retainServiceChildNativeCustody,
+  retireAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
@@ -295,10 +296,12 @@ export async function createServiceChildRelayAdapter(
       child.stderr?.destroy();
     }
   };
+  const skipRetire = Boolean(custody || commandOptions);
   const cleanupDeadline = createServiceChildCleanupDeadline({
     enabled: () => !useWindowsJobAnchor && !completionSettled,
     expire: expireCleanup,
-    force: () => kill("SIGKILL"),
+    force: (hard) =>
+      hard ? retireAnchor(child, anchorPid, state, skipRetire, control, loseIdentity) : kill(),
   });
   const recordControlError = (error: unknown) => {
     controlError ??= toErrorObject(error, "service child control delivery failed");
@@ -478,6 +481,7 @@ export async function createServiceChildRelayAdapter(
     if (message.type === "prepared" && state === "starting" && start.type === "prepare") {
       grantServiceChildLaunch({
         params,
+        initiateLaunch,
         isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
         sendControlMessage,
         onError: (error) => loseIdentity(String(error)),
@@ -551,6 +555,10 @@ export async function createServiceChildRelayAdapter(
         }).catch(recordControlError);
       }
     } else if (message.type === "startup-error") {
+      const syscall = message.errorDetails?.syscall;
+      if (syscall === "spawn" || syscall?.startsWith("spawn ")) {
+        refuseLaunch();
+      }
       anchorPid ??= message.anchorPid;
       cleanupDeadline.begin();
       if (useWindowsJobAnchor || anchorPid !== undefined) {
@@ -652,7 +660,7 @@ export async function createServiceChildRelayAdapter(
   if (commandOptions) {
     start.detachedPayload = true;
   }
-  const { stdin, ready } = startServiceChildRelayInput({
+  const { stdin, ready, initiateLaunch, refuseLaunch } = startServiceChildRelayInput({
     params,
     preparation,
     child,

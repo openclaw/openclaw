@@ -499,7 +499,6 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
         expect(sent("response.create")).toHaveLength(1);
       } else {
         expect(sent()).toContainEqual({ type: "response.create" });
-        // ASR failure cannot settle a response still awaiting response.created.
         dispatch({
           type: "conversation.item.input_audio_transcription.failed",
           item_id: "failed-input",

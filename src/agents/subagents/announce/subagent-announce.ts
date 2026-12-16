@@ -1,3 +1,4 @@
+import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -32,7 +33,7 @@ import {
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
-import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
+import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -436,7 +437,7 @@ async function runSubagentAnnounceFlowBound(
           });
     const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
     const leftoverCommands = childStatsAllowed
-      ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+      ? describeReadyEndedSubagentCommands(subagentRuns.get(params.childRunId))
       : undefined;
     const statsLine =
       [
@@ -517,7 +518,7 @@ async function runSubagentAnnounceFlowBound(
           formatAgentInternalEventsForPrompt(internalEvents) ||
           "A background task finished. Process the completion update now.";
         const directIdempotencyKey = buildAnnounceIdempotencyKey(announceId);
-        const delivery = await deliverSubagentAnnouncement({
+        const announcement: Parameters<typeof deliverSubagentAnnouncement>[0] = {
           requesterSessionKey: targetRequesterSessionKey,
           requesterAgentId: targetRequesterAgentId,
           triggerMessage,
@@ -551,7 +552,18 @@ async function runSubagentAnnounceFlowBound(
           onExecutionStarted: params.onExecutionStarted,
           resolveGatewayContext: params.resolveGatewayContext,
           controllerInput: params.controllerInput,
-        });
+        };
+        const deliver = () => deliverSubagentAnnouncement(announcement);
+        const delivery = params.controllerInput
+          ? await deliverGoalCommandResult(
+              {
+                sessionKey: targetRequesterSessionKey,
+                runId: directIdempotencyKey,
+                input: params.controllerInput,
+              },
+              deliver,
+            )
+          : await deliver();
         await reportDeliveryResult(delivery);
       },
       () => params.controllerInput,

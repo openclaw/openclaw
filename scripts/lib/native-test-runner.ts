@@ -5,13 +5,11 @@ type NativeTestRunnerOptions = {
   bun?: readonly string[];
 };
 
-/** Select the current executable's native test CLI without changing its runtime. */
 export function nativeTestRunnerArgs(
   files: readonly string[],
   options: NativeTestRunnerOptions = {},
 ): string[] {
   if (process.versions.bun) {
-    // Bare relative paths are Bun substring filters; ./ selects the exact file.
     return [
       "test",
       ...(options.bun ?? []),

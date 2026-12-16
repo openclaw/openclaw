@@ -7,7 +7,6 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { admitStoredChatComposerQueueItemResult } from "../chat/composer-queue-persistence.ts";
 import { prepareInitialTurnHandoff } from "../chat/initial-turn-handoff.ts";
 
-/** Returns true when attachment payload ownership moved to the volatile handoff. */
 export function retainRejectedInitialTurn(options: {
   agentId: string;
   attachments: ChatAttachment[];
@@ -17,7 +16,6 @@ export function retainRejectedInitialTurn(options: {
   mentions?: readonly HumanMention[];
   sessionKey: string;
   sessionId?: string;
-  /** The turn came from an agent-authored widget prompt; retries keep command suppression. */
   widgetPrompt?: true;
   retryAfter?: Promise<boolean>;
 }): boolean {
@@ -39,8 +37,6 @@ export function retainRejectedInitialTurn(options: {
     ...(widgetPrompt ? { widgetPrompt } : {}),
     agentId: normalizeAgentId(options.agentId),
   };
-  // The rejected turn already has a server-created destination; never resolve
-  // it against the defaults of a later selected route.
   const host = {
     settings: options.context.gateway.connection,
     client: gateway.client,
@@ -58,7 +54,6 @@ export function retainRejectedInitialTurn(options: {
   const persisted =
     admitStoredChatComposerQueueItemResult(host, admission, ownedItem) === "admitted";
   if (!persisted || options.retryAfter) {
-    // The pane owns delivery, including volatile payloads that cannot fit in storage.
     prepareInitialTurnHandoff(
       options.sessionKey,
       { ...ownedItem, sendRunId: generateUUID() },

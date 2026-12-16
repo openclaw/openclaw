@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 
-/** Path of the iroh-relay 1.4.2 binary: IROH_RELAY_BIN or ~/.cargo/bin/iroh-relay, if present. */
+/** Path of the iroh-relay 1.7.0 binary: IROH_RELAY_BIN or ~/.cargo/bin/iroh-relay, if present. */
 function relayBin() {
   const bin = process.env.IROH_RELAY_BIN || path.join(os.homedir(), ".cargo/bin/iroh-relay");
   return fs.existsSync(bin) ? bin : null;
@@ -27,7 +27,7 @@ function freePort() {
 }
 
 /** Starts a dev relay (plain HTTP) on a free port; resolves { url, dir, stop() }. */
-async function startRelay() {
+async function startRelay({ urlBound = true } = {}) {
   const bin = relayBin();
   if (!bin) {
     throw new Error("iroh-relay not found (set IROH_RELAY_BIN)");
@@ -37,7 +37,7 @@ async function startRelay() {
   const cfg = path.join(dir, "relay.toml");
   fs.writeFileSync(
     cfg,
-    `enable_relay = true\nhttp_bind_addr = "127.0.0.1:${port}"\nenable_quic_addr_discovery = false\nenable_metrics = false\n`,
+    `enable_relay = true\n${urlBound ? `relay_urls = ["http://127.0.0.1:${port}/"]\n` : ""}http_bind_addr = "127.0.0.1:${port}"\nenable_quic_addr_discovery = false\nenable_metrics = false\n`,
   );
   const log = fs.openSync(path.join(dir, "relay.log"), "a");
   const child = spawn(bin, ["--dev", "-c", cfg], { stdio: ["ignore", log, log] });

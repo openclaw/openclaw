@@ -21,12 +21,14 @@ import {
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
+import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
   extractObservedOverflowTokenCount,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -34,6 +36,7 @@ import {
 } from "../../prompt-cache-keep-warm-candidates.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
+  appendHistory,
   createAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -45,10 +48,12 @@ import {
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
+import { createFreshLlmBoundaryTokenEstimator } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import {
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
@@ -107,14 +112,19 @@ type Reply =
   | "tool-unless-none"
   | "hang"
   | "slow-summary"
-  | "slow-done";
+  | "slow-done"
+  | "billing-error";
 let requests: Payload[];
+let requestUrls: string[];
 let replies: Reply[];
 let slowGapMs: number;
 let slowDeltas: number;
 
 const anthropicEvents = (
-  reply: Exclude<Reply, "tool-unless-none" | "hang" | "slow-summary" | "slow-done">,
+  reply: Exclude<
+    Reply,
+    "tool-unless-none" | "hang" | "slow-summary" | "slow-done" | "billing-error"
+  >,
 ) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
   const text =
@@ -200,11 +210,13 @@ const responsesEvents = (reply: "summary" | "done") => {
 beforeEach(() => {
   hookCalls.length = 0;
   requests = [];
+  requestUrls = [];
   replies = [];
   slowGapMs = 300;
   slowDeltas = 6;
   const captureFetch: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
+    requestUrls.push(request.url);
     const raw = Buffer.from(await request.arrayBuffer());
     const payload = JSON.parse(
       (request.headers.get("content-encoding") === "zstd"
@@ -214,6 +226,14 @@ beforeEach(() => {
     ) as Payload;
     requests.push(payload);
     const next = replies.shift() ?? "done";
+    if (next === "billing-error") {
+      return new Response(
+        JSON.stringify({
+          error: { type: "insufficient_balance_error", message: "Insufficient Balance" },
+        }),
+        { status: 402, headers: { "content-type": "application/json" } },
+      );
+    }
     if (next === "hang") {
       return await new Promise<Response>(() => {});
     }
@@ -289,6 +309,8 @@ async function fixture(
       session: AgentSession,
     ) => Parameters<typeof submitEmbeddedAttemptPrompt>[0]["compactBeforeRequest"];
     history?: SessionManager;
+    settingsManager?: SettingsManager;
+    contextTokenBudget?: number;
     extension?: NonNullable<Parameters<typeof createTestSession>[0]>["extension"];
     model?: Model;
     systemPrompt?: string;
@@ -298,10 +320,13 @@ async function fixture(
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
     replayCurrentTranscript?: true;
+    beforeBoundaryCompaction?: () => Promise<string>;
+    projectedHistory?: true;
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
   const activeModel = options.model ?? model;
+  const contextTokenBudget = options.contextTokenBudget ?? 8_000;
   const sessionManager = options.history ?? SessionManager.inMemory();
   if (!options.history) {
     sessionManager.appendMessage({ role: "user", content: "remember copper", timestamp: 1 });
@@ -309,15 +334,17 @@ async function fixture(
       createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
     );
   }
-  const { session } = await createTestSession({
+  const { session, modelRegistry, settingsManager } = await createTestSession({
     model: activeModel,
     extension: options.extension,
     sessionManager,
     systemPrompt,
-    settingsManager: SettingsManager.inMemory({
-      compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
-      retry: { enabled: false },
-    }),
+    settingsManager:
+      options.settingsManager ??
+      SettingsManager.inMemory({
+        compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
+        retry: { enabled: false },
+      }),
     customTools: [
       {
         name: "lookup",
@@ -361,14 +388,18 @@ async function fixture(
       : createRequestBoundaryCompaction({
           session,
           engineRequest: options.engineRequest,
-          contextTokenBudget: 8_000,
-          reserveTokens: 2_000,
+          contextTokenBudget,
+          reserveTokens: settingsManager.getCompactionReserveTokens(),
           isToolBoundarySafe: () => options.toolSafe ?? true,
+          projectedHistory: options.projectedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
+          ...(options.beforeBoundaryCompaction
+            ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
+            : {}),
           hookContext: {
             sessionId: session.sessionId,
             sessionKey: "agent:main:main",
@@ -390,7 +421,7 @@ async function fixture(
         replayCurrentTranscript: options.replayCurrentTranscript,
       },
       activeSession: session,
-      contextTokenBudget: 8_000,
+      contextTokenBudget,
       ...(boundary ? { compactBeforeRequest: boundary } : {}),
       images: [],
       modelPrompt: prompt,
@@ -406,7 +437,6 @@ async function fixture(
       toolResultMaxChars: 80_000,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       trajectoryRecorder: null,
-      transcriptLeafId: sessionManager.getLeafId(),
       promptActiveSession: (text, promptOptions) => {
         const promptSession = () => session.prompt(text, promptOptions);
         return options.recorder?.withPendingInput
@@ -414,28 +444,126 @@ async function fixture(
           : promptSession();
       },
     });
-  const prepareRequest = async () => {
+  const prepareRequest = async (contextTokens?: number) => {
     if (!boundary) {
       throw new Error("Expected a request boundary");
     }
+    const messages = await session.agent.convertToLlm(session.messages);
     return boundary(
       providerStream,
       activeModel,
-      {
-        systemPrompt,
-        messages: await session.agent.convertToLlm(session.messages),
-        tools: session.agent.state.tools,
-      },
+      { systemPrompt, messages, tools: session.agent.state.tools },
       {},
+      contextTokens === undefined
+        ? undefined
+        : { requestIndex: 1, messageCount: messages.length, contextTokens },
     );
   };
-  return { session, sessionManager, events, onModelRequest, onCompacted, submit, prepareRequest };
+  return {
+    session,
+    modelRegistry,
+    sessionManager,
+    events,
+    onModelRequest,
+    onCompacted,
+    submit,
+    prepareRequest,
+  };
 }
 
 const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
 describe("warm text compaction at the request boundary", () => {
+  async function oversizedHistory() {
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
+    await f.sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Latest request",
+      timestamp: 3,
+    });
+    await f.sessionManager.appendMessageAsync(createAssistant(model, "Latest answer"));
+    return f;
+  }
+
+  it("reports the context limit when oversized history gets only invalid checkpoints", async () => {
+    const f = await oversizedHistory();
+    replies = ["done", "done", "done", "done"];
+
+    await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true, true, true]);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
+  it("preserves a billing failure on a rewrite even if later checkpoints are invalid", async () => {
+    const f = await oversizedHistory();
+    replies = ["done", "billing-error", "done", "done"];
+
+    await expect(f.prepareRequest()).rejects.toThrow("Insufficient Balance");
+  });
+
+  it("preserves a billing failure during oversized-history compaction and can resume the session", async () => {
+    const f = await oversizedHistory();
+    const before = structuredClone(f.sessionManager.getBranch());
+    const sessionId = f.session.sessionId;
+    replies = ["billing-error", "billing-error"];
+
+    const failure = await f.prepareRequest().catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(requests).toHaveLength(2);
+    expect(requests.every(isSummaryRequest)).toBe(true);
+    expect(classifyFailoverReason((failure as Error).message), (failure as Error).message).toBe(
+      "billing",
+    );
+    expect((failure as Error).message).toContain("Insufficient Balance");
+    expect((failure as Error).message).not.toMatch(/context overflow|\/reset|\/new/i);
+    expect(f.sessionManager.getBranch()).toEqual(before);
+    expect(f.session.sessionId).toBe(sessionId);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+
+    f.session.dispose();
+    const resumed = await fixture({
+      history: f.sessionManager,
+      model: { ...model, contextWindow: 8_000 },
+    });
+    replies = ["summary", "done"];
+    await resumed.submit("continue after restoring provider balance");
+
+    expect(completedCompactions(resumed.events)).toHaveLength(1);
+    expect(resumed.onCompacted).toHaveBeenCalledOnce();
+    await resumed.submit("continue after restoring provider balance");
+    expect(resumed.session.getLastAssistantText()).toBe("done");
+    expect(resumed.session.sessionId).toBe(sessionId);
+  });
+
+  it("does not reuse a fitting request's compaction error on a later oversized request", async () => {
+    const selectedModel = { ...model };
+    const f = await fixture({ model: selectedModel });
+    replies = ["billing-error", "billing-error"];
+
+    await expect(f.prepareRequest()).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+    selectedModel.contextWindow = 8_000;
+
+    await expect(f.prepareRequest()).rejects.toThrow("Context overflow");
+    expect(requests).toHaveLength(2);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
+  it("preserves credential resolution errors before an oversized summary request", async () => {
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
+    const failure = new Error("Authentication failed: credentials expired");
+    vi.spyOn(f.modelRegistry, "getApiKeyAndHeaders").mockRejectedValue(failure);
+    const before = structuredClone(f.sessionManager.getBranch());
+
+    await expect(f.prepareRequest()).rejects.toBe(failure);
+
+    expect(requests).toHaveLength(0);
+    expect(f.sessionManager.getBranch()).toEqual(before);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
   it("continues a fitting request with nothing to compact and fails clearly over the window", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
     const boundary = createRequestBoundaryCompaction({
@@ -521,6 +649,35 @@ describe("warm text compaction at the request boundary", () => {
     const appended = warmMessages.at(-1)!;
     expect(appended.role).toBe("user");
     expect(JSON.stringify(appended)).not.toContain("cache_control");
+  });
+
+  it("summarizes the full branch cold when the request carries a switch view", async () => {
+    // A switch view omits history the cut replaces, so the summary does not extend the request.
+    const plain = await fixture({ boundary: false });
+    await plain.submit();
+    const [normal] = requests;
+    requests = [];
+    replies = ["summary"];
+    const f = await fixture({ projectedHistory: true });
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(requests[0]!.messages.slice(0, -1)).not.toEqual(normal!.messages);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("checkpoints memory once before the cold summary when the request carries a switch view", async () => {
+    replies = ["summary"];
+    const order: string[] = [];
+    const checkpoint = vi.fn(async () => {
+      order.push(`checkpoint:${requests.length}`);
+      return "flushed";
+    });
+    const f = await fixture({ projectedHistory: true, beforeBoundaryCompaction: checkpoint });
+    await f.submit();
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(order).toEqual(["checkpoint:0"]);
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {
@@ -668,6 +825,147 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  it.each([
+    { contextWindow: 128_000, reserve: 20_000, threshold: 108_000, maxTokens: 16_000 },
+    { contextWindow: 32_000, reserve: 8_000, threshold: 24_000, maxTokens: 6_400 },
+  ])(
+    "starts cold compaction at $threshold tokens in a $contextWindow-token window",
+    async ({ contextWindow, reserve, threshold, maxTokens }) => {
+      const settingsManager = SettingsManager.inMemory({
+        compaction: { keepRecentTokens: 500 },
+        retry: { enabled: false },
+      });
+      applyAgentCompactionSettingsFromConfig({
+        settingsManager,
+        contextTokenBudget: contextWindow,
+      });
+      expect(settingsManager.getCompactionReserveTokens()).toBe(reserve);
+      const f = await fixture({
+        model: { ...model, contextWindow, maxTokens: 20_000 },
+        contextTokenBudget: contextWindow,
+        settingsManager,
+        projectedHistory: true,
+      });
+      const emptyBoundaryTokens = createFreshLlmBoundaryTokenEstimator({})({
+        messages: [],
+        prompt: "",
+      });
+      const measuredPrefix = threshold - emptyBoundaryTokens;
+      await expect(f.prepareRequest(measuredPrefix - 1)).resolves.toBeUndefined();
+      expect(requests).toHaveLength(0);
+      expect(f.events.some((event) => event.type === "compaction_start")).toBe(false);
+
+      replies = ["summary"];
+      await expect(f.prepareRequest(measuredPrefix)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(requests[0]?.max_tokens).toBe(maxTokens);
+      expect(completedCompactions(f.events)).toMatchObject([{ reason: "threshold" }]);
+    },
+  );
+
+  it("checkpoints memory before a threshold boundary compaction", async () => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => "flushed");
+    const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
+    const send = (contextTokens: number) =>
+      createRequestBoundaryCompaction({
+        session: f.session,
+        runId: "threshold-memory-flush",
+        contextTokenBudget: 8_000,
+        reserveTokens: 2_000,
+        isToolBoundarySafe: () => true,
+        timeoutMs: 30_000,
+        beforeBoundaryCompaction: checkpoint,
+        assertActive: () => {},
+        withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+        onCompacted: () => {},
+      })(
+        f.session.agent.streamFn,
+        model,
+        { messages },
+        { maxTokens: 512 },
+        { requestIndex: 1, messageCount: messages.length, contextTokens },
+      );
+    await expect(send(1_000)).resolves.toBeUndefined();
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(compact).not.toHaveBeenCalled();
+    await expect(send(6_988)).resolves.toBeUndefined();
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compact).toHaveBeenCalledOnce();
+    expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
+      compact.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("warns and still compacts when the memory checkpoint fails", async () => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => {
+      throw new Error("flush failed");
+    });
+    const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
+    await expect(
+      createRequestBoundaryCompaction({
+        session: f.session,
+        runId: "threshold-memory-flush-failed",
+        contextTokenBudget: 8_000,
+        reserveTokens: 2_000,
+        isToolBoundarySafe: () => true,
+        timeoutMs: 30_000,
+        beforeBoundaryCompaction: checkpoint,
+        assertActive: () => {},
+        withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+        onCompacted: () => {},
+      })(
+        f.session.agent.streamFn,
+        model,
+        { messages },
+        { maxTokens: 512 },
+        { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 },
+      ),
+    ).resolves.toBeUndefined();
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compact).toHaveBeenCalledOnce();
+  });
+
+  it("stops compaction when the caller is inactive after a failed checkpoint", async () => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    let aborted = false;
+    const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
+    await expect(
+      createRequestBoundaryCompaction({
+        session: f.session,
+        runId: "threshold-memory-flush-aborted",
+        contextTokenBudget: 8_000,
+        reserveTokens: 2_000,
+        isToolBoundarySafe: () => true,
+        timeoutMs: 30_000,
+        beforeBoundaryCompaction: async () => {
+          aborted = true;
+          throw new Error("flush failed");
+        },
+        assertActive: () => {
+          if (aborted) {
+            throw new Error("boundary is no longer active");
+          }
+        },
+        withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+        onCompacted: () => {},
+      })(
+        f.session.agent.streamFn,
+        model,
+        { messages },
+        { maxTokens: 512 },
+        { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 },
+      ),
+    ).rejects.toThrow("boundary is no longer active");
+    expect(compact).not.toHaveBeenCalled();
+  });
+
   it.each(["tool", "length"] as const)(
     "summarizes cold once when the warm reply is a %s stop",
     async (reply) => {
@@ -682,6 +980,24 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  it("retries an invalid warm checkpoint without rewriting the conversation", async () => {
+    replies = ["done", "summary"];
+    const f = await fixture();
+    const observer = createPromptCacheRequestObserver(
+      { sessionId: f.session.sessionId, streamStrategy: "test" },
+      () => {},
+    );
+    f.onModelRequest.mockImplementation(async (requestModel, context, signal) => {
+      await observer.onModelRequest(requestModel, context, signal);
+      return undefined;
+    });
+    await f.submit();
+    expect(JSON.stringify(requests[1]?.messages.at(-1))).toContain(
+      "Your previous reply was not accepted",
+    );
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
   it("continues without compacting when warm and cold both fail", async () => {
     replies = ["length", "done", "done"];
     const f = await fixture();
@@ -694,7 +1010,7 @@ describe("warm text compaction at the request boundary", () => {
         .getEntries()
         .slice(before)
         .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-    ).toEqual(["user", "assistant"]);
+    ).toEqual(["user", "custom", "custom", "custom", "assistant"]);
     expect(hookCalls).toEqual(["hooks:before"]);
   });
 
@@ -713,7 +1029,7 @@ describe("warm text compaction at the request boundary", () => {
         .getEntries()
         .slice(before)
         .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-    ).toEqual(["user", "assistant"]);
+    ).toEqual(["user", "custom", "assistant"]);
   });
 
   it("keeps a summary that streams past the compaction timeout while output arrives", async () => {
@@ -765,6 +1081,7 @@ describe("idle summary held by keep-warm", () => {
       firstKeptEntryId?: string;
       config?: OpenClawConfig;
       toolSafe?: boolean;
+      beforeBoundaryCompaction?: () => Promise<string>;
     } = {},
     store?: Awaited<ReturnType<typeof storedManager>>,
   ) {
@@ -804,6 +1121,7 @@ describe("idle summary held by keep-warm", () => {
         history: manager,
         config: options.config ?? idleOn,
         toolSafe: options.toolSafe,
+        beforeBoundaryCompaction: options.beforeBoundaryCompaction,
       })),
     };
   }
@@ -1039,6 +1357,17 @@ describe("idle summary held by keep-warm", () => {
     expect(retried.slice(1).join("\n")).not.toContain("remember copper");
     expect(retried.filter((text) => text.includes("what is the codeword?"))).toHaveLength(1);
     expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it("applies a held summary without the threshold memory checkpoint", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    await f.submit("what is the codeword?");
+    expect(completedCompactions(f.events)).toHaveLength(1);
+    expect(f.manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
+      summary: heldSummary,
+    });
+    expect(checkpoint).not.toHaveBeenCalled();
   });
 
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
@@ -1634,15 +1963,12 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it.each(["warm", "profile", "disabled"] as const)(
+  it.each(["warm", "disabled"] as const)(
     "sends the ordinary request without reading an ineligible held summary's anchor: %s",
     async (change) => {
       const { manager, scope } = await idleSession({
         endedAt: change === "warm" ? Date.now() - 60_000 : undefined,
       });
-      if (change === "profile") {
-        heldFor(manager)!.route.authProfileId = "other";
-      }
       const reopened = await SessionManager.openAsync(scope);
       const attempt = await fixture({
         history: reopened,
@@ -1665,7 +1991,6 @@ describe("idle summary held by keep-warm", () => {
   it.each([
     ["a reply after the summarized one", "reply"],
     ["a model change", "model_change"],
-    ["another route", "route"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
     ["the original generation was replaced", "generation"],
@@ -1694,8 +2019,6 @@ describe("idle summary held by keep-warm", () => {
     } else if (change === "sessionId" || change === "storePath" || change === "generation") {
       const held = heldFor(f.manager)!;
       held.source = { ...held.source, [change]: "other" };
-    } else if (change === "route") {
-      heldFor(f.manager)!.route.model = "claude-other";
     }
     await f.submit("what is the codeword?");
     expect(requests.map(isSummaryRequest)).toEqual([false]);
@@ -1703,32 +2026,88 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
   });
 
-  it("keeps threshold compaction available when the held commit writes nothing", async () => {
-    const { scope, manager } = await storedManager();
-    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
-    const entryId = await manager.appendMessageAsync(
-      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+  it("keeps another model's held summary for its switch view and never commits it", async () => {
+    const f = await idleSession();
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.route.model = "claude-other";
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
+    // Back on its own route after another reply, the commit check refuses it as before.
+    held.route.model = model.id;
+    await f.manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "copper" }], "stop", 40),
     );
-    const source = entryId && (await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId }));
-    if (!source) {
-      throw new Error("Missing idle source");
-    }
-    const f = await fixture({ history: manager, config: idleOn });
-    promptCacheKeepWarmState.held
-      .prepare(idleKey, manager.getSessionTarget()!, source.storePath)
-      .hold({
-        source,
-        route: { provider: model.provider, model: model.id },
-        expiresAt: Date.now() - 60_000,
-        endedAt: Date.now() - 6 * 60_000,
-        result: { summary: heldSummary, firstKeptEntryId: source.entryId, tokensBefore: 7_000 },
-      });
-    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValueOnce(undefined);
-    replies = ["summary"];
-    await f.submit();
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    expect(completedCompactions(f.events)).toHaveLength(1);
+    const back = await fixture({ history: f.manager, config: idleOn });
+    await back.submit("and now?");
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBeUndefined();
   });
+
+  it.each([
+    ["idle compaction", { compaction: { idle: false } }],
+    ["keep-warm", { promptCacheKeepWarm: false, compaction: { idle: true } }],
+  ] as const)("discards another model's held summary once %s is off", async (_name, defaults) => {
+    const f = await idleSession({ config: { agents: { defaults } } });
+    expectDefined(heldFor(f.manager), "held summary").route.model = "claude-other";
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "keeps threshold compaction independent of an idle failure (%s)",
+    async (idleFailed) => {
+      const { scope, manager } = await storedManager();
+      await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+      const entryId = await manager.appendMessageAsync(
+        createAssistant(
+          model,
+          [{ type: "text", text: "Old detail. ".repeat(3_500) }],
+          "stop",
+          7_000,
+        ),
+      );
+      const source = entryId && (await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId }));
+      if (!source) {
+        throw new Error("Missing idle source");
+      }
+      const f = await fixture({
+        history: manager,
+        config: idleOn,
+        ...(idleFailed ? { model: { ...model, contextWindow: 8_000 } } : {}),
+      });
+      promptCacheKeepWarmState.held
+        .prepare(idleKey, manager.getSessionTarget()!, source.storePath)
+        .hold({
+          source,
+          route: { provider: model.provider, model: model.id },
+          expiresAt: Date.now() - 60_000,
+          endedAt: Date.now() - 6 * 60_000,
+          result: { summary: heldSummary, firstKeptEntryId: source.entryId, tokensBefore: 7_000 },
+        });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockImplementationOnce(async (_summary, options) => {
+          if (idleFailed) {
+            options.onError?.(new Error("Authentication failed: credentials expired"));
+          }
+          return undefined;
+        });
+      if (idleFailed) {
+        compact.mockResolvedValueOnce(undefined);
+        await expect(f.prepareRequest()).rejects.toThrow("Context overflow");
+        expect(compact).toHaveBeenCalledTimes(2);
+        expect(compactionEntries(manager)).toHaveLength(0);
+        return;
+      }
+      replies = ["summary"];
+      await f.submit();
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(completedCompactions(f.events)).toHaveLength(1);
+    },
+  );
 });
 
 describe("engine-requested compaction at the request boundary", () => {
@@ -1850,6 +2229,8 @@ describe("stored provider compaction checkpoints", () => {
   const ciphertext =
     "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
   const serverSummary = "SERVER-SIDE-SUMMARY-SENTINEL";
+  const legacySignature = "RETIRED-COMPACTION-SIGNATURE";
+  const legacyTool = "retired_compaction_tool";
   const openAIModel = {
     id: "gpt-5.4",
     name: "GPT-5.4",
@@ -1862,6 +2243,30 @@ describe("stored provider compaction checkpoints", () => {
     contextWindow: 32_000,
     maxTokens: 512,
   } satisfies Model<"openai-responses">;
+
+  it("sends an embedded cold checkpoint through the direct OpenAI Responses endpoint", async () => {
+    const activeModel = { ...openAIModel, baseUrl: "https://api.openai.com/v1" };
+    const history = SessionManager.inMemory();
+    await appendHistory(
+      history,
+      createAssistant(activeModel, "Old detail. ".repeat(3_500), "stop", 7_000),
+    );
+    const f = await fixture({ model: activeModel, history, projectedHistory: true });
+    replies = ["summary"];
+
+    await f.submit("recall it");
+
+    expect(requestUrls).toEqual(["https://api.openai.com/v1/responses"]);
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    const request = expectDefined(requests[0], "direct Responses checkpoint");
+    expect(request).not.toHaveProperty("context_management");
+    expect(request.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
+    expect(completedCompactions(f.events)).toHaveLength(1);
+    expect(
+      f.sessionManager.getEntries().findLast((entry) => entry.type === "compaction"),
+    ).toMatchObject({ summary: expect.stringContaining("Keep the codeword copper") });
+  });
+
   const route = (activeModel: Model) => ({
     v: 1 as const,
     provider: activeModel.provider,
@@ -1899,6 +2304,10 @@ describe("stored provider compaction checkpoints", () => {
         type: "anthropic-compaction",
         data: serverSummary,
         encryptedContent: ciphertext,
+        signature: legacySignature,
+        tool_changes: [
+          { type: "tool_removal", tool: { type: "tool_reference", name: legacyTool } },
+        ],
         replayIndex: 0,
       },
     ],
@@ -1922,6 +2331,9 @@ describe("stored provider compaction checkpoints", () => {
     const sent = JSON.stringify(requests);
     expect(sent).not.toContain(ciphertext);
     expect(sent).not.toContain(serverSummary);
+    expect(sent).not.toContain(legacySignature);
+    expect(sent).not.toContain(legacyTool);
+    expect(sent).not.toContain('"tool_changes"');
     expect(sent).not.toContain('"type":"compaction"');
   }
 

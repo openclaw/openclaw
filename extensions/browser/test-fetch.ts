@@ -1,6 +1,3 @@
-/**
- * Test fetch helper that adds no-op preconnect support expected by Browser tests.
- */
 type FetchPreconnectOptions = {
   dns?: boolean;
   tcp?: boolean;
@@ -15,8 +12,6 @@ type FetchWithPreconnect = {
 
 type FetchFunction = (...args: unknown[]) => unknown;
 
-// Bounded CDP readers consume arrayBuffer(); keep lightweight json-only test
-// responses compatible without weakening the production response boundary.
 function addArrayBufferFallback(response: unknown): unknown {
   if (!response || typeof response !== "object") {
     return response;
@@ -33,7 +28,6 @@ function addArrayBufferFallback(response: unknown): unknown {
   return response;
 }
 
-/** Adds Browser test preconnect metadata to a fetch-like function. */
 export function withBrowserFetchPreconnect<T extends typeof fetch>(fn: T): T & FetchWithPreconnect;
 export function withBrowserFetchPreconnect<T extends object>(
   fn: T,

@@ -13,8 +13,20 @@ export function hasAdmittedRestartSource(
   marker: RestartResumeMarker | undefined,
   runId: string | undefined,
 ) {
-  return Boolean(
-    runId && marker?.memoryImport && marker.admittedSource && marker.sourceRunId === runId,
+  return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
+}
+
+export function isCompletedRequesterSettleTurn(
+  entry: Pick<
+    InternalSessionEntry,
+    "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
+  >,
+): boolean {
+  return (
+    entry.status === "done" &&
+    !entry.lifecycleRunId &&
+    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
   );
 }
 
@@ -91,7 +103,7 @@ export function createLiveRestartResumeMarker(
         marker.directChat ??
         (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
       operatorSource:
-        (exact?.memoryImport ? captured : undefined) ??
+        (exact?.memoryImport || exact?.admittedSource ? captured : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),
@@ -119,6 +131,35 @@ export function selectPendingRestartShellCalls(
     marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;
+}
+
+export function completeRestartResumeMarkerFromOriginalRun(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+  {
+    runId,
+    taskRunId = runId,
+    requesterOperatorSource,
+  }: {
+    runId: string;
+    taskRunId?: string;
+    requesterOperatorSource?: RestartResumeMarker["operatorSource"];
+  },
+): RestartResumeMarker {
+  if (
+    marker.admittedSource ||
+    marker.operatorSource ||
+    !requesterOperatorSource ||
+    requesterOperatorSource.kind === "unavailable" ||
+    taskRunId !== runId ||
+    marker.sourceRunId !== runId ||
+    (entry.lifecycleRunId ?? entry.lastRunId) !== runId ||
+    (entry.activeWriterRunId && entry.activeWriterRunId !== runId) ||
+    selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource
+  ) {
+    return marker;
+  }
+  return { ...marker, operatorSource: requesterOperatorSource };
 }
 
 export function selectRestartResumeOperatorSource(

@@ -1,5 +1,9 @@
-import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
-import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
+import {
+  MAX_DOCUMENT_BYTES,
+  MAX_VIDEO_BYTES,
+  mediaKindFromMime,
+} from "@openclaw/media-core/constants";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -9,7 +13,6 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
-import { RESTORED_ATTACHMENT_BASE64 } from "./attachment-restoration.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
@@ -131,13 +134,17 @@ export function restoreChatEditorDraft(
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
   for (const { mimeType, data, fileName } of result.editorAttachments ?? []) {
+    const kind = mediaKindFromMime(mimeType);
     const limit =
-      mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
+      kind === "document"
+        ? MAX_DOCUMENT_BYTES
+        : kind === "video"
+          ? MAX_VIDEO_BYTES
+          : RESTORED_MEDIA_MAX_BYTES;
     if (
       !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
-      data.length % 4 !== 0 ||
       estimateBase64DecodedBytes(data) > limit ||
-      !RESTORED_ATTACHMENT_BASE64.test(data)
+      !isValidBase64(data)
     ) {
       incomplete = true;
       continue;
@@ -178,8 +185,6 @@ export async function rewindChatHistory(
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
-    // The restored prompt is the user's next action, so every exit refills the
-    // composer first and reloads the transcript after.
     const reload = async () => {
       if (!viewMatches()) {
         return;
@@ -193,8 +198,6 @@ export async function rewindChatHistory(
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
       await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
     };
-    // Rewind commits history independently; only its unchanged composer package
-    // receives the restored prompt.
     if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
       await reload();
       return null;
@@ -217,7 +220,6 @@ export async function rewindChatHistory(
     const restored = restoreChatEditorDraft(result, state.chatAttachments);
     state.chatAttachments = restored.attachments;
     state.handleChatDraftChange(restored.draft, []);
-    // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {
       attachmentReads.abortReads();
     }

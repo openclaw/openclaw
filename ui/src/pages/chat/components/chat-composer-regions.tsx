@@ -38,6 +38,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
           onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
           onQueueClear={view.composer.onQueueClear}
           queuedEdit={view.composer.queuedEdit}
+          sendShortcut={view.composer.sendShortcut}
           onQueueRemove={view.composer.onQueueRemove}
           onQueueCopy={view.composer.onQueueCopy}
         />
@@ -47,7 +48,6 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
 }
 
 export function ComposerInputScope(props: { children: import("@solidjs/web").JSX.Element }) {
-  // This scope retains one native input subtree, including its focus and undo history.
   const initialChildren = untrack(() => props.children);
   return initialChildren;
 }

@@ -25,9 +25,6 @@ const BROWSER_IMAGE_TYPES = ["png", "jpeg"] as const;
 
 const TAB_REFERENCE_DESCRIPTION = "Prefer suggestedTargetId/tabId/label; raw CDP targetId.";
 
-// NOTE: Using a flattened object schema instead of Type.Union([Type.Object(...), ...])
-// because Claude API on Vertex AI rejects nested anyOf schemas as invalid JSON Schema.
-// The discriminator (kind) determines which properties are relevant; runtime validates.
 export type BrowserToolCapabilities = {
   actions: readonly (typeof BROWSER_TOOL_ACTIONS)[number][];
   actKinds: readonly (typeof BROWSER_MODEL_ACT_KINDS)[number][];
@@ -73,7 +70,6 @@ function createBrowserActProperties(capabilities: BrowserToolCapabilities) {
   return {
     targetId: Type.Optional(Type.String({ description: TAB_REFERENCE_DESCRIPTION })),
     ref: Type.Optional(Type.String({ description: "snapshot ref." })),
-    // batch - permissive children keep the provider schema flat; runtime validates each action.
     actions: Type.Optional(
       Type.Array(
         Type.Object({}, { additionalProperties: true }),
@@ -121,15 +117,11 @@ function createBrowserActProperties(capabilities: BrowserToolCapabilities) {
   };
 }
 
-// Legacy input repair accepts the full contract, even when this run hides a capability.
 export const BROWSER_ACT_REQUEST_KEYS = [
   "kind",
   ...Object.keys(createBrowserActProperties(resolveBrowserToolCapabilities())),
 ];
 
-// IMPORTANT: OpenAI function tool schemas must have a top-level `type: "object"`.
-// A root-level `Type.Union([...])` compiles to `{ anyOf: [...] }` (no `type`),
-// which OpenAI rejects ("Invalid schema ... type: None"). Keep this schema an object.
 function buildBrowserToolSchema(capabilities: BrowserToolCapabilities) {
   const actProperties = createBrowserActProperties(capabilities);
   const actKindDescription = capabilities.actKinds.includes("batch")
@@ -216,14 +208,12 @@ function buildBrowserToolSchema(capabilities: BrowserToolCapabilities) {
           promptText: Type.Optional(Type.String()),
         }
       : {}),
-    // Legacy flattened act params (preferred: request={...})
     kind: Type.Optional(stringEnum(capabilities.actKinds, { description: actKindDescription })),
     ...actProperties,
     request: Type.Optional(BrowserActSchema),
   });
 }
 
-// Definitions vary only by ordered capability metadata; no caller or profile handles are retained.
 const browserToolSchemas = new Map<string, ReturnType<typeof buildBrowserToolSchema>>();
 
 export function createBrowserToolSchema(capabilities: BrowserToolCapabilities) {

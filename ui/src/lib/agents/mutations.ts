@@ -22,8 +22,6 @@ export async function setDefaultAgent(
   }
 }
 
-/** Persist identity fields through the gateway; the handler also rewrites the
-    agent's workspace IDENTITY.md so agent and UI share one identity source. */
 export async function updateAgentIdentity(
   client: GatewayBrowserClient,
   update: {

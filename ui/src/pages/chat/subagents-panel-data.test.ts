@@ -217,7 +217,6 @@ describe("Subagents panel data ownership", () => {
       (params) => page(params.spawnedBy === parentKey ? [coordinator] : [reviewer]),
       (params) => history(params.sessionKey === reviewer.key ? reviewer : coordinator),
     );
-    // Details/mobile remain direct-child views; the desktop tab opts into its tree.
     await ready(f);
     expect(f.data.rows.map((row) => row.session.key)).toEqual([coordinator.key]);
     expect(
@@ -609,7 +608,6 @@ describe("Subagents panel data ownership", () => {
     expect(f.subscriptions.has(row.key)).toBe(false);
 
     denied = false;
-    // A shared roster refresh recovers the view without explicitly refreshing this panel.
     await Promise.all([f.refreshWindow("working"), f.refreshWindow("finished")]);
     await f.when(() => view(f)?.session.key === row.key);
     expect(f.data.error).toBeNull();
@@ -641,7 +639,6 @@ describe("Subagents panel data ownership", () => {
     await f.data.stop(view(f)!);
     expect(f.data.stopError).toBeNull();
     const warning = "Stopped, but a reply could not be saved to history.";
-    // Another run's failure is not this Stop's outcome.
     f.connection.publishEvent("chat", {
       sessionKey: row.key,
       runId: "other-run",
@@ -705,7 +702,6 @@ describe("Subagents panel data ownership", () => {
     }
     publish({ ...item, progressText: "Public progress" });
     expect(view(f)?.activity).toBe("Public progress");
-    // A read shows its detail like any other tool purpose.
     publish(
       execItem("next-item", "src/benchmark.ts", {
         toolCallId: "next-call",

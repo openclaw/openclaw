@@ -120,38 +120,39 @@ function commitChange(owner: PlacementAuthorityOwner, change: ClaimChange, seque
     }
   }
   if (sequence > (owner.published.get(change.sessionId) ?? -1)) {
-    const result =
-      change.kind === "workspace-result"
-        ? change.facts
-        : change.kind === "claim"
-          ? change.workspaceResult
-          : undefined;
-    const placement = change.kind === "claim" ? change.workspacePlacement : undefined;
-    const retained = owner.workspaceResults.get(change.sessionId);
-    if (change.kind === "journal" && !change.uncertain) {
-    } else if (result?.pendingResult) {
-      owner.workspaceResults.set(
-        change.sessionId,
-        Object.freeze({
-          placement: result.placement,
-          pendingResult: result.pendingResult,
-        }),
-      );
-    } else if (
-      !result &&
-      placement &&
-      retained &&
-      isCurrentWorkerWorkspacePendingResultOwner(placement, retained.pendingResult)
-    ) {
-      owner.workspaceResults.set(
-        change.sessionId,
-        Object.freeze({
-          placement,
-          pendingResult: retained.pendingResult,
-        }),
-      );
-    } else {
-      owner.workspaceResults.delete(change.sessionId);
+    if (change.kind !== "journal" || change.uncertain) {
+      const result =
+        change.kind === "workspace-result"
+          ? change.facts
+          : change.kind === "claim"
+            ? change.workspaceResult
+            : undefined;
+      const placement = change.kind === "claim" ? change.workspacePlacement : undefined;
+      const retained = owner.workspaceResults.get(change.sessionId);
+      if (result?.pendingResult) {
+        owner.workspaceResults.set(
+          change.sessionId,
+          Object.freeze({
+            placement: result.placement,
+            pendingResult: result.pendingResult,
+          }),
+        );
+      } else if (
+        !result &&
+        placement &&
+        retained &&
+        isCurrentWorkerWorkspacePendingResultOwner(placement, retained.pendingResult)
+      ) {
+        owner.workspaceResults.set(
+          change.sessionId,
+          Object.freeze({
+            placement,
+            pendingResult: retained.pendingResult,
+          }),
+        );
+      } else {
+        owner.workspaceResults.delete(change.sessionId);
+      }
     }
     owner.published.set(change.sessionId, sequence);
   }

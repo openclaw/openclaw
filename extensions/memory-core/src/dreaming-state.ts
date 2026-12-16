@@ -99,11 +99,9 @@ export function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<
 
 async function readWorkspaceStoreEntries<T>(store: PluginStateKeyedStore<T>, workspaceKey: string) {
   const prefix = `${workspaceKey}:`;
-  // Lexical range reads remain optional for existing Plugin SDK adapters.
   if (!store.entriesInKeyRange) {
     return (await store.entries()).filter((entry) => entry.key.startsWith(prefix));
   }
-  // Stable sorting retains the range's binary-key order for creation-time ties.
   return (
     await store.entriesInKeyRange({
       keyStartInclusive: prefix,
@@ -114,7 +112,6 @@ async function readWorkspaceStoreEntries<T>(store: PluginStateKeyedStore<T>, wor
   ).toSorted((left, right) => left.createdAt - right.createdAt);
 }
 
-// Caller owns typed decoding for values read from plugin state.
 export async function readMemoryCoreWorkspaceEntries<T>(
   params: MemoryCoreWorkspaceParams,
 ): Promise<Array<MemoryCoreWorkspaceEntry<T>>> {
@@ -128,14 +125,12 @@ export async function readMemoryCoreWorkspaceEntries<T>(
     .map((entry) => ({ key: entry.value.key, value: entry.value.value }));
 }
 
-// Caller owns typed encoding for values written to plugin state.
 export async function writeMemoryCoreWorkspaceEntries<T>(
   params: WriteMemoryCoreWorkspaceEntriesParams<T>,
 ): Promise<void> {
   const store = openWorkspaceStore<T>(params.namespace);
   const workspaceKey = memoryCoreWorkspaceStateKey(params.workspaceDir);
   const replacementKeys = new Set<string>();
-  // Scalar store calls can finish synchronously; await alone does not service I/O.
   let completed = 0;
   for (const entry of params.entries) {
     const stateKey = memoryCoreWorkspaceEntryKey(params.workspaceDir, entry.key);
@@ -161,7 +156,6 @@ export async function writeMemoryCoreWorkspaceEntries<T>(
   }
 }
 
-// Caller owns typed encoding for values written to plugin state.
 export async function writeMemoryCoreWorkspaceEntry<T>(
   params: WriteMemoryCoreWorkspaceEntryParams<T>,
 ): Promise<void> {

@@ -21,9 +21,7 @@ function readPosition(): Position | undefined {
     ) {
       return { x: value.x, y: value.y };
     }
-  } catch {
-    // Browser storage may be unavailable; moving the panel still works for this mount.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -56,15 +54,12 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     if (frame) {
       return;
     }
-    // The mode memo precedes the class binding: capture the old box above, then
-    // coalesce loading/live updates without losing the pending transition.
     frame = requestAnimationFrame(() => {
       frame = 0;
       if (!element.isConnected) {
         return;
       }
       if (animation) {
-        // Body-size changes during the 160ms transition settle at its finish.
         return;
       }
       place();
@@ -129,8 +124,6 @@ export function createDebugOverlayLayout(element: HTMLElement) {
       }
       return;
     }
-    // Clamping is presentation only: expanding or a smaller window must not erase
-    // the user's preferred compact position.
     const clamped = clamp(position, drag?.limit);
     element.style.left = clamped.x + "px";
     element.style.top = clamped.y + "px";
@@ -147,9 +140,7 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     }
     try {
       getSafeLocalStorage()?.setItem(POSITION_KEY, JSON.stringify(position));
-    } catch {
-      /* Storage is best-effort, as with other browser presentation preferences. */
-    }
+    } catch {}
   }
 
   function cancelAnimation(): void {

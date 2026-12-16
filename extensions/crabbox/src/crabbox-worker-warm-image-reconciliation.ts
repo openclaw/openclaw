@@ -53,7 +53,6 @@ export function createCrabboxWarmImageRetirement(dependencies: {
       }
       const allocation = record.allocations[leaseId];
       try {
-        // Older rows without a backend retain their hold for owner-led cleanup.
         await confirmCrabboxWarmImageLeaseGone(
           context,
           { leaseId, provider: record.backend },
@@ -129,7 +128,6 @@ export function createCrabboxWarmImageRetirement(dependencies: {
     } catch (error) {
       assertCurrent(context);
       if (matches(await openStore().lookup(key))) {
-        // Command errors already bound provider output; report every failed retry.
         dependencies.warn(
           `Crabbox warm image checkpoint retirement (${operation.checkpointId} deletion obligation retained; retry during periodic maintenance or next warm-image-enabled worker teardown; inspect with openclaw crabbox warm-images) failed: ${coerceErrorMessage(error)}`,
         );
@@ -156,7 +154,6 @@ export function createCrabboxWarmImageRetirement(dependencies: {
   return { releaseRetirementHolds, retireImage };
 }
 
-/** Confirm source inactivity across every configured catalog; lost custody is not absence. */
 async function confirmCrabboxWarmImageLeaseGone(
   context: MaintenanceContext,
   source: { leaseId?: string; provider?: string },
@@ -180,7 +177,6 @@ async function confirmCrabboxWarmImageLeaseGone(
       requireConfirmedAbsence: true,
       timeoutMs,
     });
-    // Unlike NON_RUNNABLE_STATES cleanup handling, this only confirms no new capture can start.
     if (
       lease &&
       ![
@@ -237,7 +233,6 @@ export async function reconcileCrabboxWarmImageCapture(
         ),
         "checkpoint list",
       );
-      // Crabbox emits null when the catalog directory does not exist yet.
       if (records === null) {
         continue;
       }

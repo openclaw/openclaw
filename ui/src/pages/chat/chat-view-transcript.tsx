@@ -1,7 +1,8 @@
-import { Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { t } from "../../lib/reactive/i18n.ts";
 import { loadChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatProps, ChatViewFrame } from "./chat-view-frame.ts";
+import { CompactAttachmentCard } from "./components/chat-attachment-card-solid.tsx";
 import { MessageImages } from "./components/chat-message-deferred.tsx";
 import { ChatThread } from "./components/chat-thread-view.tsx";
 
@@ -11,7 +12,6 @@ export type ChatTranscriptInput = {
   bindTranscriptViewport: (element: HTMLDivElement) => () => void;
 };
 
-// Must match the fixed height of .chat-pending-inputs--history.
 const SAVED_INPUT_HISTORY_HEIGHT_PX = 44;
 
 export function ChatTranscript(input: ChatTranscriptInput) {
@@ -53,6 +53,31 @@ export function ChatTranscript(input: ChatTranscriptInput) {
           </figure>
         )}
       </Show>
+      <For each={input.props.catalogAttachments}>
+        {(file) => {
+          const [pending, setPending] = createSignal(false);
+          const download = async () => {
+            setPending(true);
+            try {
+              await input.props.onDownloadCatalogAttachment?.(file);
+            } finally {
+              setPending(false);
+            }
+          };
+          return (
+            <div class="chat-thread-inner">
+              <CompactAttachmentCard
+                kind="document"
+                label={file.name}
+                mimeType={file.mimeType}
+                sizeBytes={file.sizeBytes}
+                downloadPending={pending()}
+                onDownload={() => void download()}
+              />
+            </div>
+          );
+        }}
+      </For>
     </ChatThread>
   );
 }

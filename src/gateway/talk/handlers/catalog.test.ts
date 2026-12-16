@@ -474,12 +474,14 @@ describe("talk.catalog handler", () => {
           transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
           brains: ["agent-consult", "direct-tools", "none"],
           speech: {
+            ready: true,
             activeProvider: "elevenlabs",
             providers: [
               {
                 ...expected.speech,
                 configured: true,
                 modes: ["stt-tts"],
+                transports: ["managed-room"],
                 brains: ["agent-consult"],
               },
             ],

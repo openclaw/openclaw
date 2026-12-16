@@ -1,4 +1,3 @@
-// iOS Fastlane release gate tests keep TestFlight upload on one canonical path.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -407,7 +406,6 @@ rows = Tempfile.create(["openclaw-beta-plan", ".json"]) do |plan|
 end
 puts JSON.generate(rows)
 `;
-    // Node CI needs only Ruby; this opt-in also proves the pinned Fastlane runtime.
     const useBundle = process.env.OPENCLAW_TEST_FASTLANE_BUNDLE === "1";
     const rubyArgs = ["-e", source, fastfilePath];
     const result = spawnSync(
@@ -1117,12 +1115,13 @@ def snapshot_devices
   ["iPhone 17 Pro Max", "iPad Pro 13-inch"]
 end
 def available_simulator_devices
+  busy = @scenario == "busy" || (@scenario == "ipad-shutdown-busy" && @captures == 2)
   [
     { "name" => "iPhone 17 Pro Max", "udid" => "iphone-template", "deviceTypeIdentifier" => "iphone-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.iOS-27-0", "state" => "Shutdown" },
     { "name" => "iPad Pro 13-inch", "udid" => "older-ipad", "deviceTypeIdentifier" => "ipad-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "state" => "Shutdown" },
     { "name" => "iPad Pro 13-inch", "udid" => "ipad-template", "deviceTypeIdentifier" => "ipad-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.iOS-27-0", "state" => "Shutdown" },
     { "name" => "Apple Watch Ultra 3 (49mm)", "udid" => "watch-template", "deviceTypeIdentifier" => "watch-type", "runtime" => "com.apple.CoreSimulator.SimRuntime.watchOS-27-0", "state" => "Shutdown" }
-  ] + @owned.values + (@scenario == "busy" ? [{ "name" => "Unrelated", "udid" => "unrelated", "state" => "Booted" }] : [])
+  ] + @owned.values + (busy ? [{ "name" => "Unrelated", "udid" => "unrelated", "state" => "Booted" }] : [])
 end
 def write_watch_screenshot_mode_defaults(*); end
 def set_watch_status_bar_override(*)
@@ -1258,6 +1257,7 @@ def capture_release_ios_screenshots!(**options)
   write_release_ios_screenshot_attempts!(
     attempts: options.fetch(:capture_attempts), output_path: options.fetch(:capture_attempts_path)
   )
+  active["state"] = "Shutdown" if @scenario.start_with?("ipad-shutdown-") && @captures == 2
 end
 def sh(command, *arguments, **options)
   args = arguments.empty? ? Shellwords.split(command) : [command, *arguments]
@@ -1416,7 +1416,7 @@ def sh(command, *arguments, **options)
   end
 end
 
-results = %w[combined missing-spec ambiguous-spec watch-unrelated-runtime watch-staging watch-staging-empty watch-staging-retained watch-staging-rejected watch-staging-unverified watch-staging-ambiguous unavailable-staged unavailable-staged-rescan-timeout unavailable-package-missing watch-maintenance watch-runtime-missing diagnostics startup-probe startup-probe-ended iphone standalone standalone-build-failure missing invalid-plist invalid-install build-failure busy boot-failure boot-ended watch-headroom-timeout capture-failure capture-cleanup-failure cleanup-failure ipad-already-shutdown runtime-recovered runtime-delete-recovered runtime-delete-repeated runtime-delete-unrelated runtime-scan-failure runtime-download-failure runtime-path-missing runtime-retry-failure runtime-unrelated runtime-local unavailable-recovered unavailable-empty unavailable-deleting unavailable-deletion-natural unavailable-deletion-reregistered unavailable-deletion-stuck unavailable-deletion-retained unavailable-deletion-delayed unavailable-ambiguous unavailable-download-failure unavailable-still-missing unavailable-create-failure unavailable-local inventory-failure inventory-invalid watch-boot-failure watch-cleanup-failure].map do |scenario|
+results = %w[combined missing-spec ambiguous-spec watch-unrelated-runtime watch-staging watch-staging-empty watch-staging-retained watch-staging-rejected watch-staging-unverified watch-staging-ambiguous unavailable-staged unavailable-staged-rescan-timeout unavailable-package-missing watch-maintenance watch-runtime-missing diagnostics startup-probe startup-probe-ended iphone standalone standalone-build-failure missing invalid-plist invalid-install build-failure busy boot-failure boot-ended watch-headroom-timeout capture-failure capture-cleanup-failure cleanup-failure ipad-already-shutdown ipad-shutdown-after-capture ipad-shutdown-busy runtime-recovered runtime-delete-recovered runtime-delete-repeated runtime-delete-unrelated runtime-scan-failure runtime-download-failure runtime-path-missing runtime-retry-failure runtime-unrelated runtime-local unavailable-recovered unavailable-empty unavailable-deleting unavailable-deletion-natural unavailable-deletion-reregistered unavailable-deletion-stuck unavailable-deletion-retained unavailable-deletion-delayed unavailable-ambiguous unavailable-download-failure unavailable-still-missing unavailable-create-failure unavailable-local inventory-failure inventory-invalid watch-boot-failure watch-cleanup-failure].map do |scenario|
   Dir.mktmpdir("openclaw-watch-build-") do |root|
     @root, @scenario, @builds, @commands, @installed = root, scenario, [], [], nil
     @owned, @created = {}, 0
@@ -1708,6 +1708,15 @@ puts JSON.generate(results)
     expect(row("cleanup-failure").error).toContain(
       "Unable to shutdown device in current state: Shutting Down",
     );
+    expect(row("ipad-shutdown-after-capture")).toMatchObject({
+      error: null,
+      pngs: 9,
+      xcresults: 2,
+      attempts: true,
+      watchCreates: 1,
+    });
+    expect(row("ipad-shutdown-busy").error).toContain("also active: Unrelated");
+    expect(row("ipad-shutdown-busy").watchCreates).toBe(0);
     expect(row("ipad-already-shutdown")).toMatchObject({ error: null, pngs: 9, owned: [] });
     expect(row("ipad-already-shutdown").lifecycle).toContainEqual([
       "delete",
@@ -2058,7 +2067,7 @@ def sh(command)
 end
 Dir.mktmpdir("ios-archive-cache-") do |root|
   $root = root
-  rows = [nil, "", File.join(root, "cache with spaces")].map do |cache|
+  rows = [nil, File.join(root, "cache with spaces")].map do |cache|
     cache.nil? ? ENV.delete("OPENCLAW_IOS_COMPILATION_CACHE_DIR") : ENV["OPENCLAW_IOS_COMPILATION_CACHE_DIR"] = cache
     $commands = []
     build_app_store_release(version: "2026.7.2", git_commit: "source", build_timestamp: "timestamp", build_number: "3", short_version: "2026.7.21")

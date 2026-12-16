@@ -1,10 +1,8 @@
-// Google tests cover web search provider plugin behavior.
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { withEnvAsync, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as planOAuth from "./plan-oauth.js";
 import { createGeminiWebSearchProvider } from "./src/gemini-web-search-provider.js";
 
 type TestModelProviderConfig = NonNullable<
@@ -744,7 +742,6 @@ describe("Google plan grounding", () => {
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("GOOGLE_API_KEY", "");
     vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue(planAuth());
-    vi.spyOn(planOAuth, "requestGooglePlanReconsent").mockResolvedValue();
   });
 
   it.each([
@@ -793,6 +790,33 @@ describe("Google plan grounding", () => {
     for (const name of ["x-goog-api-key", "x-goog-user-project", "dpop"]) {
       expect(headers).not.toHaveProperty(name);
     }
+  });
+
+  it("uses a raw OAuth access token for plan search", async () => {
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      apiKey: "synthetic-raw-token",
+    });
+    const fetch = installGeminiFetch(response);
+    await createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 })?.execute({
+      query: "Raw plan token",
+    });
+    expect(getFetchHeaders(fetch).authorization).toBe("Bearer synthetic-raw-token");
+    expect(getFetchHeaders(fetch)).not.toHaveProperty("x-goog-api-key");
+  });
+
+  it("rejects a malformed OAuth wrapper before sending a plan request", async () => {
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      apiKey: '{"token":null}',
+    });
+    const fetch = installGeminiFetch(response);
+    await expect(
+      createGeminiTool({ apiKey: undefined })?.execute({
+        query: "Invalid plan wrapper",
+      }),
+    ).rejects.toThrow("plan sign-in is unavailable");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("keeps a configured key on GenerateContent even with a plan sign-in", async () => {
@@ -854,6 +878,19 @@ describe("Google plan grounding", () => {
       error: expect.stringMatching(/^unsupported_/),
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not retry plan search with a non-OAuth credential", async () => {
+    const fetch = installGeminiFetch(response);
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: { message: "Expired access token" } }, { status: 401 }),
+    );
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider)
+      .mockResolvedValueOnce(planAuth())
+      .mockResolvedValueOnce({ ...planAuth(), mode: "api-key", apiKey: "synthetic-key" });
+    const tool = createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 });
+    await expect(tool?.execute({ query: "Plan credential changed" })).rejects.toThrow();
+    expect(postedCalls(fetch)).toHaveLength(1);
   });
 
   it("renews a rejected plan token through the auth owner and retries the same search", async () => {

@@ -153,7 +153,6 @@ it("retains failed cleanup custody and exposes the original failure to lifecycle
   const agent = fixture.agents[0];
   const root = fixture.roots[0];
   assert(agent && root);
-  // Revocation cancels the owned immediate before it can admit native work.
   const closing = agent.close();
   const outcomes = await Promise.allSettled([pending, closing]);
   const original = outcomes[0];

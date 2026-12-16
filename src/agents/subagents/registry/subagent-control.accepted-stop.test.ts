@@ -32,6 +32,7 @@ import {
   beginSessionEffect,
   captureSessionTarget,
   getSessionMutationCount,
+  SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../../sessions/session-controller.lifecycle.js";
 import {
   retireSessionControllerInput,
@@ -926,6 +927,49 @@ it.each([
         }
       }
       await resources?.release().catch(() => {});
+    }
+  },
+);
+
+it(
+  "Stop from the source's own cleanup does not wait out the queued drain",
+  { timeout: SESSION_CONTROLLER_DRAIN_TIMEOUT_MS },
+  async ({ signal }) => {
+    const target = await seedExecutionTarget("self-source-drain", "original-revision");
+    const { owner, releaseTail, execution, registration } = await holdExecution(target);
+    let pending: ReturnType<typeof killSessionSubagentRuns> | undefined;
+    try {
+      emitAgentEvent({
+        runId: target.runId,
+        stream: "lifecycle",
+        data: {
+          phase: "end",
+          endedAt: Date.now(),
+          terminalReply: { disposition: "visible", text: "completed" },
+        },
+      });
+      await fixture.settle();
+      const entry = expectDefined(subagentRuns.get(target.runId), "terminal child");
+      expect(entry.execution.status).toBe("terminal");
+      const selected = vi.fn();
+      const settlement = observeExecutionJoin(owner, selected);
+      pending = withSessionControllerSource(owner.input, () =>
+        killSessionSubagentRuns({
+          cfg: getRuntimeConfig(),
+          sessionKey: entry.requesterSessionKey,
+          agentId: "main",
+        }),
+      );
+      const result = await withinTest(pending, signal);
+      expect(selected).toHaveBeenCalled();
+      expect(settlement.status).toBe("pending");
+      expect(result).toMatchObject({ status: "ok", killed: 0 });
+    } finally {
+      releaseTail.resolve();
+      await Promise.allSettled([pending, execution]);
+      registration.cleanup();
+      await fixture.settle();
+      expectIdle();
     }
   },
 );

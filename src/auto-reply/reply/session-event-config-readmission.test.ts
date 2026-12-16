@@ -632,14 +632,18 @@ it.for([
             } else {
               expect(completedOutcome.error).toEqual(
                 overflow
-                  ? expect.stringContaining("Auto-compaction could not recover this turn")
+                  ? expect.stringContaining(
+                      "OpenClaw couldn’t shorten this chat enough to continue",
+                    )
                   : "Provider retry limit reached",
               );
               expect(routePreparedReply).not.toHaveBeenCalled();
             }
             if (overflow) {
-              expect(completedOutcome.error).toContain("use /compact");
-              expect(completedOutcome.error).toContain("use /new");
+              expect(completedOutcome.error).toContain(
+                "Switch to a model that can handle more chat history",
+              );
+              expect(completedOutcome.error).not.toMatch(/\/(?:compact|new)/);
             } else {
               expect(completedOutcome.automationResult).toMatchObject({
                 provider: "openai",

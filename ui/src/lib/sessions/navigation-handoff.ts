@@ -99,8 +99,6 @@ export function consumeSessionNavigationHandoff(
     return undefined;
   }
   sessionNavigationHandoffs.delete(owner);
-  // Browser clients survive transport reconnects, so hello identity must also
-  // match before an old connection can bypass authoritative route resolution.
   const { client, hello } = owner.snapshot;
   if (handoff.client !== client || handoff.hello !== hello) {
     return undefined;

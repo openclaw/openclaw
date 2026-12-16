@@ -1,17 +1,3 @@
-/**
- * Measure captured owner and exact session-candidate assertions with real filesystem custody.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/state-owner-identity-measure.mjs
- *   [--source-dir <baseline-source-snapshots>] [--iterations 4000]
- *
- * Snapshot the two files below at the baseline revision, then alternate baseline/candidate
- * invocations. All other imports retain the current checkout's canonical module identity.
- * One shared root, 64 captured owners and 40 agent paths model the assertion inputs; session
- * row count does not affect these operations. CPU and allocation use separate passes.
- * This is an owner microbenchmark, not a whole-Gateway load test. No operator state is used.
- * --live-owner measures the live-read verifier after real owner admission. Its sparse
- * 35 GiB identity-only file, 5,000 session paths and 62,000 workspace files (1.1 GB
- * logical) model path/namespace scale, not SQLite contents or database throughput.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

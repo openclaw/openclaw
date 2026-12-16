@@ -52,15 +52,13 @@ import {
 } from "../../session-placement-forced-terminal-settlement.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import { withReleasableExecutionCapacity } from "./execution-capacity.js";
+import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import {
   EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
   resolveEmbeddedRunLaneTimeoutMs,
   resolveEmbeddedRunSessionLanePolicy,
 } from "./lane-runtime.js";
-import type { RunEmbeddedAgentParams } from "./params.js";
 import { claimAgentSessionWriter, claimRunProviderState } from "./session-bootstrap.js";
-
-type LaneParams = RunEmbeddedAgentParams & { sessionFile: string };
 
 type AttemptLiveness = {
   activeOwner: { current: object | undefined };
@@ -77,7 +75,9 @@ function isEmbeddedAttemptCurrent(this: AttemptLiveness): boolean {
   );
 }
 
-export function createEmbeddedRunLaneController<TParams extends LaneParams>(options: {
+export function createEmbeddedRunLaneController<
+  TParams extends RunEmbeddedAgentParamsWithSessionFile,
+>(options: {
   getLifecycleGeneration: () => string;
   getParams: () => TParams;
   globalLane: string;
@@ -165,6 +165,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
   const noteLaneTaskProgress = () => {
     laneTaskProgressAtMs = Date.now();
   };
+  let placementAdmitted = false;
   let assertPlacementCurrent: (() => void) | undefined;
   const activeAttemptOwner: AttemptLiveness["activeOwner"] = { current: undefined };
   let recoverAttemptDeadline: (() => Promise<boolean>) | undefined;
@@ -178,7 +179,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
     return false;
   };
   const createAttemptControls = (input: {
-    admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
+    admittedRunContext: NonNullable<TParams["admittedRunContext"]>;
     abortSignal?: AbortSignal;
     initialTimeoutMs?: number;
     onAbort?: () => void;
@@ -444,6 +445,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
             waitingWatchdog?.progress("semantic", "global_capacity:admitted");
             params.replyOperation?.markGlobalLaneWaitEnded();
             params.onLaneWait?.({ waitMs: 0, queuedAhead: 0, waiting: false });
+            placementAdmitted = true;
           },
         ),
       );
@@ -662,6 +664,11 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
           }
         },
       );
+    } catch (error) {
+      if (!placementAdmitted) {
+        params.releaseUnstartedProbe?.();
+      }
+      throw error;
     } finally {
       releaseQueuedContext("abandoned");
     }

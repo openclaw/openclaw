@@ -23,6 +23,7 @@ import type {
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -72,12 +73,9 @@ export function waitForQueuedChatHistory(
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const sessions = host.sessions;
   const history = getChatHistoryLoadState(host);
-  // Background outbox wakeups cannot take over the transcript's visible Retry action.
   if (!historyReady && history.phase === "failed") {
     return Promise.resolve(null);
   }
-  // The outbox already owns the draft. Join startup before reusing cached
-  // session/branch identity, without issuing a competing history request.
   const loading = historyReady
     ? Promise.resolve(true)
     : history.phase === "in-flight"
@@ -99,8 +97,6 @@ export function waitForQueuedChatHistory(
     ) {
       return null;
     }
-    // The follow-up mode was captured before initial history knew whether a
-    // run existed. An idle conversation starts normally, just like a ready pane.
     const settled = getChatHistoryLoadState(host);
     const session =
       settled.phase === "committed" ? settled.sessionInfo : getAcceptedChatHistorySession(host);
@@ -158,8 +154,12 @@ export function finishChatDeliveryAdmission(
   if (!current) {
     return "failed";
   }
-  // Preparation can yield after the drain's edit check; revalidate before dispatch.
-  if (current.sendState === "held" || isQueuedMessageBeingEdited(host, current.id)) {
+  const scope = resolveUiConversationIdentity(host, queueSessionKey, current.agentId);
+  if (
+    current.sendState === "held" ||
+    isQueuedMessageBeingEdited(host, current.id) ||
+    parkedChatQueueRows(host, scope)?.has(current.id)
+  ) {
     return "pending";
   }
   if (isExpiredIncognitoSession(host, route)) {
@@ -178,9 +178,7 @@ export function finishChatDeliveryAdmission(
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
   if (
     chatSendHoldReason(host, route, false, current.agentId) ||
-    chatOutboxOwner(host).admissions.has(
-      resolveUiConversationIdentity(host, queueSessionKey, current.agentId),
-    ) ||
+    chatOutboxOwner(host).admissions.has(scope) ||
     (options?.routingSessionKey && !routeVisible(current.agentId)) ||
     (!sendsDuringActiveRun &&
       !current.sendAttempts &&
@@ -243,8 +241,6 @@ export async function settleDeliverySettings(
     pendingSettings = getPendingChatPickerPatch(host, route, current.agentId);
   }
   if (consumed.size) {
-    // Publish only after the complete picker tail, then continue synchronously:
-    // returning to an awaiting caller would admit another picker in that gap.
     current = setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {

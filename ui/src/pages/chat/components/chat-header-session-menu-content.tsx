@@ -300,7 +300,6 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   });
   const separator = (id: string) =>
     content(id, <div class="session-menu__separator" role="separator" />);
-  // Replacing a divider can move adjacent branches and close their native popovers.
   const paletteDivider = separator("palette-divider");
   const boardDivider = separator("board-divider");
   const viewDivider = separator("view-divider");
@@ -333,9 +332,31 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       {t("quickSettings.personal.browserOnly")}
     </div>,
   );
+  function bubbleOptions(): MenuEntry[] {
+    return props.bubbleModeEnabled
+      ? [
+          {
+            id: "view:speech-bubbles",
+            label: t("chat.view.speechBubbles"),
+            class: "session-menu__item",
+            labelClass: "session-menu__text",
+            type: "checkbox" as const,
+            checked: isChatBubbleMode(
+              props.settings,
+              inputs.menuProps.session.target?.key ?? props.session.target?.key ?? "",
+              true,
+              props.mainKey,
+            ),
+            disabled: props.onboarding,
+            attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
+            closeOnSelect: false,
+          },
+        ]
+      : [];
+  }
   function viewOptions(): MenuEntry[] {
     if (props.paneTitle !== undefined) {
-      return [...viewActions()];
+      return [...bubbleOptions(), ...viewActions()];
     }
     return [
       ...VIEW_SETTINGS.map(([value, key, label, onboarding, defaultValue]) => ({
@@ -352,26 +373,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
         closeOnSelect: false,
       })),
-      ...(props.bubbleModeEnabled
-        ? [
-            {
-              id: "view:speech-bubbles",
-              label: t("chat.view.speechBubbles"),
-              class: "session-menu__item",
-              labelClass: "session-menu__text",
-              type: "checkbox" as const,
-              checked: isChatBubbleMode(
-                props.settings,
-                props.session.target?.key ?? "",
-                true,
-                props.mainKey,
-              ),
-              disabled: props.onboarding,
-              attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
-              closeOnSelect: false,
-            },
-          ]
-        : []),
+      ...bubbleOptions(),
       ...viewActions(),
       ...(props.viewContent ? [content("native-header-actions", props.viewContent)] : []),
       ...(props.preferencesBrowserOnly ? [browserOnlyInfo] : []),
@@ -480,7 +482,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     if (props.paneTitle !== undefined) {
       return [
         ...quickActions(),
-        ...(viewActions().length ? [group("view", t("chat.view.menu"), "eye")] : []),
+        ...(props.bubbleModeEnabled || viewActions().length
+          ? [group("view", t("chat.view.menu"), "eye")]
+          : []),
         ...(props.versions ? [versionsGroup(props.versions)] : []),
       ];
     }
@@ -623,7 +627,6 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         (candidate) => candidate.id === value.slice("layout:".length),
       );
       if (action && action.kind !== "status" && !action.disabled) {
-        // Restore the pane trigger before an action can remove its menu and pane.
         event.preventDefault();
         close();
         void action.onActivate();
@@ -650,24 +653,16 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         return;
       }
       const setting = value.slice("view:".length);
+      const targetKey = inputs.menuProps.session.target?.key ?? props.session.target?.key;
       const option = VIEW_SETTINGS.find(([id]) => id === setting);
       if (option) {
         props.onSettingsChange({ [option[1]]: !(props.settings[option[1]] ?? option[4]) });
-      } else if (
-        setting === "speech-bubbles" &&
-        props.bubbleModeEnabled &&
-        props.session.target?.key
-      ) {
+      } else if (setting === "speech-bubbles" && props.bubbleModeEnabled && targetKey) {
         props.onSettingsChange(
           setChatBubbleMode(
             props.settings,
-            props.session.target.key,
-            !isChatBubbleMode(
-              props.settings,
-              props.session.target.key,
-              props.bubbleModeEnabled,
-              props.mainKey,
-            ),
+            targetKey,
+            !isChatBubbleMode(props.settings, targetKey, props.bubbleModeEnabled, props.mainKey),
           ),
         );
       }

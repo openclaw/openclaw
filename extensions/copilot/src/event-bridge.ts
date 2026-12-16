@@ -159,8 +159,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       typeof event.data.transformedContent === "string" ? event.data.transformedContent : undefined;
     const openClawMeta = projectSdkUserMetadata(event.data.attachments, source);
     const idempotencyKey = `copilot-sdk:${options.getSdkSessionId() ?? "unknown"}:${event.id}`;
-    // `source` is open-ended provenance, not a visibility enum. Hide the one
-    // documented injected source; unknown sources stay visible without guessing.
     const hidden = event.data.isAutopilotContinuation === true || source === "skill-pdf";
     projection.journal.recordSdkUser({
       eventId: event.id,
@@ -181,7 +179,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     });
   });
 
-  // These native history events have no lossless AgentMessage projection.
   for (const eventType of ["system.message", "skill.invoked", "system.notification"] as const) {
     listenRoot(eventType, (event) => {
       if (event.ephemeral !== true) {
@@ -420,12 +417,8 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   listen("session.compaction_complete", (event) => {
     if (event.data.success) {
       try {
-        // The SDK shares one tool-handler map and omits agent identity from
-        // tool invocations, so any compacted context invalidates the frame.
         options.onContextCompacted?.();
-      } catch {
-        // Context invalidation must not break generic compaction tracking.
-      }
+      } catch {}
     }
     if (!isRootSessionEvent(event)) {
       return;
@@ -583,9 +576,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       for (const unsubscribe of unsubscribeFns.toReversed()) {
         try {
           unsubscribe();
-        } catch {
-          // best-effort cleanup only
-        }
+        } catch {}
       }
       unsubscribeFns.length = 0;
     },
@@ -692,8 +683,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       projection.modelRef,
       (event) => resolveEventTimestamp(event.timestamp, projection.now),
       usageByApiCallId,
-      // Optional assistant.usage must never delay canonical content. Later
-      // unkeyed usage stays attempt metadata; this row uses per-call data only.
       undefined,
       true,
     );
@@ -746,8 +735,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     }
     const callbacks = compactionChain;
     await callbacks;
-    // Compaction events can arrive while an earlier hook callback settles.
-    // Recheck both queues before teardown so the root observer stays attached.
     if (activeCompactionCount > 0 || compactionChain !== callbacks) {
       await awaitStableCompaction();
     }

@@ -12,15 +12,10 @@ type ComposerPluginProps = Pick<
   "paneId" | "draft" | "getDraft" | "onDraftChange" | "sessionKey" | "currentAgentId"
 >;
 
-/**
- * Plugin composer contributions for one pane: text actions and composer accessories above the
- * input, or icon actions in its toolbar.
- */
 export function ChatComposerPluginContributions(props: {
   kind: "composer" | "composer-toolbar";
   composer: ComposerPluginProps;
   presented: boolean;
-  /** Composer kind only: false when no toolbar exists, so icon actions render as text buttons. */
   toolbar?: boolean;
   bindActionMenu?: BindComposerActionMenu;
 }) {

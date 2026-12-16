@@ -586,7 +586,6 @@ describe("SessionLinkTitler", () => {
         "_blank",
       );
       expect(host.querySelector("code")?.parentElement?.tagName).not.toBe("A");
-      // Roster-resolved links never need a title request.
       expect(request).not.toHaveBeenCalledWith("controlUi.sessionPreview", expect.anything());
     } finally {
       observer.disconnect();
@@ -642,6 +641,8 @@ describe("producer-owned session titles", () => {
     expectTitle(link, "Stored name");
     expect(link.classList.contains("markdown-session-link--titled")).toBe(true);
     expect(link.querySelector(".session-label")?.firstChild).toBe(child);
+    await customElements.whenDefined(provider.localName);
+    await provider.updateComplete;
     await waitForSolid(() => expect(link.dataset.sessionKey).toBe(SESSION_KEY));
     const matches = (query: string) =>
       compileTranscriptSearch(query, (key, href) => provider.readSessionLinkTitle(key, href))

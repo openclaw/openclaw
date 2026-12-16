@@ -192,6 +192,7 @@ type ExecAllowlistContext = {
   skillBins?: readonly SkillBinTrustEntry[];
   autoAllowSkills?: boolean;
   allowShellBuiltins?: boolean;
+  remoteAbsolutePaths?: boolean;
 };
 
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
@@ -418,6 +419,14 @@ async function resolveSegmentAllowlistMatch(params: {
       : { ...params.segment, argv: effectiveArgv };
   const executableResolution = resolvePolicyTargetResolution(resolution);
   const executionResolution = resolveExecutionTargetResolution(resolution);
+  const rawExecutable = executableResolution?.rawExecutable ?? "";
+  const remoteAbsolutePath =
+    params.context.remoteAbsolutePaths &&
+    !isWindowsPlatform(params.context.platform) &&
+    process.platform !== "win32" &&
+    path.posix.isAbsolute(rawExecutable)
+      ? rawExecutable
+      : undefined;
   const candidatePath = resolvePolicyTargetCandidatePath(resolution, params.context.cwd);
   const trustPath = await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
   const candidateResolution =
@@ -439,13 +448,26 @@ async function resolveSegmentAllowlistMatch(params: {
   );
   let executableMatch = isPositionalCarrierInvocation
     ? null
-    : matchAllowlist(
+    : (matchAllowlist(
         params.context.allowlist,
         candidateResolution,
         effectiveArgv,
         params.context.platform,
         params.context.cwd,
-      );
+      ) ??
+      (remoteAbsolutePath && executableResolution
+        ? matchAllowlist(
+            params.context.allowlist,
+            {
+              ...executableResolution,
+              resolvedPath: remoteAbsolutePath,
+              resolvedRealPath: remoteAbsolutePath,
+            },
+            effectiveArgv,
+            params.context.platform,
+            params.context.cwd,
+          )
+        : null));
   const hasBoundArgPattern =
     typeof executableMatch?.argPattern === "string" && executableMatch.argPattern.trim().length > 0;
   const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;

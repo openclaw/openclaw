@@ -4,7 +4,6 @@ import type { GitHubPublicationBinding } from "../../lib/sessions/session-types.
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
 
-// A session-scoped member: publication options are a session read, not operator.read.
 const gatewaySnapshot = createApplicationGatewaySnapshot({
   phase: "connected",
   client: {} as never,

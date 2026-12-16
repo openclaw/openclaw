@@ -9,6 +9,7 @@ import { projectCatalogItemForDisplay } from "../../../../src/chat/session-catal
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { downloadBlobFile } from "../../lib/download.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   lookupCatalogSession,
@@ -46,10 +47,10 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
   private catalogReadPending = false;
   private catalogReadRefreshPending = false;
 
-  private clearCatalogPreviewImage(): void {
+  private clearCatalogAttachments(): void {
     const preview = this.history.catalogPreviewImage;
+    this.history.catalogAttachments = undefined;
     this.history.catalogPreviewImage = undefined;
-    // The viewer can outlive its tile when catalog access or the published image changes.
     const state = this.state;
     if (preview && state?.imageLightbox?.src === `data:image/png;base64,${preview.data}`) {
       state.handleCloseImage();
@@ -65,8 +66,6 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       return;
     }
     this.catalogRead = undefined;
-    // Continuation writes share catalogLoadGeneration. Hiding a read must not
-    // retire their adopted-send intent or change the reader's pagination.
     this.catalogReadPending = resume && !read.older;
     this.catalogReadRefreshPending = this.catalogReadPending && read.refresh;
     if (!read.older) {
@@ -89,12 +88,10 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     if (event === "sessions.catalog.routes.changed") {
       const key = parseCatalogSessionKey(this.state?.sessionKey);
       if (key) {
-        // A replacement can remove the caller's read grant. Retire the old read
-        // and transcript before a foreground or resumed lookup uses the new owner.
         this.retireCatalogRead();
         this.catalogAccess.route = undefined;
         this.history.catalogMessages = [];
-        this.clearCatalogPreviewImage();
+        this.clearCatalogAttachments();
         this.history.catalogHost = null;
         this.history.catalogSession = null;
         this.history.catalogCursor = undefined;
@@ -115,7 +112,6 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     }
     const key = parseCatalogSessionKey(this.state?.sessionKey);
     if (key) {
-      // Recheck provider eligibility without discarding the retained transcript or older pages.
       void this.loadCatalogSession(key, false, !this.history.catalogLoading);
     }
   }
@@ -123,13 +119,11 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     this.catalogLoadGeneration += 1;
     this.catalogRequestedSessionKey = this.sessionKey;
     this.history.catalogMessages = [];
-    this.clearCatalogPreviewImage();
+    this.clearCatalogAttachments();
     this.history.catalogCursor = undefined;
     this.history.catalogSession = null;
     this.history.catalogHost = null;
     this.catalogAccess.route = undefined;
-    // Payload-store entries and their object URLs are reclaimed only by
-    // explicit release; clearing the array alone strands them for the tab.
     releaseChatAttachmentPayloads(state.chatAttachments);
     this.chatState.attachmentInputProps(state).onAttachmentsChange([]);
     state.chatLoading = true;
@@ -190,6 +184,67 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       return false;
     }
     return this.loadCatalogSession(key, false, false, true);
+  }
+
+  protected async downloadCatalogAttachment(
+    file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
+  ) {
+    const scope = this.captureConnectionScope();
+    const sessionKey = this.sessionKey;
+    const key = parseCatalogSessionKey(sessionKey);
+    const route = this.catalogAccess.route;
+    if (
+      !scope ||
+      !key ||
+      !route?.methods.read ||
+      !this.history.catalogAttachments?.includes(file)
+    ) {
+      return;
+    }
+    const relation = this.catalogProfileRelation;
+    const agentId = resolveChatAgentId(scope.state);
+    // A pending download belongs to this reader and thread, including across reconnects.
+    const isCurrent = () =>
+      this.isConnectionScopeCurrent(scope) &&
+      scope.context.gateway.snapshot.hello === route.hello &&
+      this.catalogAccess.route === route &&
+      this.sessionKey === sessionKey &&
+      resolveChatAgentId(scope.state) === agentId &&
+      JSON.stringify(this.catalogProfileRelation) === JSON.stringify(relation) &&
+      this.history.catalogAttachments?.some((item) => item.digest === file.digest);
+    try {
+      const page = await scope.client.request<SessionsCatalogReadResult>(route.methods.read, {
+        agentId,
+        catalogId: key.catalogId,
+        hostId: key.hostId,
+        threadId: key.threadId,
+        ...(relation ? { profileRelation: relation } : {}),
+        ...(this.history.catalogSession?.sourceHomeId
+          ? { sourceHomeId: this.history.catalogSession.sourceHomeId }
+          : {}),
+        limit: 1,
+        downloadAttachmentDigest: file.digest,
+      });
+      if (!isCurrent()) {
+        return;
+      }
+      const payload = page.downloadedAttachment;
+      if (
+        payload?.digest !== file.digest ||
+        payload.data.length !== Math.ceil(file.sizeBytes / 3) * 4
+      ) {
+        throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+      }
+      const bytes = Uint8Array.from(atob(payload.data), (char) => char.charCodeAt(0));
+      if (bytes.byteLength !== file.sizeBytes) {
+        throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+      }
+      downloadBlobFile(file.name, new Blob([bytes], { type: file.mimeType }));
+    } catch (error) {
+      if (isCurrent()) {
+        scope.state.lastError = formatUiError(error);
+      }
+    }
   }
 
   protected async loadCatalogSession(
@@ -261,7 +316,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         this.catalogAccess.route = undefined;
         this.history.catalogSession = null;
         this.history.catalogMessages = [];
-        this.clearCatalogPreviewImage();
+        this.clearCatalogAttachments();
         state.lastError = t("chat.sessionRoute.catalogShareUnavailable");
         return false;
       }
@@ -280,19 +335,17 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         }
         this.history.catalogHost = lookup.host;
         this.history.catalogSession = lookup.session;
-        // Absence is not authority to read cached selection. Keep only the poll
-        // route so a later bounded lookup can recover without reopening the pane.
         if (
           isOutboundSessionShare(key) &&
           (!lookup.session || !lookup.host?.connected || lookup.host.error)
         ) {
           this.history.catalogSession = null;
-          this.clearCatalogPreviewImage();
+          this.clearCatalogAttachments();
           state.lastError = t("chat.sessionRoute.catalogShareUnavailable");
           return false;
         }
         if (lookup.session?.previewImageDigest !== this.history.catalogPreviewImage?.digest) {
-          this.clearCatalogPreviewImage();
+          this.clearCatalogAttachments();
         }
         if (metadataOnly) {
           return true;
@@ -323,11 +376,18 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       if (!isCurrent()) {
         return false;
       }
+      // Providers can return file metadata with an explicit preview read, then omit it on refresh.
+      if (
+        !older &&
+        (wantImage ||
+          page.attachments !== undefined ||
+          !this.history.catalogSession?.previewImageDigest)
+      ) {
+        this.history.catalogAttachments = page.attachments;
+      }
       if (wantImage) {
         this.history.catalogPreviewImage = page.previewImage;
       }
-      // Only accepted pages advance progress. A cancelled read must leave its
-      // cursor reusable instead of falsely exhausting a later retry.
       if (requestedOlderCursor) {
         this.olderCursorsSeen.add(requestedOlderCursor);
       }
@@ -335,9 +395,6 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         .toReversed()
         .map((item) => this.catalogItemMessage(item))
         .filter((message) => message !== null);
-      // Poll the latest window without dropping already-loaded older history when
-      // the complete retained tail still matches. A gap/rewind replaces it and
-      // adopts the new window's cursor rather than inventing continuity.
       const firstId = refresh && messages.length > 0 ? catalogMessageId(messages[0]) : undefined;
       const overlap = firstId
         ? this.history.catalogMessages.findIndex((message) => catalogMessageId(message) === firstId)
@@ -357,11 +414,6 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
           ? [...this.history.catalogMessages.slice(0, overlap), ...messages]
           : messages;
       const addedMessages = nextMessages.length > this.history.catalogMessages.length;
-      // Exhaust when the cursor cannot make new forward progress: absent, unchanged,
-      // or already visited this session (a provider cycling c1 -> c2 -> c1). Any of
-      // these stops the re-armed observer from looping. An advancing, never-seen
-      // cursor with no newly rendered messages (an entirely filtered/duplicate page)
-      // must keep paging — real older history may sit behind it.
       const olderExhausted =
         older &&
         (!page.nextCursor ||
@@ -386,7 +438,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         if (older) {
           this.history.olderError = { message: formatUiError(error) };
         } else {
-          this.clearCatalogPreviewImage();
+          this.clearCatalogAttachments();
           state.lastError = formatUiError(error);
         }
       }

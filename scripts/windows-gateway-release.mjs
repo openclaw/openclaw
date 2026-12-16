@@ -51,8 +51,6 @@ function collection(endpoint, key) {
     workflow_runs: "{id,run_number,event,head_branch,display_title,status,conclusion}",
   };
   const values = [];
-  // Bound each subprocess response, not just the number of records: full run
-  // metadata can exhaust Node's stdout buffer long before history is complete.
   for (let page = 1; ; page += 1) {
     const result = api(
       `${endpoint}?per_page=100&page=${page}`,
@@ -182,8 +180,6 @@ async function main() {
   }
 
   const current = authorize(requestWorkflow);
-  // Workflow history is the replay record, including failed/uncertain dispatches.
-  // Recover the original downstream run instead of repeating a publication.
   requireValue(
     current.run_attempt === 1,
     "Do not rerun a Gateway release request. Recover the packaging/Store run IDs in its retained evidence.",

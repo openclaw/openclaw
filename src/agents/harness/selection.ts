@@ -11,7 +11,11 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { registerTurnObject, runWithTurnObjectCensus } from "../../infra/turn-object-census.js";
+import {
+  bindTurnObjectScope,
+  registerTurnObject,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import {
@@ -57,6 +61,7 @@ import {
   runAgentHarnessLifecycleAttempt,
   runAgentHarnessLifecycleFinalization,
 } from "./lifecycle.js";
+import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
 import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import {
@@ -263,6 +268,13 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  const censusHarness = selection.builtIn
+    ? "embedded"
+    : harness.id === "codex"
+      ? "codex"
+      : selection.ownerPluginId === "acpx"
+        ? "acp"
+        : undefined;
   if (
     !hasAgentHarnessThinkingLevel(params) &&
     !(
@@ -332,7 +344,7 @@ export async function runAgentHarnessAttempt(
           registerTurnObject("attempt_context", attempt);
           if (harness.executionEnvironment === "host-only") {
             const currentConsent = await readConsent(attempt, readRuntimeConfig());
-            if (nativePermissionsConsented && !currentConsent) {
+            if (nativePermissionsConsented && !currentConsent.consented) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
               throw new AgentHarnessPreflightError(message, { desktopMessage: message });
@@ -437,13 +449,31 @@ export async function runAgentHarnessAttempt(
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
   try {
-    const run = () =>
+    const run = (execute: typeof runPreparedAttempt) =>
       runAgentHarnessOperation(harness, params, () =>
         runWithAgentRingZeroTools(ringZeroTools, async () => {
-          nativePermissionsConsented = await readConsent(
+          let nativePermissions = await readConsent(
             pluginAttempt.params,
             pluginAttempt.params.config,
           );
+          const assertActive = resolveAdmittedRunActiveAssertion(
+            params.admittedRunContext,
+            params.abortSignal,
+          );
+          if (
+            nativePermissions.canOfferConsent &&
+            selection.ownerPluginId &&
+            assertActive &&
+            (await offerNativeRuntimeConsent(
+              params,
+              harness,
+              selection.ownerPluginId,
+              assertActive,
+            ))
+          ) {
+            nativePermissions = await readConsent(pluginAttempt.params, readRuntimeConfig());
+          }
+          nativePermissionsConsented = nativePermissions.consented;
           const effectiveAttemptParams = selection.builtIn
             ? pluginAttempt.params
             : await preparePluginHarnessParams(
@@ -491,21 +521,22 @@ export async function runAgentHarnessAttempt(
                         ? { ...input, toolsAllow: [] }
                         : input;
                     },
-                (prepared) => pluginAttempt.runWithHostScope(() => runPreparedAttempt(prepared)),
+                (prepared) => pluginAttempt.runWithHostScope(() => execute(prepared)),
               );
             },
           );
         }),
       );
     ({ result, assembly } = await runWithTurnObjectCensus(
-      harness.id === "codex" ? "codex" : selection.builtIn ? "embedded" : undefined,
+      censusHarness,
       resolveRunCensusTrigger(internalParams),
       undefined,
       () => {
         if (harness.id === "codex") {
           registerTurnObject("host_capability_snapshot", pluginAttempt.params.hostCapabilities);
         }
-        return runWithContextEngineAssemblyAttempt(run);
+        const execute = bindTurnObjectScope(runPreparedAttempt);
+        return runWithContextEngineAssemblyAttempt(() => run(execute));
       },
       ({ result: attemptResult }) => {
         const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
@@ -520,7 +551,7 @@ export async function runAgentHarnessAttempt(
           ? "error"
           : "ok";
       },
-      internalParams.abortSignal,
+      { signal: internalParams.abortSignal },
     ));
   } finally {
     pluginAttempt.closeHostCapabilities();
@@ -669,7 +700,10 @@ async function withoutInternalHarnessAuthority(
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
   setInputAttachmentReadAllowed: (allowed: boolean) => void;
-  setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => void;
+  setToolPolicyScope: (
+    scope: "conversation" | "turn" | undefined,
+    sessionEventSteerEligible?: boolean,
+  ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {
   if (builtIn) {

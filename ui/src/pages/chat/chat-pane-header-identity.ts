@@ -22,8 +22,6 @@ export function resolveChatPaneWorkspace(params: {
     agentWorkspace: worktree ? undefined : agentWorkspace,
     worktreePath: worktree ? worktreePaths.get(worktree.id)?.path : undefined,
   });
-  // Managed worktrees use their recorded branch. Cached HEAD belongs to a local
-  // checkout root and cannot describe a session that is running remotely.
   const remote =
     Boolean(session?.execNode) || isCloudWorkerPlacementState(session?.placement?.state);
   const branch =

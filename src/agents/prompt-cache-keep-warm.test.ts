@@ -1,7 +1,9 @@
 import { symlink } from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
@@ -11,10 +13,13 @@ import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
+import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
+import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
+import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -295,7 +300,12 @@ describe("keep-warm eligibility", () => {
     delegationInput?: "none" | "run tagged";
     batchYielded?: true;
     pings?: number;
+    earlierCacheWrite5m?: number;
     direct?: true;
+    firstAnswer?: { provider: string; bytes: number };
+    middleProvider?: string;
+    signedReasoning?: number;
+    copiedFork?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
     execYieldWake.armed = params.awaiting === "command";
@@ -329,6 +339,12 @@ describe("keep-warm eligibility", () => {
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
       ...(params.direct ? { chatType: "direct" as const } : {}),
+      ...(params.copiedFork
+        ? {
+            forkSource: { sessionId: "copied-parent", sessionKey: "agent:main:parent" },
+            createdVia: "operator" as const,
+          }
+        : {}),
       ...(params.pings
         ? {
             promptCacheKeepWarm: {
@@ -343,6 +359,19 @@ describe("keep-warm eligibility", () => {
     });
     const manager = await SessionManager.openAsync(scope);
     for (let turn = 0; turn < 3; turn++) {
+      const provider =
+        (turn === 0 ? params.firstAnswer?.provider : undefined) ??
+        (turn === 1 ? params.middleProvider : undefined) ??
+        "openai";
+      if (params.signedReasoning) {
+        // Each request records the model it ran on; a change is a model switch.
+        await manager.appendCustomEntryAsync("model-snapshot", {
+          timestamp: earlierAt + turn * 2,
+          provider,
+          modelApi: "openai-responses",
+          modelId: "gpt-5.6",
+        });
+      }
       await manager.appendMessageAsync({
         role: "user",
         content: `earlier question ${turn}`,
@@ -351,20 +380,42 @@ describe("keep-warm eligibility", () => {
       });
       await manager.appendMessageAsync({
         role: "assistant",
-        content: [{ type: "text", text: `earlier answer ${turn}. `.repeat(200) }],
+        content: [
+          ...(turn === 0 && params.signedReasoning
+            ? [
+                {
+                  type: "thinking" as const,
+                  thinking: "r".repeat(params.signedReasoning),
+                  thinkingSignature: JSON.stringify({ type: "reasoning", id: "rs_earlier" }),
+                },
+              ]
+            : []),
+          {
+            type: "text" as const,
+            text:
+              turn === 0 && params.firstAnswer
+                ? "x".repeat(params.firstAnswer.bytes)
+                : `earlier answer ${turn}. `.repeat(200),
+          },
+        ],
         api: "openai-responses",
-        provider: "openai",
+        provider,
         model: "gpt-5.6",
         usage: {
           input: 10,
           output: 2,
           cacheRead: 0,
-          cacheWrite: 0,
+          cacheWrite: params.earlierCacheWrite5m ?? 0,
+          ...(params.earlierCacheWrite5m ? { cacheWrite5m: params.earlierCacheWrite5m } : {}),
           totalTokens: 12,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
         stopReason: "stop",
         timestamp: earlierAt + turn * 2 + 1,
+        // The current model's first request after another model's answer was served a switch view.
+        ...(turn === 1 && params.firstAnswer
+          ? { __openclaw: { contextHandoff: { previousModel: "anthropic/gpt-5.6", omitted: 1 } } }
+          : {}),
       });
     }
     for (const [index, delegation] of delegations.entries()) {
@@ -831,6 +882,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
@@ -922,6 +974,7 @@ describe("keep-warm eligibility", () => {
           );
           vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
             workspaceDir: fixtureState.workspaceDir,
+            tools: [],
           });
           const forkSpy = vi
             .spyOn(sessionForkRun, "runSessionFork")
@@ -1015,6 +1068,7 @@ describe("keep-warm eligibility", () => {
           });
           vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
             workspaceDir: fixtureState.workspaceDir,
+            tools: [],
           });
           const forkSpy = vi
             .spyOn(sessionForkRun, "runSessionFork")
@@ -1048,6 +1102,223 @@ describe("keep-warm eligibility", () => {
       },
     );
   });
+
+  // A route that ignores the output cap would bill every ping as a full answer.
+  it.each([
+    [0, 1],
+    [16, 1],
+    [300, undefined],
+  ])("counts a ping with %i output tokens as pings=%s", async (output, pings) => {
+    await withSessionState("keep-warm-output-cap", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      const target = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:output-${output}`,
+        storePath: scope.storePath,
+      };
+      try {
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: target.sessionKey,
+          sessionId: `output-${output}-sid`,
+          promptTokens: 100_000,
+          replyTimestamp: replyTs,
+        });
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+          tools: [],
+        });
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
+          settle({
+            ok: true,
+            result: {
+              meta: {
+                durationMs: 1,
+                agentMeta: {
+                  sessionId: "fork",
+                  provider: "openai",
+                  model: "gpt-5.6",
+                  usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output },
+                },
+              },
+            },
+          }),
+        );
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheKeepWarm?.pings).toBe(
+          pings,
+        );
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  // A prewarm refused before sending contacted no provider, so it pauses nobody else.
+  it.each([
+    ["refused before sending", "Cache prewarm is not available with budget thinking.", false],
+    ["failed at the provider", "429 rate limited", true],
+  ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
+    await withSessionState("keep-warm-refusal", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      try {
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:refused",
+          sessionId: "refused-sid",
+          promptTokens: 100_000,
+          replyTimestamp: replyTs,
+        });
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+          tools: [],
+        });
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
+          settle({ ok: false, error: new Error(message), cancelled: false }),
+        );
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  const anthropic = {
+    api: "anthropic-messages" as const,
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+  };
+  const completions = {
+    api: "openai-completions" as const,
+    provider: "moonshot",
+    baseUrl: "https://api.moonshot.ai/v1",
+  };
+  it.each([
+    ["a route without a known lifetime", completions, undefined, 0, undefined],
+    [
+      "a transport without prewarm after cache writes",
+      { api: "bedrock-converse-stream" as const },
+      undefined,
+      10,
+      undefined,
+    ],
+    ["disabled retention", {}, { cacheRetention: "none" }, 0, undefined],
+    ["disabled retention after cache writes", anthropic, { cacheRetention: "none" }, 10, undefined],
+    ["disabled retention on a declared lifetime", completions, { cacheRetention: "none" }, 0, 5],
+    ["a lifetime longer than an hour", {}, { promptCacheTtl: "12h" }, 0, undefined],
+    [
+      "anthropic-messages after cache writes",
+      anthropic,
+      { cacheRetention: "short" },
+      10,
+      undefined,
+    ],
+    ["a provider-declared lifetime", completions, undefined, 0, 5],
+    // The first wake after a settled turn comes too late to warm a shorter cache.
+    ["a provider-declared lifetime under five minutes", completions, undefined, 0, 2],
+  ])(
+    "decides the prewarm on %s",
+    async (label, modelOverride, params, earlierCacheWrite5m, declaredMinutes) => {
+      await withSessionState("keep-warm-unrenewable", async ({ scope, state: fixtureState }) => {
+        const recovered = promptCacheKeepWarmState.recovered;
+        promptCacheKeepWarmState.recovered = true;
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        const replyTs = 1_700_000_000_000;
+        keepWarmInfo.mockClear();
+        try {
+          await seedKeepWarmCandidate({
+            storePath: scope.storePath,
+            sessionKey: `agent:main:dashboard:${label.replaceAll(" ", "-")}`,
+            sessionId: `${label.replaceAll(" ", "-")}-sid`,
+            promptTokens: 100_000,
+            replyTimestamp: replyTs,
+            earlierCacheWrite5m,
+          });
+          for (const candidate of promptCacheKeepWarmState.candidates.values()) {
+            candidate.dueAtMs = replyTs;
+          }
+          vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+            agents: {
+              defaults: {
+                model: { primary: "openai/gpt-5.6" },
+                ...(params ? { models: { "openai/gpt-5.6": { params } } } : {}),
+              },
+            },
+          });
+          vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+          vi.spyOn(Date, "now").mockReturnValue(
+            replyTs + (earlierCacheWrite5m || declaredMinutes ? 4 : 28) * 60_000 + 1_000,
+          );
+          vi.spyOn(providerRuntime, "resolveProviderPromptCacheLifetimeMs").mockReturnValue(
+            declaredMinutes === undefined ? undefined : declaredMinutes * 60_000,
+          );
+          const modelResolver = await import("./embedded-agent-runner/model.js");
+          const resolved = resolvedTestModel(400_000);
+          vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
+            ...resolved,
+            model: { ...resolved.model, ...modelOverride },
+          });
+          vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+            workspaceDir: fixtureState.workspaceDir,
+            tools: [],
+          });
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (_params, settle) =>
+              settle({ ok: false, error: new Error("not sent"), cancelled: true }),
+            );
+          const renews =
+            label.startsWith("anthropic-messages") || label === "a provider-declared lifetime";
+
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy).toHaveBeenCalledTimes(renews ? 1 : 0);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+          expect(
+            keepWarmInfo.mock.calls
+              .filter(([message]) => message === "Prompt cache keep-warm skipped")
+              .map(([, meta]) => (meta as { reason: string }).reason),
+          ).toEqual(renews ? [] : ["no known warmable lifetime"]);
+        } finally {
+          promptCacheKeepWarmState.candidates.clear();
+          promptCacheKeepWarmState.providerBackoffUntil.clear();
+          promptCacheKeepWarmState.recovered = recovered;
+          vi.restoreAllMocks();
+        }
+      });
+    },
+  );
 
   it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
     await withSessionState("keep-warm-elig", async ({ scope, state: fixtureState }) => {
@@ -1093,6 +1364,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(200_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         const forkSpy = vi.spyOn(sessionForkRun, "runSessionFork");
 
@@ -1137,6 +1409,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",
@@ -1226,6 +1499,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",
@@ -1309,6 +1583,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",
@@ -1410,7 +1685,21 @@ describe("keep-warm eligibility", () => {
       pings: 2,
       slot: "summary",
     },
-    { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    {
+      name: "a large session after two pings",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      persists: true,
+    },
+    // The switch turn's runner opens the session by its logical store locator.
+    {
+      name: "a large session whose switch turn opens it by its store locator",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      switchByLocator: true,
+    },
     {
       name: "a large automation session",
       promptTokens: 160_000,
@@ -1470,6 +1759,114 @@ describe("keep-warm eligibility", () => {
       idleOff: true,
       heldBefore: true,
       slot: "ping",
+    },
+    // Its history fits whole, so no switch view reads the other model's summary: it retires and
+    // this route takes its own summary slot.
+    {
+      name: "a large session switched away from its held summary's model",
+      promptTokens: 160_000,
+      pings: 2,
+      heldOther: true,
+      retiresHeld: true,
+      slot: "summary",
+    },
+    // Its own summary would replace the one the switch view reads, so it waits.
+    {
+      name: "a large session whose switch view reads another model's held summary",
+      promptTokens: 160_000,
+      pings: 2,
+      heldOther: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "ping",
+    },
+    // Another model's large answer makes this route's next request a switch view, so it pings.
+    {
+      name: "a large session another model answered earlier, beyond the switch cap",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      slot: "ping",
+    },
+    // The summary request reads only the history window, and its cut would replace the
+    // earlier turns the window left out, so the session pings instead.
+    {
+      name: "a large group session whose history window leaves out earlier turns",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 1,
+      slot: "ping",
+    },
+    {
+      name: "a large group session whose history window covers its history",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 50,
+      slot: "summary",
+    },
+    // The DM's per-peer window, resolved as the foreground reads it, leaves out another
+    // model's answer that the summary's cut would replace.
+    {
+      name: "a large DM whose per-peer history window excludes another model's answer",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      routePeer: "direct:peer",
+      slot: "ping",
+    },
+    // The final transcript byte cut leaves out earlier messages the summary would replace.
+    {
+      name: "byte limit below a large session's history",
+      promptTokens: 160_000,
+      pings: 2,
+      maxBytes: 4_000,
+      slot: "ping",
+    },
+    // A warm return replays the whole history, so the idle summary stays eligible.
+    {
+      name: "a large session that returned warm from another model",
+      promptTokens: 160_000,
+      pings: 2,
+      middleProvider: "anthropic",
+      slot: "summary",
+    },
+    // The request drops reasoning written before the switch back, so the history fits the byte
+    // limit and the idle summary stays eligible.
+    {
+      name: "a session that returned warm from another model, past its pre-switch reasoning",
+      promptTokens: 160_000,
+      pings: 2,
+      middleProvider: "anthropic",
+      signedReasoning: 200_000,
+      maxBytes: 100_000,
+      slot: "summary",
+    },
+    // The same, when that answer lies before the bounded suffix the plan reads: the summary
+    // refuses on the full source and the slot pings instead.
+    {
+      name: "a large session another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "ping",
+    },
+    // The full source refuses the summary, and the copied chat still gets no ping.
+    {
+      name: "a copied chat another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      copiedFork: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // A fallback answered while the held summary's model stays selected: the fallback's switch
+    // view reads that summary, so maintenance keeps it.
+    {
+      name: "a session a fallback answered while its held summary's model stays selected",
+      promptTokens: 100_000,
+      pings: 2,
+      heldOther: true,
+      fallbackAnswered: true,
+      slot: "none",
     },
     {
       name: "inputs appended through a store alias during generation and validation",
@@ -1542,7 +1939,12 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
       const replyTs = 1_700_000_000_000;
-      const sessionKey = "agent:main:dashboard:slot-session";
+      const sessionKey =
+        "historyLimit" in row
+          ? "agent:main:telegram:group:slot-group"
+          : "routePeer" in row
+            ? "agent:main:telegram:direct:direct:peer"
+            : "agent:main:dashboard:slot-session";
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
@@ -1564,6 +1966,10 @@ describe("keep-warm eligibility", () => {
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
+          ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
+          ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
+          ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
+          ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
@@ -1584,19 +1990,27 @@ describe("keep-warm eligibility", () => {
             replyTs,
           );
         }
-        if ("heldBefore" in row) {
+        if ("heldBefore" in row || "heldOther" in row) {
+          // The fallback's reply follows the turn the summary was held at.
+          const heldEntryId =
+            "fallbackAnswered" in row
+              ? (await SessionManager.openAsync({ ...scope, sessionKey, sessionId: "slot-sid" }))
+                  .getBranch()
+                  .filter((item) => item.type === "message" && item.message.role === "assistant")
+                  .at(-2)?.id
+              : anchorEntryId;
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
             sessionKey,
             sessionId: "slot-sid",
-            entryId: anchorEntryId,
+            entryId: expectDefined(heldEntryId, "held reply"),
           });
           if (!source) {
             throw new Error("Missing original reply");
           }
           promptCacheKeepWarmState.held.prepare(key, target, source.storePath).hold({
             source,
-            route: { provider: "openai", model: "gpt-5.6" },
+            route: { provider: "heldOther" in row ? "anthropic" : "openai", model: "gpt-5.6" },
             expiresAt: replyTs + 30 * 60_000,
             endedAt: replyTs,
             result: {
@@ -1678,18 +2092,39 @@ describe("keep-warm eligibility", () => {
             dueAtMs: replyTs + 28 * 60_000,
           });
         }
+        const routePeer: string | undefined = "routePeer" in row ? row.routePeer : undefined;
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: {
             defaults: {
-              model: { primary: "openai/gpt-5.6" },
+              model: {
+                primary: "fallbackAnswered" in row ? "anthropic/gpt-5.6" : "openai/gpt-5.6",
+                ...("fallbackAnswered" in row ? { fallbacks: ["openai/gpt-5.6"] } : {}),
+              },
               compaction: {
                 keepRecentTokens: 100,
                 ...("idleOff" in row ? { idle: false } : {}),
                 ...("compactionOff" in row ? { enabled: false } : {}),
+                ...("maxBytes" in row ? { maxActiveTranscriptBytes: row.maxBytes } : {}),
               },
             },
           },
+          ...("historyLimit" in row
+            ? { channels: { telegram: { historyLimit: row.historyLimit } } }
+            : {}),
+          ...(routePeer
+            ? {
+                channels: {
+                  telegram: { dmHistoryLimit: 50, dms: { [routePeer]: { historyLimit: 1 } } },
+                },
+              }
+            : {}),
         });
+        if (routePeer) {
+          vi.spyOn(
+            conversationRegistry,
+            "resolveCurrentSessionPrimaryConversation",
+          ).mockResolvedValue({ routeContext: { peerId: routePeer } } as never);
+        }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
         const lateAt = replyTs + 3 * 3_600_000;
@@ -1697,6 +2132,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",
@@ -1814,7 +2250,8 @@ describe("keep-warm eligibility", () => {
                                 ? 0
                                 : row.promptTokens - 10,
                             cacheWrite: 0,
-                            output: 5,
+                            // A summary answers in full; only pings are held to the output cap.
+                            output: params.cachedReply ? 300 : 5,
                           },
                   },
                 },
@@ -1833,6 +2270,34 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("switchByLocator" in row) {
+          const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const locator = {
+            ...target,
+            storePath: path.join(
+              path.dirname(path.dirname(target.storePath)),
+              "sessions",
+              "sessions.json",
+            ),
+          };
+          const runner = await SessionManager.openAsync(locator);
+          const runnerTarget = expectDefined(runner.getSessionTarget(), "runner target");
+          expect(runnerTarget.storePath).not.toBe(held.source.storePath);
+          expect(promptCacheKeepWarmState.held.get(key, runnerTarget)).toBe(held);
+          await expect(readsForeignIdleSummary(held, runner)).resolves.toBe(true);
+        }
+        if ("heldOther" in row) {
+          expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe(
+            "idleOff" in row ? undefined : "retiresHeld" in row ? "openai" : "anthropic",
+          );
+        }
+        if (row.slot === "ping") {
+          // The ping rebuilds the source's switch view, held summary included.
+          expect(forkSpy.mock.calls.at(-1)?.[0].sourceTarget).toMatchObject({
+            sessionKey,
+            sessionId: "slot-sid",
+          });
+        }
         if (row.slot === "ping" && !("pending" in row)) {
           expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
             replyTs + 28 * 60_000 + 1_000 + 30 * 60_000,
@@ -1920,7 +2385,6 @@ describe("keep-warm eligibility", () => {
               toolResultMaxChars: 80_000,
               toolResultPromptProjectionState: createToolResultPromptProjectionState(),
               trajectoryRecorder: null,
-              transcriptLeafId: foreground.getLeafId(),
             });
             expect(send).not.toHaveBeenCalled();
             expect(
@@ -1970,7 +2434,7 @@ describe("keep-warm eligibility", () => {
               followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
             });
           }
-        } else if (!("pending" in row && row.pending === "alias")) {
+        } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
           expect(held).toBeUndefined();
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();
@@ -2085,6 +2549,73 @@ describe("keep-warm eligibility", () => {
           if (row.slot === "summary") {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           }
+        }
+        if ("persists" in row) {
+          // The held summary is stored on the row, so a Gateway restart holds it again.
+          const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const stored = await readSessionEntryReadOnlyInWorker(target);
+          expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
+          expect(stored?.idleSummary?.result.summary).toBe(stillHeld.result.summary);
+          // A restart forgets what memory held; the row keeps it.
+          promptCacheKeepWarmState.held.clear();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          const sessionRow = { agentId: "main", sessionKey, storePath: target.storePath };
+          // Another value under the key (a plugin projection from before it was reserved) is
+          // never held.
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: { idleSummary: { count: 1 } },
+              row: sessionRow,
+              config: undefined,
+            }),
+          ).toBeUndefined();
+          const restored = expectDefined(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: undefined,
+            }),
+            "restored",
+          );
+          expect(restored.source.entryId).toBe(stillHeld.source.entryId);
+          expect(restored.result.summary).toBe(stillHeld.result.summary);
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
+          // Compaction turned off while the Gateway runs: the next request drops the held
+          // summary and its row.
+          const disabled = { agents: { defaults: { compaction: { enabled: false } } } };
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: disabled,
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
+          // With idle summaries turned off, a request retires a stored one instead of holding it.
+          await persistIdleSummary(stillHeld);
+          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: disabled,
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
         }
       } finally {
         if (pending) {

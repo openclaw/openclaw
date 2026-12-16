@@ -21,7 +21,6 @@ export default defineSingleProviderPluginEntry({
   description: "Bundled DeepSeek provider plugin",
   manifest,
   register(api) {
-    // Search reads the prepared credential from each request, not registration config.
     api.registerReload({ hotPrefixes: ["plugins.entries.deepseek.config.webSearch.apiKey"] });
     api.registerWebSearchProvider(createDeepSeekWebSearchProvider());
   },
@@ -37,7 +36,8 @@ export default defineSingleProviderPluginEntry({
           ctx,
           providerId: PROVIDER_ID,
           discoveryMode: "strict",
-          buildProvider: () => buildDeepSeekProvider(ctx.manifestModelDefaults),
+          buildProvider: buildDeepSeekProvider,
+          manifestModelDefaults: ctx.manifestModelDefaults,
         });
       },
       staticRun: async (ctx) => ({ provider: buildDeepSeekProvider(ctx.manifestModelDefaults) }),

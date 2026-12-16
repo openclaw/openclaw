@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Generate Bundled Channel Config Metadata script supports OpenClaw repository automation.
 import fs from "node:fs";
 import path from "node:path";
 import { asFiniteNumber } from "../packages/normalization-core/src/number-coercion.ts";
@@ -186,7 +185,6 @@ async function writeBundledChannelConfigMetadataModule(check: boolean) {
   const repoRoot = process.cwd();
   const outputPath = DEFAULT_OUTPUT_PATH;
   const entries = await collectBundledChannelConfigMetadata(repoRoot);
-  // The package publisher reads these JSON rows without executing repository code.
   const packedRows = entries.map((entry) => `[${formatJsonStringChunks(entry).join(",\n")}]`);
   const metadataRows = entries.map((entry, index) => {
     const fields = Object.entries(entry)
@@ -260,8 +258,6 @@ export const GENERATED_BUNDLED_CHANNEL_IDS: readonly BundledChannelIdMetadata[] 
     IDS_OUTPUT_PATH,
     repoRoot,
   );
-  // Registration needs descriptions even when an installed catalog is unavailable.
-  // A separate projection keeps worker-side channel ID lookups free of registration text.
   const registration = entries.map(({ channelId, configurable, label, description }) => ({
     channelId,
     configurable,

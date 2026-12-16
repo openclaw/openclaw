@@ -26,8 +26,6 @@ export function captureChatComposerDraftSnapshot(
   previous?: ChatComposerDraftSnapshot | null,
   restoredAttachmentVersion?: string,
 ): ChatComposerDraftSnapshot {
-  // The client is mutable across hello: capture retained presentation provenance
-  // before an old pane can stamp its input with the replacement account.
   const replaced =
     previous?.owner.recoveryScope &&
     !isChatComposerOwnerCurrent(

@@ -4,6 +4,7 @@ import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { ProjectCheckoutBusyError } from "../../projects/project-checkout.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { createCrustaceanSlug } from "../session-slug.js";
@@ -21,6 +22,7 @@ import {
   hasWorktreeUnknownOutcome,
   WorktreePendingContentionError,
   WorktreeRepositoryError,
+  WorktreeSlotLimitError,
 } from "./errors.js";
 import {
   commandError,
@@ -30,7 +32,12 @@ import {
   runGit,
 } from "./git.js";
 import { appendWorktreeIdSuffix, validateName } from "./name.js";
-import { assertOwnerWorktreeReuse, worktreeOwnerMatches } from "./owner.js";
+import {
+  admitWorktreeCreation,
+  assertOwnerWorktreeReuse,
+  withManagedWorktreeOwnerGit,
+  worktreeOwnerMatches,
+} from "./owner.js";
 import {
   readPendingWorktrees,
   readWorktreeSlotCount,
@@ -108,8 +115,10 @@ export async function prepareWorktreeDestination(params: {
 }) {
   const { env, repository } = params;
   const configuredRoot = resolveManagedWorktreeRoot(env, params.configuredRoot);
-  await fs.mkdir(configuredRoot, { recursive: true });
-  const root = path.join(await fs.realpath(configuredRoot), repository.fingerprint);
+  const root = path.join(
+    await resolveIdentityPathViaExistingAncestor(configuredRoot),
+    repository.fingerprint,
+  );
   const name = await resolveWorktreeName(
     env,
     params.gitInventory,
@@ -241,8 +250,9 @@ export async function createWithWorktreeAllocation(
           }
           const limit = error.capacityLimit();
           if ((await readWorktreeSlotCount(params.env)) >= limit) {
-            throw new Error(
+            throw new WorktreeSlotLimitError(
               `Managed worktree cap ${limit} reached; an unfinished checkout still occupies a slot. Wait for a slot to open and try again.`,
+              "capacity-pending",
               { cause: error },
             );
           }
@@ -475,62 +485,72 @@ async function resolveWorktreeName(
 export async function rebindLiveWorktreeRepository(
   env: NodeJS.ProcessEnv,
   record: ManagedWorktreeRecord,
-  guard: Pick<CreateManagedWorktreeParams, "signal" | "commitGuard"> & {
+  guard: Pick<CreateManagedWorktreeParams, "signal" | "commitGuard" | "admitCreation"> & {
     workerAuthority?: WorktreeWorkerAuthority;
+    admitRepositoryBinding?: (record: ManagedWorktreeRecord) => Promise<void>;
   } = {},
 ): Promise<ManagedWorktreeRecord> {
-  return withWorktreeRunEnd(env, async () => {
-    const worktreePath = await fs.realpath(record.path);
-    const repository = await resolveRepositoryFromRealPath(worktreePath, record.path);
-    if (repository.sourceRoot !== worktreePath) {
-      throw new WorktreeRepositoryError(`repository does not own worktree: ${record.path}`);
-    }
-    const registeredRepository = await resolveRegisteredRepository(record.repoRoot);
-    if (registeredRepository.originUrl !== repository.originUrl) {
-      throw new WorktreeRepositoryError(`repository origin does not match: ${record.path}`);
-    }
-    guard.signal?.throwIfAborted();
-    guard.commitGuard?.();
-    const authority = {
-      ...guard.workerAuthority,
-      assertCurrent: guard.workerAuthority?.assertCurrent ?? guard.commitGuard,
-      predicates: [
-        ...(guard.workerAuthority?.predicates ?? []),
-        { kind: "binding" as const, record },
-      ],
-    };
-    if (
-      record.repoRoot === repository.repoRoot &&
-      record.repoFingerprint === repository.fingerprint
-    ) {
-      await prepareWorktreeRegistryGuard(captureWorktreeRunEndContext(env), authority);
+  return withManagedWorktreeOwnerGit(record, () =>
+    withWorktreeRunEnd(env, async () => {
+      const worktreePath = await fs.realpath(record.path);
+      const repository = await resolveRepositoryFromRealPath(worktreePath, record.path);
+      if (repository.sourceRoot !== worktreePath) {
+        throw new WorktreeRepositoryError(`repository does not own worktree: ${record.path}`);
+      }
+      const registeredRepository = await resolveRegisteredRepository(record.repoRoot);
+      if (registeredRepository.originUrl !== repository.originUrl) {
+        throw new WorktreeRepositoryError(`repository origin does not match: ${record.path}`);
+      }
       guard.signal?.throwIfAborted();
-      return record;
-    }
-    const rebind = (workerAuthority: WorktreeWorkerAuthority) =>
-      updateRegistryWorktree(
-        env,
-        record.id,
-        {
-          repositoryIdentity: {
-            repoRoot: repository.repoRoot,
-            repoFingerprint: repository.fingerprint,
+      guard.commitGuard?.();
+      const authority = {
+        ...guard.workerAuthority,
+        assertCurrent: guard.workerAuthority?.assertCurrent ?? guard.commitGuard,
+        predicates: [
+          ...(guard.workerAuthority?.predicates ?? []),
+          { kind: "binding" as const, record },
+        ],
+      };
+      const rebound = {
+        ...record,
+        repoRoot: repository.repoRoot,
+        repoFingerprint: repository.fingerprint,
+      };
+      await guard.admitRepositoryBinding?.(rebound);
+      await admitWorktreeCreation(guard, rebound);
+      if (
+        record.repoRoot === repository.repoRoot &&
+        record.repoFingerprint === repository.fingerprint
+      ) {
+        await prepareWorktreeRegistryGuard(captureWorktreeRunEndContext(env), authority);
+        guard.signal?.throwIfAborted();
+        return record;
+      }
+      const rebind = (workerAuthority: WorktreeWorkerAuthority) =>
+        updateRegistryWorktree(
+          env,
+          record.id,
+          {
+            repositoryIdentity: {
+              repoRoot: repository.repoRoot,
+              repoFingerprint: repository.fingerprint,
+            },
           },
-        },
-        { workerAuthority },
-      );
-    if (authority.leaseSet?.mutationWorktreeIds?.includes(record.id)) {
-      await rebind(authority);
-    } else {
-      await withWorktreeMutationLease(
-        { env, id: record.id, ...guard, workerAuthority: authority },
-        (held) => rebind(held.workerAuthority),
-      );
-    }
-    guard.signal?.throwIfAborted();
-    guard.commitGuard?.();
-    return { ...record, repoRoot: repository.repoRoot, repoFingerprint: repository.fingerprint };
-  });
+          { workerAuthority },
+        );
+      if (authority.leaseSet?.mutationWorktreeIds?.includes(record.id)) {
+        await rebind(authority);
+      } else {
+        await withWorktreeMutationLease(
+          { env, id: record.id, ...guard, workerAuthority: authority },
+          (held) => rebind(held.workerAuthority),
+        );
+      }
+      guard.signal?.throwIfAborted();
+      guard.commitGuard?.();
+      return rebound;
+    }),
+  );
 }
 
 export async function removeFailedWorktree(

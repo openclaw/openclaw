@@ -136,12 +136,41 @@ it.each([false, true])(
     ];
 
     const read = () => readCatalog(cfg);
-    expectCatalog(await read(), "speech", { providers: [{ id: "sample", configured: true }] });
+    expectCatalog(await read(), "speech", {
+      ready: talkOverride,
+      providers: [{ id: "sample", configured: true, transports: ["managed-room"] }],
+    });
     available = false;
     const later = await read();
-    expectCatalog(later, "speech", { providers: [{ id: "sample", configured: false }] });
+    expectCatalog(later, "speech", {
+      ready: false,
+      providers: [{ id: "sample", configured: false, transports: ["managed-room"] }],
+    });
     expect(JSON.stringify(later.response)).not.toContain("synthetic-speech-key");
     expect(JSON.stringify(later.response)).not.toContain("synthetic-talk-key");
+  },
+);
+
+it.each([undefined, "missing", "sample"])(
+  "does not use another configured speech provider when selection %s is unavailable",
+  async (selected) => {
+    const configured = vi.fn(async () => true);
+    const missingCredentials = vi.fn(async () => false);
+    registry.providers = [speechProvider(configured, "other"), speechProvider(missingCredentials)];
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      ...(selected ? { talk: { provider: selected, providers: { [selected]: {} } } } : {}),
+    };
+
+    expectCatalog(await readCatalog(cfg), "speech", {
+      ready: false,
+      providers: [
+        { id: "other", configured: true, transports: ["managed-room"] },
+        { id: "sample", configured: false, transports: ["managed-room"] },
+      ],
+    });
+    expect(configured).toHaveBeenCalledTimes(1);
+    expect(missingCredentials).toHaveBeenCalledTimes(1);
   },
 );
 

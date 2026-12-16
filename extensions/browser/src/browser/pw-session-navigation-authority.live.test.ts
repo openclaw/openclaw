@@ -9,8 +9,6 @@ import {
   withPageNavigationRequestGuard,
 } from "./pw-session-navigation.js";
 
-// Playwright's page.route deliberately omits HTTP redirect hops. This contract
-// needs real Chromium and two HTTP endpoints, not synthetic route callbacks.
 describe.skipIf(!isLiveTestEnabled())("navigation authority on redirects (real Chromium)", () => {
   let browser: Browser;
   let ports: Awaited<ReturnType<typeof acquireTestPortBlock>> | undefined;
@@ -204,8 +202,6 @@ describe.skipIf(!isLiveTestEnabled())("navigation authority on redirects (real C
             });
       if (early) {
         await actionReturned.promise;
-        // A protocol round-trip lets cleanup observe the unfinished document.
-        // The response stays withheld until after the action itself returned.
         await page.title();
         releaseRedirect?.resolve();
       }
@@ -214,8 +210,6 @@ describe.skipIf(!isLiveTestEnabled())("navigation authority on redirects (real C
       } else {
         await operation;
         if (iframe) {
-          // A nested frame that changes process commits in its new owner; the
-          // invocation's claim ends with the request, not with that commit.
           await expect
             .poll(
               () =>
@@ -233,7 +227,6 @@ describe.skipIf(!isLiveTestEnabled())("navigation authority on redirects (real C
       expect(targetRequests).toBe(revoke ? 0 : 1);
       const guardedTargetRequests = targetRequests;
       if (revoke) {
-        // A rejected operation must not poison the selected tab for its next owner.
         current = true;
         await gotoPageWithNavigationGuard({
           cdpUrl: sourceUrl,

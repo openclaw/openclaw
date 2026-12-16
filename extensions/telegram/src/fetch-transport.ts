@@ -276,6 +276,28 @@ export function shouldRetryTelegramTransportFallback(err: unknown): boolean {
   );
 }
 
+const DOWNLOAD_CONNECTION_RESET_CODES = ["ECONNRESET", "EPIPE", "ECONNREFUSED", "UND_ERR_SOCKET"];
+const DOWNLOAD_TIMEOUT_OR_ABORT_CODES = [
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_ABORTED",
+  "ABORT_ERR",
+];
+
+/** True when a file download died on a reset socket rather than a timeout or abort. */
+export function isTelegramDownloadConnectionReset(err: unknown): boolean {
+  if (findTelegramRequestAuthorityError(err)) {
+    return false;
+  }
+  const codes = collectErrorCodes(err);
+  return (
+    DOWNLOAD_CONNECTION_RESET_CODES.some((code) => codes.has(code)) &&
+    !DOWNLOAD_TIMEOUT_OR_ABORT_CODES.some((code) => codes.has(code))
+  );
+}
+
 const UNDICI_PROXY_TUNNEL_REJECTED_RE = /^Proxy response \((\d{3})\) !== 200 when HTTP Tunneling$/;
 const UNDICI_PROXY_CONNECTION_ERROR_CODE = "UND_ERR_PRX_CONN";
 

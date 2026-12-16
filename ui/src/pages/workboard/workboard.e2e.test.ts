@@ -373,7 +373,6 @@ suite.define(() => {
         .evaluateAll((titles) => titles.map((title) => title.getBoundingClientRect().height));
       expect(titleHeights).toHaveLength(crowdedCards.length);
       for (const height of titleHeights) {
-        // Squeezed implicit grid rows previously collapsed the line-clamped title to 0px.
         expect(height).toBeGreaterThan(0);
       }
 
@@ -462,7 +461,6 @@ suite.define(() => {
         .getByRole("button", { name: "All", exact: true })
         .click();
       await closeWorkboardFilters(page);
-      // Clear the single-column view's retained scroll offset so both drag endpoints are visible.
       const board = page.locator(".workboard-board--page");
       await board.evaluate((element) => element.scrollTo({ left: 0, behavior: "instant" }));
       await expect.poll(() => board.evaluate((element) => element.scrollLeft)).toBe(0);

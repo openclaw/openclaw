@@ -14,6 +14,7 @@ import {
   normalizeOptionalString,
   parseFiniteNumber as readFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MISTRAL_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 
 type MistralRealtimeTranscriptionEncoding =
   | "pcm_s16le"
@@ -34,8 +35,6 @@ type MistralRealtimeTranscriptionEvent = {
 
 const MISTRAL_REALTIME_DEFAULT_BASE_URL = "wss://api.mistral.ai";
 const MISTRAL_REALTIME_DEFAULT_MODEL = "voxtral-mini-transcribe-realtime-2602";
-const MISTRAL_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
-const MISTRAL_REALTIME_DEFAULT_ENCODING: MistralRealtimeTranscriptionEncoding = "pcm_mulaw";
 const MISTRAL_REALTIME_DEFAULT_DELAY_MS = 800;
 const MISTRAL_REALTIME_SPEECH_CONTENT = /[\p{L}\p{N}]/u;
 const MISTRAL_REALTIME_MAX_PARTIAL_TRANSCRIPT_BYTES = 256 * 1024;
@@ -152,11 +151,7 @@ export function buildMistralRealtimeTranscriptionProvider({
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 45,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    // A Mistral key saved in Models counts when the Voice Call config
-    // and the environment have none, and only for the provider that config or the
-    // request names. Automatic selection ranks providers as it does without one.
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
       (ctx.selectedExplicitly === true &&
@@ -210,7 +205,6 @@ export function buildMistralRealtimeTranscriptionProvider({
           );
           return url.toString();
         },
-        // createSession stays synchronous; the saved key is read for each (re)connect.
         headers: async () => {
           const apiKey =
             directApiKey ||
@@ -243,14 +237,15 @@ export function buildMistralRealtimeTranscriptionProvider({
             return;
           }
           if (event.type === "session.created") {
+            const { inputAudio } = MISTRAL_REALTIME_TRANSCRIPTION_DEFAULTS;
             clearPartial();
             hasFinalSegment = false;
             transport.sendJson({
               type: "session.update",
               session: {
                 audio_format: {
-                  encoding: config.encoding ?? MISTRAL_REALTIME_DEFAULT_ENCODING,
-                  sample_rate: config.sampleRate ?? MISTRAL_REALTIME_DEFAULT_SAMPLE_RATE,
+                  encoding: config.encoding ?? normalizeMistralEncoding(inputAudio.encoding),
+                  sample_rate: config.sampleRate ?? inputAudio.sampleRateHz,
                 },
               },
             });
@@ -285,8 +280,6 @@ export function buildMistralRealtimeTranscriptionProvider({
               return;
             case "transcription.done": {
               terminal = true;
-              // Final segments already own completed speech; only later buffered
-              // speech deltas are new. Punctuation only completes an earlier final.
               const source = hasFinalSegment ? "pending" : "terminal";
               const terminalText =
                 source === "pending" ? partialText : event.text?.trim() ? event.text : partialText;

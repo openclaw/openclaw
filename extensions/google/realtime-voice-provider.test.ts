@@ -46,7 +46,10 @@ const { connectMock, createGoogleGenAIMock, createTokenMock, session } = vi.hois
     })),
   };
 });
-vi.mock("./google-genai-runtime.js", () => ({ createGoogleGenAI: createGoogleGenAIMock }));
+vi.mock("./google-genai-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./google-genai-runtime.js")>()),
+  createGoogleGenAI: createGoogleGenAIMock,
+}));
 
 function connection(): MockGoogleLiveConnectParams {
   const params = connectMock.mock.calls.at(-1)?.[0];
@@ -421,6 +424,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
         expect(capabilities("gemini-4-live")?.supportsAgentConsult).toBeUndefined();
         expect(capabilities("models/gemini-4-live-translate")).toMatchObject({
           supportsAgentConsult: false,
+          supportsPromptedSpeech: false,
           supportsToolCalls: false,
           supportsVideoFrames: false,
           supportsSessionResumption: false,
@@ -623,7 +627,6 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
 
     content(audio(240));
     content({ turnComplete: true });
-    // Live sends the next model turn as plain serverContent; nothing on the wire precedes it.
     content(audio(480));
 
     expect(onResponseDone.mock.calls).toEqual([[{ status: "completed" }]]);

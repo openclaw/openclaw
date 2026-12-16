@@ -20,6 +20,7 @@ import {
   rotateAgentRunRegistryLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../../infra/turn-object-census.js";
 import { createOpenClawCodingTools } from "../../plugin-sdk/agent-harness.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
@@ -72,9 +73,14 @@ import {
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
+import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
-import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import {
+  createOpenClawOnlyToolConstructionPlan,
+  createPluginOnlyToolConstructionPlan,
+} from "../test-helpers/tool-construction-plan.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import {
@@ -724,6 +730,45 @@ describe("runAgentHarnessAttempt", () => {
       }
     },
   );
+
+  it("attributes a native ACP attempt using its registered owner", async () => {
+    registerAgentHarness(
+      {
+        id: "acp-opencode",
+        label: "Native ACP fixture",
+        supports: () => ({ supported: true, priority: 100 }),
+        runAttempt: async () => createAttemptResult("acp-opencode"),
+      },
+      { ownerPluginId: "acpx" },
+    );
+    enableTurnObjectCensus();
+    const registered = getRegisteredAgentHarness("acp-opencode");
+    if (!registered) {
+      throw new Error("Expected the registered ACP harness");
+    }
+    const attempts = () =>
+      readTurnObjectCensus()
+        .filter(
+          (row) => row.kind === "attempt_context" && row.harness === "acp" && row.outcome === "ok",
+        )
+        .reduce((count, row) => count + row.created, 0);
+    const before = attempts();
+    const result = await runAgentHarnessAttempt(createAttemptParams(), {
+      auth: "native",
+      harness: registered.harness,
+      assertCurrent: async () => {},
+    });
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.agentHarnessId).toBe("acp-opencode");
+    expect(readTurnObjectCensus()).toContainEqual(
+      expect.objectContaining({
+        kind: "attempt_context",
+        harness: "acp",
+        outcome: "ok",
+        created: before + 1,
+      }),
+    );
+  });
 
   it("uses registry ownership rather than declared harness metadata for approvals", async () => {
     let observedApprovalOwner: string | undefined;
@@ -2167,6 +2212,64 @@ describe("runAgentHarnessAttempt", () => {
       }
     },
   );
+
+  it.each([
+    { name: "ordinary", policy: {}, eligible: true },
+    { name: "wildcard runtime allowlist", policy: { toolsAllow: ["*"] }, eligible: true },
+    {
+      name: "finite runtime allowlist",
+      policy: { toolsAllow: ["file_fetch"] },
+      eligible: undefined,
+    },
+    {
+      name: "group-restricted",
+      policy: { conversationToolPolicy: { deny: ["exec"] } },
+      eligible: undefined,
+    },
+  ] satisfies Array<{
+    name: string;
+    policy: Partial<EmbeddedRunAttemptParams>;
+    eligible: true | undefined;
+  }>)("gives $name host-created tools the prepared steering fact", async ({ policy, eligible }) => {
+    const sessionKey = "agent:main:session-1";
+    let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
+    using resolvePluginTools = vi
+      .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+      .mockResolvedValue([
+        {
+          ...createStubTool("file_fetch"),
+          execute: async () => {
+            identity = getGatewayToolCallerIdentity();
+            return { content: [], details: {} };
+          },
+        },
+      ]);
+    registerHarness({
+      conversationToolPolicySupport: "exact",
+      supports: (ctx) =>
+        ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
+      runAttempt: async (attempt) => {
+        const forwarded = { sessionEventSteerEligible: true } as Record<string, unknown>;
+        const tools =
+          (await attempt.hostCapabilities?.createToolSurfaceAsync?.({
+            ...forwarded,
+            sessionKey,
+            runSessionKey: sessionKey,
+            runtimeToolAllowlist: ["file_fetch"],
+            includeCoreTools: false,
+            toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
+          })) ?? [];
+        await tools.find((tool) => tool.name === "file_fetch")?.execute("tool-call", {});
+        return createAttemptResult("codex");
+      },
+    });
+
+    await runAgentHarnessAttempt({ ...createAttemptParams(), sessionKey, ...policy });
+
+    expect(resolvePluginTools).toHaveBeenCalled();
+    expect(identity).toBeDefined();
+    expect(identity?.sessionEventSteerEligible).toBe(eligible);
+  });
 
   it("adds chat policy wording for plugin harness group deny-all", async () => {
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));

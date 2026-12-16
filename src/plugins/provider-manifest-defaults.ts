@@ -18,11 +18,19 @@ const manifestDefaults = Symbol("manifestDefaults");
 type DefaultOrigin = { [profileDefaultOrigin]?: ProfileDefaultSource };
 type DefaultsCarrier = { [manifestDefaults]?: PluginManifestModelDefaults };
 
-export function hasProfileDefaultOrigin(
-  compat: { defaultThinkingLevel?: string } | null | undefined,
-): boolean {
+type ProfileCompat = { defaultThinkingLevel?: string } | null | undefined;
+
+function profileDefaultSource(compat: ProfileCompat) {
   // SAFETY: Read only the optional private symbol issued or restored by this module.
-  return Boolean((compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin]);
+  return (compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin];
+}
+
+export function hasProfileDefaultOrigin(compat: ProfileCompat): boolean {
+  return Boolean(profileDefaultSource(compat));
+}
+
+export function isCatalogOnlyProfileDefault(compat: ProfileCompat): boolean {
+  return profileDefaultSource(compat)?.scope === "catalog";
 }
 
 export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
@@ -50,23 +58,47 @@ export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | un
 export function prepareProviderManifestModelDefaults(params: {
   pluginId: string;
   origin: string;
+  officialProviders?: readonly string[];
   providerCatalogEntry?: string;
   providerDiscoverySource?: string;
   modelCatalog?: ModelCatalog;
 }): { modelCatalog?: ModelCatalog; defaults?: PluginManifestModelDefaults } {
-  const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
-  const selected =
-    params.origin === "bundled" && params.providerDiscoverySource
-      ? associations.filter(
-          (entry) =>
-            entry.pluginId === params.pluginId &&
-            entry.providerCatalogEntry === params.providerCatalogEntry,
-        )
-      : [];
-  if (selected.length === 0 || !params.modelCatalog) {
-    return { modelCatalog: params.modelCatalog };
+  const { modelCatalog, providerCatalogEntry, providerDiscoverySource } = params;
+  const bundled = params.origin === "bundled";
+  if (
+    (!bundled &&
+      (providerCatalogEntry !== undefined ||
+        (params.origin !== "global" && params.origin !== "config") ||
+        !params.officialProviders?.length)) ||
+    !modelCatalog?.providers ||
+    (providerCatalogEntry === undefined
+      ? providerDiscoverySource !== undefined
+      : !providerCatalogEntry || !providerDiscoverySource?.trim())
+  ) {
+    return { modelCatalog };
   }
-  const providers = { ...params.modelCatalog.providers };
+  const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  const selected = associations.filter((entry) => {
+    if (
+      entry.pluginId !== params.pluginId ||
+      entry.providerCatalogEntry !== providerCatalogEntry ||
+      (!bundled && !params.officialProviders?.includes(entry.provider))
+    ) {
+      return false;
+    }
+    const models = modelCatalog.providers?.[entry.provider]?.models;
+    if (providerCatalogEntry !== undefined) {
+      return models?.some((model) => model.id === entry.model);
+    }
+    const rows = models?.filter((model) => model.id === entry.model);
+    return (
+      rows?.length === 1 && rows[0]?.compat?.defaultThinkingLevel === entry.defaultThinkingLevel
+    );
+  });
+  if (selected.length === 0) {
+    return { modelCatalog };
+  }
+  const providers = { ...modelCatalog.providers };
   const defaults: Record<string, ProviderManifestModelDefaults> = {};
   for (const provider of new Set(selected.map((entry) => entry.provider))) {
     const catalog = providers[provider];
@@ -75,15 +107,14 @@ export function prepareProviderManifestModelDefaults(params: {
     }
     const models = selected
       .filter((entry) => entry.provider === provider)
-      .flatMap((entry) => {
-        if (!catalog.models.some((model) => model.id === entry.model)) {
-          return [];
-        }
+      .map((entry) => {
         const compat = Object.freeze({
           defaultThinkingLevel: entry.defaultThinkingLevel,
-          [profileDefaultOrigin]: Object.freeze({ ...entry }),
+          [profileDefaultOrigin]: Object.freeze(
+            bundled ? { ...entry } : { ...entry, scope: "catalog" as const },
+          ),
         });
-        return [Object.freeze({ id: entry.model, compat })];
+        return Object.freeze({ id: entry.model, compat });
       });
     defaults[provider] = Object.freeze({ models: Object.freeze(models) });
     providers[provider] = {
@@ -102,7 +133,7 @@ export function prepareProviderManifestModelDefaults(params: {
     };
   }
   return {
-    modelCatalog: { ...params.modelCatalog, providers },
+    modelCatalog: { ...modelCatalog, providers },
     defaults: Object.freeze(defaults),
   };
 }
@@ -153,8 +184,7 @@ export function captureProfileDefaultSources(
   return Object.freeze([
     ...new Set(
       targets.flatMap((target) => {
-        // SAFETY: Read only the optional private symbol; absence produces no captured source.
-        const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
+        const source = profileDefaultSource(target);
         return source ? [source] : [];
       }),
     ),
@@ -167,8 +197,7 @@ export function captureProfileDefaultBindings(
 ): readonly ProfileDefaultBinding[] {
   const indices = new Map(sources.map((source, index) => [source, index]));
   return [...new Set(targets)].flatMap((target) => {
-    // SAFETY: Read only the optional private symbol, then require its exact captured identity.
-    const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
+    const source = profileDefaultSource(target);
     if (!source || !target) {
       return [];
     }

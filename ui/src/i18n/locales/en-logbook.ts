@@ -29,6 +29,8 @@ const enLogbook = {
       resume: "Resume capture",
       captureHint: "Queued snapshots can still be analyzed while capture is paused.",
       analyzeNow: "Analyze now",
+      captureUnconfirmed: "Couldn’t confirm the capture change.",
+      analysisUnconfirmed: "Couldn’t confirm that analysis started.",
     },
     empty: {
       title: "No activity yet.",
@@ -47,6 +49,7 @@ const enLogbook = {
       title: "Daily standup",
       generate: "Generate",
       refresh: "Regenerate",
+      unavailable: "Standup unavailable",
       empty: "Turn today's timeline into a ready-to-paste standup update.",
     },
     ask: {

@@ -33,7 +33,6 @@ function setup() {
     },
     evaluate: async () => {
       pane.evaluateHistoryEdge();
-      // Join the production load rather than waiting on timers.
       if (pane.history.loadingOlder) {
         await pane.loadOlderMessages();
       }
@@ -64,7 +63,6 @@ it("reuses the observed scroll offset until a resized viewport reaches the start
   expect(request).not.toHaveBeenCalled();
   expect(geometry).not.toHaveBeenCalled();
 
-  // Layout can publish a native clamp without a new scroll event.
   setHeight(400);
   observedScrollTop = 0;
   thread.scrollTop = 0;

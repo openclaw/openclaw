@@ -44,10 +44,8 @@ const parserTarget: Target = {
   method: true,
 };
 const states = new WeakMap<Page, ProbeState>();
-// Different scenarios commonly fetch identical immutable production assets.
 const transformed = new Map<string, Transformation>();
 
-/** Babel's child dictionaries include non-node metadata and arrays. */
 function isNode(value: unknown): value is Node {
   return (
     typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
@@ -113,7 +111,6 @@ function originalTargets(map: SourceMap, selected: Target[]): OriginalTarget[] {
       ) {
         found.push({
           ...target,
-          // Function headers identify the owner without accidentally matching nested callbacks.
           line: fn.loc.start.line - 1,
           column: fn.loc.start.column,
           endLine: fn.body.loc.start.line - 1,
@@ -231,7 +228,6 @@ declare global {
   }
 }
 
-/** Diagnostic only: route interception disables HTTP caching and alters generated code. */
 export async function installHeavyCountProbe(
   page: Page,
   options: { markdownParserRender?: boolean; targetPrefix?: string } = {},
@@ -263,14 +259,12 @@ export async function installHeavyCountProbe(
       }
       const body = await response.text();
       const reference = [...body.matchAll(/\/\/[#@]\s*sourceMappingURL=([^\s]+)/gu)].at(-1)?.[1];
-      // Release builds can omit the comment while still emitting hidden source maps.
       const mapUrl = new URL(
         reference ?? `${new URL(route.request().url()).pathname}.map`,
         route.request().url(),
       );
       const mapResponse = await page.request.get(mapUrl.href);
       if (!reference && mapResponse.status() === 404) {
-        // Rolldown's runtime and generated locale modules have no source maps.
         state.unmappedAssets.add(new URL(route.request().url()).pathname);
         await route.fulfill({ response });
         return;

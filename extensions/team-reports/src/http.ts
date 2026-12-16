@@ -46,7 +46,6 @@ function pathSegments(
   rawUrl: string,
   basePath: string,
 ): { path: string; segments: string[] } | undefined {
-  // WHATWG URL normalization removes dot segments, so validate the request target first.
   const path = rawUrl.split("?")[0] ?? "";
   if (path !== basePath && !path.startsWith(`${basePath}/`)) {
     return undefined;
@@ -116,7 +115,6 @@ export function createTeamReportsHttpHandler(options: {
   displayTimezone: string;
   sessionRouting: () => Pick<PageContext, "controlUiBasePath" | "mainKey">;
   workSessions: typeof listWorkSessions;
-  /** The plugin's shipped `assets` directory; the dist bundle flattens `src/`, so callers resolve it from the plugin root. */
   assetsDir: string;
   getStore: () => TeamReportsStore | undefined | Promise<TeamReportsStore | undefined>;
   status: () => Promise<unknown>;
@@ -132,7 +130,6 @@ export function createTeamReportsHttpHandler(options: {
       body: string | Buffer,
       headers: Record<string, string> = {},
     ) => {
-      // Discovery and stored-report reads can outlive the admitted browser grant.
       await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
       res.writeHead(status, {
         "Content-Type": typeof body === "string" ? `${contentType}; charset=utf-8` : contentType,
@@ -319,7 +316,6 @@ export function createTeamReportsHttpHandler(options: {
       const members = stored.report.members.map((member) => {
         const person = personFromReport(member);
         const aliases = new Set(person.github.map((login) => login.toLowerCase()));
-        // Reports retain old aliases; use current configured aliases as additional verified lookup keys.
         const matches = configured.filter((entry) =>
           entry.github.some((login) => aliases.has(login.toLowerCase())),
         );

@@ -23,6 +23,7 @@ import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
 import { withContentGitSlot } from "./git-content-budget.js";
 import { startGitOperationTiming } from "./git-operation-timing.js";
+import { isLocalOnlyGit, withLocalOnlyGit } from "./git-transport-policy.js";
 import { restoreGitWorkerFailure, serializeGitWorkerFailure } from "./git-worker-context.js";
 import type {
   GitWorkerCommand,
@@ -50,6 +51,7 @@ const POOL_OWNERS = [
   "summary",
   "content",
   "workspace",
+  "workspaceReconciliationOutput",
   "worktrees",
   "worktreeMaintenance",
   "worktreeAdmissionEviction",
@@ -162,11 +164,14 @@ function poolFor(
             command.type === "github.profile-stage" ||
             command.type === "github.profile-refresh"
           ? "worktrees"
-          : command.type.startsWith("workspace.")
-            ? "workspace"
-            : contentRead
-              ? "content"
-              : "reads";
+          : command.type === "workspace.reconcile.patch" ||
+              command.type === "workspace.reconcile.diff"
+            ? "workspaceReconciliationOutput"
+            : command.type.startsWith("workspace.")
+              ? "workspace"
+              : contentRead
+                ? "content"
+                : "reads";
   return (state[owner] ??= createOwnedWorkerTaskPool(
     {
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.gitOperations),
@@ -179,13 +184,15 @@ function poolFor(
               ? "compute"
               : "writer",
       workerOptions:
-        owner === "summary" || owner === "workspace"
+        owner === "summary" || owner === "workspace" || owner === "workspaceReconciliationOutput"
           ? { resourceLimits: { maxOldGenerationSizeMb: owner === "summary" ? 512 : 1024 } }
           : undefined,
       idleTimeoutMs: owner === "reads" ? 120_000 : undefined,
       sharedCompute: owner === "workspace",
     },
-    owner === "content" || owner === "workspace" ? { retainOneIdleWorker: true } : undefined,
+    owner === "content" || owner === "workspace" || owner === "workspaceReconciliationOutput"
+      ? { retainOneIdleWorker: true }
+      : undefined,
   ));
 }
 
@@ -271,6 +278,7 @@ async function executeOperation(
   baseEnv: NodeJS.ProcessEnv,
   options: GitWorkerOperationOptions,
 ): Promise<GitWorkerResult> {
+  const localOnlyGit = isLocalOnlyGit();
   const observedAt = operationDiagnostics.hasSubscribers ? performance.now() : undefined;
   const contentRoot =
     command.type === "checkout.diff" || command.type === "checkout.baseline"
@@ -536,7 +544,11 @@ async function executeOperation(
           throw new Error("Invalid Git worker request batch");
         }
         const pending = Promise.all(
-          value.input.requests.map((item) => request(item, context.signal)),
+          value.input.requests.map((item) =>
+            localOnlyGit
+              ? withLocalOnlyGit(() => request(item, context.signal))
+              : request(item, context.signal),
+          ),
         ).then((replies): WorkerTaskResponse => ({
           input: replies.map((response) => response.input),
           transferList: [...new Set(replies.flatMap((response) => response.transferList ?? []))],

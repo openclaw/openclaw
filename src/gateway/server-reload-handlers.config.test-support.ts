@@ -93,6 +93,7 @@ export function createHotTailPlan(overrides: Partial<GatewayReloadPlan> = {}): G
     reloadPlugins: false,
     restartChannels: new Set(),
     disposeMcpRuntimes: false,
+    reconcileTailscaleSandbox: false,
     noopPaths: [],
     ...overrides,
   };

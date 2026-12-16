@@ -11,8 +11,8 @@ import {
   isRecord,
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { VOLCENGINE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
-const DEFAULT_VOICE = "en_female_anna_mars_bigtts";
 const DEFAULT_CLUSTER = "volcano_tts";
 const DEFAULT_RESOURCE_ID = "seed-tts-1.0";
 const DEFAULT_APP_KEY = "aGjiRDfUWi";
@@ -70,9 +70,7 @@ function parseSeedTtsFrames(text: string): VolcengineTtsResponse[] {
 
   try {
     return [toTtsResponse(parseJsonObject(trimmed, "BytePlus Seed Speech"))];
-  } catch {
-    // The HTTP API streams JSON frames; Response.text() preserves line breaks.
-  }
+  } catch {}
 
   const frames: VolcengineTtsResponse[] = [];
   for (const line of trimmed.split(/\r?\n/)) {
@@ -119,7 +117,7 @@ function normalizeVolcengineProviderConfig(rawConfig: Record<string, unknown>) {
     voice:
       trimToUndefined(raw?.voice) ??
       trimToUndefined(process.env.VOLCENGINE_TTS_VOICE) ??
-      DEFAULT_VOICE,
+      VOLCENGINE_SPEECH_DEFAULTS.voice,
     cluster:
       trimToUndefined(raw?.cluster) ??
       trimToUndefined(process.env.VOLCENGINE_TTS_CLUSTER) ??
@@ -197,7 +195,6 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
         gender: v.includes("_female_") ? "female" : "male",
       })),
 
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
@@ -218,7 +215,10 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
       const voice = trimToUndefined(overrides?.voice) ?? cfg.voice;
       const { cluster, resourceId, appKey } = cfg;
       const baseUrl = cfg.baseUrl ?? (apiKey ? BYTEPLUS_SEED_TTS_URL : VOLCENGINE_LEGACY_TTS_URL);
-      const speedRatio = normalizeSpeedRatio(overrides?.speedRatio) ?? cfg.speedRatio ?? 1;
+      const speedRatio =
+        normalizeSpeedRatio(overrides?.speedRatio) ??
+        cfg.speedRatio ??
+        VOLCENGINE_SPEECH_DEFAULTS.speed;
       const emotion = trimToUndefined(overrides?.emotion) ?? cfg.emotion;
       const { text, timeoutMs } = req;
       const { canonicalizeBase64 } = await import("openclaw/plugin-sdk/media-runtime");

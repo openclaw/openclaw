@@ -147,7 +147,6 @@ describe("renderUpdates", () => {
   ] as const)("names the %s state and its action", (status, update, title, action) => {
     renderUpdates({ update });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
-    // Up to date still offers a manual update (it may reinstall), just not as the lead action.
     const lead = button(action, now());
     expect(lead?.disabled).toBe(false);
     expect(lead?.classList.contains("primary")).toBe(status === "available");
@@ -365,13 +364,11 @@ describe("renderUpdates", () => {
     const request = vi.fn(() => (request.mock.calls.length === 1 ? failing : retried).promise);
     renderUpdates({ historyClient: { request } as never });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
-    // Policy stays usable while the history read is pending.
     expect(toggle("Automatic updates")).toBeDefined();
     failing.reject(new Error("Request failed"));
     await waitForSolid(() =>
       expect(container.textContent).toContain("Couldn’t load recent updates."),
     );
-    // The typical-update estimate reads the same history; its failure stays in the timeline.
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
     expect(toggle("Automatic updates")).toBeDefined();
     button("Retry")!.click();
@@ -488,7 +485,6 @@ describe("renderUpdates", () => {
     expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
     expect(entry.textContent!.split("Run openclaw update plugins.")).toHaveLength(2);
     expect(entry.textContent).toContain("discord: install failed");
-    // One recent attempt: the full history stays one link away.
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
   });
 
@@ -533,8 +529,6 @@ describe("renderUpdates", () => {
   });
 
   it("reports a configless extended-stable package install by the Gateway channel and gates auto-apply", () => {
-    // A direct `npm install -g openclaw@extended-stable` never writes update.channel;
-    // the Gateway still resolves and publishes extended-stable as the schedule channel.
     renderUpdates({
       configObject: { update: { auto: { enabled: true } } },
       update: {

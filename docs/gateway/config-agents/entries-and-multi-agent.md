@@ -97,7 +97,7 @@ for provider examples and precedence.
 - `subagents.maxConcurrent`: max concurrent child-agent runs per immediate spawning/controller session. Default: `8`; independent sessions have independent budgets. Codex-native subagents use Codex's separate scheduler and limits.
 - `subagents.maxChildrenPerAgent`: separate admission limit on active children a single agent session can spawn. Default: `5`.
 - `subagents.maxSpawnDepth`: max nesting depth for sub-agent spawning (`1`-`5`). Default: `5`; set `1` to make direct children leaves.
-- `subagents.archiveAfterMinutes`: age before completed subagent state is archived. Default: `60`.
+- `subagents.archiveAfterMinutes`: [retention window for eligible sub-agent runs](/tools/subagents/thread-bound-sessions#auto-archive). Default: `60`.
 
 ---
 

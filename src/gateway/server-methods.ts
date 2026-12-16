@@ -31,7 +31,7 @@ import {
 import { errorShapeFromError } from "./error-shape.js";
 import { createExpectedProfileBinding } from "./expected-profile.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
-import type { GatewayMethodRegistryView } from "./methods/descriptor.js";
+import type { GatewayMethodRegistryView, GatewayMethodServices } from "./methods/descriptor.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodDescriptorsFromHandlers,
@@ -85,6 +85,7 @@ export { coreGatewayHandlers };
 
 export function createRequestGatewayMethodRegistry(
   extraHandlers?: GatewayRequestHandlers,
+  methodServices?: GatewayMethodServices,
 ): GatewayMethodRegistry {
   const gatewayPluginRegistry = getActivePluginRegistry();
   const gatewayPluginHandlers = gatewayPluginRegistry?.gatewayHandlers ?? {};
@@ -112,6 +113,7 @@ export function createRequestGatewayMethodRegistry(
       }),
     ],
     gatewayPluginRegistry ?? undefined,
+    methodServices,
   );
 }
 
@@ -301,7 +303,11 @@ export async function handleGatewayRequest(
   const methodRegistry =
     opts.methodRegistry?.getHandler(req.method) !== undefined
       ? opts.methodRegistry
-      : createRequestGatewayMethodRegistry(opts.extraHandlers);
+      : createRequestGatewayMethodRegistry(
+          opts.extraHandlers,
+          opts.methodRegistry?.methodServices ??
+            context.getGatewayMethodRegistry?.()?.methodServices,
+        );
   using diffTiming =
     req.method === "sessions.diff"
       ? startDiffReadTiming("sessions.diff", diagnostics?.startedAt)
