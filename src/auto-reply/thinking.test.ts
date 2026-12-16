@@ -254,6 +254,15 @@ describe("profile-owned catalog defaults", () => {
       effective: "minimal",
     },
     {
+      provider: "xai",
+      model: "grok-4.5",
+      profileId: "openclaw/xai-grok-frontier",
+      level: "high" as const,
+      levels: ["low", "medium", "high"],
+      excluded: "high",
+      effective: "medium",
+    },
+    {
       provider: "zai",
       model: "glm-5.4",
       profileId: "openclaw/zai-glm-5-4",

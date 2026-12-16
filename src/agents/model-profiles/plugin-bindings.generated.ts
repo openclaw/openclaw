@@ -54,6 +54,7 @@ import { TENCENT_TOKENPLAN_HY4_MODEL_PROFILE } from "./tencent-tokenplan-hy4.gen
 import { VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE } from "./vercel-claude-opus-4-6.generated.js";
 import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
 import { XAI_GROK_43_MODEL_PROFILE } from "./xai-grok-4-3.generated.js";
+import { XAI_GROK_FRONTIER_MODEL_PROFILE } from "./xai-grok-frontier.generated.js";
 import { XIAOMI_MIMO_2_5_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-5-pro.generated.js";
 import { XIAOMI_MIMO_2_5_MODEL_PROFILE } from "./xiaomi-mimo-2-5.generated.js";
 import { XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE } from "./xiaomi-mimo-2-6-flash.generated.js";
@@ -74,6 +75,9 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
   [XAI_GROK_43_MODEL_PROFILE, { canonicalModelId: "grok-4.3" }],
+  [XAI_GROK_FRONTIER_MODEL_PROFILE, { canonicalModelId: "grok-4.5" }],
+  [XAI_GROK_FRONTIER_MODEL_PROFILE, { canonicalModelId: "grok-4.6" }],
+  [XAI_GROK_FRONTIER_MODEL_PROFILE, { canonicalModelId: "grok-4.7" }],
   [AMAZON_BEDROCK_ERGO_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-ergo" }],
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
