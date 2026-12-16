@@ -12,6 +12,7 @@ import {
   InvalidDeliveryReceiptError,
   parseHandleEpoch,
   PipelineError,
+  ProtocolError,
   type AuditStore,
   type GuardAdapter,
   type ReplayStore,
@@ -514,6 +515,25 @@ export class ReefMessageFlow {
           "Reef replay state is at capacity; entry parked for retry",
         );
       }
+      if (isUnopenableEnvelopeError(error, envelope.ts)) {
+        // Park instead of failing the inbox, so later mail from every friend keeps flowing.
+        // The sender sees the usual delivery-delay notice. The park lives in memory, so a
+        // Gateway restart or guard policy change records the same envelope once more.
+        await this.options.audit.appendEvent("inbox_unopenable", {
+          id: envelope.id,
+          peer: relayPeer,
+          code: error.code,
+        });
+        this.parkedEntries.set(entryId, {
+          envelopeHash: sha256Hex(canonicalBytes(envelope)),
+          policyVersion,
+          expiresAt: Number.POSITIVE_INFINITY,
+          assertCurrent: () => {},
+        });
+        throw new ReefInboxEntryParkedError(
+          `Reef message ${envelope.id} from @${relayPeer} cannot be opened (${error.code})`,
+        );
+      }
       throw error;
     }
     if (!result.body || (await this.options.delivered.status(envelope.id)) === "delivered") {
@@ -578,6 +598,25 @@ function isParkedInboundPipelineError(error: PipelineError): boolean {
     error.verdict?.decision === "deny" &&
     error.verdict.category === "guard_failure"
   );
+}
+
+// Failures that can never succeed on retry. Replay races and envelopes dated in the future
+// (clock skew) can still open later, so they keep failing the inbox for a retry.
+function isUnopenableEnvelopeError(error: unknown, ts: number): error is ProtocolError {
+  if (!(error instanceof ProtocolError)) {
+    return false;
+  }
+  switch (error.code) {
+    case "bad_signature":
+    case "wrong_recipient":
+    case "too_large":
+    case "malformed":
+      return true;
+    case "expired":
+      return ts * 1000 <= Date.now();
+    default:
+      return false;
+  }
 }
 
 function isPluginStateCapacityError(error: unknown): boolean {

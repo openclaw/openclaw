@@ -3,6 +3,7 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalBytes,
+  generateIdentity,
   guardInstructions,
   openClaimed,
   sha256Hex,
@@ -19,6 +20,7 @@ import {
   envelope,
   inbox,
   peerTrust,
+  reefKeys,
   resetFlowStoresForTests,
 } from "./flow.test-helpers.js";
 import { createConfiguredGuard } from "./guard.js";
@@ -265,6 +267,46 @@ describe("ReefMessageFlow inbound", () => {
     expect(receipt).toMatchObject({ id, status: "rejected", category: "guard_deny" });
     expect(verifyReceipt(receipt, bob.signing.publicKey)).toBe(true);
   });
+
+  it.each([
+    ["sealed to another key", "malformed"],
+    ["signed by another key", "bad_signature"],
+  ] as const)(
+    "parks and records a message %s once, then keeps delivering later mail",
+    async (variant, code) => {
+      const {
+        peerKeys: alice,
+        keys: bob,
+        relay,
+        classifier,
+        onIngress,
+        audit,
+        flow,
+      } = await createFlow();
+      const id = "01JZ0000000000000000000107";
+      const unopenable =
+        variant === "sealed to another key"
+          ? await envelope(alice, reefKeys(), id, "cannot be opened")
+          : await envelope(generateIdentity(), bob, id, "cannot be opened");
+
+      for (const seq of [1, 2]) {
+        await expect(flow.processEntries([inbox(unopenable, seq)])).rejects.toBeInstanceOf(
+          ReefInboxEntryParkedError,
+        );
+      }
+      const recorded = (await audit.entries()).filter(
+        (row) => row.event.type === "inbox_unopenable",
+      );
+      expect(recorded.map((row) => row.event.payload)).toEqual([{ id, peer: "alice", code }]);
+      expect(classifier.classify).not.toHaveBeenCalled();
+      expect(relay.acknowledge).not.toHaveBeenCalled();
+
+      const later = "01JZ0000000000000000000108";
+      await flow.processEntries([inbox(await envelope(alice, bob, later, "still flowing"), 3)]);
+      expect(onIngress).toHaveBeenCalledOnce();
+      expect(onIngress.mock.calls[0]![0]).toMatchObject({ id: later, text: "still flowing" });
+    },
+  );
 
   it("rejects unapproved and safety-number-changed senders before guard or ack", async () => {
     const { peerKeys: alice, keys: bob, relay, classifier, trusted, flow } = await createFlow();
