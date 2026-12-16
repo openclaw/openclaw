@@ -122,15 +122,15 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
       policy.mockImplementation(({ context }) =>
         available ? provider.resolveThinkingProfile?.(context) : undefined,
       );
-      for (const row of [model, restricted]) {
-        const input = { ...route, model: row, agentRuntime: "openclaw" };
+      for (const candidateModel of [model, restricted]) {
+        const input = { ...route, model: candidateModel, agentRuntime: "openclaw" };
         const initial = available ? "off" : "medium";
         expect(resolveInitialThinkLevel(input)).toBe(initial);
         expect(resolveInitialThinkLevel({ ...input, preparedModelProfile: authored })).toBe(
           initial,
         );
         expect(resolveInitialThinkLevel({ ...input, preparedModelProfile: named })).toBe(
-          row === model ? "max" : "high",
+          candidateModel === model ? "max" : "high",
         );
       }
     }
