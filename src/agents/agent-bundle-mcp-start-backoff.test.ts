@@ -440,18 +440,23 @@ it("holds explicit listings during a shared cooldown without blocking cached too
   await first.getCatalog();
   await sibling.getCatalog();
   listRateLimit = "30";
-  await expect(first.listTools!("remote")).rejects.toThrow("HTTP 429");
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await expect(first.listTools!("remote")).rejects.toThrow("HTTP 429");
+    await expect(sibling.listTools!("remote")).rejects.toThrow("server unavailable; retry after");
+    if (attempt < 2) {
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+  }
   listRateLimit = undefined;
-  await expect(sibling.listTools!("remote")).rejects.toThrow("server unavailable; retry after");
   await first.callTool("remote", "probe", {});
   await sibling.callTool("remote", "probe", {});
-  expect(listRequests).toBe(3);
+  expect(listRequests).toBe(5);
   expect(initializes).toBe(2);
   await vi.advanceTimersByTimeAsync(30_000);
   await expect(sibling.listTools!("remote")).resolves.toMatchObject({
     tools: [expect.objectContaining({ name: "probe" })],
   });
-  expect(listRequests).toBe(4);
+  expect(listRequests).toBe(6);
 });
 
 it("holds connected catalog refreshes during a shared cooldown without blocking cached tools", async () => {

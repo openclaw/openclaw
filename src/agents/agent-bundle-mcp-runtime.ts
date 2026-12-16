@@ -211,6 +211,9 @@ function createServerMcpRuntime(
       clearServerFailures();
       return result;
     } catch (error) {
+      if (error instanceof McpStartupBackoffError) {
+        throw error;
+      }
       const {
         lifecycle: { isMcpHttpSessionExpired },
         errors: {
@@ -824,8 +827,8 @@ function createServerMcpRuntime(
     async listTools(requestedServer, requestParams) {
       const session = await getActiveSession(requestedServer);
       return toLegacyMcpListToolsResult(
-        await runCatalogRequest(() =>
-          runGuardedMcpRequest(session, (signal) =>
+        await runGuardedMcpRequest(session, (signal) =>
+          runCatalogRequest(() =>
             session.client.request(
               { method: "tools/list", params: requestParams },
               mcpListToolsResultSchema,
