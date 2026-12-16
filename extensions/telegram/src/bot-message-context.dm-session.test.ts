@@ -415,23 +415,41 @@ describe("Telegram recorded session destinations", () => {
   it("matches private topic titles across two explicitly bound accounts sharing a session", async () => {
     cfg.session = { ...cfg.session, dmScope: "main" };
     cfg.channels!.telegram!.accounts = { atlas: {}, skynet: {} };
-    cfg.bindings = ["atlas", "skynet"].map((accountId)=>({ agentId:"main", match:{channel:"telegram",accountId} }));
+    cfg.bindings = ["atlas", "skynet"].map((accountId) => ({
+      agentId: "main",
+      match: { channel: "telegram", accountId },
+    }));
     const atlas = await createBot(false, true, cfg, true, "atlas");
     const skynet = await createBot(false, true, cfg, true, "skynet");
-    const topic = { message_thread_id:77, is_topic_message:true };
-    const speak = async(bot:Bot,name:string) => {
-      await receive(bot,{...commandMessage("Read this topic"),chat,...topic});
-      expect(harness.replySpy.mock.calls.at(-1)?.[0]).toMatchObject({SessionKey:privateTopicKey,ThreadLabel:name});
-      await vi.waitFor(()=>expect(entry(privateTopicKey)?.topicName).toBe(name));
+    const topic = { message_thread_id: 77, is_topic_message: true };
+    const speak = async (bot: Bot, name: string) => {
+      await receive(bot, { ...commandMessage("Read this topic"), chat, ...topic });
+      expect(harness.replySpy.mock.calls.at(-1)?.[0]).toMatchObject({
+        SessionKey: privateTopicKey,
+        ThreadLabel: name,
+      });
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(name));
     };
-    await receive(atlas,serviceMessage({...topic,forum_topic_created:{name:"Atlas books",icon_color:7322096}}));
-    await speak(atlas,"Atlas books");
+    await receive(
+      atlas,
+      serviceMessage({
+        ...topic,
+        forum_topic_created: { name: "Atlas books", icon_color: 7322096 },
+      }),
+    );
+    await speak(atlas, "Atlas books");
     const prior = entry(privateTopicKey);
-    await receive(skynet,serviceMessage({...topic,forum_topic_created:{name:"Skynet books",icon_color:7322096}}));
+    await receive(
+      skynet,
+      serviceMessage({
+        ...topic,
+        forum_topic_created: { name: "Skynet books", icon_color: 7322096 },
+      }),
+    );
     expect(entry(privateTopicKey)?.delivery).toEqual(prior?.delivery);
     expect(entry(privateTopicKey)?.topicName).toBe("Atlas books");
-    await speak(skynet,"Skynet books");
-    await speak(atlas,"Atlas books");
+    await speak(skynet, "Skynet books");
+    await speak(atlas, "Atlas books");
   });
 
   it("keeps a quoted explicit placeholder on a first message without a session", async () => {

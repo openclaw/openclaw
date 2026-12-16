@@ -683,37 +683,54 @@ describe("Telegram physical send acceptance over HTTP", () => {
   });
 
   it("matches private topic titles before editing a shared account session", async () => {
-    await withOpenClawTestState({ prefix: "telegram-shared-rename-" },async()=>{
+    await withOpenClawTestState({ prefix: "telegram-shared-rename-" }, async () => {
       const scope = {
-        storePath:resolveStorePath(undefined, {agentId:"main"}),
-        sessionKey:"agent:main:main:thread:123:77",
+        storePath: resolveStorePath(undefined, { agentId: "main" }),
+        sessionKey: "agent:main:main:thread:123:77",
       };
       const shared = {
         ...cfg,
-        session:{dmScope:"main" as const},
-        bindings:["alerts","work"].map((accountId)=>({agentId:"main",match:{channel:"telegram",accountId}})),
-        channels:{telegram:{...cfg.channels.telegram,accounts:{alerts:{},work:{}}}},
+        session: { dmScope: "main" as const },
+        bindings: ["alerts", "work"].map((accountId) => ({
+          agentId: "main",
+          match: { channel: "telegram", accountId },
+        })),
+        channels: { telegram: { ...cfg.channels.telegram, accounts: { alerts: {}, work: {} } } },
       };
       const before = await recordSessionMetaFromInbound({
         ...scope,
-        ctx:{
-          Provider:"telegram",ChatType:"direct",From:"telegram:direct:123",To:"telegram:123",
-          AccountId:"alerts",MessageThreadId:77,ThreadLabel:"Notifications",ThreadLabelSource:"explicit",
+        ctx: {
+          Provider: "telegram",
+          ChatType: "direct",
+          From: "telegram:direct:123",
+          To: "telegram:123",
+          AccountId: "alerts",
+          MessageThreadId: 77,
+          ThreadLabel: "Notifications",
+          ThreadLabelSource: "explicit",
         },
       });
       expect(before?.topicName).toBe("Notifications");
-      const rename=(accountId:string,name:string)=>editForumTopicTelegram("123",77,{cfg:shared,api:bot.api,accountId,name});
-      await rename("work","Planning");
+      const rename = (accountId: string, name: string) =>
+        editForumTopicTelegram("123", 77, { cfg: shared, api: bot.api, accountId, name });
+      await rename("work", "Planning");
       expect(await getSessionEntryAsync(scope)).toEqual(before);
-      const route = { channel:"telegram", accountId:"work", to:"telegram:123", threadId:"77" };
-      const foreign = await getSessionEntryAsync({...scope,threadTitleFor:route});
+      const route = { channel: "telegram", accountId: "work", to: "telegram:123", threadId: "77" };
+      const foreign = await getSessionEntryAsync({ ...scope, threadTitleFor: route });
       expect(foreign?.topicName).toBeUndefined();
       expect(foreign?.topicNameSource).toBeUndefined();
-      await rename("alerts","On call");
-      expect(await getSessionEntryAsync({...scope,threadTitleFor:{...route,accountId:"alerts"}})).toMatchObject({
-        topicName:"On call", delivery:before?.delivery,updatedAt:before?.updatedAt,
+      await rename("alerts", "On call");
+      expect(
+        await getSessionEntryAsync({ ...scope, threadTitleFor: { ...route, accountId: "alerts" } }),
+      ).toMatchObject({
+        topicName: "On call",
+        delivery: before?.delivery,
+        updatedAt: before?.updatedAt,
       });
-      expect(requests.map(request=>request.method)).toEqual(["editForumTopic","editForumTopic"]);
+      expect(requests.map((request) => request.method)).toEqual([
+        "editForumTopic",
+        "editForumTopic",
+      ]);
     });
   });
 

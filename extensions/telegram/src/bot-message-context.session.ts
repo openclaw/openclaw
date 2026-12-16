@@ -376,8 +376,11 @@ export async function buildTelegramInboundContextPayload(
   const scope = { storePath, sessionKey: route.sessionKey };
   const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
   const prior = useSavedTitle
-    ? await sessionRuntime.getSessionEntryAsync({ ...scope, readConsistency: "latest",
-        threadTitleFor: telegramPrivateTopicRoute(route.accountId,chatId,threadSpec) })
+    ? await sessionRuntime.getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+      })
     : undefined;
   const previousTimestamp = useSavedTitle
     ? prior?.updatedAt

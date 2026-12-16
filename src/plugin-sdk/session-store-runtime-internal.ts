@@ -24,7 +24,9 @@ export type SessionStoreEntrySummary = {
 };
 
 export async function getSessionEntryAsync(
-  params: SessionStoreReadParams & { threadTitleFor?: Required<Pick<DeliveryContext,"channel"|"accountId"|"to"|"threadId">> },
+  params: SessionStoreReadParams & {
+    threadTitleFor?: Required<Pick<DeliveryContext, "channel" | "accountId" | "to" | "threadId">>;
+  },
 ): Promise<SessionEntry | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(toSessionAccessScope(params));
   if (!entry) {

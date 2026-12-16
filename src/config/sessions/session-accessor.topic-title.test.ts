@@ -123,12 +123,16 @@ it("publishes private Telegram topic renames when conversation label is the send
     updatedAt: 123,
   });
   const delivery = loadSessionEntry(scope)?.delivery;
-  for (const other of [{AccountId:"work"}, {To:"telegram:42002"}, {MessageThreadId:78}]) {
-    await recordInboundSessionMeta({
-      ...scope,createIfMissing:false,
-      ctx:{...ctx,...other,ThreadLabel:"Other title",ThreadLabelSource:"explicit"},
-    },{keepDeliveryRoute:true});
-    expect(loadSessionEntry(scope)).toMatchObject({topicName:expectedTitle,delivery});
+  for (const other of [{ AccountId: "work" }, { To: "telegram:42002" }, { MessageThreadId: 78 }]) {
+    await recordInboundSessionMeta(
+      {
+        ...scope,
+        createIfMissing: false,
+        ctx: { ...ctx, ...other, ThreadLabel: "Other title", ThreadLabelSource: "explicit" },
+      },
+      { keepDeliveryRoute: true },
+    );
+    expect(loadSessionEntry(scope)).toMatchObject({ topicName: expectedTitle, delivery });
   }
   expectedTitle = "Test 6";
   await recordInboundSessionMeta(

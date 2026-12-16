@@ -140,7 +140,10 @@ export function prepareSessionMetaPatch(params: {
           name: normalizeOptionalString(params.ctx.ThreadLabel),
           source: params.ctx.ThreadLabelSource,
           route: channelRouteCompactKey({
-            channel:sourceChannel, accountId:params.ctx.AccountId, to:params.ctx.OriginatingTo ?? params.ctx.To, threadId:params.ctx.MessageThreadId,
+            channel: sourceChannel,
+            accountId: params.ctx.AccountId,
+            to: params.ctx.OriginatingTo ?? params.ctx.To,
+            threadId: params.ctx.MessageThreadId,
           }),
           matchExisting: params.matchExistingThread || params.keepDeliveryRoute,
         }

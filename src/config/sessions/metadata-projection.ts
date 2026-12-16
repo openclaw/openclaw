@@ -47,7 +47,12 @@ export type PreparedSessionMetaPatch = {
   origin: SessionOrigin | undefined;
   internalTurn: boolean;
   clearAvatar: boolean;
-  privateThreadTitle?: { name?: string; source?: SessionEntry["topicNameSource"] | "created"; route?:string; matchExisting?: boolean };
+  privateThreadTitle?: {
+    name?: string;
+    source?: SessionEntry["topicNameSource"] | "created";
+    route?: string;
+    matchExisting?: boolean;
+  };
 };
 
 export function isRouteIdentityOriginLabel(
@@ -240,15 +245,21 @@ export function projectSessionMetaPatch(params: {
       return clientPatch;
     }
     const prior = matches ? params.existing : undefined;
-    const replace = title.name && (!prior?.topicName || title.source === "explicit" ||
-      (title.source === undefined && prior.topicNameSource !== "explicit"));
+    const replace =
+      title.name &&
+      (!prior?.topicName ||
+        title.source === "explicit" ||
+        (title.source === undefined && prior.topicNameSource !== "explicit"));
     if (replace || (!matches && params.existing?.topicName)) {
       metadataPatch = {
         ...clientPatch,
         topicName: title.name,
         topicNameRoute: title.name ? title.route : undefined,
-        topicNameSource: title.source === "created" ? "explicit" : title.source ??
-          (prior?.topicName === title.name ? prior?.topicNameSource : undefined),
+        topicNameSource:
+          title.source === "created"
+            ? "explicit"
+            : (title.source ??
+              (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
       };
     }
   }

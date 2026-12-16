@@ -96,52 +96,57 @@ describe("registerMessageThreadCommands", () => {
   it.each([
     { target: "room-1:topic:77", expected: "telegram" },
     { target: "topic-chat:room-1:topic:77", expected: "topic-chat" },
-  ])("selects the channel from a cold registry before adapting a reply to $target", async ({target, expected}) => {
-    const thirdParty = getChannelPlugin("topic-chat")!;
-    const plugin = {
-      ...createChannelTestPluginBase({ id: "telegram" }),
-      outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
-      actions: thirdParty.actions,
-    };
-    const plugins = expected === "telegram" ? [plugin] : [plugin, thirdParty];
-    setActivePluginRegistry(createTestRegistry([]));
-    const release = vi.fn(async () => {});
-    const loader = await import("../../../plugins/loader.js");
-    const inspection = vi
-      .spyOn(loader, "acquirePluginRegistryForInspection")
-      .mockResolvedValueOnce({
-        registry: createTestRegistry(plugins.map((entry) => ({ pluginId: entry.id, source: "test", plugin: entry }))),
-        release,
-      });
-    try {
-      await createMessageCliProgram(plugins.map((entry) => entry.id).join("|")).parseAsync(
-        [
-          "message",
-          "thread",
-          "reply",
-          "-t",
-          target,
-          "-m",
-          "hello",
-          "--media",
-          "./diagram.png",
-          "--dry-run",
-        ],
-        { from: "user" },
-      );
-      expect(inspection).toHaveBeenCalledOnce();
-      expect(release).toHaveBeenCalledOnce();
-      const call = messageCliMocks.command.mock.calls[0]?.[0];
-      expect(call).toMatchObject({
-        action: "send",
-        channel: expected,
-        mediaUrls: ["./diagram.png"],
-      });
-      expect(call).not.toHaveProperty("media");
-    } finally {
-      inspection.mockRestore();
-    }
-  });
+  ])(
+    "selects the channel from a cold registry before adapting a reply to $target",
+    async ({ target, expected }) => {
+      const thirdParty = getChannelPlugin("topic-chat")!;
+      const plugin = {
+        ...createChannelTestPluginBase({ id: "telegram" }),
+        outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
+        actions: thirdParty.actions,
+      };
+      const plugins = expected === "telegram" ? [plugin] : [plugin, thirdParty];
+      setActivePluginRegistry(createTestRegistry([]));
+      const release = vi.fn(async () => {});
+      const loader = await import("../../../plugins/loader.js");
+      const inspection = vi
+        .spyOn(loader, "acquirePluginRegistryForInspection")
+        .mockResolvedValueOnce({
+          registry: createTestRegistry(
+            plugins.map((entry) => ({ pluginId: entry.id, source: "test", plugin: entry })),
+          ),
+          release,
+        });
+      try {
+        await createMessageCliProgram(plugins.map((entry) => entry.id).join("|")).parseAsync(
+          [
+            "message",
+            "thread",
+            "reply",
+            "-t",
+            target,
+            "-m",
+            "hello",
+            "--media",
+            "./diagram.png",
+            "--dry-run",
+          ],
+          { from: "user" },
+        );
+        expect(inspection).toHaveBeenCalledOnce();
+        expect(release).toHaveBeenCalledOnce();
+        const call = messageCliMocks.command.mock.calls[0]?.[0];
+        expect(call).toMatchObject({
+          action: "send",
+          channel: expected,
+          mediaUrls: ["./diagram.png"],
+        });
+        expect(call).not.toHaveProperty("media");
+      } finally {
+        inspection.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ["topic-chat", "send"],
