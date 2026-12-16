@@ -214,28 +214,28 @@ export function collectCurrentAssertionSafetyCounts(
     .filter(isGovernedAssertionSourcePath)
     .filter((filePath) => staged || fs.existsSync(path.join(root, filePath)))
     .toSorted(compareStrings);
-  const sources = staged
-    ? [...loadRatchetSources(root, filePaths)]
-    : filePaths.map((filePath): [string, string] => [
-        filePath,
-        fs.readFileSync(path.join(root, filePath), "utf8"),
-      ]);
+  const stagedSources = staged ? [...loadRatchetSources(root, filePaths)] : undefined;
+  const paths = stagedSources?.map(([filePath]) => filePath) ?? filePaths;
   const counts = new Map<string, number>();
   const batchSize = 32;
-  for (let offset = 0; offset < sources.length;) {
+  for (let offset = 0; offset < paths.length;) {
     const batch: Array<{ fileName: string; text: string }> = [];
     const names = new Set<string>();
-    while (batch.length < batchSize && offset + batch.length < sources.length) {
-      const [filePath, text] = sources[offset + batch.length]!;
+    while (batch.length < batchSize && offset + batch.length < paths.length) {
+      const filePath = paths[offset + batch.length]!;
       const fileName = path.resolve(root, filePath).split(path.sep).join("/");
       if (names.has(fileName)) {
         break;
       }
       names.add(fileName);
+      const text = stagedSources
+        ? stagedSources[offset + batch.length]![1]
+        : fs.readFileSync(path.join(root, filePath), "utf8");
       batch.push({ fileName, text });
     }
     for (const [index, sourceFile] of parser.parseSourceFiles(batch).entries()) {
-      const [filePath, source] = sources[offset + index]!;
+      const filePath = paths[offset + index]!;
+      const source = batch[index]!.text;
       const count = countUnsafeAssertions(source, filePath, sourceFile, parser);
       if (count > 0) {
         counts.set(filePath, count);

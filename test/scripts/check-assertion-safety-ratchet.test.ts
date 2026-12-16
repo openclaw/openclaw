@@ -10,12 +10,12 @@ import {
   isGovernedAssertionSourcePath,
   main,
 } from "../../scripts/check-assertion-safety-ratchet.mts";
-import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
+import * as nativeTypeScript from "../../scripts/lib/native-typescript.mts";
 import { parseRatchetCounts } from "../../scripts/lib/shrink-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
-const parser = createNativeTypeScriptParser();
+const parser = nativeTypeScript.createNativeTypeScriptParser();
 const baselineFile = "config/assertion-safety-baseline.txt";
 const firstAssertion = "export const first = value as string;\n";
 const safety = "// SAFETY: fixture parser validated the value.\n";
@@ -112,9 +112,40 @@ describe("check-assertion-safety-ratchet", () => {
     );
     const entries = Object.entries(sources);
     const root = fileFixture(sources);
-    expect(currentCounts(root)).toEqual(
-      new Map(entries.filter((_, index) => index !== 17).map(([file]) => [file, 1])),
-    );
+    const fixturePaths = new Set(entries.map(([file]) => path.join(root, file)));
+    let unparsedSources = 0;
+    let maxUnparsedSources = 0;
+    const readFile = fs.readFileSync;
+    const read = vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
+      const result = Reflect.apply(readFile, fs, args);
+      if (typeof args[0] === "string" && fixturePaths.has(args[0])) {
+        unparsedSources++;
+        maxUnparsedSources = Math.max(maxUnparsedSources, unparsedSources);
+      }
+      return result;
+    });
+    const createParser = nativeTypeScript.createNativeTypeScriptParser;
+    const create = vi
+      .spyOn(nativeTypeScript, "createNativeTypeScriptParser")
+      .mockImplementation((options) => {
+        const parser = createParser(options);
+        const parse = parser.parseSourceFiles;
+        parser.parseSourceFiles = (batch) => {
+          unparsedSources -= batch.length;
+          return parse(batch);
+        };
+        return parser;
+      });
+    try {
+      expect(currentCounts(root)).toEqual(
+        new Map(entries.filter((_, index) => index !== 17).map(([file]) => [file, 1])),
+      );
+      expect(unparsedSources).toBe(0);
+      expect(maxUnparsedSources).toBeLessThanOrEqual(32);
+    } finally {
+      create.mockRestore();
+      read.mockRestore();
+    }
     const malformed = [entries[5]!, entries[17]!, entries[35]!];
     for (const [file] of malformed) {
       fixtureFiles(root).write(file, "const broken = ;\n");
