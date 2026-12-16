@@ -10,6 +10,7 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
@@ -173,6 +174,7 @@ it("holds a participant's call outside their access for the session creator", as
       expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
       expect(detail.endsWith("…[truncated]")).toBe(true);
       expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(allowCard.request).not.toHaveProperty("scope");
       expect(allowCard.request).not.toHaveProperty("hasReviewEvidence");
       const updatedCard = await vi.waitFor(() =>
         expectDefined(
@@ -187,16 +189,24 @@ it("holds a participant's call outside their access for the session creator", as
       );
       expect(updatedCard.payload).toMatchObject({
         canDecide: true,
-        request: { detail, hasReviewEvidence: true, allowedDecisions: ["allow-once", "deny"] },
+        request: {
+          detail,
+          hasReviewEvidence: true,
+          scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+          allowedDecisions: ["allow-once", "allow-always", "deny"],
+        },
       });
       type Listed = { id: string; request: Record<string, unknown> }[];
       const releasedList = await sender.request<Listed>("plugin.approval.list", {}, { signal });
       const updatedList = await updated.request<Listed>("plugin.approval.list", {}, { signal });
-      expect(releasedList.find(({ id }) => id === allowCard.id)?.request).not.toHaveProperty(
-        "hasReviewEvidence",
-      );
+      const releasedListed = releasedList.find(({ id }) => id === allowCard.id)?.request;
+      expect(releasedListed).not.toHaveProperty("hasReviewEvidence");
+      expect(releasedListed).not.toHaveProperty("scope");
+      expect(releasedListed?.allowedDecisions).toEqual(["allow-once", "deny"]);
       expect(updatedList.find(({ id }) => id === allowCard.id)?.request).toMatchObject({
         hasReviewEvidence: true,
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
       });
       const released = await sender.request<{
         approval: { presentation: Record<string, unknown> };
@@ -211,6 +221,7 @@ it("holds a participant's call outside their access for the session creator", as
         detail,
         allowedDecisions: ["allow-once", "deny"],
       });
+      expect(released.approval.presentation).not.toHaveProperty("scope");
       type Replay = {
         approvalReplay?: { approvals: { id: string; presentation: Record<string, unknown> }[] };
       };
@@ -225,7 +236,14 @@ it("holds a participant's call outside their access for the session creator", as
       const releasedReplay = await replayed(sender);
       expect(releasedReplay).toMatchObject({ detail });
       expect(releasedReplay).not.toHaveProperty("hasReviewEvidence");
-      expect(await replayed(updated)).toMatchObject({ detail, hasReviewEvidence: true });
+      expect(releasedReplay).not.toHaveProperty("scope");
+      expect(releasedReplay?.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(await replayed(updated)).toMatchObject({
+        detail,
+        hasReviewEvidence: true,
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
+      });
       expect(events.invited.some((event) => event.event === "plugin.approval.requested")).toBe(
         false,
       );
@@ -247,7 +265,11 @@ it("holds a participant's call outside their access for the session creator", as
         { id: allowCard.id, includeReviewEvidence: true, includeParticipation: true },
         { signal },
       );
-      expect(pending.approval.presentation).toMatchObject({ detail, hasReviewEvidence: true });
+      expect(pending.approval.presentation).toMatchObject({
+        detail,
+        hasReviewEvidence: true,
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      });
       expect(pending.canDecide).toBe(true);
       const shown = JSON.parse(expectDefined(pending.reviewEvidence, "full arguments")) as {
         content: string;
@@ -395,6 +417,379 @@ it("holds a participant's call outside their access for the session creator", as
           notifyRequested?.();
         } else if (event.event === "plugin.approval.resolved") {
           resolved.push(event.payload.id);
+        }
+      },
+    },
+  );
+});
+
+type ToolGrantRow = { identityId: string; tool: string; grantedBy: string; actions: string[] };
+
+it("allows a participant's tool for the session from their next message", async ({ signal }) => {
+  const requests: Requested[] = [];
+  let notifyRequested: (() => void) | undefined;
+  const nextRequest = async (count: number, terminal: Promise<unknown>) => {
+    while (requests.length < count) {
+      const raised = new Promise<void>((resolve) => {
+        notifyRequested = resolve;
+      });
+      await awaitGateBeforeSettlement(
+        raised,
+        terminal.then((value) => {
+          throw new Error(`Run ended before access request ${count}: ${JSON.stringify(value)}`);
+        }),
+        `Run ended before access request ${count}`,
+      );
+    }
+    return requests[count - 1]!;
+  };
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const { sender, invited, alice, carol, providerReplies, state } = fixture;
+      const { key } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Session grants", visibility: "shared", permissionMode: "full" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: key };
+      const invite = () =>
+        sender.request(
+          "session.members.add",
+          { ...target, identityId: carol.id, access: "send" },
+          { signal },
+        );
+      await invite();
+      const outputs: string[] = [];
+      let script: ((response: ServerResponse) => void)[] = [];
+      providerReplies.reply = (body, response) => {
+        const input = (JSON.parse(body) as { input: { type?: string; output?: string }[] }).input;
+        const output = input.findLast((item) => item.type === "function_call_output")?.output;
+        if (output && !outputs.includes(output)) {
+          outputs.push(output);
+        }
+        const next = body.includes("Generate a concise session title") ? undefined : script.shift();
+        if (next) {
+          next(response);
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId: "grant-reply",
+          responseId: "grant-response",
+        });
+      };
+      const send = (runId: string) =>
+        invited.request(
+          "chat.send",
+          { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
+          { signal },
+        );
+      const wait = (runId: string) =>
+        sender.request<{ status?: string }>("agent.wait", { runId }, { signal });
+      const participantTurn = async (runId: string) => {
+        await send(runId);
+        return wait(runId);
+      };
+      const listGrants = async () =>
+        (
+          await sender.request<{ toolGrants?: ToolGrantRow[]; members: { identityId: string }[] }>(
+            "session.members.listEvidence",
+            target,
+            { signal },
+          )
+        ).toolGrants ?? [];
+      const file = (name: string) => path.join(state.workspaceDir, name);
+      const grantWrite = async (runId: string, name: string) => {
+        script = [
+          (response) => writeToolCall(response, "write", { path: file(name), content: name }),
+        ];
+        const turn = participantTurn(runId);
+        const card = await nextRequest(requests.length + 1, turn);
+        await sender.request(
+          "plugin.approval.resolve",
+          { id: card.id, decision: "allow-always" },
+          { signal },
+        );
+        await expect(turn).resolves.toMatchObject({ status: "ok" });
+        expect(await fs.readFile(file(name), "utf8")).toBe(name);
+      };
+      const heldAgain = async (runId: string, name: string) => {
+        const before = requests.length;
+        script = [
+          (response) => writeToolCall(response, "write", { path: file(name), content: name }),
+        ];
+        const turn = participantTurn(runId);
+        const card = await nextRequest(before + 1, turn);
+        type Resolved = { applied: boolean; approval: { presentation: Record<string, unknown> } };
+        const resolve = () =>
+          sender.request<Resolved>(
+            "approval.resolve",
+            { id: card.id, kind: "plugin", decision: "deny" },
+            { signal },
+          );
+        for (const applied of [true, false]) {
+          const reply = await resolve();
+          expect(reply.applied).toBe(applied);
+          expect(reply.approval.presentation).not.toHaveProperty("scope");
+        }
+        await expect(turn).resolves.toMatchObject({ status: "ok" });
+        await expect(fs.access(file(name))).rejects.toThrow();
+      };
+
+      script = [
+        (response) =>
+          writeToolCall(response, "write", { path: file("granted.txt"), content: "GRANTED" }),
+        (response) =>
+          writeToolCall(response, "write", { path: file("same-turn.txt"), content: "SAME" }),
+      ];
+      const granting = participantTurn("grant-allow-session");
+      const grantCard = await nextRequest(1, granting);
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: grantCard.id, decision: "allow-always" },
+        { signal },
+      );
+      await expect(granting).resolves.toMatchObject({ status: "ok" });
+      expect(await fs.readFile(file("granted.txt"), "utf8")).toBe("GRANTED");
+      await expect(fs.access(file("same-turn.txt"))).rejects.toThrow();
+      expect(
+        outputs.filter((output) => output.includes("applies from the participant's next message")),
+      ).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+      expect(await listGrants()).toEqual([
+        expect.objectContaining({
+          identityId: carol.id,
+          tool: "write",
+          grantedBy: alice.id,
+          actions: ["revoke"],
+        }),
+      ]);
+      const updated = await fixture.connectCreator(
+        "creator-updated-device",
+        [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE],
+        () => {},
+      );
+      type History = {
+        items: { id: string; decision?: string; presentation: Record<string, unknown> }[];
+      };
+      const granted = async (client: typeof sender) =>
+        (await client.request<History>("approval.history", {}, { signal })).items.find(
+          ({ id }) => id === grantCard.id,
+        );
+      const releasedHistory = await granted(sender);
+      expect(releasedHistory).toMatchObject({
+        decision: "allow-always",
+        presentation: { allowedDecisions: ["allow-once", "allow-always", "deny"] },
+      });
+      expect(releasedHistory?.presentation).not.toHaveProperty("scope");
+      expect((await granted(updated))?.presentation).toMatchObject({
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      });
+
+      script = [
+        (response) => writeToolCall(response, "write", { path: file("next.txt"), content: "NEXT" }),
+      ];
+      await expect(participantTurn("grant-next-turn")).resolves.toMatchObject({ status: "ok" });
+      expect(await fs.readFile(file("next.txt"), "utf8")).toBe("NEXT");
+      expect(requests).toHaveLength(1);
+
+      await expect(
+        invited.request(
+          "session.members.revokeToolGrant",
+          { ...target, identityId: carol.id, tool: "write" },
+          { signal },
+        ),
+      ).rejects.toThrow();
+      expect(await listGrants()).toHaveLength(1);
+
+      let releaseProvider: ((response: ServerResponse) => void) | undefined;
+      const paused = new Promise<ServerResponse>((resolve) => {
+        releaseProvider = resolve;
+      });
+      script = [(response) => releaseProvider?.(response)];
+      await send("grant-running");
+      const pausedResponse = await paused;
+      await expect(
+        sender.request(
+          "session.members.revokeToolGrant",
+          { ...target, identityId: carol.id, tool: "write" },
+          { signal },
+        ),
+      ).resolves.toMatchObject({ ok: true, revoked: true, tool: "write", workStop: "stopped" });
+      await expect(wait("grant-running")).resolves.not.toMatchObject({ status: "ok" });
+      pausedResponse.destroy();
+      expect(await listGrants()).toEqual([]);
+      await heldAgain("grant-after-revoke", "after-revoke.txt");
+
+      await grantWrite("grant-before-remove", "before-remove.txt");
+      expect(await listGrants()).toHaveLength(1);
+      await sender.request(
+        "session.members.remove",
+        { ...target, identityId: carol.id },
+        { signal },
+      );
+      await invite();
+      expect(await listGrants()).toEqual([]);
+      await heldAgain("grant-after-reinvite", "after-reinvite.txt");
+
+      await grantWrite("grant-before-reset", "before-reset.txt");
+      expect(await listGrants()).toHaveLength(1);
+      await sender.request("sessions.reset", { key, agentId: "main", reason: "reset" }, { signal });
+      expect(await listGrants()).toEqual([]);
+
+      script = [
+        (response) =>
+          writeToolCall(response, "write", { path: file("pending-reset.txt"), content: "RESET" }),
+      ];
+      const pendingTurn = participantTurn("grant-pending-reset");
+      const pendingCard = await nextRequest(requests.length + 1, pendingTurn);
+      await sender.request("sessions.reset", { key, agentId: "main", reason: "reset" }, { signal });
+      const lateGrant = await sender
+        .request(
+          "plugin.approval.resolve",
+          { id: pendingCard.id, decision: "allow-always" },
+          { signal },
+        )
+        .then(
+          () => "accepted",
+          () => "refused",
+        );
+      await pendingTurn.catch(() => undefined);
+      expect({ lateGrant, grants: await listGrants() }).toEqual({
+        lateGrant: "refused",
+        grants: [],
+      });
+      await expect(fs.access(file("pending-reset.txt"))).rejects.toThrow();
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedTools: ["read"],
+      tools: {
+        allow: ["read", "write"],
+        codeMode: { enabled: false },
+        toolSearch: false,
+      },
+      onSenderEvent: (event) => {
+        if (
+          event.event === "plugin.approval.requested" &&
+          isRecord(event.payload) &&
+          typeof event.payload.id === "string"
+        ) {
+          requests.push(event.payload as Requested);
+          notifyRequested?.();
+        }
+      },
+    },
+  );
+});
+
+it("never grants or runs a sender-denied tool, even from a stored session grant", async ({
+  signal,
+}) => {
+  const requested: string[] = [];
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, alice, carol, providerReplies, providerRequests, state }) => {
+      const { key } = await sender.request<{ key: string }>(
+        "sessions.create",
+        {
+          agentId: "main",
+          label: "Sender-denied grant",
+          visibility: "shared",
+          permissionMode: "full",
+        },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: key };
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: carol.id, access: "send" },
+        { signal },
+      );
+      let script: ((response: ServerResponse) => void)[] = [];
+      providerReplies.reply = (body, response) => {
+        const next = body.includes("Generate a concise session title") ? undefined : script.shift();
+        if (next) {
+          next(response);
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId: "sender-grant-reply",
+          responseId: "sender-grant-response",
+        });
+      };
+      const turn = async (runId: string) => {
+        await invited.request(
+          "chat.send",
+          { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
+          { signal },
+        );
+        await expect(
+          sender.request<{ status?: string }>("agent.wait", { runId }, { signal }),
+        ).resolves.toMatchObject({ status: "ok" });
+        return (
+          JSON.parse(providerRequests.at(-1)!) as { input: { type?: string; output?: string }[] }
+        ).input
+          .filter((item) => item.type === "function_call_output")
+          .map((item) => item.output ?? "");
+      };
+      const written = path.join(state.workspaceDir, "sender-denied.txt");
+
+      script = [(response) => writeToolCall(response, "write", { path: written, content: "RAN" })];
+      expect(await turn("sender-denied-request")).toEqual([
+        "write is outside the tools this run allows. Do not retry write.",
+      ]);
+      expect(requested).toEqual([]);
+
+      await patchSessionEntryCore(target, (entry) => ({
+        participantToolGrants: {
+          sessionId: entry.sessionId,
+          grants: ["write", "ls"].map((tool) => ({
+            profileId: carol.id,
+            tool,
+            grantedBy: alice.id,
+            grantedAt: 1,
+          })),
+        },
+      }));
+      expect(
+        (
+          await sender.request<{ toolGrants?: { tool: string }[] }>(
+            "session.members.listEvidence",
+            target,
+            { signal },
+          )
+        ).toolGrants?.map((grant) => grant.tool),
+      ).toEqual(["write", "ls"]);
+
+      script = [
+        (response) => writeToolCall(response, "ls", { path: "." }),
+        (response) => writeToolCall(response, "write", { path: written, content: "RAN" }),
+      ];
+      const granted = (await turn("sender-denied-granted")).slice(-2);
+      expect(granted[0]).not.toMatch(/outside|session creator/);
+      expect(granted[1]).toBe("write is outside the tools this run allows. Do not retry write.");
+      expect(requested).toEqual([]);
+      await expect(fs.access(written)).rejects.toThrow();
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedTools: ["read"],
+      tools: {
+        allow: ["read", "ls", "write"],
+        codeMode: { enabled: false },
+        toolSearch: false,
+        toolsBySender: { "*": { deny: ["write"] } },
+      },
+      onSenderEvent: (event) => {
+        if (
+          event.event === "plugin.approval.requested" &&
+          isRecord(event.payload) &&
+          typeof event.payload.id === "string"
+        ) {
+          requested.push(event.payload.id);
         }
       },
     },
