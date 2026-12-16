@@ -17,7 +17,7 @@ import {
   toThinkingCatalogEntry,
 } from "../../auto-reply/thinking.js";
 import { resolveApprovedWorkerLocalModel, resolveApprovedWorkerModel } from "./inference-model.js";
-import { executePreparedWorkerInference } from "./inference-runtime.js";
+import { executePreparedWorkerInference, type WorkerResponsesReplay } from "./inference-runtime.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { assertSupportedTurn } from "./worker-turn-payload.js";
 
@@ -126,7 +126,7 @@ export async function prepareWorkerTurnModel(params: {
     "prepared" in approved && level === "persistent"
       ? {
           reasoning: new PersistentResponsesTurn(),
-          replay: new Map<string, Record<string, unknown>>(),
+          replay: new Map<string, WorkerResponsesReplay>(),
         }
       : undefined;
   return {

@@ -200,7 +200,9 @@ it("replays an unstored ClawRouter Persistent tool turn and drops timing on fixe
   configureAiTransportHost({
     ...host,
     buildModelFetch: () => async (input, init) => {
-      expect(String(input)).toBe(`${astra.baseUrl}/responses`);
+      expect(input instanceof Request ? input.url : input.toString()).toBe(
+        `${astra.baseUrl}/responses`,
+      );
       expect(new Headers(init?.headers).get("x-request-id")).toBe(
         `run:model:${requests.length + 1}`,
       );

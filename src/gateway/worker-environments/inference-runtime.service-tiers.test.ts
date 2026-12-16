@@ -116,8 +116,15 @@ it("continues one Persistent worker deadline through a local tool result", async
     deadline: "2026-12-12T12:00:00Z",
     reason: "activated",
   };
+  const reasoning = {
+    type: "reasoning",
+    id: "rs_1",
+    summary: [],
+    encrypted_content: "encrypted_1",
+  };
   transport.outputs.push([
     deadline,
+    reasoning,
     {
       type: "function_call",
       id: "fc_1",
@@ -155,6 +162,7 @@ it("continues one Persistent worker deadline through a local tool result", async
     expect(payload.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
   }
   expect(transport.requests[1]?.input).toContainEqual(deadline);
+  expect(transport.requests[1]?.input).toContainEqual(reasoning);
   expect(transport.requests[1]?.input).toContainEqual({
     type: "function_call_output",
     call_id: "call_lookup",
