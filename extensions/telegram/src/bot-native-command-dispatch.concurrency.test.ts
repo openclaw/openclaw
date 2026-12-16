@@ -178,77 +178,65 @@ describe("Telegram commands during buffered message processing", () => {
   );
 
   it("code-entity status leaves cross-topic stop unblocked during an album download", async (context) => {
+    const { saveRemoteMedia } = await import("openclaw/plugin-sdk/media-runtime");
     const enteredDownload = createDeferred<void>();
     const release = createDeferred<void>();
-    const originalFetch = globalThis.fetch;
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (new URL(url).pathname.includes("/file/")) {
-        enteredDownload.resolve();
-        await release.promise;
-        return new Response(
-          Buffer.from(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-            "base64",
-          ),
-          { headers: { "content-type": "image/png" } },
-        );
-      }
-      return originalFetch(input, init);
+    const save = vi.mocked(saveRemoteMedia);
+    const originalSave = save.getMockImplementation();
+    assert(originalSave, "Expected the existing media fixture");
+    save.mockImplementationOnce(async (...args) => {
+      enteredDownload.resolve();
+      await release.promise;
+      return originalSave(...args);
     });
+    const bot = await createDebouncedBot(true);
+    const { lifetime, dispatch, wait } = bufferedHarness(context, bot, release);
+    let albumTask: Promise<unknown> | undefined;
     try {
-      const bot = await createDebouncedBot(true);
-      const { lifetime, dispatch, wait } = bufferedHarness(context, bot, release);
-      let albumTask: Promise<unknown> | undefined;
-      try {
-        const { message_id, date, chat, from: sender } = groupCommand("", 99);
-        const update = {
-          update_id: 7001,
-          message: {
-            message_id,
-            date,
-            chat,
-            from: sender,
-            message_thread_id: 99,
-            is_topic_message: true,
-            photo,
-            caption: "held album",
-            media_group_id: "held-album",
-          },
-        };
-        const outcome = await runWithTelegramSpooledReplayUpdate(update, () =>
-          bot.handleUpdate(update),
-        );
-        const participant = outcome.deferredWork;
-        assert(participant, "Expected a durable album participant");
-        albumTask = participant.task;
-        await wait(enteredDownload.promise);
+      const { message_id, date, chat, from: sender } = groupCommand("", 99);
+      const update = {
+        update_id: 7001,
+        message: {
+          message_id,
+          date,
+          chat,
+          from: sender,
+          message_thread_id: 99,
+          is_topic_message: true,
+          photo,
+          caption: "held album",
+          media_group_id: "held-album",
+        },
+      };
+      const outcome = await runWithTelegramSpooledReplayUpdate(update, () =>
+        bot.handleUpdate(update),
+      );
+      const participant = outcome.deferredWork;
+      assert(participant, "Expected a durable album participant");
+      albumTask = participant.task;
+      await wait(enteredDownload.promise);
 
-        const quoted = dispatch({
-          ...groupCommand("/status", 99),
-          entities: [{ type: "code", offset: 0, length: 7 }],
-        });
-        const stop = dispatch(groupCommand("/stop", 100));
-        await wait(stop);
-        expect(participant.isSettled()).toBe(false);
-        expect(apiCalls).toHaveBeenCalledWith(
-          "sendMessage",
-          expect.objectContaining({ text: "⚙️ Nothing was running.", message_thread_id: 100 }),
-        );
-        await wait(quoted);
-        expect(bodies()).toEqual(["`/status`"]);
-        expect(harness.replySpy.mock.calls[0]?.[0].CommandSource).not.toBe("native");
-        release.resolve();
-        await expect(wait(participant.task)).resolves.toEqual({ kind: "completed" });
-        expect(bodies()).toEqual(["`/status`", "held album"]);
-      } finally {
-        release.resolve();
-        await lifetime.close();
-        await Promise.allSettled(albumTask ? [albumTask] : []);
-      }
+      const quoted = dispatch({
+        ...groupCommand("/status", 99),
+        entities: [{ type: "code", offset: 0, length: 7 }],
+      });
+      const stop = dispatch(groupCommand("/stop", 100));
+      await wait(stop);
+      expect(participant.isSettled()).toBe(false);
+      expect(apiCalls).toHaveBeenCalledWith(
+        "sendMessage",
+        expect.objectContaining({ text: "⚙️ Nothing was running.", message_thread_id: 100 }),
+      );
+      await wait(quoted);
+      expect(bodies()).toEqual(["`/status`"]);
+      expect(harness.replySpy.mock.calls[0]?.[0].CommandSource).not.toBe("native");
+      release.resolve();
+      await expect(wait(participant.task)).resolves.toEqual({ kind: "completed" });
+      expect(bodies()).toEqual(["`/status`", "held album"]);
     } finally {
       release.resolve();
-      fetchSpy.mockRestore();
+      await lifetime.close();
+      await Promise.allSettled(albumTask ? [albumTask] : []);
     }
   });
 
