@@ -416,9 +416,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",
     introduced: "2026-04-26",
-    source: "tools.web.x_search.apiKey",
+    source: "tools.web.x_search",
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
-    replacement: "plugins.entries.xai.config.webSearch.apiKey",
+    replacement:
+      "plugins.entries.xai.config.xSearch for settings, plugins.entries.xai.config.webSearch.apiKey for the API key",
+    notes:
+      "v2026.6.35 accepted six X Search options. Preserve them on upgrade and keep explicit plugin values.",
     docsPath: "/tools/grok-search",
   }),
   compatRecord("doctor-talk-provider-shape", "removal-pending", {

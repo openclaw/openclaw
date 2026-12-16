@@ -1301,6 +1301,9 @@ describe("prepareCliRunContext", () => {
       expectedText: "this run cannot safely finish full BOOTSTRAP.md",
     },
   ])("renders $name", async ({ nativeToolMode, transportsSystemPrompt, expectedText }) => {
+    registerTestMemoryPromptBuilder(({ availableTools }) =>
+      availableTools.has("write") ? ["Native file save instructions"] : [],
+    );
     const { dir } = fixture.session;
     const bootstrapPath = path.join(dir, "BOOTSTRAP.md");
     const config = {
@@ -1357,6 +1360,10 @@ describe("prepareCliRunContext", () => {
 
     expect(context.systemPrompt).toContain("## Bootstrap Pending");
     expect(context.systemPrompt).toContain(expectedText);
+    expect(context.systemPrompt.includes("Native file save instructions")).toBe(
+      nativeToolMode === "always-on",
+    );
+    expect(context.systemPromptReport.tools.entries).toEqual([]);
     if (nativeToolMode === "always-on") {
       expect(context.systemPrompt).toContain("## " + bootstrapPath);
       expect(context.systemPrompt).toContain("Complete the first-run ritual");
