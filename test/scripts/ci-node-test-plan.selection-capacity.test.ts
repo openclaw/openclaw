@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { routeBoatNodeTestJobs } from "../../scripts/lib/ci-node-test-capacity.mts";
 import { nodeTestVolumeEnvironment } from "../../scripts/lib/ci-node-test-groups-codec.mts";
@@ -147,7 +147,7 @@ it("does not charge an unselected storage file's measured work", () => {
   expect(jobs[0]?.predictedSeconds).toBeLessThan(90);
 });
 
-it("retains measured storage work after bounding a large changed-test plan", () => {
+it("retains measured storage work after bounding a large changed-test plan", async () => {
   const target = "src/system-agent/setup-inference-activate.test.ts";
   const targets = [
     target,
@@ -166,21 +166,37 @@ it("retains measured storage work after bounding a large changed-test plan", () 
   const original = expectDefined(
     createSelectedNodeTestShardBundles(targets, options),
     "large selected plan",
+  ).map((job) =>
+    planFiles(job).includes(target)
+      ? Object.assign({}, job, { predictedSeconds: 200, predictedTestSeconds: 200 })
+      : job,
   );
   expect(
     original.find((job) => planFiles(job).includes(target))?.predictedTestSeconds,
   ).toBeGreaterThan(150);
-  const bounded = expectDefined(
-    createChangedNodeTestShards(targets, { ...options, selectedTestTargets: targets }),
-    "bounded changed plan",
-  );
-  expect(bounded.flatMap(planFiles).toSorted()).toEqual(targets.toSorted());
-  const owner = expectDefined(
-    bounded.find((job) => planFiles(job).includes(target)),
-    "measured file owner",
-  );
-  expect(owner.predictedSeconds).toBeGreaterThanOrEqual(90);
-  expect(owner.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+  const selection = vi
+    .spyOn(
+      await import("../../scripts/lib/ci-node-test-plan.mts"),
+      "createSelectedNodeTestShardBundles",
+    )
+    .mockReturnValue(original);
+  try {
+    const bounded = expectDefined(
+      createChangedNodeTestShards(targets, { ...options, selectedTestTargets: targets }),
+      "bounded changed plan",
+    );
+    expect(selection).toHaveBeenCalled();
+    expect(bounded.flatMap(planFiles).toSorted()).toEqual(targets.toSorted());
+    const owner = expectDefined(
+      bounded.find((job) => planFiles(job).includes(target)),
+      "measured file owner",
+    );
+    expect(owner.predictedSeconds).toBeGreaterThanOrEqual(90);
+    expect(owner.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+    expect(owner.predictedTestSeconds).toBeLessThanOrEqual(150);
+  } finally {
+    selection.mockRestore();
+  }
 });
 
 it.each([

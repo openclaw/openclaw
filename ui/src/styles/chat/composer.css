@@ -1367,8 +1367,7 @@
     var(--chat-attachment-inset-block);
   padding-inline: var(--chat-composer-editor-inset-inline)
     calc(var(--chat-composer-editor-inset-inline) + var(--chat-attachment-hit-slop));
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto hidden;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
 
@@ -2637,7 +2636,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-state-label--default {
   margin-inline-start: 6px;
-  color: var(--muted);
 }
 
 .chat-controls__model-option-meta {
