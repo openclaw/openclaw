@@ -73,7 +73,7 @@ type ThinkingFacts = {
 function mergeThinkingFields(
   base: ThinkingFacts,
   configured: ThinkingFacts,
-  purpose: "catalog" | "request",
+  acceptsRequestEffort?: (effort: string) => boolean,
 ) {
   const levels = configured.compat?.thinkingLevels;
   let inherited = base.thinkingLevelMap;
@@ -86,20 +86,24 @@ function mergeThinkingFields(
   let overlay = configured.thinkingLevelMap;
   if (overlay && ownsThinkingProfile(base.compat) && !ownsThinkingProfile(configured.compat)) {
     const offered = base.compat?.thinkingLevels;
-    const declared = purpose === "request" ? listDeclaredModelThinkingLevels(base) : [];
+    const declared = acceptsRequestEffort ? listDeclaredModelThinkingLevels(base) : [];
     overlay = Object.fromEntries(
       Object.entries(overlay).filter(([level, value]) => {
         if (value === null) {
           return true;
         }
         if (
-          purpose === "catalog" ||
+          !acceptsRequestEffort ||
           inherited?.[level] === null ||
           (offered?.length && !offered.includes(level))
         ) {
           return false;
         }
-        return (level !== "xhigh" && level !== "max") || declared.includes(level);
+        return (
+          (level !== "xhigh" && level !== "max") ||
+          declared.includes(level) ||
+          (offered?.includes(level) && typeof value === "string" && acceptsRequestEffort(value))
+        );
       }),
     );
   }
@@ -113,7 +117,7 @@ export function mergeConfiguredThinkingLevelMap(
   base: ThinkingFacts,
   configured: ThinkingFacts,
 ): ThinkingLevelMap | undefined {
-  return mergeThinkingFields(base, configured, "catalog").thinkingLevelMap;
+  return mergeThinkingFields(base, configured).thinkingLevelMap;
 }
 
 export function mergeConfiguredRequestThinking(
@@ -121,7 +125,10 @@ export function mergeConfiguredRequestThinking(
   configured: ThinkingFacts & { compat?: ModelCompatConfig },
   compat: ModelCompatConfig | undefined,
 ) {
-  const { thinkingLevelMap, overlay } = mergeThinkingFields(base, configured, "request");
+  const accepts = (effort: string) =>
+    compat?.supportsReasoningEffort !== false &&
+    (compat?.supportedReasoningEfforts?.some((value) => value.trim() === effort.trim()) ?? true);
+  const { thinkingLevelMap, overlay } = mergeThinkingFields(base, configured, accepts);
   if (
     !overlay ||
     !compat?.reasoningEffortMap ||
@@ -129,9 +136,10 @@ export function mergeConfiguredRequestThinking(
   ) {
     return { thinkingLevelMap, compat };
   }
-  const remaining = Object.entries(compat.reasoningEffortMap).filter(
-    ([key]) => typeof overlay[key.trim().toLowerCase()] !== "string",
-  );
+  const remaining = Object.entries(compat.reasoningEffortMap).filter(([key]) => {
+    const replacement = overlay[key.trim().toLowerCase()];
+    return typeof replacement !== "string" || !accepts(replacement);
+  });
   return {
     thinkingLevelMap,
     compat: { ...compat, reasoningEffortMap: Object.fromEntries(remaining) },

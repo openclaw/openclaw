@@ -130,6 +130,34 @@ describe("models-config merge", () => {
     });
   });
 
+  it("publishes an offered xhigh level translated to an accepted low effort", () => {
+    const listed = model({
+      compat: { thinkingLevels: ["high", "xhigh"], supportedReasoningEfforts: ["low", "high"] },
+    });
+    const authored = model({ thinkingLevelMap: { xhigh: "low" } });
+    const merged = merge.mergeProviderModels(
+      provider({ models: [listed] }),
+      provider({ models: [authored] }),
+    );
+    expect(merged.models[0]?.thinkingLevelMap).toEqual({ xhigh: "low" });
+    expect(merged.models[0]?.compat).toEqual(listed.compat);
+  });
+
+  it("keeps the inherited high alias when the configured max effort is unsupported", () => {
+    const listed = model({
+      compat: {
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffortMap: { high: "medium" },
+      },
+    });
+    const authored = model({ thinkingLevelMap: { high: "max" } });
+    const merged = merge.mergeProviderModels(
+      provider({ models: [listed] }),
+      provider({ models: [authored] }),
+    );
+    expect(merged.models[0]?.compat?.reasoningEffortMap).toEqual({ high: "medium" });
+  });
+
   it.each([undefined, { high: "high" }, { xhigh: null }])(
     "publishes only allowed inherited translations with a configured ladder and map %j",
     (thinkingLevelMap) => {

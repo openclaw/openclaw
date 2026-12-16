@@ -2,6 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
+import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
 import { describe, expect, it } from "vitest";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
@@ -214,6 +215,47 @@ describe("model route compatibility", () => {
         );
         expect(request).toMatchObject({ model: catalogModel.id, reasoning: { effort } });
       }
+    },
+  );
+
+  it.each([
+    {
+      reasoning: "xhigh" as const,
+      compat: { thinkingLevels: ["high", "xhigh"], supportedReasoningEfforts: ["low", "high"] },
+      thinkingLevelMap: { xhigh: "low" },
+      effort: "low",
+    },
+    {
+      reasoning: "high" as const,
+      compat: {
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffortMap: { high: "medium" },
+      },
+      thinkingLevelMap: { high: "max" },
+      effort: "medium",
+    },
+  ])(
+    "serializes $reasoning as the accepted Responses effort $effort after a registry miss",
+    async ({ reasoning, compat, thinkingLevelMap, effort }) => {
+      const fixture = createCatalogFixture();
+      const catalogModel = { ...fixture.catalogModel, reasoning: true, compat };
+      const config = providerConfig(catalogRoute, [
+        { ...configuredModel, reasoning: true, thinkingLevelMap },
+      ]);
+      const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
+        ...createResolutionOptions(config, { ...fixture, catalogModel }),
+        ...createEmptyAgentDiscoveryStores(),
+        authProfileMode: "api_key",
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.modelRegistry.find(provider, catalogModel.id)).toBeUndefined();
+      expect(resolved.model).toMatchObject({ ...catalogRoute, compat });
+      expect(clampThinkingLevel(resolved.model!, reasoning)).toBe(reasoning);
+      const request = buildOpenAIResponsesParams(resolved.model!, { messages: [] }, { reasoning });
+      const { body } = serializeModelRequestBody(request);
+      const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+      expect(payload).toMatchObject({ model: catalogModel.id, reasoning: { effort } });
     },
   );
 
