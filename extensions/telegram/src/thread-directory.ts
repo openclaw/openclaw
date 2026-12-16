@@ -56,9 +56,6 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const inbox = kind === "direct-messages";
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
   const progress = openTelegramTopicProgress(assertCurrent);
-  const scopeKey = `${accountId}\0${chatId}\0${kind}`;
-  const backfillKey = sha256Hex(`backfill.v1\0${scopeKey}\0${agentId}`);
-  const backfilled = await progress.lookup(backfillKey);
   const snapshot = inbox ? undefined : await readTelegramTopicSnapshot(chatId, scope);
   const allowed = (id: number) =>
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
@@ -90,9 +87,25 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       sources.set(id, "binding");
     }
   }
+  const legacy: number[] = [];
   for (const [id, topic] of snapshot ?? []) {
-    if (allowed(id) && (topic.observedAt || (direct && !backfilled))) {
+    if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
+    } else if (direct && !topic.observedAt) {
+      legacy.push(id);
+    }
+  }
+  let onRegistered: (() => Promise<void>) | undefined;
+  if (legacy.length) {
+    const key = sha256Hex(`backfill.v1\0${accountId}\0${chatId}\0${kind}\0${agentId}`);
+    if (!(await progress.lookup(key))) {
+      const enabled = legacy.filter(allowed);
+      for (const id of enabled) {
+        sources.set(id, "observed");
+      }
+      if (enabled.length === legacy.length) {
+        onRegistered = () => progress.register(key, true);
+      }
     }
   }
   return {
@@ -118,7 +131,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         hidden: topic?.hidden,
       };
     },
-    onRegistered: backfilled ? undefined : () => progress.register(backfillKey, true),
+    onRegistered,
     async notice({ operatorId }) {
       const key = noticeKey(accountId, chatId, operatorId);
       const { value, comparison } = await progress.observe(key);
