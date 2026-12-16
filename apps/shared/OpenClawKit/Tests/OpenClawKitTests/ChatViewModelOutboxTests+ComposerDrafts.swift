@@ -474,8 +474,11 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: source) == original)
         #expect(await store.loadComposerDraft(key: vm.sessionKey) == .empty)
 
-        try await setDraftWritesFail(false, table: "composer_drafts", in: databases)
         let intermediate = vm.sessionKey
+        vm.switchSession(to: "agent:reviewer:other")
+        try #require(vm.sessionKey == intermediate)
+        #expect(vm.attachments.map(\.fileName) == ["brief.txt"])
+        try await setDraftWritesFail(false, table: "composer_drafts", in: databases)
         if changeAgentAgain {
             try #require(vm.startNewChatDraft(agentID: "editor"))
         } else {
@@ -488,6 +491,7 @@ extension ChatViewModelOutboxTests {
         vm.flushComposerDraftText()
         vm.syncSession(to: "agent:main:elsewhere")
         await settleComposerDraft(vm)
+        #expect(vm.sessionKey == "agent:main:elsewhere")
         let moved = try #require(await store.loadComposerDraft(key: destination))
         #expect(moved.text == "updated caption")
         #expect(moved.attachments.map(\.attachment.data) == expected)

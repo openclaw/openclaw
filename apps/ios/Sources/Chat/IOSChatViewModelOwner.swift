@@ -125,8 +125,12 @@ final class IOSChatViewModelOwner {
             if reconnected { viewModel.refresh() }
             return
         }
-        // Recording, staging, and delivery retain their captured route until the owner releases it.
-        guard self.viewModel?.isAttachmentOwnerPinned != true else { return }
+        let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
+        let previousPresentation = self.isCurrent(appModel: appModel) && (controlUIInputs != nil || verifiedOffline)
+            ? self.viewModel : nil
+        let carriesDraft = previousPresentation?.sessionKey == appModel.chatSessionKey &&
+            previousPresentation?.canCarryNewChatDraft == true
+        guard carriesDraft || self.viewModel?.isAttachmentOwnerPinned != true else { return }
         let isDefaultAgentHydration = self.viewModel?.isQuestionAuthorityRetired == false &&
             self.ownerID == ownerID && self.controlUIInputs == controlUIInputs &&
             self.transportAgentID.isEmpty && !agentID.isEmpty &&
@@ -141,9 +145,6 @@ final class IOSChatViewModelOwner {
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
         let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
-        let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
-        let previousPresentation = self.isCurrent(appModel: appModel) && (controlUIInputs != nil || verifiedOffline)
-            ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
         if previousComposer == nil { self.presentationID = UUID() }
         self.infoCatalogs.removeAll()

@@ -271,9 +271,9 @@ struct ChatSessionRoutingRestoreTests {
         }
         try #require(draft.startNewChatDraft(agentID: "reviewer"))
         checkComposer(draft)
-        await draft.composerDraftWrites?.value
         owner.sync(appModel: app)
         let chat = try #require(owner.viewModel)
+        #expect(owner.presentationAgentID == "reviewer")
         #expect(chat.activeAgentId == "reviewer")
         #expect(chat.isNewChatDraft)
         checkComposer(chat)

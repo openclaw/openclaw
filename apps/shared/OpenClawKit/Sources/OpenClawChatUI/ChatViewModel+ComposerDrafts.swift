@@ -197,6 +197,7 @@ extension OpenClawChatViewModel {
                 self.composerDraftSync.unsavedDraftRevisions[key] = nil
                 self.draftsBySession.removeValue(forKey: key)
             }
+            if saved, source != nil { self.applyDeferredExternalStateIfReady() }
         }
         return (key, text, revision)
     }

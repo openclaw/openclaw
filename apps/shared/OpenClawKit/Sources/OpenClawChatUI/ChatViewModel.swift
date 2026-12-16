@@ -860,6 +860,20 @@ public final class OpenClawChatViewModel {
         }
     }
 
+    @discardableResult
+    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
+        let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
+        guard !self.isCreatingSession,
+              composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
+        let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
+            ?? self.selectedAgentID
+        let key = self.generatedNewSessionKey(agentID: agentID)
+        if composer?.excerpt != nil { self.clearReplyTarget() }
+        self.newChatDraft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
+        self.applySessionSwitch(to: key, intent: .userInitiated, composer: composer)
+        return self.sessionKey == key
+    }
+
     public func switchSession(to sessionKey: String, agentID: String? = nil) {
         applySessionSwitch(to: sessionKey, intent: .userInitiated, agentID: agentID)
     }
@@ -1338,6 +1352,7 @@ extension OpenClawChatViewModel {
     private func applySessionSwitch(
         to sessionKey: String,
         intent: SessionSwitchIntent,
+        composer: NewChatComposer? = nil,
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil)
     {
@@ -1366,7 +1381,7 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Couldn’t open this chat. Reconnect and try again.")
             return
         }
-        if isAttachmentOwnerPinned {
+        if composer == nil, self.isAttachmentOwnerPinned {
             switch intent {
             case .externalSync:
                 self.deferredExternalSessionKey = next
@@ -1413,6 +1428,7 @@ extension OpenClawChatViewModel {
         self.scopedSessionTransport = scopedTransport
         self.sessionKey = next
         self.restoreComposerAfterSessionSwitch()
+        if let composer { self.restoreNewChatComposer(composer) }
         if intent == .userInitiated {
             self.onSessionChanged?(next)
         }

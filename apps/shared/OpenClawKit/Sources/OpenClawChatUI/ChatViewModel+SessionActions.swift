@@ -1232,21 +1232,6 @@ extension OpenClawChatViewModel {
             !self.messages.contains(where: { $0.role == "user" })
     }
 
-    @discardableResult
-    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
-        guard !self.isCreatingSession, self.canCreateSessionForImmediateSwitch() else { return false }
-        let composer = self.isNewChatDraft && agentID != nil ? self.newChatComposer : nil
-        let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
-            ?? self.selectedAgentID
-        let key = self.generatedNewSessionKey(agentID: agentID)
-        if composer?.excerpt != nil { self.clearReplyTarget() }
-        self.newChatDraft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
-        self.switchSession(to: key)
-        guard self.sessionKey == key else { return false }
-        if let composer { self.restoreNewChatComposer(composer) }
-        return true
-    }
-
     func newChatDraftSettingsLease(for target: ModelPatchTarget) -> OpenClawChatSessionSettingsRouteLease? {
         guard let draft = self.newChatDraft, draft.key == self.sessionKey,
               self.matchesCurrentSessionKey(incoming: target.canonicalSessionKey, current: draft.key)
