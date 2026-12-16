@@ -223,9 +223,9 @@ test.each([
       throw new Error("Expected a background process handle");
     }
     if (args.background && !getSession(started.details.sessionId)?.durable) {
-      expect(started.details.warningText ?? "").toContain("will not survive a Gateway restart");
+      expect(started.details.warningText ?? "").toContain("has no Gateway restart protection");
     } else {
-      expect(started.details.warningText ?? "").not.toContain("will not survive a Gateway restart");
+      expect(started.details.warningText ?? "").not.toContain("has no Gateway restart protection");
     }
     const deadlineAtMs = started.details.deadlineAtMs;
     if (args.timeoutSeconds === 0) {

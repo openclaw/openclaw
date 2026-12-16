@@ -712,7 +712,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const completed = await result;
         if (completed.status !== "settled" && startsService && !run.session.durable) {
           warnings.push(
-            "This background command will not survive a Gateway restart. Check saved output and side effects before retrying interrupted work.",
+            "This background command has no Gateway restart protection. After a restart it may still be running. Check saved output and side effects before retrying.",
           );
         }
         if (toolAborted) {

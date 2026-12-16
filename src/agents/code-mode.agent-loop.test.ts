@@ -657,7 +657,7 @@ describe("Code Mode agent-loop error recovery", () => {
               withWarning ? storeEnvWarning : undefined,
               session.durable
                 ? undefined
-                : "This background command will not survive a Gateway restart. Check saved output and side effects before retrying interrupted work.",
+                : "This background command has no Gateway restart protection. After a restart it may still be running. Check saved output and side effects before retrying.",
             ]
               .filter(Boolean)
               .join("\n");
