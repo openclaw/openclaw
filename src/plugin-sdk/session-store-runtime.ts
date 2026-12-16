@@ -379,7 +379,7 @@ export async function patchSessionEntry(
       ...sessionEntryPatchFields(params),
     },
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 export async function prepareSessionEntryPatch(
@@ -405,7 +405,7 @@ export async function prepareSessionEntryPatch(
     },
     sessionEntryPatchOptions(params),
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 export async function applySessionEntryPatch(
@@ -420,7 +420,7 @@ export async function applySessionEntryPatch(
     },
     sessionEntryPatchOptions(params),
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
@@ -469,7 +469,7 @@ export function readSessionUpdatedAtAsync(
 
 async function updateSessionStoreAmbientTranscriptWatermark(
   params: Parameters<typeof updateAccessorAmbientTranscriptWatermark>[0],
-): ReturnType<typeof updateAccessorAmbientTranscriptWatermark> {
+): Promise<SessionEntry | null> {
   return copyMutableSessionEntry(await updateAccessorAmbientTranscriptWatermark(params));
 }
 export {
@@ -521,7 +521,7 @@ export async function updateSessionStoreEntry(
       requireWriteSuccess: params.requireWriteSuccess,
     },
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
@@ -678,7 +678,7 @@ export { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-s
 export { isValidAgentHarnessSessionStoreEntry } from "../sessions/agent-harness-session-key.js";
 export async function recordSessionMetaFromInbound(
   params: Parameters<typeof recordInboundSessionMeta>[0] & { keepDeliveryRoute?: boolean },
-): ReturnType<typeof recordInboundSessionMeta> {
+): Promise<SessionEntry | null> {
   return copyMutableSessionEntry(
     await recordInboundSessionMeta(params, { keepDeliveryRoute: params.keepDeliveryRoute }),
   );

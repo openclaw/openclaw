@@ -1,5 +1,5 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type {
   ChannelMessageActionContext,
@@ -135,60 +135,141 @@ describe("runMessageAction plugin dispatch", () => {
     expect(accountFor?.("channel:" + other)).toBe("shared");
   });
 
-  it("uses the effective topic to select the bound Telegram account before dispatch", async ({
-    onTestFinished,
-  }) => {
+  it.each([
+    ["-10099:42", { forceCoreDelivery: true }],
+    ["-10099:topic:42", { requireQueuePersistence: true }],
+  ] as const)("keeps a scoped Telegram ID on core sends (%s)", async (threadId, delivery) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
       artifactBasename: "channel-plugin-api.ts",
     });
     setTestPlugin(telegramPlugin, "telegram", "bundled");
     onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
-    const cfg: OpenClawConfig = {
-      agents: { entries: { alpha: {} } },
-      channels: {
-        telegram: {
-          accounts: {
-            parent: { botToken: "123456:parent-fixture" },
-            builds: { botToken: "123457:builds-fixture" },
-            releases: { botToken: "123458:releases-fixture" },
+    const send = (target: string) =>
+      runPluginAction("telegram", {
+        cfg: { channels: { telegram: { botToken: "123456:fixture" } } },
+        action: "send",
+        ...delivery,
+        params: { target, threadId, message: "Builds" },
+      });
+    mocks.executeSendAction.mockResolvedValueOnce({ handledBy: "core", payload: { ok: true } });
+    await send("telegram:-10099");
+    expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: "42" }),
+    );
+    await expect(send("-10100")).rejects.toThrow("scoped to the selected chat");
+    expect(mocks.executeSendAction).toHaveBeenCalledOnce();
+  });
+
+  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77"])(
+    "uses the effective topic to select the bound Telegram account before dispatch (%s)",
+    async (buildsPeer, { onTestFinished }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setTestPlugin(telegramPlugin, "telegram", "bundled");
+      onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+      const cfg: OpenClawConfig = {
+        agents: { entries: { alpha: {} } },
+        channels: {
+          telegram: {
+            accounts: {
+              parent: { botToken: "123456:parent-fixture" },
+              builds: { botToken: "123457:builds-fixture" },
+              releases: { botToken: "123458:releases-fixture" },
+            },
           },
         },
-      },
-      bindings: (
-        [
-          ["parent", "-1001"],
-          ["builds", "-1001:topic:77"],
-          ["releases", "-1001:topic:88"],
-        ] as const
-      ).map(([accountId, id]) => ({
-        agentId: "alpha",
-        match: { channel: "telegram", accountId, peer: { kind: "group" as const, id } },
-      })),
-    };
-    const { prepareMessageRoute } = await import("./message-action-routing.js");
-    const select = async (
-      action: "send" | "thread-close" | "sticker" | "topic-create",
-      target: string,
-      threadId?: number,
-      accountId?: string,
-    ) => {
-      const route = await prepareMessageRoute({
-        input: { cfg, action, params: {}, dryRun: true },
-        agentId: "alpha",
-        actionParams: { channel: "telegram", target, threadId, accountId },
-      });
-      expect(route.params.accountId).toBe(route.accountId);
-      return route.accountId;
-    };
-    expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
-    expect(await select("thread-close", "-1001", 88)).toBe("releases");
-    expect(await select("sticker", "-1001:topic:88", 77)).toBe("builds");
-    expect(await select("send", "-1001", 99)).toBe("parent");
-    expect(await select("send", "-1001:topic:88")).toBe("releases");
-    expect(await select("send", "-1001", 88, "builds")).toBe("builds");
-    expect(await select("topic-create", "-1001", 88)).toBe("parent");
-  });
+        bindings: (
+          [
+            ["parent", "-1001"],
+            ["builds", buildsPeer],
+            ["releases", "-1001:topic:88"],
+          ] as const
+        ).map(([accountId, id]) => ({
+          agentId: "alpha",
+          match: { channel: "telegram", accountId, peer: { kind: "group" as const, id } },
+        })),
+      };
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      const select = async (
+        action:
+          | "send"
+          | "poll"
+          | "thread-close"
+          | "thread-reopen"
+          | "sticker"
+          | "topic-create"
+          | "topic-edit",
+        target: string,
+        ids?: number | Record<string, number | boolean | null>,
+        accountId?: string,
+        currentThreadTs?: string,
+      ) => {
+        const route = await prepareMessageRoute({
+          input: {
+            cfg,
+            action,
+            params: {},
+            dryRun: true,
+            toolContext: currentThreadTs
+              ? {
+                  currentChannelProvider: "telegram",
+                  currentChannelId: "-1001:topic:" + currentThreadTs,
+                  currentThreadTs,
+                }
+              : undefined,
+          },
+          agentId: "alpha",
+          actionParams: {
+            channel: "telegram",
+            target,
+            accountId,
+            ...(typeof ids === "number" ? { threadId: ids } : ids),
+          },
+        });
+        expect(route.params.accountId).toBe(route.accountId);
+        return route.accountId;
+      };
+      for (const action of ["send", "poll", "sticker"] as const) {
+        expect.soft(await select(action, "-1001", undefined, undefined, "77")).toBe("builds");
+        expect
+          .soft(await select(action, "-1001", { topLevel: true }, undefined, "77"))
+          .toBe("parent");
+        expect
+          .soft(await select(action, "-1001", { threadId: null }, undefined, "77"))
+          .toBe("parent");
+        expect
+          .soft(await select(action, "-1001", { messageThreadId: 88 }, undefined, "77"))
+          .toBe("releases");
+        expect
+          .soft(await select(action, "-1001:topic:88", undefined, undefined, "77"))
+          .toBe("releases");
+      }
+      expect.soft(await select("topic-create", "-1001", undefined, undefined, "77")).toBe("parent");
+      expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
+      expect.soft(await select("send", "-1001:topic:77")).toBe("builds");
+      expect.soft(await select("send", "-1001:77", 88)).toBe("releases");
+      expect.soft(await select("send", "-1001:77", 99)).toBe("parent");
+      expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
+      expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
+      expect(await select("thread-close", "-1001", 88)).toBe("releases");
+      expect(await select("sticker", "-1001:topic:88", 77)).toBe("builds");
+      expect(await select("send", "-1001", 99)).toBe("parent");
+      expect(await select("send", "-1001:topic:88")).toBe("releases");
+      expect(await select("send", "-1001", 88, "builds")).toBe("builds");
+      expect(await select("topic-create", "-1001", 88)).toBe("parent");
+      expect.soft(await select("send", "-1001:77")).toBe("builds");
+      expect.soft(await select("send", "telegram:-1001:topic:88")).toBe("releases");
+      expect.soft(await select("thread-close", "-1001", { messageThreadId: 88 })).toBe("releases");
+      expect.soft(await select("thread-reopen", "-1001", { message_thread_id: 77 })).toBe("builds");
+      expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
+      await expect(
+        select("thread-close", "-1001", { messageThreadId: 88, threadId: 77 }),
+      ).rejects.toThrow("Select one Telegram forum topic");
+    },
+  );
 
   it("posts to an unnamed Telegram group through a wildcard binding and refuses more-specific foreign destinations", async ({
     onTestFinished,

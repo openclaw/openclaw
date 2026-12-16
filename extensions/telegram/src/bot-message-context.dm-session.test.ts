@@ -496,6 +496,19 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
+  async function evictPrivateTopic(accountId: string) {
+    const hash = createHash("sha256")
+      .update(storePath + "\u0000telegram-account:" + accountId)
+      .digest("hex")
+      .slice(0, 16);
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${hash}`,
+      maxEntries: 2048,
+    });
+    expect(await cache.delete(`${chat.id}:77`)).toBe(true);
+    resetTelegramTopicNameCacheForTest();
+  }
+
   it("matches private topic titles across two explicitly bound accounts sharing a session", async () => {
     cfg.session = { ...cfg.session, dmScope: "main" };
     cfg.channels!.telegram!.accounts = { atlas: {}, skynet: {} };
@@ -503,6 +516,11 @@ describe("Telegram recorded session destinations", () => {
       agentId: "main",
       match: { channel: "telegram", accountId },
     }));
+    cfg.channels!.telegram!.autoTopicLabel = true;
+    const label = vi
+      .spyOn(replyRuntime, "generateConversationLabel")
+      .mockResolvedValue("Discarded");
+    onTestFinished(() => label.mockRestore());
     const atlas = await createBot(false, true, cfg, true, "atlas");
     const skynet = await createBot(false, true, cfg, true, "skynet");
     const topic = { message_thread_id: 77, is_topic_message: true };
@@ -518,10 +536,10 @@ describe("Telegram recorded session destinations", () => {
       atlas,
       serviceMessage({
         ...topic,
-        forum_topic_created: { name: "Atlas books", icon_color: 7322096 },
+        forum_topic_created: { name: "New Thread", icon_color: 7322096 },
       }),
     );
-    await speak(atlas, "Atlas books");
+    await speak(atlas, "New Thread");
     const prior = entry(privateTopicKey);
     await receive(
       skynet,
@@ -531,9 +549,16 @@ describe("Telegram recorded session destinations", () => {
       }),
     );
     expect(entry(privateTopicKey)?.delivery).toEqual(prior?.delivery);
-    expect(entry(privateTopicKey)?.topicName).toBe("Atlas books");
+    expect(entry(privateTopicKey)?.topicName).toBe("New Thread");
     await speak(skynet, "Skynet books");
-    await speak(atlas, "Atlas books");
+    await atlas.stop();
+    await evictPrivateTopic("atlas");
+    const reopened = await createBot(false, true, cfg, true, "atlas");
+    await speak(reopened, "New Thread");
+    expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
+    await speak(skynet, "Skynet books");
+    expect(label).not.toHaveBeenCalled();
+    expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
   });
 
   it("keeps a quoted explicit placeholder on a first message without a session", async () => {
@@ -631,16 +656,7 @@ describe("Telegram recorded session destinations", () => {
       await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(title));
       expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
       await bot.stop();
-      const hash = createHash("sha256")
-        .update(storePath + "\u0000telegram-account:default")
-        .digest("hex")
-        .slice(0, 16);
-      const cache = createPluginStateKeyedStoreForTests("telegram", {
-        namespace: `telegram.topic-name-cache.${hash}`,
-        maxEntries: 2048,
-      });
-      expect(await cache.delete(`${chat.id}:77`)).toBe(true);
-      resetTelegramTopicNameCacheForTest();
+      await evictPrivateTopic("default");
       await closeOpenClawStateDatabaseAsync();
       resetPluginStateStoreForTests();
       setTelegramPluginStateRuntimeForTests();
