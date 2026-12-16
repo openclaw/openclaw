@@ -47,6 +47,7 @@ export function openAcpContextEngineBindingStore(
 
 export type AcpProjectionDecisionReason =
   | "warm-ack-match"
+  | "resumed-native-session"
   | "per-turn-mode"
   | "fresh-session"
   | "no-binding"
@@ -69,6 +70,7 @@ export function decideAcpContextEngineProjection(params: {
   projection?: ContextEngineProjection;
   storedBinding?: AcpContextEngineBinding;
   hasExistingAcpHistory: boolean;
+  resumedNativeSession?: boolean;
   unreconcilableHistory?: boolean;
   nativelyCompacted?: boolean;
   acpSessionId?: string;
@@ -78,10 +80,18 @@ export function decideAcpContextEngineProjection(params: {
     projection,
     storedBinding,
     hasExistingAcpHistory,
+    resumedNativeSession,
     unreconcilableHistory,
     nativelyCompacted,
     acpSessionId,
   } = params;
+  if (resumedNativeSession) {
+    return {
+      shouldRotateSession: false,
+      shouldProject: false,
+      reason: "resumed-native-session",
+    };
+  }
   const mode = projection?.mode ?? "per_turn";
   const epoch = projection?.epoch?.trim();
   const fingerprint = projection?.fingerprint?.trim() || undefined;
@@ -143,13 +153,14 @@ export async function prepareAcpContextEngineTurn(params: {
   messages: AgentMessage[];
   availableTools?: readonly string[];
   hasExistingAcpHistory: boolean;
+  resumedNativeSession?: boolean;
   unreconcilableHistory: boolean;
   nativelyCompacted?: boolean;
   acpSessionId?: string;
   warn: (message: string) => void;
 }): Promise<PreparedAcpContextEngineTurn | undefined> {
   const { input } = params;
-  if (!isActiveHarnessContextEngine(input.contextEngine)) {
+  if (!isActiveHarnessContextEngine(input.contextEngine) || params.resumedNativeSession) {
     return undefined;
   }
   const engine = input.contextEngine;
@@ -159,19 +170,33 @@ export async function prepareAcpContextEngineTurn(params: {
     capabilities: ACP_CONTEXT_ENGINE_HOST_CAPABILITIES,
   };
   const tokenBudget = input.contextTokenBudget ?? input.model.contextWindow;
+  const modelContextWindow =
+    input.contextWindowInfo?.source === "model" ||
+    input.contextWindowInfo?.source === "modelsConfig"
+      ? input.contextWindowInfo.source === "modelsConfig"
+        ? (input.contextWindowInfo.referenceTokens ??
+          input.contextWindowInfo.tokens ??
+          input.modelContextWindow)
+        : (input.modelContextWindow ??
+          input.contextWindowInfo.referenceTokens ??
+          input.contextWindowInfo.tokens)
+      : undefined;
   const admission = input.userTurnTranscriptRecorder?.getAdmissionReceipt();
   const excludeCurrent = (message: AgentMessage) =>
     !admission?.idempotencyKey ||
     Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey;
   const historyMessages = params.messages.filter(excludeCurrent);
-  const runtimeContext = buildHarnessContextEngineRuntimeContext({
-    attempt: input,
-    workspaceDir: input.workspaceDir,
-    cwd: input.cwd,
-    agentDir: input.agentDir ?? resolveAgentDir(input.config ?? {}, params.agentId),
-    activeAgentId: params.agentId,
-    tokenBudget,
-  });
+  const runtimeContext = {
+    ...buildHarnessContextEngineRuntimeContext({
+      attempt: input,
+      workspaceDir: input.workspaceDir,
+      cwd: input.cwd,
+      agentDir: input.agentDir ?? resolveAgentDir(input.config ?? {}, params.agentId),
+      activeAgentId: params.agentId,
+      tokenBudget,
+    }),
+    ...(modelContextWindow !== undefined ? { modelContextWindow } : {}),
+  };
 
   await bootstrapHarnessContextEngine({
     contextEngine: engine,

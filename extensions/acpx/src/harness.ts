@@ -247,6 +247,11 @@ export function createAcpNativeSessionControls(params: {
         reason: "agent-session-attached",
         discardPersistentState: false,
       });
+      if (typeof params.api.runtime?.state?.openKeyedStoreV2 === "function") {
+        await openAcpContextEngineBindingStore((options) =>
+          params.api.runtime.state.openKeyedStoreV2(options),
+        ).delete(sessionKey);
+      }
     },
   };
 }

@@ -1035,7 +1035,8 @@ export async function runAcpHarnessAttempt(params: {
     antigravity = prepared.advertisesAntigravity;
     assertActive();
     let lastRequestId = prepared.lastRequestId;
-    let resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
+    const explicitResumedSession = prepared.status.sessionOrigin === "resume";
+    let resumed = !lastRequestId && explicitResumedSession;
     let previousIndex = -1;
     let interrupted = false;
     let unreconcilableHistory = false;
@@ -1056,7 +1057,7 @@ export async function runAcpHarnessAttempt(params: {
             (entry.id === priorRequestId || priorRequestId.startsWith(`${entry.id}:acp:`)),
         );
         if (previousIndex < 0) {
-          if (!isActiveHarnessContextEngine(input.contextEngine)) {
+          if (!isActiveHarnessContextEngine(input.contextEngine) || explicitResumedSession) {
             throw new Error(
               "ACP conversation history cannot be reconciled; reset this session before continuing",
             );
@@ -1092,6 +1093,7 @@ export async function runAcpHarnessAttempt(params: {
       messages,
       availableTools: loopback?.targetToolNames ?? loopback?.toolNames,
       hasExistingAcpHistory: Boolean(lastRequestId) || resumed,
+      resumedNativeSession: explicitResumedSession,
       unreconcilableHistory,
       nativelyCompacted: compactedSinceLastRequest(prepared.status.lastRequestId),
       acpSessionId: resolveAcpSessionId(prepared),
@@ -1510,6 +1512,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     assertActive();
     const promptText = promptParts.join(PART_SEPARATOR);
+    let nativeCompactedThisTurn = false;
     if (
       !contextEngineTurn?.ownsCompaction &&
       prepared.status.availableCommands?.some((command) => command.name === "compact") &&
@@ -1526,6 +1529,8 @@ export async function runAcpHarnessAttempt(params: {
         },
       )
     ) {
+      nativeCompactedThisTurn = true;
+      await params.contextEngineBindings?.delete(sessionResourceKey);
       compacting = true;
       const compactFailure = await sendAcpCompact({
         runtime,
@@ -1690,6 +1695,9 @@ export async function runAcpHarnessAttempt(params: {
             fallbackBoundary = true;
           }
           const status = event.compaction?.status;
+          if (status === "in_progress" || status === "completed") {
+            nativeCompactedThisTurn = true;
+          }
           if (status && (status === "in_progress") !== compacting) {
             compacting = status === "in_progress";
             void Promise.resolve(
@@ -1826,7 +1834,11 @@ export async function runAcpHarnessAttempt(params: {
       };
     };
     let pendingContextEngineBinding: AcpContextEngineBinding | undefined;
-    if (contextEngineTurn?.pendingBindingTemplate && contextEngineTurn.decision.shouldProject) {
+    if (
+      !nativeCompactedThisTurn &&
+      contextEngineTurn?.pendingBindingTemplate &&
+      contextEngineTurn.decision.shouldProject
+    ) {
       const currentAcpSessionId = resolveAcpSessionId(prepared);
       pendingContextEngineBinding = {
         ...contextEngineTurn.pendingBindingTemplate,
@@ -2031,7 +2043,9 @@ export async function runAcpHarnessAttempt(params: {
     assistant = written.message;
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
-    if (pendingContextEngineBinding && !cancelled) {
+    if (nativeCompactedThisTurn) {
+      await params.contextEngineBindings?.delete(sessionResourceKey);
+    } else if (pendingContextEngineBinding && !cancelled) {
       await ackAcpContextEngineBinding({
         bindings: params.contextEngineBindings,
         sessionResourceKey,

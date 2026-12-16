@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
@@ -11,6 +12,7 @@ import {
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +24,7 @@ import {
   type AcpContextEngineBinding,
 } from "./harness-context-engine.js";
 import { harnessSessionKey } from "./harness-session-key.js";
-import { createAcpAgentHarness } from "./harness.js";
+import { createAcpAgentHarness, createAcpNativeSessionControls } from "./harness.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({ consume: vi.fn() }));
@@ -113,6 +115,30 @@ describe("decideAcpContextEngineProjection", () => {
         reason,
       });
     }
+
+    expect(
+      decideAcpContextEngineProjection({
+        ...base,
+        storedBinding: undefined,
+        resumedNativeSession: true,
+      }),
+    ).toEqual({
+      shouldRotateSession: false,
+      shouldProject: false,
+      reason: "resumed-native-session",
+    });
+    expect(
+      decideAcpContextEngineProjection({
+        engineId: "per-turn-engine",
+        projection: { mode: "per_turn" },
+        hasExistingAcpHistory: true,
+        resumedNativeSession: true,
+      }),
+    ).toEqual({
+      shouldRotateSession: false,
+      shouldProject: false,
+      reason: "resumed-native-session",
+    });
   });
 });
 
@@ -352,6 +378,381 @@ describe("ACP harness context-engine lifecycle", () => {
       epoch: "epoch-2",
       state: "acked",
       acpSessionId: "acp-backend-3",
+    });
+  });
+
+  it.each([
+    { label: "resumed", backendSessionId: "native-source" },
+    { label: "forked", backendSessionId: "native-fork" },
+  ])(
+    "preserves explicitly $label native sessions without rotating or projecting OpenClaw history",
+    async ({ backendSessionId }) => {
+      const agentId = "agent-resume";
+      const sessionId = `ce-${backendSessionId}`;
+      const sessionKey = `agent:${agentId}:${sessionId}`;
+      const storePath = resolveStorePath(undefined, { agentId });
+      await fs.writeFile(pathJoin(state.workspaceDir, "AGENTS.md"), "STARTUP_BOOTSTRAP_FILE\n");
+      await upsertSessionEntry({
+        agentId,
+        sessionKey,
+        storePath,
+        entry: { sessionId, updatedAt: 1 },
+      });
+      await appendSqliteSessionTranscriptEventForTest({
+        agentId,
+        sessionId,
+        sessionKey,
+        storePath,
+        event: { type: "session", id: sessionId, version: 3, cwd: state.workspaceDir },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        agentId,
+        sessionId,
+        sessionKey,
+        storePath,
+        message: {
+          role: "user",
+          content: "UNRELATED_OPENCLAW_HISTORY",
+          timestamp: 1,
+          idempotencyKey: "run-0:user",
+        },
+      });
+
+      const { store, data } = createInMemoryBindingStore();
+      const resourceKey = harnessSessionKey(agentId, "acp-opencode", sessionId);
+      let currentLastRequestId: string | undefined;
+      const sentPrompts: string[] = [];
+      const prepareFreshSession = vi.fn(async () => {});
+      const runtime = {
+        ensureSession: vi.fn(async ({ sessionKey: key }: { sessionKey: string }) => ({
+          backend: "acpx",
+          runtimeSessionName: key,
+          sessionKey: key,
+          backendSessionId,
+        })),
+        getStatus: vi.fn(async () => ({
+          sessionOrigin: "resume" as const,
+          backendSessionId,
+          lastRequestId: currentLastRequestId,
+          availableCommands: [{ name: "compact" }],
+        })),
+        getCapabilities: vi.fn(async () => ({ steer: false })),
+        advertisesHttpMcp: vi.fn(async () => false),
+        advertisesAntigravity: vi.fn(async () => false),
+        advertisesSystemPromptAppend: vi.fn(async () => false),
+        setModel: vi.fn(async () => {}),
+        close: vi.fn(async () => {}),
+        prepareFreshSession,
+      } as unknown as CompleteAcpRuntime;
+
+      const bootstrapSpy = vi.fn(async () => ({ bootstrapped: true, importedMessages: 0 }));
+      const assembleSpy = vi.fn(async () => ({
+        messages: [{ role: "user", content: "CE_PROJECTED_HISTORY", timestamp: 1 }],
+        estimatedTokens: 80,
+        systemPromptAddition: "CE_SYSTEM_GUIDE",
+        contextProjection: { mode: "thread_bootstrap" as const, epoch: "epoch-1" },
+      }));
+      const contextEngine = {
+        info: { id: "lossless-claw", name: "Lossless Claw", ownsCompaction: true },
+        bootstrap: bootstrapSpy,
+        ingest: vi.fn(async () => ({ ingested: true })),
+        assemble: assembleSpy,
+        compact: vi.fn(async () => ({ ok: true, compacted: false })),
+      } as unknown as HarnessContextEngine;
+
+      const runResumedTurn = async (prompt: string) => {
+        streamMock.consume.mockImplementationOnce(
+          async ({ turn }: { turn: { text: string; requestId: string } }) => {
+            sentPrompts.push(turn.text);
+            currentLastRequestId = turn.requestId;
+            return { sawOutput: true, terminalStatus: "completed" as const };
+          },
+        );
+        const input = {
+          runId: `run-${sentPrompts.length + 1}`,
+          agentId,
+          config: {},
+          sessionId,
+          sessionKey,
+          sessionFile: pathJoin(state.workspaceDir, `${sessionId}.jsonl`),
+          workspaceDir: state.workspaceDir,
+          provider: "acp-opencode",
+          modelId: "test-model",
+          model: { id: "test-model", api: "acp", contextWindow: 128_000 },
+          contextTokenBudget: 128_000,
+          prompt,
+          timeoutMs: 30_000,
+          suppressNextUserMessagePersistence: true,
+          contextEngine,
+          hostCapabilities: {
+            assertActive: () => {},
+            requestApproval: vi.fn(),
+            waitForApproval: vi.fn(),
+          },
+        } as unknown as AgentHarnessAttemptParamsV2;
+        return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+          runAcpHarnessAttempt({
+            input: prepared as AgentHarnessAttemptParamsV2,
+            runtime,
+            agent: "opencode",
+            harnessId: "acp-opencode",
+            label: "OpenCode",
+            command: [process.execPath],
+            generationSignal: new AbortController().signal,
+            contextEngineBindings: store,
+          }),
+        );
+      };
+
+      const t1 = await runResumedTurn("First turn on attached native session");
+      expect(t1.terminal).toEqual({ kind: "ok" });
+      const t2 = await runResumedTurn("Second turn on attached native session");
+      expect(t2.terminal).toEqual({ kind: "ok" });
+
+      expect(prepareFreshSession).not.toHaveBeenCalled();
+      expect(bootstrapSpy).not.toHaveBeenCalled();
+      expect(assembleSpy).not.toHaveBeenCalled();
+      expect(data.has(resourceKey)).toBe(false);
+      for (const sent of sentPrompts) {
+        expect(sent).not.toContain("UNRELATED_OPENCLAW_HISTORY");
+        expect(sent).not.toContain("STARTUP_BOOTSTRAP_FILE");
+        expect(sent).not.toContain("CE_PROJECTED_HISTORY");
+        expect(sent).not.toContain("CE_SYSTEM_GUIDE");
+      }
+      expect(sentPrompts[0]).toContain("First turn on attached native session");
+      expect(sentPrompts[1]).toContain("Second turn on attached native session");
+    },
+  );
+
+  it("clears stale projection bindings when attaching a native session via controls.bind", async () => {
+    const { store, data } = createInMemoryBindingStore();
+    const resourceKey = harnessSessionKey("main", "acp-opencode", "sess-bind");
+    await store.register(resourceKey, {
+      schemaVersion: 1,
+      engineId: "lossless-claw",
+      mode: "thread_bootstrap",
+      epoch: "epoch-1",
+      state: "acked",
+      acpSessionId: "old-acp",
+      updatedAtMs: 1,
+    });
+    const controls = createAcpNativeSessionControls({
+      agent: "opencode",
+      label: "OpenCode",
+      api: createTestPluginApi({
+        id: "acpx",
+        pluginConfig: { agents: { opencode: { command: process.execPath } } },
+        runtime: createPluginRuntimeMock({
+          state: {
+            openKeyedStoreV2: <T>() => store as unknown as PluginStateKeyedStore<T, 2>,
+          },
+        }),
+      }),
+      getRuntime: async () =>
+        ({
+          findSession: async () => undefined,
+          ensureSession: async ({ sessionKey }: { sessionKey: string }) => ({
+            backend: "acpx",
+            runtimeSessionName: sessionKey,
+            sessionKey,
+            backendSessionId: "native-source",
+          }),
+          close: async () => {},
+        }) as unknown as CompleteAcpRuntime,
+    });
+
+    await controls.bind(
+      {
+        agentId: "main",
+        sessionId: "sess-bind",
+        sessionKey: "agent:main:sess-bind",
+        workspaceDir: state.workspaceDir,
+        cwd: state.workspaceDir,
+      },
+      "native-source",
+    );
+    expect(data.has(resourceKey)).toBe(false);
+  });
+
+  it("invalidates warm bindings on automatic native compaction and re-projects on the next turn", async () => {
+    const agentId = "agent-compact";
+    const sessionId = "ce-non-owning-compact";
+    const sessionKey = `agent:${agentId}:${sessionId}`;
+    const storePath = resolveStorePath(undefined, { agentId });
+    await upsertSessionEntry({
+      agentId,
+      sessionKey,
+      storePath,
+      entry: { sessionId, updatedAt: 1 },
+    });
+    await appendSqliteSessionTranscriptEventForTest({
+      agentId,
+      sessionId,
+      sessionKey,
+      storePath,
+      event: { type: "session", id: sessionId, version: 3, cwd: state.workspaceDir },
+    });
+
+    const { store, data } = createInMemoryBindingStore();
+    const resourceKey = harnessSessionKey(agentId, "acp-opencode", sessionId);
+    let backendSeq = 0;
+    let currentBackendId = "acp-backend-1";
+    let currentLastRequestId: string | undefined;
+    const sentPrompts: string[] = [];
+    const prepareFreshSession = vi.fn(async () => {
+      backendSeq += 1;
+      currentBackendId = `acp-backend-${backendSeq + 1}`;
+      currentLastRequestId = undefined;
+    });
+    const runtime = {
+      ensureSession: vi.fn(async ({ sessionKey: key }: { sessionKey: string }) => ({
+        backend: "acpx",
+        runtimeSessionName: key,
+        sessionKey: key,
+        backendSessionId: currentBackendId,
+      })),
+      getStatus: vi.fn(async () => ({
+        backendSessionId: currentBackendId,
+        lastRequestId: currentLastRequestId,
+        availableCommands: [{ name: "compact" }],
+      })),
+      getCapabilities: vi.fn(async () => ({ steer: false })),
+      advertisesHttpMcp: vi.fn(async () => false),
+      advertisesAntigravity: vi.fn(async () => false),
+      advertisesSystemPromptAppend: vi.fn(async () => false),
+      setModel: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      prepareFreshSession,
+    } as unknown as CompleteAcpRuntime;
+
+    const observedAssembleContexts: Array<Record<string, unknown> | undefined> = [];
+    const contextEngine = {
+      info: { id: "non-owning-ce", name: "Non-Owning CE", ownsCompaction: false },
+      bootstrap: vi.fn(async () => ({ bootstrapped: true, importedMessages: 0 })),
+      ingest: vi.fn(async () => ({ ingested: true })),
+      assemble: vi.fn(async ({ runtimeContext }: { runtimeContext?: Record<string, unknown> }) => {
+        observedAssembleContexts.push(runtimeContext);
+        return {
+          messages: [{ role: "user", content: "STABLE_PROJECTION_CONTEXT", timestamp: 1 }],
+          estimatedTokens: 120,
+          systemPromptAddition: "CE_NON_OWNING_GUIDE",
+          contextProjection: { mode: "thread_bootstrap" as const, epoch: "epoch-1" },
+        };
+      }),
+      compact: vi.fn(async () => ({ ok: true, compacted: false })),
+    } as unknown as HarnessContextEngine;
+
+    const runTurn = async (params: {
+      prompt: string;
+      reportHighContextUsage?: boolean;
+      expectCompactBeforePrompt?: boolean;
+      contextWindowInfo?: { source: "model" | "modelsConfig" | "default"; tokens: number };
+      modelContextWindow?: number;
+    }) => {
+      if (params.expectCompactBeforePrompt) {
+        streamMock.consume.mockImplementationOnce(
+          async ({ turn }: { turn: { text: string; requestId: string } }) => {
+            sentPrompts.push(turn.text);
+            currentLastRequestId = turn.requestId;
+            return { sawOutput: true, terminalStatus: "completed" as const };
+          },
+        );
+      }
+      streamMock.consume.mockImplementationOnce(
+        async ({
+          turn,
+          onEvent,
+        }: {
+          turn: { text: string; requestId: string };
+          onEvent?: (event: { type: "status"; tag?: string; used?: number; size?: number }) => void;
+        }) => {
+          sentPrompts.push(turn.text);
+          if (params.reportHighContextUsage) {
+            onEvent?.({ type: "status", tag: "usage_update", used: 120_000, size: 128_000 });
+          }
+          currentLastRequestId = turn.requestId;
+          return { sawOutput: true, terminalStatus: "completed" as const };
+        },
+      );
+      const input = {
+        runId: `run-compact-${sentPrompts.length + 1}`,
+        agentId,
+        config: {},
+        sessionId,
+        sessionKey,
+        sessionFile: pathJoin(state.workspaceDir, `${sessionId}.jsonl`),
+        workspaceDir: state.workspaceDir,
+        provider: "acp-opencode",
+        modelId: "test-model",
+        model: {
+          id: "test-model",
+          api: "acp",
+          contextWindow: params.modelContextWindow ?? 128_000,
+        },
+        modelContextWindow: params.modelContextWindow,
+        contextWindowInfo: params.contextWindowInfo,
+        contextTokenBudget: 128_000,
+        prompt: params.prompt,
+        timeoutMs: 30_000,
+        suppressNextUserMessagePersistence: true,
+        contextEngine,
+        hostCapabilities: {
+          assertActive: () => {},
+          requestApproval: vi.fn(),
+          waitForApproval: vi.fn(),
+        },
+      } as unknown as AgentHarnessAttemptParamsV2;
+      return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+        runAcpHarnessAttempt({
+          input: prepared as AgentHarnessAttemptParamsV2,
+          runtime,
+          agent: "opencode",
+          harnessId: "acp-opencode",
+          label: "OpenCode",
+          command: [process.execPath],
+          generationSignal: new AbortController().signal,
+          contextEngineBindings: store,
+        }),
+      );
+    };
+
+    // Turn 1: fresh session projects and reports high usage; verified modelContextWindow flows to assemble().
+    const t1 = await runTurn({
+      prompt: "Turn 1",
+      reportHighContextUsage: true,
+      contextWindowInfo: { source: "model", tokens: 1_048_576 },
+      modelContextWindow: 1_048_576,
+    });
+    expect(t1.terminal).toEqual({ kind: "ok" });
+    expect(observedAssembleContexts[0]?.modelContextWindow).toBe(1_048_576);
+    expect(data.get(resourceKey)?.state).toBe("acked");
+
+    // Turn 2: crosses budget -> native /compact runs, then normal prompt overwrites lastRequestId.
+    // The warm binding must be invalidated at compaction so Turn 3 rotates and re-projects.
+    const t2 = await runTurn({
+      prompt: "Turn 2 crossing budget",
+      expectCompactBeforePrompt: true,
+      contextWindowInfo: { source: "default", tokens: 200_000 },
+      modelContextWindow: 200_000,
+    });
+    expect(t2.terminal).toEqual({ kind: "ok" });
+    expect(observedAssembleContexts[1]).not.toHaveProperty("modelContextWindow");
+    expect(sentPrompts[1]).toBe("/compact");
+    expect(sentPrompts[2]).toContain("Turn 2 crossing budget");
+    expect(data.has(resourceKey)).toBe(false);
+    expect(prepareFreshSession).toHaveBeenCalledTimes(0);
+
+    // Turn 3: lastRequestId is now the normal Turn 2 prompt, yet missing binding forces rotation + re-projection.
+    const t3 = await runTurn({ prompt: "Turn 3 after native compact" });
+    expect(t3.terminal).toEqual({ kind: "ok" });
+    expect(prepareFreshSession).toHaveBeenCalledTimes(1);
+    expect(sentPrompts[3]).toContain("STABLE_PROJECTION_CONTEXT");
+    expect(sentPrompts[3]).toContain("CE_NON_OWNING_GUIDE");
+    expect(data.get(resourceKey)).toMatchObject({
+      engineId: "non-owning-ce",
+      epoch: "epoch-1",
+      state: "acked",
+      acpSessionId: "acp-backend-2",
     });
   });
 });
