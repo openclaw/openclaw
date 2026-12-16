@@ -11,6 +11,7 @@ import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
+import { telegramDirectTopicPeerId } from "./telegram-general-topic-identity.js";
 import type { SessionEntry } from "./types.js";
 
 export type DirectThreadTitleOwner = {
@@ -28,7 +29,10 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
   if (!channel || !accountId || !peer || !threadId) {
     return undefined;
   }
-  const peerId = normalizeConversationPeerId(channel, peer);
+  const peerId =
+    channel === "telegram"
+      ? telegramDirectTopicPeerId(peer, threadId)
+      : normalizeConversationPeerId(channel, peer);
   return peerId
     ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" })
     : undefined;
