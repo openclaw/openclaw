@@ -864,8 +864,8 @@ export const telegramPlugin = createChatChannelPlugin({
   security: telegramSecurityAdapter,
   threading: {
     operations: telegramThreadOperations,
-    discovery:{source:"known",scope:"parent"},
-    threadAddressing:"address",
+    discovery: { source: "known", scope: "parent" },
+    threadAddressing: "address",
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",

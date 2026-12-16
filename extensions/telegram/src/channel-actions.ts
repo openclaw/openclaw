@@ -11,8 +11,8 @@ import type {
   ChannelMessageToolSchemaContribution,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
@@ -135,8 +135,8 @@ export const telegramThreadOperations = {
   create: "topic-create",
   list: "thread-list",
   reply: {
-    action:"send",
-    resolveTarget({target,threadId}) {
+    action: "send",
+    resolveTarget({ target, threadId }) {
       const parsed = parseTelegramTarget(target);
       const embedded = parsed.messageThreadId ?? parsed.directMessagesTopicId;
       if (threadId !== undefined) {
@@ -145,13 +145,15 @@ export const telegramThreadOperations = {
           throw new Error("Provide one matching positive Telegram topic ID.");
         }
         if (embedded === undefined) {
-          return {target:`${telegramThreadParent(target)}:topic:${id}`};
+          return { target: `${telegramThreadParent(target)}:topic:${id}` };
         }
       }
       if (embedded === undefined) {
-        throw new Error("Telegram thread replies need a topic target such as -1001:topic:23 or --thread-id.");
+        throw new Error(
+          "Telegram thread replies need a topic target such as -1001:topic:23 or --thread-id.",
+        );
       }
-      return {target};
+      return { target };
     },
   },
   edit: "topic-edit",
