@@ -24,8 +24,13 @@ import JSZip from "jszip";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { measureInstalledPackageTree } from "../../scripts/check-openclaw-installed-package-budget.mts";
+import { listFirstHopSourceVersions } from "../../scripts/e2e/lib/update-first-hop-package-fixtures.mjs";
 import { buildFullReleaseCandidateBinding } from "../../scripts/full-release-candidate-contract.mjs";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
+import {
+  listUpdateFirstHopCompatLaneNames,
+  updateFirstHopCompatLaneName,
+} from "../../scripts/lib/update-first-hop-lanes.mjs";
 import { parseUpgradeSurvivorScenarios } from "../../scripts/lib/upgrade-survivor-policy.mjs";
 import { createReleaseWorkflowMatrixPlan } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { shellEscape } from "../../src/shared/shell-quote.js";
@@ -211,6 +216,7 @@ const frozenAdmissionClosure = [
   "scripts/lib/record-shared.mjs",
   "scripts/lib/update-compat-inventory.json",
   "scripts/lib/update-first-hop-lanes.mjs",
+  "scripts/lib/update-compat-contract.mjs",
   "scripts/lib/upgrade-survivor-policy.mjs",
   "scripts/lib/upgrade-survivor-scenarios.json",
   "scripts/lib/release-version.mjs",
@@ -2487,33 +2493,22 @@ exec ${shellEscape(bash)} "$@"
             allow_frozen_target_scenario_omissions: true,
           },
           {
-            "package.json": JSON.stringify({
-              type: "module",
-              version: "2026.11.34",
-              openclaw: { schemaVersions: { state: 40, agent: 42 } },
-            }),
             [inventory]: JSON.stringify({ releases: [{ version: "2026.9.6" }] }),
             [postbuild]: readFileSync(postbuild, "utf8"),
           },
         );
-        expect(f.selection().sourcePaths).toContain("package.json");
+        f.selection();
         const oid = sparseSelectedFixture(f)(inventory);
 
         const unavailable = f.admit();
         expect(unavailable.status).not.toBe(0);
         expect(unavailable.stderr).toContain("unable to read selected source");
         expect(traceContractAcquisition(f).trim().split("\n")).toContain(oid);
-        writeFileSync(join(f.target, "package.json"), "{}");
         const admitted = f.admit();
         expect(admitted.status, admitted.stderr).toBe(0);
         const record = f.readJson();
         expect(record.evaluations[0].docker.lanes).toEqual([lane]);
         expect(record.sources.selected).toContainEqual({ path: inventory, oid });
-        expect(JSON.parse(readWorkflowOutputs(f.env.GITHUB_OUTPUT).first_hop_target!)).toEqual({
-          sha: f.sha,
-          state: 40,
-          agent: 42,
-        });
         return f;
       };
       if (guarded) {
@@ -2521,6 +2516,39 @@ exec ${shellEscape(bash)} "$@"
       } else {
         verify();
       }
+    },
+  );
+
+  it.each(["2026.11.34", "2026.11.35", "2026.12.33"])(
+    "binds first-hop jobs to the frozen %s manifest",
+    (version) => {
+      const lanes = "doctor-switch update-first-hop-compat update-first-hop-compat-2026.12.1";
+      const f = liveAdmissionFixture(
+        { docker_lanes: lanes },
+        {
+          "package.json": JSON.stringify({
+            version,
+            type: "module",
+            openclaw: { schemaVersions: { state: 40, agent: 42 } },
+          }),
+        },
+      );
+      expect(f.selection().sourcePaths).toContain("package.json");
+      const sources = listFirstHopSourceVersions(f.target).map(updateFirstHopCompatLaneName);
+      writeFileSync(join(f.target, "package.json"), "{}");
+      const result = f.admit();
+      expect(result.status, result.stderr).toBe(0);
+      const record = f.readJson();
+      expect(record.options.dockerLanes).toBe(lanes);
+      const execution = JSON.parse(readWorkflowOutputs(f.env.GITHUB_OUTPUT).execution_lanes!);
+      const kept = ["doctor-switch", ...sources, "update-first-hop-compat-missing-load-path"];
+      expect(execution).toBe(version === "2026.12.33" ? lanes : kept.join(" "));
+      if (version !== "2026.12.33") {
+        expect(record.unsupportedFirstHop).toEqual(
+          listUpdateFirstHopCompatLaneNames().filter((lane) => !kept.includes(lane)),
+        );
+      }
+      expect(f.admit({ ADMISSION_SELECTED_SHA: "a".repeat(40) }).status).not.toBe(0);
     },
   );
 
@@ -10124,8 +10152,7 @@ describe("package artifact reuse", () => {
       "Build targeted Docker lane groups",
     );
     expect(groupPlanner.env).toMatchObject({
-      SELECTED_SHA: "${{ needs.validate_selected_ref.outputs.selected_sha }}",
-      FIRST_HOP_TARGET: "${{ needs.validate_selected_ref.outputs.first_hop_target }}",
+      LANES: "${{ fromJSON(needs.validate_selected_ref.outputs.execution_lanes) }}",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:
         "${{ needs.validate_selected_ref.outputs.upgrade_baseline }}",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE:

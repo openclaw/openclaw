@@ -1,12 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { compareReleaseVersions, parseReleaseVersion } from "./lib/release-version.mjs";
-import {
-  expandUpdateFirstHopCompatLanes,
-  isUpdateFirstHopCompatLane,
-  updateFirstHopCompatLaneName,
-  UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
-} from "./lib/update-first-hop-lanes.mjs";
+import { expandUpdateFirstHopCompatLanes } from "./lib/update-first-hop-lanes.mjs";
 import {
   assertSupportedUpgradeSurvivorBaselineSpec,
   CUSTOM_PLUGIN_SIBLINGS_BASELINE,
@@ -302,69 +297,11 @@ export function planTargetedDockerLaneGroups({
 
 const isMain = process.argv[1] ? fileURLToPath(import.meta.url) === process.argv[1] : false;
 
-// Admission enumerates the full request before acquiring C. Only the execution
-// matrix can narrow it, using the schema pair bound to that exact selected SHA.
-async function executionLanes() {
-  const lanes = expandUpdateFirstHopCompatLanes(splitTokens(process.env.LANES));
-  const isSource = (lane) =>
-    isUpdateFirstHopCompatLane(lane) && lane !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE;
-  if (!lanes.some(isSource)) {
-    return lanes;
-  }
-  const target = JSON.parse(process.env.FIRST_HOP_TARGET || "null");
-  if (
-    !/^[0-9a-f]{40}$/u.test(target?.sha) ||
-    target.sha !== process.env.SELECTED_SHA ||
-    ![target.state, target.agent].every((value) => Number.isSafeInteger(value) && value >= 0)
-  ) {
-    throw new Error("missing or inconsistent admitted first-hop target");
-  }
-  const { supportsUpdateSchemas } = await import("./lib/update-compat-contract.mjs");
-  const { default: inventory } = await import("./lib/update-compat-inventory.json", {
-    with: { type: "json" },
-  });
-  const releases = new Map(
-    inventory.releases.map((release) => [
-      updateFirstHopCompatLaneName(release.version),
-      release.schemaVersions,
-    ]),
-  );
-  if (!releases.size || releases.size !== inventory.releases.length) {
-    throw new Error("invalid first-hop inventory");
-  }
-  const unsupported = [];
-  const supported = lanes.filter((lane) => {
-    if (!isSource(lane)) {
-      return true;
-    }
-    const source = releases.get(lane);
-    if (!source || !supportsUpdateSchemas(source, source)) {
-      throw new Error("invalid first-hop source schemas");
-    }
-    if (supportsUpdateSchemas(source, target)) {
-      return true;
-    }
-    unsupported.push(lane);
-    return false;
-  });
-  if (unsupported.length) {
-    console.error(
-      JSON.stringify({
-        firstHop: "unsupported",
-        target,
-        count: unsupported.length,
-        lanes: unsupported.slice(0, 32),
-      }),
-    );
-  }
-  return supported;
-}
-
 if (isMain) {
   const options = {
     groupSize: process.env.GROUP_SIZE,
     maxParallel: process.env.MAX_PARALLEL,
-    lanes: (await executionLanes()).join(" "),
+    lanes: process.env.LANES,
     upgradeSurvivorBaseline: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC,
     upgradeSurvivorBaselineScope: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE,
     upgradeSurvivorBaselines: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS,
