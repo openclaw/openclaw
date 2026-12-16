@@ -226,6 +226,7 @@ for (const failAdmission of [false, true]) {
 
 it.for(["opens", "rejects"] as const)(
   "restarts and delivers a timed job after stopping while the replacement lease %s",
+  { timeout: 15_000 },
   async (outcome, { signal }) => {
     vi.useRealTimers();
     const { storePath } = fixtures.makeStorePath();
@@ -317,7 +318,6 @@ it.for(["opens", "rejects"] as const)(
       await scheduler.stop();
     }
   },
-  15_000,
 );
 
 it("joins a disabled scheduler borrow when stopped during its native command", async ({
