@@ -111,35 +111,41 @@ function findInventoryProvider(providers: readonly SpeechProviderPlugin[], provi
   );
 }
 
+export function normalizeSpeechModelId(model: string, provider?: SpeechProviderPlugin): string {
+  if (!provider?.parseDirectiveToken) {
+    return model;
+  }
+  try {
+    const parsed = provider.parseDirectiveToken({
+      key: "model",
+      value: model,
+      selectedProvider: provider.id,
+      policy: resolveModelOverridePolicy(undefined),
+    });
+    return parsed.handled
+      ? (normalizeOptionalString(parsed.overrides?.modelId) ??
+          normalizeOptionalString(parsed.overrides?.model) ??
+          model)
+      : model;
+  } catch {
+    return model;
+  }
+}
+
 function normalizeSpeechVoiceModelConfig(
   config: unknown,
   providers: readonly SpeechProviderPlugin[],
 ) {
-  const refs = resolveVoiceModelRefs(config);
-  const policy = resolveModelOverridePolicy(undefined);
-  const models = refs.map((ref) => {
-    const original = `${ref.provider}/${ref.model}`;
-    const provider = findInventoryProvider(providers, ref.provider);
-    if (!provider?.parseDirectiveToken || voiceProviderSupportsModel(provider, ref.model)) {
-      return original;
-    }
-    try {
-      const parsed = provider.parseDirectiveToken({
-        key: "model",
-        value: ref.model,
-        selectedProvider: provider.id,
-        policy,
-      });
-      const model = parsed.handled
-        ? (normalizeOptionalString(parsed.overrides?.modelId) ??
-          normalizeOptionalString(parsed.overrides?.model))
-        : undefined;
-      return model ? `${ref.provider}/${model}` : original;
-    } catch {
-      return original;
-    }
-  });
-  return { primary: models[0], fallbacks: models.slice(1), timeoutMs: refs[0]?.timeoutMs };
+  const raw = asNonArrayRecord(config);
+  const primary = resolveVoiceModelRefs(typeof config === "string" ? config : raw.primary)[0];
+  const fallbacks = resolveVoiceModelRefs({ fallbacks: raw.fallbacks });
+  const normalizeRef = (ref: VoiceModelRef) =>
+    `${ref.provider}/${normalizeSpeechModelId(ref.model, findInventoryProvider(providers, ref.provider))}`;
+  return {
+    primary: primary ? normalizeRef(primary) : undefined,
+    fallbacks: fallbacks.map(normalizeRef),
+    timeoutMs: raw.timeoutMs,
+  };
 }
 
 function resolveConfiguredSpeechVoiceModelRefs(

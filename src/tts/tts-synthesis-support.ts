@@ -22,6 +22,7 @@ import type {
 import {
   getResolvedSpeechProviderConfigForVoiceModel,
   mergeProviderConfigWithPersona,
+  normalizeSpeechModelId,
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
@@ -42,7 +43,7 @@ import {
   resolveTtsPrefsPathAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
-import type { VoiceProviderCandidate } from "./voice-models.js";
+import type { VoiceModelRef, VoiceProviderCandidate } from "./voice-models.js";
 
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
@@ -265,6 +266,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   const { cfg, config, persona, providers } = params;
   const errors: string[] = [];
   const attemptedProviders: string[] = [];
+  const attemptedVoiceModels = new Set<VoiceModelRef>();
   const attempts: TtsProviderAttempt[] = [];
   const primaryProvider = providers[0]?.provider;
   const recordSkipped = (
@@ -293,6 +295,9 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   );
 
   for (const { provider, voiceModel } of providers) {
+    if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
+      continue;
+    }
     const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
@@ -401,6 +406,22 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
       if (isModelFallback && request.providerOverrides) {
         const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
         request.providerOverrides = rest;
+      }
+      const modelConfig = [request.providerOverrides, request.providerConfig].find(
+        (entry) => entry && readTrimmedStringAlias(entry, ["model", "modelId"]) !== undefined,
+      );
+      if (
+        voiceModel &&
+        (isModelFallback ||
+          ["model", "modelId"].every((key) => {
+            const selected = modelConfig && readTrimmedStringAlias(modelConfig, [key]);
+            return (
+              selected === undefined ||
+              normalizeSpeechModelId(selected, resolvedProvider.provider) === voiceModel.model
+            );
+          }))
+      ) {
+        attemptedVoiceModels.add(voiceModel);
       }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
       const prepared = {
