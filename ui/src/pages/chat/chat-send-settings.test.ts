@@ -15,8 +15,12 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
-import { isChatQueuePaused, setChatQueuePaused } from "./chat-queue-pause.ts";
-import { resumeChatQueue, steerQueuedChatMessage } from "./chat-send-actions.ts";
+import { setChatQueuePaused } from "./chat-queue-pause.ts";
+import {
+  flushChatQueueForEvent,
+  resumeChatQueue,
+  steerQueuedChatMessage,
+} from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { switchChatModel } from "./chat-session.ts";
@@ -94,8 +98,11 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
     }
     if (outcome === "stopped") {
       await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-idle"));
+      await flushChatQueueForEvent(host);
       expect(requestCalls(host.request, "chat.send")).toEqual([]);
-      expect(isChatQueuePaused(host)).toBe(true);
+      expect(host.chatQueue).toMatchObject([
+        { id: item.id, text: item.text, sendState: "waiting-idle" },
+      ]);
       resumeChatQueue(host);
     }
     await waitForFast(() =>

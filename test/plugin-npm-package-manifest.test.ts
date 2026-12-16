@@ -1244,7 +1244,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
             ...registryEnv,
             OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT: repoDir,
             OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES:
-              bundling === "all" || bundling.startsWith("nested-") || optOut ? "1" : "0",
+              bundling.startsWith("nested-") || optOut ? "1" : "0",
           },
         },
       );
@@ -1297,7 +1297,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
       expect(published.openclaw.release.bundleRuntimeDependencies).toBe(false);
     }
     expect(published.bundledDependencies).toEqual(
-      ["partial", "all", "explicit-all"].includes(bundling) || bundling.startsWith("nested-")
+      ["partial", "explicit-all"].includes(bundling) || bundling.startsWith("nested-")
         ? ["local-runtime-dep", "unpatched-sibling"]
         : ["local-runtime-dep"],
     );

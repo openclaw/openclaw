@@ -1008,7 +1008,7 @@ src/agents/agent-tools.policy.ts	1
 src/agents/agent-tools.read.ts	1
 src/agents/agent-tools.ring-zero-context.ts	1
 src/agents/ai-transport-runtime-host.ts	9
-src/agents/apply-patch-file-ops.ts	2
+src/agents/apply-patch-file-ops.ts	1
 src/agents/apply-patch.ts	1
 src/agents/auth-profiles/oauth-refresh-failure.ts	1
 src/agents/auth-profiles/oauth-refresh-lock-errors.ts	1
@@ -1154,7 +1154,6 @@ src/agents/models-config.plan.ts	2
 src/agents/models-config.providers.policy.lookup.ts	1
 src/agents/modes/interactive/theme/theme.ts	10
 src/agents/openai-model-routes.ts	2
-src/agents/openclaw-tools.requester-yield.ts	2
 src/agents/plugin-model-catalog.ts	1
 src/agents/plugin-text-transforms.ts	4
 src/agents/prepared-model-catalog.ts	1

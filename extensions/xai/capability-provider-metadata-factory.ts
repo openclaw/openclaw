@@ -190,6 +190,11 @@ export function createXaiVideoGenerationProviderMetadata(
 
 export type XaiRealtimeTranscriptionEncoding = "pcm" | "mulaw" | "alaw";
 
+export const XAI_TRANSCRIPTION_ENCODINGS = {
+  g711_ulaw: "mulaw",
+  g711_alaw: "alaw",
+} as const satisfies Record<string, XaiRealtimeTranscriptionEncoding>;
+
 function normalizeRealtimeTranscriptionEncoding(
   value: unknown,
 ): XaiRealtimeTranscriptionEncoding | undefined {
@@ -197,10 +202,13 @@ function normalizeRealtimeTranscriptionEncoding(
   if (!normalized) {
     return undefined;
   }
-  if (normalized === "ulaw" || normalized === "g711_ulaw" || normalized === "g711-mulaw") {
+  if (normalized === "g711_ulaw" || normalized === "g711_alaw") {
+    return XAI_TRANSCRIPTION_ENCODINGS[normalized];
+  }
+  if (normalized === "ulaw" || normalized === "g711-mulaw") {
     return "mulaw";
   }
-  if (normalized === "g711_alaw" || normalized === "g711-alaw") {
+  if (normalized === "g711-alaw") {
     return "alaw";
   }
   if (normalized === "pcm" || normalized === "mulaw" || normalized === "alaw") {

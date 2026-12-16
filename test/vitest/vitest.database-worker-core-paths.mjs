@@ -18,6 +18,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/state/state-upgrade.test.ts",
   "src/state/state-upgrade-startup.test.ts",
   "src/state/state-upgrade.postgres.test.ts",
+  "src/state/state-upgrade.session-window-orphans.test.ts",
   "src/sessions/session-controller-model.test.ts",
   "src/agents/simple-completion-runtime.postgres.test.ts",
   "src/agents/embedded-agent-runner/model.static-catalog.profile-defaults.test.ts",
