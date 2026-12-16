@@ -68,6 +68,30 @@ describe("registerMessageThreadCommands", () => {
     });
   });
 
+  it.each(["close", "reopen", "hide", "unhide"])(
+    "keeps the full target for thread %s",
+    async (command) => {
+      await createMessageCliProgram("topic-chat").parseAsync(
+        [
+          "message",
+          "thread",
+          command,
+          "--channel",
+          "topic-chat",
+          "--target",
+          "room-1:topic:1",
+          "--dry-run",
+        ],
+        { from: "user" },
+      );
+      expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
+        action: `thread-${command}`,
+        target: "room-1:topic:1",
+        dryRun: true,
+      });
+    },
+  );
+
   it("passes explicit icon removal and a rename to topic editing", async () => {
     await createMessageCliProgram("topic-chat").parseAsync(
       [

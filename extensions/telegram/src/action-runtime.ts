@@ -23,7 +23,7 @@ import {
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { createTelegramActionGate, resolveTelegramPollActionGateState } from "./accounts.js";
-import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
+import { TELEGRAM_MESSAGE_ACTION_MAP, isTelegramThreadControl } from "./action-names.js";
 import {
   normalizeTelegramDeliveryPin,
   readTelegramChatId,
@@ -33,6 +33,7 @@ import {
   readTelegramReplyToMessageId,
   readTelegramSendMediaUrls,
   readTelegramThreadId,
+  readTelegramThreadControlTarget,
 } from "./action-params.js";
 import {
   appendTelegramDroppedControlFallback,
@@ -51,6 +52,7 @@ import { resolveTelegramInteractiveTextFallback } from "./interactive-fallback.j
 import {
   resolveTelegramConversationReadChatId,
   resolveTelegramMessageMutationChatId,
+  assertTelegramThreadControlScope,
   type TelegramMessageMutationContext,
 } from "./message-topic-binding.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
@@ -60,6 +62,7 @@ import { resolveTelegramReactionLevel } from "./reaction-level.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import {
   createForumTopicTelegram,
+  controlForumTopicTelegram,
   deleteMessageTelegram,
   editForumTopicTelegram,
   editMessageReplyMarkupTelegram,
@@ -705,6 +708,19 @@ export async function handleTelegramAction(
   if (action === "stickerCacheStats") {
     const stats = await getCacheStats();
     return jsonResult({ ok: true, ...stats });
+  }
+
+  if (isTelegramThreadControl(action)) {
+    if (!isActionEnabled("manageForumTopics", false)) {
+      throw new Error(
+        "Telegram topic management is disabled. Enable actions.manageForumTopics for this account.",
+      );
+    }
+    const target = readTelegramThreadControlTarget(params, action);
+    assertTelegramThreadControlScope({ ...target, cfg, accountId, context: options });
+    return jsonResult(
+      await controlForumTopicTelegram(action, target, { ...apiOptions, token: requireToken() }),
+    );
   }
 
   if (action === "createForumTopic" || action === "editForumTopic") {

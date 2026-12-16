@@ -41,6 +41,30 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
+  it("enables topic controls only for accounts that opt in, independently of sending", () => {
+    const controls = ["thread-close", "thread-reopen", "thread-hide", "thread-unhide"];
+    const cfg = telegramConfig({
+      accounts: {
+        ordinary: { botToken: "tok-ordinary" },
+        manager: {
+          botToken: "tok-manager",
+          actions: { manageForumTopics: true, sendMessage: false },
+        },
+        disabled: {
+          botToken: "tok-disabled",
+          enabled: false,
+          actions: { manageForumTopics: true },
+        },
+      },
+    });
+    expectActions(cfg, "ordinary", ["send"], controls);
+    expectActions(cfg, "manager", controls, ["send"]);
+    expect(describeActions(cfg, "disabled")?.actions ?? []).not.toContain("thread-close");
+    cfg.channels!.telegram!.actions = { manageForumTopics: true };
+    cfg.channels!.telegram!.accounts!.ordinary.actions = { manageForumTopics: false };
+    expectActions(cfg, "ordinary", ["send"], controls);
+  });
+
   it("requires send and poll permission on the same discoverable account", () => {
     const cfg = telegramConfig({
       defaultAccount: "senderOnly",

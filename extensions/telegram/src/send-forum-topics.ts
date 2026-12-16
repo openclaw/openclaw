@@ -1,15 +1,17 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
+import type { TelegramThreadControl } from "./action-names.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
 import { withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
+import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import {
   recordTopicCreation,
   resolveTelegramTopicNameCacheScope,
+  topicControlMetadata,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -113,6 +115,43 @@ export async function editForumTopicTelegram(
       },
     );
     return { ok: true as const, chatId, messageThreadId, ...changes };
+  });
+}
+
+export async function controlForumTopicTelegram(
+  action: TelegramThreadControl,
+  target: { chatId: string; threadId: number },
+  opts: TelegramMessageActionOpts,
+) {
+  return withTelegramMessageAction(target.chatId, target.threadId, opts, async (context) => {
+    const { api, chatId, messageId: threadId, request } = context;
+    if (threadId === TELEGRAM_GENERAL_TOPIC_ID) {
+      const method = {
+        "thread-close": "closeGeneralForumTopic",
+        "thread-reopen": "reopenGeneralForumTopic",
+        "thread-hide": "hideGeneralForumTopic",
+        "thread-unhide": "unhideGeneralForumTopic",
+      } as const;
+      await request(() => api[method[action]](chatId), method[action]);
+    } else {
+      if (action !== "thread-close" && action !== "thread-reopen") {
+        throw new Error("Only General can be hidden or unhidden.");
+      }
+      const method = action === "thread-close" ? "closeForumTopic" : "reopenForumTopic";
+      await request(() => api[method](chatId, threadId), method);
+    }
+    const change = topicControlMetadata(action);
+    const result = { ok: true, chatId, threadId, ...change };
+    try {
+      await updateTopicMetadata(chatId, threadId, change, topicScope(context, chatId));
+      return result;
+    } catch (err) {
+      logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);
+      return {
+        ...result,
+        warning: "Telegram applied the change. Local topic state could not be saved.",
+      };
+    }
   });
 }
 

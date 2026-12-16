@@ -6,6 +6,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
+import type { TelegramThreadControl } from "./action-names.js";
 import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
@@ -20,6 +21,7 @@ type TopicEntry = {
   iconColor?: number;
   iconCustomEmojiId?: string;
   closed?: boolean;
+  hidden?: boolean;
   updatedAt: number;
 };
 
@@ -93,7 +95,8 @@ function isTopicEntry(value: unknown): value is TopicEntry {
     (entry.name === undefined || (typeof entry.name === "string" && entry.name.length > 0)) &&
     (entry.name !== undefined ||
       typeof entry.iconCustomEmojiId === "string" ||
-      typeof entry.closed === "boolean") &&
+      typeof entry.closed === "boolean" ||
+      typeof entry.hidden === "boolean") &&
     typeof entry.updatedAt === "number" &&
     Number.isFinite(entry.updatedAt)
   );
@@ -167,6 +170,7 @@ export async function updateTopicMetadata(
       ? { iconCustomEmojiId: patch.iconCustomEmojiId }
       : {}),
     ...(patch.closed !== undefined ? { closed: patch.closed } : {}),
+    ...(patch.hidden !== undefined ? { hidden: patch.hidden } : {}),
     ...(patch.creatorUserId !== undefined ? { creatorUserId: patch.creatorUserId } : {}),
   };
   const merged: TopicEntry = {
@@ -202,6 +206,19 @@ export async function getTopicMetadata(
     }
   }
   return entry;
+}
+
+export function topicControlMetadata(action: TelegramThreadControl) {
+  switch (action) {
+    case "thread-close":
+      return { closed: true };
+    case "thread-reopen":
+      return { closed: false, hidden: false };
+    case "thread-hide":
+      return { closed: true, hidden: true };
+    case "thread-unhide":
+      return { hidden: false };
+  }
 }
 
 export async function recordTopicCreation(

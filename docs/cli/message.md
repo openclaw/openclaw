@@ -299,7 +299,11 @@ openclaw message thread edit --channel telegram --target=-1001:topic:23 --icon-c
 
 Use a returned icon identifier with `--icon-custom-emoji-id` on create or edit.
 Icon lookup requires reactions and either topic creation or editing to be enabled.
-General supports renaming only. Channel inbox topics support replies only.
+For General, edits can change the name only. Channel inbox topics support replies only.
+
+Use `thread close` and `thread reopen` with a forum topic address. For General,
+`thread hide` and `thread unhide` also work. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic)
+on the selected account first.
 
 A Telegram thread reply requires a topic address. Use [configured topics](/channels/telegram/threads-and-sessions#find-configured-topics) to find a known address.
 

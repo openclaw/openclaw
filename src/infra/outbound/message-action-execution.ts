@@ -11,6 +11,7 @@ import {
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
+import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import type {
   ChannelId,
   ChannelMessageActionName,
@@ -477,7 +478,8 @@ export async function executeMessagePlugin(
 
   const targetForThreading =
     normalizeOptionalString(params.to) ?? normalizeOptionalString(params.channelId) ?? "";
-  if (targetForThreading && action !== "download-file") {
+  const threadTarget = resolveChannelMessageActionFacts(action)?.threadTarget;
+  if (targetForThreading && threadTarget !== "explicit" && threadTarget !== "no-inherit") {
     resolveAndApplyOutboundThreadId(params, {
       cfg,
       to: targetForThreading,

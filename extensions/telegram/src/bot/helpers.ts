@@ -19,7 +19,7 @@ import {
 } from "../bot-access.js";
 import { getTelegramAdoptedDmThreadId } from "../dm-topic-adopt.js";
 import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
-import type { TelegramThreadSpec } from "../thread-spec.js";
+import { TELEGRAM_GENERAL_TOPIC_ID, type TelegramThreadSpec } from "../thread-spec.js";
 import { buildTelegramConversationId } from "../topic-conversation.js";
 import {
   buildSenderLabel,
@@ -58,7 +58,7 @@ export {
   resolveTelegramPrimaryMedia,
 };
 
-export const TELEGRAM_GENERAL_TOPIC_ID = 1;
+export { TELEGRAM_GENERAL_TOPIC_ID };
 const TELEGRAM_FORUM_FLAG_CACHE_MAX_CHATS = 1024;
 const TELEGRAM_FORUM_FLAG_CACHE_TTL_MS = 10 * 60_000;
 const telegramForumFlagByChatId = new Map<string, { expiresAtMs: number; isForum: boolean }>();

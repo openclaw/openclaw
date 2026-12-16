@@ -57,6 +57,22 @@ describe("normalizeMessageActionInput", () => {
     expect(canonical).not.toHaveProperty("thread_id");
   });
 
+  it.each(["thread-close", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
+    "requires explicit and consistent destinations for %s",
+    (action) => {
+      const normalize = (args: Record<string, unknown>) =>
+        normalizeMessageActionInput({ action, args, toolContext: routedThreadContext });
+      expect(() => normalize({})).toThrow(/target/i);
+      expect(() => normalize({ target: "T1", channelId: "T2" })).toThrow(/conflicting/);
+      expect(() => normalize({ to: "T1", channel_id: "T2" })).toThrow(/conflicting/);
+      expect(() => normalize({ target: "C1", threadId: 6, thread_id: "7" })).toThrow(/conflicting/);
+      expect(normalize({ target: "C1", thread_id: "7" })).toMatchObject({
+        to: "C1",
+        threadId: "7",
+      });
+    },
+  );
+
   it.each(["read", "react", "edit", "delete"] as const)(
     "keeps the native message conversation for an implicit %s",
     (action) => {

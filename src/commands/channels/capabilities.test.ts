@@ -133,6 +133,15 @@ describe("channelsCapabilitiesCommand", () => {
       expected: { create: "thread-create", list: "thread-list", reply: "thread-reply" },
     },
     { actions: ["thread-reply"], expected: { reply: "thread-reply" } },
+    {
+      actions: ["thread-close", "thread-reopen", "thread-hide", "thread-unhide"],
+      expected: {
+        close: "thread-close",
+        reopen: "thread-reopen",
+        hide: "thread-hide",
+        unhide: "thread-unhide",
+      },
+    },
     { actions: ["send"], expected: {} },
     {
       actions: ["topic-create", "topic-edit"],

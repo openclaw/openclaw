@@ -24,6 +24,7 @@ export type TelegramActionConfig = {
   sticker?: boolean;
   createForumTopic?: boolean;
   editForumTopic?: boolean;
+  manageForumTopics?: boolean;
 };
 
 export type TelegramThreadBindingsConfig = SessionThreadBindingsConfig;

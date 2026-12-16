@@ -8,7 +8,9 @@ import {
   isRecord,
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTelegramTargetChatType } from "./targets.js";
+import type { TelegramThreadControl } from "./action-names.js";
+import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 
 export const TELEGRAM_FORUM_TOPIC_ICON_COLORS = [
   0x6fb9f0, 0xffd67e, 0xcb86db, 0x8eee98, 0xff93b2, 0xfb6f5f,
@@ -48,6 +50,49 @@ export function readTelegramThreadId(params: Record<string, unknown>) {
     readTelegramPositiveIntegerParam(params, "messageThreadId") ??
     readTelegramPositiveIntegerParam(params, "threadId")
   );
+}
+
+export function readTelegramThreadControlTarget(
+  params: Record<string, unknown>,
+  action: TelegramThreadControl,
+) {
+  const targets = ["target", "to", "chatId", "chat_id", "channelId", "channel_id"]
+    .map((key) => readStringOrNumberParam(params, key))
+    .flatMap((value) => (value === undefined ? [] : [parseTelegramTarget(String(value))]));
+  const chatId = targets[0]?.chatId;
+  const ids = [
+    ...targets.map((target) => target.messageThreadId),
+    ...["threadId", "thread_id", "messageThreadId", "message_thread_id"].map((key) =>
+      readTelegramPositiveIntegerParam(params, key),
+    ),
+  ].filter((id): id is number => id !== undefined);
+  const threadId = ids[0];
+  if (
+    !chatId ||
+    !/^-([1-9]\d*)$/.test(chatId) ||
+    !Number.isSafeInteger(Number(chatId)) ||
+    !threadId ||
+    !Number.isSafeInteger(threadId) ||
+    ids.some((id) => id !== threadId) ||
+    targets.some(
+      (target) => target.chatId !== chatId || target.directMessagesTopicId !== undefined,
+    ) ||
+    params.directMessagesTopicId !== undefined ||
+    params.direct_messages_topic_id !== undefined
+  ) {
+    throw new Error(
+      "Select one Telegram forum topic with a numeric group ID, for example -1001:topic:23.",
+    );
+  }
+  if (
+    (action === "thread-hide" || action === "thread-unhide") &&
+    threadId !== TELEGRAM_GENERAL_TOPIC_ID
+  ) {
+    throw new Error(
+      "Telegram only supports hiding and unhiding General. Use the group target ending in :topic:1.",
+    );
+  }
+  return { chatId, threadId };
 }
 
 export function readTelegramReplyToMessageId(params: Record<string, unknown>) {

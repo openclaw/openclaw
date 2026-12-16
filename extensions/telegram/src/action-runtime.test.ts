@@ -250,6 +250,111 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it("requires enabled topic controls and an unambiguous, authorized forum target", async () => {
+    const target = { to: "-1001:topic:77" };
+    await expect(invoke("thread-close", target)).rejects.toThrow(/manageForumTopics/);
+    cfg.channels!.telegram!.actions = { manageForumTopics: true };
+    for (const params of [
+      { to: "-1001:direct-topic:77" },
+      { ...target, directMessagesTopicId: 77 },
+      { to: "-1001" },
+      { to: "123:topic:77" },
+      { to: "@forum:topic:77" },
+      { ...target, threadId: 88 },
+      { ...target, chatId: "-1002" },
+      { ...target, channelId: "-1001:topic:78" },
+      { ...target, threadId: 77, thread_id: 88 },
+      { ...target, chatId: "-1001", chat_id: "-1002" },
+      { ...target, direct_messages_topic_id: 77 },
+      { ...target, threadId: 77, messageThreadId: 88 },
+    ]) {
+      await expect(invoke("thread-close", params)).rejects.toThrow(/forum topic/);
+    }
+    await expect(invoke("thread-hide", target)).rejects.toThrow(/General/);
+    for (const context of [
+      { ...trusted, requesterAccountId: "other" },
+      {
+        ...trusted,
+        toolContext: {
+          ...trusted.toolContext,
+          currentChannelId: "telegram:-1001:direct-topic:77",
+          currentThreadTs: "77",
+        },
+      },
+      { ...trusted, toolContext: { ...trusted.toolContext, currentThreadTs: "88" } },
+      {
+        ...trusted,
+        toolContext: { ...trusted.toolContext, currentChannelId: "telegram:-1002:topic:77" },
+      },
+      { ...trusted, toolContext: { ...trusted.toolContext, currentChannelId: "telegram:-1001" } },
+    ]) {
+      await expect(
+        invoke(
+          "thread-close",
+          {
+            ...target,
+            conversationReadOrigin: "direct-operator",
+            requesterAccountId: "default",
+          },
+          context,
+        ),
+      ).rejects.toThrow(/current topic and account/);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("stops a revoked topic change before sending it to Telegram", async () => {
+    cfg.channels!.telegram!.actions = { manageForumTopics: true };
+    await expect(
+      invoke(
+        "thread-close",
+        { to: "-1001:topic:77" },
+        {
+          ...trusted,
+          assertDirectAdapterHandoff: () => {
+            throw new Error("Owner changed");
+          },
+        },
+      ),
+    ).rejects.toThrow(/Owner changed/);
+    expect(requests).toEqual([]);
+  });
+
+  it("calls dedicated General methods and persists only confirmed states after reopening the store", async () => {
+    cfg.channels!.telegram!.actions = { manageForumTopics: true, sendMessage: false };
+    const scope = resolveStorePath(cfg.session?.store, { agentId: "main" });
+    for (const [action, threadId, method, state] of [
+      ["thread-close", 77, "closeForumTopic", { closed: true }],
+      ["thread-reopen", 77, "reopenForumTopic", { closed: false }],
+      ["thread-close", 1, "closeGeneralForumTopic", { closed: true }],
+      ["thread-hide", 1, "hideGeneralForumTopic", { closed: true, hidden: true }],
+      ["thread-unhide", 1, "unhideGeneralForumTopic", { hidden: false }],
+      ["thread-hide", 1, "hideGeneralForumTopic", { hidden: true }],
+      ["thread-reopen", 1, "reopenGeneralForumTopic", { closed: false, hidden: false }],
+    ] as const) {
+      const result = await invoke(
+        action,
+        threadId === 1 ? { chatId: "-1001", threadId } : { to: "-1001:topic:77" },
+        threadId === 1 ? {} : trusted,
+      );
+      expect(result.details).toMatchObject({ ok: true, threadId, ...state });
+      expect(requests.at(-1)).toEqual({
+        method,
+        fields: { chat_id: "-1001", ...(threadId !== 1 ? { message_thread_id: threadId } : {}) },
+      });
+      resetTelegramTopicNameCacheForTest();
+      expect(await getTopicMetadata("-1001", threadId, scope)).toMatchObject(state);
+      if (action === "thread-unhide") {
+        expect((await getTopicMetadata("-1001", threadId, scope))?.closed).toBe(true);
+      }
+    }
+    rejections.push("Bad Request: not enough rights");
+    await expect(invoke("thread-close", { to: "-1001:topic:77" }, trusted)).rejects.toThrow(
+      /not enough rights/,
+    );
+    expect((await getTopicMetadata("-1001", 77, scope))?.closed).toBe(false);
+  });
+
   it("requires host-owned current-message authority for reactions, edits and deletes", async () => {
     const params = {
       chatId: "telegram:-1001:topic:77",

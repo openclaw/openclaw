@@ -923,7 +923,8 @@ Write colocated tests in `src/channel.test.ts`:
 ## Thread action discovery
 
 `channels capabilities` recognizes the account's advertised `thread-create`,
-`thread-list`, `thread-reply` and `topic-edit` actions. If your adapter uses a
+`thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
+`thread-hide` and `thread-unhide` actions. If your adapter uses a
 different action for an operation, declare the mapping in `actions.threadActions`
 on the SDK's `ChannelMessageActionAdapter`.
 For example, use `{ reply: "send" }` only when a send can target a thread.

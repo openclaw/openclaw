@@ -52,6 +52,21 @@ export function normalizeMessageActionInput(params: {
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
+  const facts = resolveChannelMessageActionFacts(params.action);
+  const explicitThread = facts?.threadTarget === "explicit";
+  if (explicitThread) {
+    for (const keys of [
+      ["target", "to", "channelId", "channel_id"],
+      ["threadId", "thread_id"],
+    ]) {
+      const values = keys.flatMap((key) =>
+        normalizedArgs[key] == null ? [] : [String(normalizedArgs[key]).trim()],
+      );
+      if (new Set(values).size > 1) {
+        throw new Error(`Action ${params.action} received conflicting thread destinations.`);
+      }
+    }
+  }
   for (const [key, alias] of [
     ["channelId", "channel_id"],
     ["threadId", "thread_id"],
@@ -115,6 +130,7 @@ export function normalizeMessageActionInput(params: {
       delete normalizedArgs.to;
       delete normalizedArgs.channelId;
     } else if (
+      !explicitThread &&
       !hasExplicitTargets &&
       !deliveryAliasTarget &&
       (hasResourceReference || !actionHasTarget(action, normalizedArgs, targetAliasOptions))
@@ -133,7 +149,7 @@ export function normalizeMessageActionInput(params: {
   const target = normalizeOptionalString(normalizedArgs.target) ?? "";
   const hasLegacyTo = hasNonEmptyString(normalizedArgs.to);
   const hasLegacyChannelId = hasNonEmptyString(normalizedArgs.channelId);
-  const mode = resolveChannelMessageActionFacts(action)?.targetMode ?? "none";
+  const mode = facts?.targetMode ?? "none";
 
   if (mode !== "none" && (hasLegacyTo || hasLegacyChannelId)) {
     throw new Error("Use `target` instead of `to`/`channelId`.");

@@ -127,7 +127,8 @@ export function enforceCrossContextPolicy(params: {
   cfg: OpenClawConfig;
   agentId?: string | null;
 }): void {
-  if (!resolveChannelMessageActionFacts(params.action)?.crossContext) {
+  const facts = resolveChannelMessageActionFacts(params.action);
+  if (!facts?.crossContext) {
     return;
   }
 
@@ -158,10 +159,7 @@ export function enforceCrossContextPolicy(params: {
     return;
   }
 
-  const targetKeys =
-    params.action === "thread-reply" || params.action === "thread-create"
-      ? ["channelId", "to"]
-      : ["to", "channelId"];
+  const targetKeys = facts.preferChannelId ? ["channelId", "to"] : ["to", "channelId"];
   let target: string | undefined;
   for (const key of targetKeys) {
     target = normalizeOptionalString(params.args[key]);
@@ -169,14 +167,12 @@ export function enforceCrossContextPolicy(params: {
       break;
     }
   }
-  const threadId = normalizeOptionalString(params.args.threadId);
-  if (
-    threadId &&
-    (params.action === "send" ||
-      params.action === "upload-file" ||
-      params.action === "poll" ||
-      params.action === "thread-reply")
-  ) {
+  const rawThread = params.args.threadId;
+  const threadId =
+    typeof rawThread === "number" && Number.isSafeInteger(rawThread)
+      ? String(rawThread)
+      : normalizeOptionalString(rawThread);
+  if (threadId && (facts.threadTarget === "delivery" || facts.threadTarget === "explicit")) {
     target =
       getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
         to: target ?? currentTarget,

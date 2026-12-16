@@ -141,6 +141,7 @@ export function createTelegramApi(options: {
   chat: Record<string, unknown>;
   chatDetails?: Record<string, unknown>;
   messageId?: (callCount: number) => number;
+  topicId?: number;
   now?: () => number;
 }) {
   const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
@@ -162,6 +163,12 @@ export function createTelegramApi(options: {
         updates.poll(res);
       } else if (method === "getChat") {
         succeedTelegram(res, { ...options.chat, ...options.chatDetails });
+      } else if (method === "createForumTopic" && options.topicId !== undefined) {
+        succeedTelegram(res, {
+          message_thread_id: options.topicId,
+          name: body.name,
+          icon_color: body.icon_color ?? 0x6fb9f0,
+        });
       } else if (method === "sendMessage") {
         succeedTelegram(res, {
           message_id: options.messageId?.(calls.length) ?? 9001,
