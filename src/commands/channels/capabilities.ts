@@ -309,7 +309,10 @@ export async function channelsCapabilitiesCommand(
           includeActions: true,
         })
       ).actions;
-      const available = [...discoveredActions, ...(plugin.actions?.describeOperatorThreadActions?.({cfg, accountId}) ?? [])];
+      const available = [
+        ...discoveredActions,
+        ...(plugin.actions?.describeOperatorThreadActions?.({ cfg, accountId }) ?? []),
+      ];
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({

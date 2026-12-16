@@ -232,6 +232,7 @@ test("sessions.reset preempts the controller run and clears queues", async () =>
     boardPresentation: "expanded",
     visibility: "draft",
     topicName: "Invoices",
+    topicNameSource: "automatic",
   } satisfies Partial<InternalSessionEntry>;
   await upsertSessionEntryCore(
     { storePath, sessionKey: "agent:main:main" },

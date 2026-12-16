@@ -177,6 +177,7 @@ export async function buildTelegramInboundContextPayload(
     dmAllowFrom,
     effectiveGroupAllow,
     topicName,
+    topicNameSource,
     sessionRuntime: sessionRuntimeOverride,
   } = params;
   const {
@@ -671,6 +672,7 @@ export async function buildTelegramInboundContextPayload(
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
       ThreadLabel: !isGroup && threadSpec.scope === "dm" ? topicName : undefined,
+      ThreadLabelSource: !isGroup && threadSpec.scope === "dm" ? topicNameSource : undefined,
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);
 

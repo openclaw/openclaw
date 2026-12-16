@@ -84,8 +84,11 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
   if (!chatId || chatId.startsWith("-")) {
     return listPeers(params);
   }
-  const ids = configuredTopicIds(resolveTelegramDirectoryConfig(params.cfg, params.accountId), chatId);
-  return (await excludeDeleted(params,chatId,ids))
+  const ids = configuredTopicIds(
+    resolveTelegramDirectoryConfig(params.cfg, params.accountId),
+    chatId,
+  );
+  return (await excludeDeleted(params, chatId, ids))
     .slice(0, params.limit ?? undefined)
     .map((id) => ({
       kind: "user" as const,
@@ -115,7 +118,7 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   if (!scope) {
     return [];
   }
-  return (scope === "forum" ? await excludeDeleted(params,chatId,ids) : ids)
+  return (scope === "forum" ? await excludeDeleted(params, chatId, ids) : ids)
     .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
     .slice(0, params.limit ?? undefined)
     .map((id) => ({ kind: "group" as const, id }));

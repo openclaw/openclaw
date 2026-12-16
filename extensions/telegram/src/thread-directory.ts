@@ -7,10 +7,10 @@ import {
   resolveTelegramThreadParent,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
-import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTopicImport } from "./topic-links.js";
 import {
   readTelegramTopicSnapshot,
@@ -18,6 +18,8 @@ import {
 } from "./topic-name-cache.js";
 
 type PrepareListing = NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>;
+
+const NOTICE_DISPLAY_WINDOW_MS = 60_000;
 
 export const prepareTelegramThreadListing: PrepareListing = async ({
   cfg,
@@ -44,7 +46,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const backfillKey = sha256Hex(`backfill.v1\0${scopeKey}\0${agentId}`);
   const backfilled = await progress.lookup(backfillKey);
   const snapshot = inbox ? undefined : await readTelegramTopicSnapshot(chatId, scope);
-  const allowed = (id: number) => !deleted.has(id) && resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
+  const allowed = (id: number) =>
+    !deleted.has(id) &&
+    resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
@@ -128,9 +132,20 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         await progress.register(key, true, { assertCurrent });
         return undefined;
       }
-      return (await progress.lookup(key))
-        ? undefined
-        : "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link.";
+      const store = openTelegramTopicProgress(assertCurrent);
+      const { value, comparison } = await store.observe(key);
+      const now = Date.now();
+      if (value === true || (value && value.displayUntil > now)) {
+        return undefined;
+      }
+      const claim = await store.compareAndApply(key, comparison, {
+        operation: "update",
+        action: "set",
+        value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
+      });
+      return claim.status === "applied"
+        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link."
+        : undefined;
     },
   };
 };

@@ -345,7 +345,11 @@ export const dispatchTelegramMessage = async (
           direct: isDmTopic,
         });
         topicNameBeforeLabel = (isDmTopic ? dispatchContext.ctxPayload.ThreadLabel : dispatchContext.ctxPayload.TopicName) ?? entry?.topicName;
-        const intent = dispatchContext.topicNameSource;
+        const incoming = dispatchContext.topicNameSource;
+        const intent =
+          isDmTopic && (!incoming || incoming === "quoted") && entry?.topicName === topicNameBeforeLabel
+            ? (entry?.topicNameSource ?? incoming)
+            : incoming;
         shouldLabelTopic =
           !entry?.label?.trim() &&
           intent !== "explicit" &&
@@ -575,7 +579,9 @@ export const dispatchTelegramMessage = async (
         await context.turn.recordInboundSession({
           storePath: context.turn.storePath,
           sessionKey: dispatchContext.ctxPayload.SessionKey,
-          ctx: { ...dispatchContext.ctxPayload, ...(isDmTopic ? { ThreadLabel: label } : { TopicName: label }) },
+          ctx: isDmTopic
+            ? { ...dispatchContext.ctxPayload, ThreadLabel: label, ThreadLabelSource: "explicit" }
+            : { ...dispatchContext.ctxPayload, TopicName: label },
           createIfMissing: false,
           onRecordError: context.turn.record.onRecordError,
         });

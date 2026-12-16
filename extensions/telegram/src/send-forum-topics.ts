@@ -1,8 +1,12 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import type { TelegramThreadControl } from "./action-names.js";
-import { isTelegramClientRejection, isTelegramTopicNotModifiedError } from "./network-errors.js";
-import { createTelegramNonIdempotentRequestWithDiag, withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
+import { isSafeToRetrySendError, isTelegramClientRejection, isTelegramTopicNotModifiedError } from "./network-errors.js";
+import {
+  createTelegramNonIdempotentRequestWithDiag,
+  withTelegramApiContext,
+  type TelegramApiContext,
+} from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
@@ -164,10 +168,37 @@ export async function controlForumTopicTelegram(
       logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);
       return {
         ...result,
-        warning: "Telegram applied the change. Local topic state could not be saved.",
+        warning:
+          "Telegram applied the change. The local topic record may be stale. Check the topic in Telegram before retrying.",
       };
     }
   });
+}
+
+async function requestTopicMutation<T>(
+  request: ReturnType<typeof createTelegramNonIdempotentRequestWithDiag>,
+  method: "createForumTopic" | "deleteForumTopic",
+  assertCurrent: (() => void) | undefined,
+  send: () => Promise<T>,
+) {
+  let dispatched = false;
+  try {
+    return await request(() => {
+      dispatched = false;
+      assertCurrent?.();
+      dispatched = true;
+      return send();
+    }, method);
+  } catch (error) {
+    if (!dispatched || isTelegramClientRejection(error) || isSafeToRetrySendError(error)) {
+      throw error;
+    }
+    const operation = method === "createForumTopic" ? "creation" : "deletion";
+    throw new Error(
+      `Telegram did not confirm topic ${operation}. Check the topic in Telegram before taking further action.`,
+      { cause: error },
+    );
+  }
 }
 
 export async function deleteForumTopicTelegram(
@@ -187,42 +218,43 @@ export async function deleteForumTopicTelegram(
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
     } else {
-    const chat = await api.getChat(chatId);
-    if (String(chat.id) !== chatId || (direct ? chat.type !== "private" :
-      chat.type !== "supergroup" || !chat.is_forum || chat.is_direct_messages)) {
-      throw new Error("Select a private bot topic or a topic in a Telegram forum supergroup.");
-    }
-    if (!direct) {
-      const userId = resolveTelegramBotUserIdFromToken(account.token);
-      if (!userId) {
-        throw new Error("Check the configured bot account before deleting a topic.");
+      const chat = await api.getChat(chatId);
+      if (
+        String(chat.id) !== chatId ||
+        (direct
+          ? chat.type !== "private"
+          : chat.type !== "supergroup" || !chat.is_forum || chat.is_direct_messages)
+      ) {
+        throw new Error("Select a private bot topic or a topic in a Telegram forum supergroup.");
       }
-      const member = await api.getChatMember(chatId, userId);
-      if (member.status !== "creator" && !(member.status === "administrator" && member.can_delete_messages)) {
-        throw new Error("Give the bot administrator permission to delete messages in this forum before deleting a topic.");
+      if (!direct) {
+        const userId = resolveTelegramBotUserIdFromToken(account.token);
+        if (!userId) {
+          throw new Error("Check the configured bot account before deleting a topic.");
+        }
+        const member = await api.getChatMember(chatId, userId);
+        if (
+          member.status !== "creator" &&
+          !(member.status === "administrator" && member.can_delete_messages)
+        ) {
+          throw new Error(
+            "Give the bot administrator permission to delete messages in this forum before deleting a topic.",
+          );
+        }
       }
-    }
-    const request = createTelegramNonIdempotentRequestWithDiag({
-      cfg: context.cfg, retry: opts.retry, verbose: opts.verbose,
-    });
-    let dispatched = false;
-    try {
-      await request(() => {
-        opts.assertPlatformSendAuthorized?.();
-        dispatched = true;
-        return api.deleteForumTopic(chatId, threadId);
-      }, "deleteForumTopic");
-    } catch (error) {
-      if (!dispatched || isTelegramClientRejection(error)) {
-        throw error;
+      const request = createTelegramNonIdempotentRequestWithDiag({
+        cfg: context.cfg,
+        retry: opts.retry,
+        verbose: opts.verbose,
+      });
+      await requestTopicMutation(request, "deleteForumTopic", opts.assertPlatformSendAuthorized, () =>
+        api.deleteForumTopic(chatId, threadId),
+      );
+      try {
+        await progress.register(key, true);
+      } catch {
+        warnings.push("Local discovery may still show the deleted topic.");
       }
-      throw new Error("Telegram did not confirm topic deletion. Check the topic in Telegram before taking further action.", { cause: error });
-    }
-    try {
-      await progress.register(key, true);
-    } catch {
-      warnings.push("Local discovery may still show the deleted topic.");
-    }
     }
     try {
       await forgetTelegramTopic(chatId, threadId, topicScope(context, chatId));
@@ -231,13 +263,23 @@ export async function deleteForumTopicTelegram(
     }
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
-      await unbindDeletedTelegramTopic(account.accountId, buildTelegramConversationId({
-        chatId, thread: { id: threadId, scope: direct ? "dm" : "forum" },
-      }));
+      await unbindDeletedTelegramTopic(
+        account.accountId,
+        buildTelegramConversationId({
+          chatId,
+          thread: { id: threadId, scope: direct ? "dm" : "forum" },
+        }),
+      );
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
     }
-    return { ok: true, chatId, threadId, ...(alreadyDeleted ? { alreadyDeleted: true } : {deleted: true}), ...(warnings.length ? { warning: warnings.join(" ") } : {}) };
+    return {
+      ok: true,
+      chatId,
+      threadId,
+      ...(alreadyDeleted ? { alreadyDeleted: true } : { deleted: true }),
+      ...(warnings.length ? { warning: warnings.join(" ") } : {}),
+    };
   });
 }
 
@@ -305,10 +347,9 @@ export async function createForumTopicTelegram(
       }
 
       const hasExtra = Object.keys(extra).length > 0;
-      const result = await requestWithDiag(() => {
-        assertPlatformSendAuthorized?.();
-        return api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined);
-      }, "createForumTopic");
+      const result = await requestTopicMutation(requestWithDiag, "createForumTopic", assertPlatformSendAuthorized, () =>
+        api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined),
+      );
 
       const topicId = result.message_thread_id;
 

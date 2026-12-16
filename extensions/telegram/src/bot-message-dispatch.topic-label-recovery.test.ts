@@ -186,6 +186,10 @@ describeTelegramDispatch("DM topic label recovery", () => {
   it.each([
     { source: "v2026.12.13", retry: true, quote: false },
     { source: "v2026.12.13", retry: true, quote: true },
+    { source: "legacy manual title", retry: false, quote: false },
+    { source: "legacy manual title", retry: false, quote: true },
+    { source: "legacy placeholder", retry: true, quote: false },
+    { source: "legacy placeholder", retry: true, quote: true },
     { source: "surviving session", retry: true, quote: false },
     { source: "surviving session", retry: true, quote: true },
     { source: "explicit", retry: false, quote: false },
@@ -197,8 +201,10 @@ describeTelegramDispatch("DM topic label recovery", () => {
     async ({ source, retry, quote }) => {
       const store = createContext().turn.storePath;
       const scope = resolveTelegramDirectTopicNameCacheScope(store, "default");
-      const name = "New Thread";
-      if (source === "v2026.12.13") {
+      const delayedCreation = source === "legacy manual title" || source === "legacy placeholder";
+      const persisted = source === "v2026.12.13" || delayedCreation;
+      const name = source === "legacy manual title" ? "Family" : "New Thread";
+      if (persisted) {
         const hash = createHash("sha256")
           .update(store + "\u0000telegram-account:default")
           .digest("hex")
@@ -213,6 +219,25 @@ describeTelegramDispatch("DM topic label recovery", () => {
       }
       resetTelegramTopicNameCacheForTest();
       const chat = { id: 123, type: "private" as const, first_name: "User" };
+      if (delayedCreation) {
+        await resolveTelegramForumTopicMetadata({
+          msg: {
+            message_id: 777,
+            date: 121,
+            chat,
+            message_thread_id: 777,
+            is_topic_message: true,
+            forum_topic_created: {
+              name: "Draft title",
+              icon_color: 7322096,
+              ...(retry ? {} : { is_name_implicit: true as const }),
+            },
+          },
+          scope,
+          threadId: 777,
+        });
+        resetTelegramTopicNameCacheForTest();
+      }
       const topic = await resolveTelegramForumTopicMetadata({
         msg: {
           message_id: 778,
@@ -239,9 +264,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         scope,
         threadId: 777,
       });
-      expect(topic.topicName).toBe(
-        source === "explicit" || source === "v2026.12.13" ? name : undefined,
-      );
+      expect(topic.topicName).toBe(source === "explicit" || persisted ? name : undefined);
       mockDefaultSessionEntry({
         sessionId: "s1",
         systemSent: source !== "quoted creation only",
@@ -271,6 +294,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
         );
       } else {
         expect(generateTopicLabel).not.toHaveBeenCalled();
+      }
+      if (delayedCreation) {
+        expect(topic.nameSource).toBe(quote ? "quoted" : undefined);
       }
     },
   );

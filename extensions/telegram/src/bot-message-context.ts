@@ -447,6 +447,7 @@ export const buildTelegramMessageContext = async ({
     groupRequireMention,
     dmAllowFrom: dmAllow.allowFrom,
     topicName,
+    topicNameSource: topicNameSource === "quoted" ? undefined : topicNameSource,
     sessionRuntime,
   });
   if (options?.cancelledQueuedCount) {

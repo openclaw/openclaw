@@ -387,7 +387,12 @@ describe("getReplyFromConfig fast test bootstrap", () => {
   });
 
   it("preserves node provenance, lineage, and usage preferences during fast reset bootstrap", async () => {
-    const preserved = { ...FAST_RESET_LINEAGE_FIXTURE, responseUsage: "full" as const };
+    const preserved = {
+      ...FAST_RESET_LINEAGE_FIXTURE,
+      responseUsage: "full" as const,
+      topicName: "Invoices",
+      topicNameSource: "automatic" as const,
+    };
     await seedSession({ sessionId: "existing-fast-reset-lineage", ...preserved });
     const result = await bootstrap();
     expect(result).toMatchObject({
