@@ -308,7 +308,7 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
     expect(result.model).toBe("gpt-5.6");
   });
 
-  it("escalates the selected model when a sticky backup ran first", async () => {
+  it("escalates the alias-resolved selected model when a sticky backup ran first", async () => {
     runWithModelFallback.mockImplementation(async (params) => {
       if (params.fallbacksOverride?.length === 0) {
         return runFallback(params);
@@ -323,21 +323,19 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
         attempt: 1,
         total: 2,
       });
-      const selected = await params.run(params.provider, params.model, {
-        ...fallbackAttemptOptions(params, "unknown"),
-      });
+      const selected = await params.run("openai", "gpt-5.6", initialAttemptOptions(params));
       await params.classifyResult?.({
         result: selected,
-        provider: params.provider,
-        model: params.model,
+        provider: "openai",
+        model: "gpt-5.6",
         attempt: 2,
         total: 2,
       });
       return {
         outcome: "exhausted" as const,
         result: selected,
-        provider: params.provider,
-        model: params.model,
+        provider: "openai",
+        model: "gpt-5.6",
         attempts: [],
       };
     });
@@ -351,7 +349,9 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
       failed.meta.error = { kind: "incomplete_turn", message: "backup failed", fallbackSafe: true };
       return failed;
     });
-    await runEntry(runCandidate);
+    await runEntry(runCandidate, {
+      selection: { cfg: {}, provider: "openai", model: "work" },
+    });
     expect(runCandidate.mock.calls.at(-1)?.slice(0, 2)).toEqual(["openai", "gpt-5.6"]);
     expect(runCandidate.mock.calls.at(-1)?.[2].cyberAccessProgram).toBe("daybreak_blue");
   });

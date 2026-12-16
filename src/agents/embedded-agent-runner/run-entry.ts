@@ -432,11 +432,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           const isFallbackRetry = runOptions.forceFallbackRetry === true || candidateIndex > 0;
           const isRequestedRoute =
             runOptions.captureCyberRefusal === true &&
-            modelKey(provider, model) ===
-              modelKey(
-                options.modelRoutingProvenance.requestedProvider,
-                options.modelRoutingProvenance.requestedModel,
-              );
+            options.modelRoutingProvenance.stage === "initial";
           const resolvedModelSelection = runOptions.forceFallbackRetry
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
@@ -750,6 +746,19 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           hasCommittedSideEffect?.() === true
         ) {
           policyEscalated = usable;
+          const selectedModel = modelKey(target.provider, target.model);
+          if (
+            usable &&
+            recordedFallbackTarget &&
+            recordedFallbackTarget !== selectedModel &&
+            (await persistModelFallbackTranscriptNotice(
+              params,
+              { from: recordedFallbackTarget, to: selectedModel, position: 0 },
+              assertCurrent,
+            ))
+          ) {
+            recordedFallbackTarget = undefined;
+          }
           fallbackResult = {
             ...targetFallbackResult,
             attempts: [
