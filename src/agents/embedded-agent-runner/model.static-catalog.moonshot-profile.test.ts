@@ -40,8 +40,18 @@ import {
 import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
-const route = { provider: "moonshot", modelId: "kimi-k3", wireModelId: "kimi-k3" };
-const selection = { provider: route.provider, model: route.modelId, agentRuntime: "openclaw" };
+const k3Profiles = [
+  { modelId: "kimi-k3", profileId: "openclaw/moonshot-kimi-k3" },
+  { modelId: "kimi-k3.1-pro", profileId: "openclaw/moonshot-kimi-k3-1-pro" },
+  { modelId: "kimi-k3.1-pro-highspeed", profileId: "openclaw/moonshot-kimi-k3-1-pro" },
+];
+
+function moonshotRoute(modelId: string) {
+  const route = { provider: "moonshot", modelId, wireModelId: modelId };
+  const selection = { provider: route.provider, model: route.modelId, agentRuntime: "openclaw" };
+  return { route, selection };
+}
+
 registerAgentSessionLoopTestLifecycle();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -76,12 +86,14 @@ beforeEach(() => {
   expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
 });
 
-it("distinguishes the requested profile default from Moonshot's required max effort", () => {
+it.each(k3Profiles)("distinguishes $modelId intent from required max effort", (leaf) => {
+  const { modelId, profileId } = leaf;
+  const { route, selection } = moonshotRoute(modelId);
   const projected = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true })(
     route,
   );
   expect(projected).toMatchObject({
-    id: "kimi-k3",
+    id: modelId,
     provider: "moonshot",
     api: "openai-completions",
     baseUrl: "https://api.moonshot.ai/v1",
@@ -91,7 +103,7 @@ it("distinguishes the requested profile default from Moonshot's required max eff
   expect(hasProfileDefaultOrigin(projected?.compat)).toBe(true);
   const params = { ...selection, cfg: {} };
   const preparedModelProfile = prepareCandidateModelProfile({ ...route, runtime: "openclaw" });
-  expect(preparedModelProfile.modelProfile.resolved.profileId).toBe("openclaw/moonshot-kimi-k3");
+  expect(preparedModelProfile.modelProfile.resolved.profileId).toBe(profileId);
   expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile })).toEqual({
     requestedLevel: "max",
     level: "max",
@@ -105,10 +117,8 @@ it("distinguishes the requested profile default from Moonshot's required max eff
     supported: false,
     requestedProfileDefault: true,
   });
-  for (const stale of [
-    { wireModelId: "kimi-k3.1-pro" },
-    { catalogCanonicalModelId: "kimi-k3.1-pro" },
-  ]) {
+  const sibling = modelId === "kimi-k3.1-pro" ? "kimi-k3.1-pro-highspeed" : "kimi-k3.1-pro";
+  for (const stale of [{ wireModelId: sibling }, { catalogCanonicalModelId: sibling }]) {
     const previous = prepareThinkingProfileFixture({ ...route, ...stale, level: "low" });
     expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile: previous })).toEqual({
       requestedLevel: "max",
@@ -122,7 +132,9 @@ it("distinguishes the requested profile default from Moonshot's required max eff
   expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
 });
 
-it("preserves standalone K3 omission and records the catalog level in the session", async () => {
+it.each(k3Profiles)("preserves $modelId omission and session intent", async (leaf) => {
+  const { modelId, profileId } = leaf;
+  const { route, selection } = moonshotRoute(modelId);
   const cold = expectDefined(
     createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true })(route),
     "cold K3",
@@ -144,7 +156,7 @@ it("preserves standalone K3 omission and records the catalog level in the sessio
   };
   const automatic = prepareCandidateModelProfile(identity);
   const alternate = prepareThinkingProfileFixture({ ...route, level: "low" });
-  const defaults = { modelProfile: "openclaw/moonshot-kimi-k3" };
+  const defaults = { modelProfile: profileId };
   const named = prepareCandidateModelProfile({ ...identity, config: { agents: { defaults } } });
   const masked = prepareCandidateModelProfile({
     ...identity,
@@ -244,7 +256,7 @@ it("preserves standalone K3 omission and records the catalog level in the sessio
       expect(request.method).toBe("POST");
       expect(request.url).toBe("https://api.moonshot.ai/v1/chat/completions");
       const body: unknown = await request.json();
-      expect(body).toMatchObject({ model: "kimi-k3", reasoning_effort: "max", stream: true });
+      expect(body).toMatchObject({ model: modelId, reasoning_effort: "max", stream: true });
       expect(body).not.toHaveProperty("thinking");
       expect(body).not.toHaveProperty("reasoning");
       assert(
@@ -269,6 +281,7 @@ it("preserves standalone K3 omission and records the catalog level in the sessio
 it.each(["moonshotai", "moonshot-ai"])(
   "canonicalizes %s before selecting the cold K3 profile",
   (alias) => {
+    const { route, selection } = moonshotRoute("kimi-k3");
     const identity = resolveManifestModelCatalogProviderAliasMetadata({
       provider: alias,
       modelId: route.modelId,
@@ -294,7 +307,8 @@ it.each(["moonshotai", "moonshot-ai"])(
   },
 );
 
-it("keeps K3 wire effort at max when config excludes its only selectable level", async () => {
+it.each(k3Profiles)("forces $modelId max on the wire even if excluded", async ({ modelId }) => {
+  const { route, selection } = moonshotRoute(modelId);
   const cfg = providerConfig(route.provider, {
     api: "openai-completions",
     baseUrl: "https://api.moonshot.ai/v1",
@@ -341,12 +355,13 @@ it("keeps K3 wire effort at max when config excludes its only selectable level",
     resolveMoonshotThinkingType({ configuredThinking: undefined, thinkingLevel: implicit.level }),
   );
   await stream(wire, { messages: [] });
-  expect(payload).toStrictEqual({ model: "kimi-k3", reasoning_effort: "max" });
+  expect(payload).toStrictEqual({ model: modelId, reasoning_effort: "max" });
 });
 
 it.each([undefined, "off", "high", "max"] as const)(
   "preserves a configured K3 default of %s and its provenance",
   (level) => {
+    const { route, selection } = moonshotRoute("kimi-k3");
     const cfg = providerConfig(route.provider, {
       api: "openai-completions",
       baseUrl: "https://api.moonshot.cn/v1",
