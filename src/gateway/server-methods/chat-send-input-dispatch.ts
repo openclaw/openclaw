@@ -32,7 +32,7 @@ import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import {
-  captureMemoryImportStart,
+  captureChatRunRecoveryStart,
   captureQueuedOperatorRecoverySource,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
@@ -451,12 +451,15 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
-              ...captureMemoryImportStart(
-                clientRunId,
-                request.toolBindings?.knowledge_scribe,
-                admission.operatorAuthority,
-                ctx.OriginatingChannel,
-              ),
+              ...((!systemInputProvenance || systemInputProvenance.kind === "external_user") &&
+                captureChatRunRecoveryStart({
+                  runId: clientRunId,
+                  sessionKey,
+                  entry: admission.initialSessionEntry ?? entry,
+                  authority: admission.operatorAuthority,
+                  originatingChannel: ctx.OriginatingChannel,
+                  memoryImport: request.toolBindings?.knowledge_scribe,
+                })),
               lastRunId: undefined,
               lastInteractionAt: admissionStartedAt,
             },

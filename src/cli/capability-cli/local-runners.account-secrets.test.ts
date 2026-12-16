@@ -160,6 +160,10 @@ it.each(["model", "image", "header", "separate"])("uses %s credentials", async (
               scope === "image"
                 ? request
                 : {
+                    headers: {
+                      Authorization: { source: "env", provider: "default", id: "UNSET_VISION" },
+                      "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
+                    },
                     auth: {
                       mode: "authorization-bearer",
                       token: {
@@ -279,7 +283,12 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
     },
   ));
 
-it.each(["audio", "video"] as const)("resolves selected %s request secrets", async (capability) =>
+it.each([
+  ["audio", "literal"],
+  ["audio", "ref"],
+  ["video", "literal"],
+  ["video", "ref"],
+] as const)("resolves %s secrets with a %s header", async (capability, header) =>
   withOpenClawTestState(
     { env: { [envKey]: apiKey, UNSET_MEDIA_TEST_TOKEN: undefined } },
     async (state) => {
@@ -292,11 +301,25 @@ it.each(["audio", "video"] as const)("resolves selected %s request secrets", asy
         model: name,
         capabilities: [capability],
         request: {
-          headers: { "X-Proxy-Key": { source: "env" as const, provider: "default", id } },
-          auth: {
-            mode: "authorization-bearer" as const,
-            token: { source: "env" as const, provider: "default", id },
+          tls: {},
+          headers: {
+            Authorization: {
+              source: "env" as const,
+              provider: "default",
+              id: "UNSET_MEDIA_TEST_TOKEN",
+            },
+            "X-Empty": "   ",
+            "x-proxy-key": "stale-model-header",
+            "X-Proxy-Key":
+              header === "literal" ? apiKey : { source: "env" as const, provider: "default", id },
           },
+          auth:
+            header === "literal"
+              ? { mode: "header" as const, headerName: "X-Auth-Key", value: apiKey }
+              : {
+                  mode: "authorization-bearer" as const,
+                  token: { source: "env" as const, provider: "default", id },
+                },
         },
       });
       const cfg: OpenClawConfig = {
@@ -312,6 +335,33 @@ it.each(["audio", "video"] as const)("resolves selected %s request secrets", asy
         },
         tools: {
           media: {
+            [capability]: {
+              request: {
+                tls: { ca: "fixture-section-ca" },
+                headers: {
+                  authorization: {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
+                  "x-empty": {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
+                  "x-proxy-key": {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
+                  "X-Inherited": { source: "env", provider: "default", id: envKey },
+                },
+                auth: {
+                  mode: "authorization-bearer",
+                  token: { source: "env", provider: "default", id: "UNSET_MEDIA_TEST_TOKEN" },
+                },
+              },
+            },
             models: [model("selected", envKey), model("unused", "UNSET_MEDIA_TEST_TOKEN")],
           },
         },
@@ -321,8 +371,13 @@ it.each(["audio", "video"] as const)("resolves selected %s request secrets", asy
         new Error("Offline fixture"),
       );
       const understand = async ({ request }: VideoDescriptionRequest) => {
-        expect(request?.headers).toEqual({ "X-Proxy-Key": apiKey });
-        expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
+        expect(request?.headers).toEqual({ "X-Proxy-Key": apiKey, "X-Inherited": apiKey });
+        expect(request?.auth).toEqual(
+          header === "literal"
+            ? { mode: "header", headerName: "X-Auth-Key", value: apiKey }
+            : { mode: "authorization-bearer", token: apiKey },
+        );
+        expect(request?.tls).toEqual({ ca: "fixture-section-ca" });
         return { text: "fixture media text" };
       };
       vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(

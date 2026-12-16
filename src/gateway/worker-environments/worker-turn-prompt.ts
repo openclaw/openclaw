@@ -19,11 +19,12 @@ import {
   prepareSessionSystemPrompt,
   retainEmbeddedSessionPromptState,
 } from "../../agents/embedded-agent-runner/session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
+import { retirePromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
 import {
   prepareHarnessContextEnginePrompt,
   bootstrapHarnessContextEngine,
 } from "../../agents/harness/context-engine-lifecycle.js";
+import type { PreparedModelProfile } from "../../agents/model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { prepareAgentPromptProjects } from "../../agents/prompt-projects.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -68,6 +69,7 @@ export async function prepareWorkerTurnPrompt(params: {
   workspaceDir: string;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
   model: Model;
+  modelProfile: PreparedModelProfile;
   surface: WorkerToolSurface;
   toolRuntime: WorkerGatewayToolRuntime;
   identity: WorkerConnectionIdentity;
@@ -135,6 +137,7 @@ export async function prepareWorkerTurnPrompt(params: {
   let projection = await params.toolRuntime.getPromptProjection(params.identity);
   const prompt = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
+    modelProfile: params.modelProfile,
     setup,
     bootstrap,
     remoteWorkspace: true,
@@ -296,10 +299,7 @@ export async function prepareWorkerTurnPrompt(params: {
       entries,
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });
-    params.history = retireUserRowPromptUpdates(params.history, entries, pinned.restart);
-    if (pinned.update) {
-      assembly.effectivePrompt = `${assembly.effectivePrompt}\n\n${pinned.update.content}`;
-    }
+    params.history = retirePromptUpdates(params.history, pinned.restart);
     systemPromptText = pinned.systemPrompt;
     commitSystemPrompt = async (manager, write) => {
       pinned.commit();
@@ -345,6 +345,6 @@ export async function prepareWorkerTurnPrompt(params: {
       context.promptForModel === context.promptForSession ? undefined : context.promptForModel,
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
-    runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
+    runtimeContextForHistory: isRawModelRun ? undefined : context.runtimeContextForHistory,
   };
 }
