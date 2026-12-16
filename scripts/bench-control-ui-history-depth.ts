@@ -570,6 +570,7 @@ async function runBranchActions(
   rpc: ReturnType<typeof trackHistoryRpc>,
   bootMs: number,
   sampleDir: string,
+  profileSource: Parameters<typeof mapColdLoadCpuProfile>[1],
 ) {
   const observationId = randomUUID();
   const observations: BranchPhase[] = [];
@@ -613,10 +614,10 @@ async function runBranchActions(
       const measured = await metric.stop();
       engine = measured.metrics;
       if (measured.profile) {
-        const mapped = await mapColdLoadCpuProfile(measured.profile as ColdLoadCpuProfile, {
-          assetBaseUrl: new URL("assets/", page.url()).href,
-          assetDirectory: path.resolve("dist/control-ui/assets"),
-        });
+        const mapped = await mapColdLoadCpuProfile(
+          measured.profile as ColdLoadCpuProfile,
+          profileSource,
+        );
         const summary = summarizeCpuProfile(mapped.profile, { includeTables: true });
         await writeFile(
           path.join(sampleDir, `${phase}.cpuprofile`),
@@ -624,7 +625,7 @@ async function runBranchActions(
         );
         await writeFile(
           path.join(sampleDir, `${phase}.cpu.txt`),
-          formatCpuTables(`${phase} (profiled; excluded from timing cohorts)`, summary.tables!),
+          `${formatCpuTables(`${phase} (profiled; excluded from timing cohorts)`, summary.tables!)}\nMapped frames: ${mapped.mappedFrames}; unmapped: ${mapped.unmappedFrames}\n`,
         );
       }
     }
@@ -884,6 +885,11 @@ async function runSample(params: {
   await mkdir(sampleDir, { recursive: true });
   const handoff = await cliJson(owner, ["dashboard", "--json"]);
   const baseUrl = `http://127.0.0.1:${owner.port}/`;
+  // Session routes do not move assets; map profiles against the served bundle.
+  const profileSource = {
+    assetBaseUrl: new URL("assets/", baseUrl).href,
+    assetDirectory: path.join(bundle.dir, "assets"),
+  };
   const url = new URL(controlUiSessionUrl(baseUrl, targetKey));
   url.hash = new URL(String(handoff.value.browserUrl)).hash;
   const browser = await launchControlUiObservationBrowser({
@@ -950,6 +956,7 @@ async function runSample(params: {
         rpc,
         bootMs,
         sampleDir,
+        profileSource,
       );
       await page.screenshot({ path: path.join(sampleDir, "final.png") });
       return {
@@ -1034,10 +1041,7 @@ async function runSample(params: {
           ),
       };
       if (profile) {
-        const mapped = await mapColdLoadCpuProfile(profile, {
-          assetBaseUrl: new URL("assets/", baseUrl).href,
-          assetDirectory: path.join(bundle.dir, "assets"),
-        });
+        const mapped = await mapColdLoadCpuProfile(profile, profileSource);
         const summary = summarizeCpuProfile(mapped.profile, { includeTables: true });
         record.cpuProfile = path.join(sampleDir, `page-${index}.cpuprofile`);
         await writeFile(record.cpuProfile, JSON.stringify(mapped.profile));
