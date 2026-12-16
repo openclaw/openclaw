@@ -11,8 +11,8 @@ import { callGateway } from "../../gateway/call.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
 import { isLoopbackHost } from "../../gateway/net.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
 import { canonicalizeSpeechProviderId, listSpeechProviders } from "../../tts/provider-registry.js";
+import { getResolvedSpeechProviderConfig } from "../../tts/tts-provider-resolution.js";
 import type { TtsResult } from "../../tts/tts-runtime-types.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import { resolveTtsPersonaList } from "../../tts/tts-settings.js";
@@ -76,28 +76,29 @@ export async function runTtsConvert(params: {
     });
     const ttsConfig = resolveTtsConfig(cfg, { channelId: params.channel });
     const prefsPath = await resolveTtsPrefsPathAsync(ttsConfig);
-    const ttsProvider =
-      params.provider ??
-      resolveModelRefOverride(params.modelId).provider ??
-      (await getTtsProviderAsync(ttsConfig, prefsPath));
-    const configured = ttsConfig.providerConfigs[ttsProvider];
-    const effectiveCfg = await injectTtsAuthProfileApiKey({
-      cfg,
-      provider: ttsProvider,
-      modelId: params.modelId ?? normalizeOptionalString(configured?.model ?? configured?.modelId),
-      channelId: params.channel,
-    });
-    if (effectiveCfg !== cfg) {
-      pinRuntimeConfigSnapshot(effectiveCfg);
-    }
     const overrides = await resolveExplicitTtsOverridesAsync({
-      cfg: effectiveCfg,
+      cfg,
       prefsPath,
       provider: params.provider,
       modelId: params.modelId,
       voiceId: params.voiceId,
       channelId: params.channel,
     });
+    const provider = overrides.provider ?? (await getTtsProviderAsync(ttsConfig, prefsPath));
+    const selection = params.modelId
+      ? overrides.providerOverrides?.[provider]
+      : cfg.agents?.defaults?.voiceModel || Object.keys(ttsConfig.personas).length
+        ? undefined
+        : getResolvedSpeechProviderConfig(ttsConfig, provider, cfg);
+    const effectiveCfg = await injectTtsAuthProfileApiKey({
+      cfg,
+      provider,
+      modelId: normalizeOptionalString(selection?.modelId ?? selection?.model),
+      channelId: params.channel,
+    });
+    if (effectiveCfg !== cfg) {
+      pinRuntimeConfigSnapshot(effectiveCfg);
+    }
     const localResult = await textToSpeech({
       text: params.text,
       cfg: effectiveCfg,

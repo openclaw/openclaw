@@ -140,13 +140,16 @@ it("animates a local image with Wan, polls task status, and downloads the result
 
   const result = await videoProvider.generateVideo({
     ...videoRequest,
-    model: "wan2.6-i2v",
+    model: "wan2.6-t2v",
     inputImages: [{ buffer: Buffer.from("jpeg-bytes"), mimeType: "image/jpeg" }],
     durationSeconds: 6,
     audio: true,
     watermark: false,
   });
 
+  expect(resolveApiKeyForProviderMock.mock.calls).toContainEqual([
+    expect.objectContaining({ modelId: "wan2.6-i2v" }),
+  ]);
   expect(requireFirstPostJsonRequest(postJsonRequestMock, "DashScope request")).toMatchObject({
     url: "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
     body: {

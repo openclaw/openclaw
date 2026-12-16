@@ -70,8 +70,7 @@ type DashscopeVideoGenerationResponse = {
 
 type DashscopeWanVideoMode = "t2v" | "i2v" | "r2v";
 
-function resolveDashscopeWanVideoModel(req: VideoGenerationRequest): string {
-  const model = req.model.trim();
+export function resolveDashscopeWanVideoModel(req: VideoGenerationRequest, model: string): string {
   if (
     /^wan[^/]*-t2v(?:-|$)/u.test(model) &&
     req.inputImages?.length === 1 &&
@@ -455,7 +454,7 @@ export async function runDashscopeVideoGenerationTask(params: {
   dispatcherPolicy?: Parameters<typeof postJsonRequest>[0]["dispatcherPolicy"];
   defaultTimeoutMs?: number;
 }): Promise<VideoGenerationResult> {
-  const model = resolveDashscopeWanVideoModel({ ...params.req, model: params.model });
+  const model = resolveDashscopeWanVideoModel(params.req, params.model.trim());
   const req = { ...params.req, model };
   const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
   const deadline = createProviderOperationDeadline({

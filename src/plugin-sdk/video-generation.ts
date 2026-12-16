@@ -4,6 +4,7 @@ import {
   DASHSCOPE_WAN_VIDEO_MODELS,
   DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
   DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+  resolveDashscopeWanVideoModel,
   runDashscopeVideoGenerationTask,
 } from "../video-generation/dashscope-compatible.js";
 import type {
@@ -102,7 +103,10 @@ export function buildDashscopeVideoGenerationProvider(
       if (options.credentialPolicy?.acceptsBaseUrl?.(providerConfig?.baseUrl) === false) {
         throw new Error(options.credentialPolicy.unsupportedMessage);
       }
-      const model = req.model?.trim() || DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL;
+      const model = resolveDashscopeWanVideoModel(
+        req,
+        req.model?.trim() || DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
+      );
       const auth = await resolveApiKeyForProvider({
         modelId: model,
         provider: options.providerId,

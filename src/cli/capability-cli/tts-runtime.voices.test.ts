@@ -3,9 +3,9 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { runTtsVoices } from "./tts-runtime.js";
+import { runTtsConvert, runTtsVoices } from "./tts-runtime.js";
 
-it("lists voices with a saved API key while preserving an explicit TTS key", async () =>
+it("keeps voice listing and speech aliases on eligible accounts and preserves explicit keys", async () =>
   withOpenClawTestState(
     {
       env: {
@@ -41,6 +41,11 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
       await withServer(
         (request, response) => {
           const authorized = request.headers["xi-api-key"] === expectedKey;
+          if (request.method === "POST" && authorized) {
+            response.writeHead(200, { "content-type": "audio/mpeg" });
+            response.end(Buffer.from("ID3synthetic-audio"));
+            return;
+          }
           response.writeHead(authorized ? 200 : 401, { "content-type": "application/json" });
           response.end(
             JSON.stringify({
@@ -62,6 +67,16 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
           await expect(runTtsVoices("elevenlabs")).resolves.toEqual([
             { id: "saved-voice", name: "Saved voice" },
           ]);
+
+          setRuntimeConfigSnapshot(cfg, cfg);
+          await expect(
+            runTtsConvert({
+              text: "hello",
+              provider: "elevenlabs",
+              modelId: "eleven_turbo_v2",
+              transport: "local",
+            }),
+          ).resolves.toMatchObject({ ok: true });
 
           expectedKey = "synthetic-config-key";
           const explicit: OpenClawConfig = {
