@@ -154,7 +154,7 @@ Gateway's user, with `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS` available; 
 with the Gateway running in a logged-in user's GUI session (`launchctl managername`
 reports `Aqua`; an SSH-only session does not qualify). OpenClaw checks this at each
 launch. When it does not hold, the service runs as an ordinary background process with
-no error, and a restart reports it as [lost](#lost-background-commands). This applies to
+a warning in the running result, and a restart reports it as [lost](#lost-background-commands) when an exit wake was expected. This applies to
 sandbox, remote `host=node`, worker, and Windows execution, a Gateway that runs as a
 system service account without a reachable user manager, incognito sessions,
 `pty: true`, and every service while the secret-egress proxy is enabled (see below).

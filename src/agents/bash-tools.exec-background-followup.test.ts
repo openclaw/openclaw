@@ -222,6 +222,11 @@ test.each([
     if (started.details.status !== "running") {
       throw new Error("Expected a background process handle");
     }
+    if (args.background && !getSession(started.details.sessionId)?.durable) {
+      expect(started.details.warningText ?? "").toContain("will not survive a Gateway restart");
+    } else {
+      expect(started.details.warningText ?? "").not.toContain("will not survive a Gateway restart");
+    }
     const deadlineAtMs = started.details.deadlineAtMs;
     if (args.timeoutSeconds === 0) {
       expect(deadlineAtMs).toBeUndefined();
@@ -515,6 +520,7 @@ test.for([
     await completion(signal);
     const [params] = expectDefined(model.mock.calls[0], "completion turn");
     expect(params.prompt).toContain("WAKE_PROVENANCE_DONE");
+    expect(params.trigger).toBe("event");
     expect(params.senderIsOwner).not.toBe(true);
     expect(params.inputProvenance).toStrictEqual({
       kind: "internal_system",

@@ -30,6 +30,8 @@ export const DELIVERY_PREFIX =
 
 type AdmittedRun = { sessionKey: string; startedAt: number; armed?: boolean };
 type Session = {
+  ownerRunId: string;
+  activeRunId: string;
   toolCalls: number;
   since: number;
   review?: AbortController;
@@ -92,7 +94,7 @@ export default definePluginEntry({
         api.runtime.config.current().plugins?.entries?.advisor?.config?.reviewInstructions;
       const guidance = typeof instructions === "string" ? instructions.trim() : "";
       const previous = session.lastCorrection
-        ? `\nYou already gave this correction in this run: ${JSON.stringify(session.lastCorrection)} Do not repeat it. Reply NO_CHANGE unless there is a different problem.`
+        ? `\nYou already gave this correction during this task: ${JSON.stringify(session.lastCorrection)} Do not repeat it. Reply NO_CHANGE unless there is a different problem.`
         : "";
       let text: string;
       try {
@@ -248,6 +250,44 @@ export default definePluginEntry({
       { eligibleTriggers: ["user"] },
     );
 
+    api.on("before_agent_run", (_event, ctx) => {
+      const { sessionKey, runId, inputProvenance } = ctx;
+      if (
+        !sessionKey ||
+        !runId ||
+        ctx.trigger !== "event" ||
+        inputProvenance?.kind !== "internal_system" ||
+        inputProvenance.sourceTool !== "exec" ||
+        !inputProvenance.runId
+      ) {
+        return;
+      }
+      const previous = sessions.get(sessionKey);
+      if (
+        !previous ||
+        previous.active ||
+        (inputProvenance.runId !== previous.activeRunId &&
+          inputProvenance.runId !== previous.ownerRunId)
+      ) {
+        return;
+      }
+      const run = { sessionKey, startedAt: previous.since, armed: true };
+      if (!api.runContext.setRunContext({ runId, namespace: RUN_CONTEXT_NAMESPACE, value: run })) {
+        return;
+      }
+      const resumed: Session = {
+        ownerRunId: previous.ownerRunId,
+        activeRunId: runId,
+        toolCalls: previous.toolCalls,
+        since: previous.since,
+        lastCorrection: previous.lastCorrection,
+        pending: new Set(),
+        active: true,
+      };
+      sessions.set(sessionKey, resumed);
+      scheduleDeadline(run, resumed);
+    });
+
     api.agent.events.registerAgentEventSubscription({
       id: "advisor-runs",
       description: "Counts tool calls in user and subagent runs and reviews when a trigger is due.",
@@ -260,6 +300,10 @@ export default definePluginEntry({
           return;
         }
         const phase = event.data.phase;
+        const sessionState = sessions.get(run.sessionKey);
+        if (run.armed && sessionState?.activeRunId !== event.runId) {
+          return;
+        }
         if (event.stream === "lifecycle" && (phase === "end" || phase === "error")) {
           if (event.data.aborted === true) {
             forget("run_aborted", run.sessionKey);
@@ -268,10 +312,12 @@ export default definePluginEntry({
           }
           return;
         }
-        if (!run.armed || (event.stream === "lifecycle" && phase === "start")) {
-          const session = sessions.get(run.sessionKey);
+        if (!run.armed) {
+          const session = sessionState;
           cancelReview(session, "new_user_turn");
           const next: Session = {
+            activeRunId: event.runId,
+            ownerRunId: event.runId,
             toolCalls: session?.toolCalls ?? 0,
             since: run.startedAt,
             pending: new Set(),

@@ -31,7 +31,10 @@ run already ended, the correction is dropped. Reviews run when a trigger is due:
 
 The timer is armed when Advisor first observes an admitted run event. It does not
 need another tool event to become due. Each review attempt, including a failed
-one, starts a new interval; short runs do not accumulate time across turns.
+one, starts a new interval. When an exec completion resumes the same work, Advisor
+keeps the deadline from the initiating run. Waiting counts toward the interval,
+but no review runs while idle. A new user request starts a fresh interval.
+The chain is in memory and ends on abort, reset, plugin stop or Gateway restart.
 This can use more model calls during event-free active work than event-only checks.
 
 A due review waits until every running tool call has its result, so the fork never

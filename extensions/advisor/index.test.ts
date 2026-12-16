@@ -94,6 +94,21 @@ async function startAdvisor(
   const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
     | Hook
     | undefined;
+  const beforeRun = on.mock.calls.find(([name]) => name === "before_agent_run")?.[1] as
+    | Hook
+    | undefined;
+  const resume = async (runId: string, owner: string, sourceTool = "exec") => {
+    await startRun(runId, "event");
+    await beforeRun?.(
+      {},
+      {
+        sessionKey: "agent:main:main",
+        runId,
+        trigger: "event",
+        inputProvenance: { kind: "internal_system", sourceTool, runId: owner },
+      },
+    );
+  };
   const admit = (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") =>
     beforeReply?.({}, { sessionKey, runId, trigger });
   const startRun = async (runId?: string, trigger?: string) => {
@@ -118,6 +133,7 @@ async function startAdvisor(
     flush,
     admit,
     startRun,
+    resume,
     tool,
     clock,
     cleanup: registerRuntimeLifecycle.mock.calls[0]?.[0].cleanup,
@@ -296,3 +312,38 @@ it.each(["end", "error", "reset", "stop"])(
     expect(run.steer).not.toHaveBeenCalled();
   },
 );
+
+it("reviews sustained work on the original exec chain but not idle or unrelated turns", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.clock.advanceBy(6 * 60_000);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(5 * 60_000);
+  await run.resume("second", "run-1");
+  await run.tool(0, "second");
+  await run.send("lifecycle", "end", {}, 0, "second");
+  await run.clock.advanceBy(10 * 60_000);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.resume("different-event", "run-1", "plugin");
+  await run.tool(0, "different-event");
+  await run.resume("other", "unrelated");
+  await run.tool(0, "other");
+  await run.resume("third", "second");
+  await run.send("tool", "start", { toolCallId: "busy" }, 0, "third");
+  await run.send("tool", "result", { toolCallId: "busy" }, 1, "third");
+  await run.send("lifecycle", "end", {}, 1, "third");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.startRun("new");
+  await run.tool(1, "new");
+});
+
+it("arms a linked completion before its first tool and ignores late events from the launcher", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.clock.advanceBy(12 * 60_000);
+  await run.send("lifecycle", "end");
+  await run.resume("second", "run-1");
+  await run.send("lifecycle", "end", {}, 0, "run-1");
+  await run.clock.advanceBy(8 * 60_000);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(1);
+});

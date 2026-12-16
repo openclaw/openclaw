@@ -62,8 +62,7 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 
 - `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
   of work in an active run. Once Advisor observes an admitted run event, it
-  schedules the deadline without needing another tool event. Runs shorter than
-  this are not reviewed.
+  schedules the deadline without needing another tool event. Short runs linked by exec completions share the deadline.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
   many tool calls in a conversation.
 - `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in
@@ -73,9 +72,13 @@ Set both triggers to `0` to turn reviews off.
 
 Behavior and limits:
 
-- Each review attempt, including a failed attempt, resets the interval. Time
-  does not accumulate across runs. Scheduled deadlines can produce more model
-  calls during event-free active work than waiting for another tool event.
+- Each review attempt, including a failed attempt, resets the interval. An exec
+  completion linked to the original or most recent run in the same session
+  carries the deadline forward. Waiting counts, but Advisor never starts a review
+  while idle. If the deadline passed, Advisor checks when work resumes and pending
+  tool calls have settled. A new user request starts a fresh timer. Aborting or
+  resetting the session, stopping the plugin, or restarting the Gateway clears
+  the in-memory link.
 
 - User-triggered runs are reviewed, including subagent runs, each in its own
   session. Heartbeat and cron runs are not, but subagents they spawn are, like
