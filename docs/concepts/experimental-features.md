@@ -193,8 +193,10 @@ still reach the model provider as part of the prompt.
 
 ## Decision assistance
 
-This opt-in enables [group participation](/concepts/decision-models#group-participation)
-and experimental conversational tool filtering in the built-in OpenClaw runtime.
+This opt-in enables [group participation](/concepts/decision-models#group-participation),
+[proactive checks](/concepts/decision-models#proactive-checks) for scratch-gated
+automations, and experimental conversational tool filtering in the built-in
+OpenClaw runtime.
 Other harnesses keep their normal tools. The switch does not select a provider,
 provision credentials, or download models.
 

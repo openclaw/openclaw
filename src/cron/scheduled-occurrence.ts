@@ -45,6 +45,7 @@ export type ScheduledOccurrence = Readonly<{
     assertCurrent: () => void;
     signal?: AbortSignal;
   }>;
+  admitRequester: (agentId: string) => Promise<void>;
   mint: (run: ScheduledOccurrenceRun) => Promise<MintedScheduledExecution>;
   release: () => void;
 }>;
@@ -59,7 +60,13 @@ export function failedScheduledExecution(error: string): MintedScheduledExecutio
 }
 
 export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrence {
-  return { mint: async () => failedScheduledExecution(error), release() {} };
+  return {
+    admitRequester: async () => {
+      throw new Error(error);
+    },
+    mint: async () => failedScheduledExecution(error),
+    release() {},
+  };
 }
 
 export function buildScheduledParentPauseNotice(params: {
