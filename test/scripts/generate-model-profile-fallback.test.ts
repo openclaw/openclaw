@@ -156,6 +156,26 @@ it.each([
   );
 });
 
+it("requires compact Tool Search defaults on the built-in base", async () => {
+  files.clear();
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(baseSource, { ...base, spec: baseSpec });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Missing compact Tool Search defaults",
+  );
+});
+
+it("rejects compact presets that would be ignored on a built-in leaf", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(source, { ...profile, spec: { ...profile.spec, "openclaw.ai": base.spec["openclaw.ai"] } });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Only openclaw/base can declare compact Tool Search defaults",
+  );
+});
+
 it("requires the OpenAI GPT child to inherit the shared prompt", async () => {
   files.clear();
   const source = "extensions/openai/model-profiles/gpt-5.yml";
@@ -316,6 +336,7 @@ it("rejects a fallback that would overwrite another host profile", async () => {
 it("publishes a defaults-named fallback beside a manifest binding", async () => {
   const scalar = "extensions/synthetic/model-profiles/defaults.yml";
   put(scalar, cacheLeaf);
+  put("extensions/synthetic/package.json", { openclaw: { extensions: ["./index.ts"] } });
   const plugin = { ...manifest, providerCatalogEntry: "./catalog.ts" };
   put(manifestSource, {
     ...plugin,
@@ -357,6 +378,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "openclaw/synthetic-thinking",
     pluginId: "synthetic",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "synthetic-chat",
     model: "example",
     defaultThinkingLevel: "high",

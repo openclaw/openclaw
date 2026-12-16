@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionCatalogPullRequestSummary } from "../../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../../src/gateway/control-ui-contract.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
@@ -573,6 +574,7 @@ export function createSessionCapability(
       notifyEvent?.(event);
       return;
     }
+    const session = asOptionalRecord(payload?.session);
     roster.scheduleEvent({
       agentId:
         eventInfo?.agentId ??
@@ -581,6 +583,12 @@ export function createSessionCapability(
       primarySnapshotApplied,
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
+      readAt:
+        session?.unread === false &&
+        payload?.reason === "patch" &&
+        typeof session.lastReadAt === "number"
+          ? session.lastReadAt
+          : undefined,
     });
     notifyEvent?.(event);
   });

@@ -87,7 +87,11 @@ the tool from the list:
   current turn allows.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
-  capability refuses the call and names it. `ask_user` is listed on every turn
+  capability refuses the call and names it. Their definitions do not depend on
+  the requesting client: `show_widget` keeps the same guidance and `screen` keeps
+  `github_identity_settings` when a turn comes from a client without inline
+  widgets or GitHub settings, such as the TUI, and that turn's call is refused.
+  `ask_user` is listed on every turn
   too; a turn whose channel or client cannot take a question refuses the call and
   asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool

@@ -47,7 +47,7 @@ scenario:
           process.exit(0);
         }
         if (process.argv.includes("--version")) {
-          process.stdout.write("2.1.252\n");
+          process.stdout.write("2.1.299 (Claude Code)\n");
           process.exit(0);
         }
         const sessionIndex = process.argv.indexOf("--session-id");
