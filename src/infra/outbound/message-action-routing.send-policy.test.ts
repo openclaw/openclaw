@@ -308,6 +308,12 @@ describe("runMessageAction core send routing", () => {
       params: { target: "-1001234567890:topic:42", threadId: "42", chat_id: -1001234567890 },
     },
     {
+      name: "a rename through the current topic target and another numeric chat_id",
+      action: "topic-edit",
+      params: { target: "-1001234567890:topic:42", threadId: "42", chat_id: -1009999999999 },
+      denied: true,
+    },
+    {
       name: "a rename through the current topic target and the same chatId",
       action: "topic-edit",
       params: {

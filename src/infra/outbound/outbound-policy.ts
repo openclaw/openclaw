@@ -528,7 +528,8 @@ export function enforceCrossContextPolicy(params: {
   const sourceContext =
     params.toolContext && resolveJudgedSourceContext(params.channel, params.toolContext);
   // A plugin's native destination alias names the chat its handler acts on even next to
-  // a target (Telegram topic chatId), so it must pass the same check on its own.
+  // a target (Telegram topic chatId), so it must pass the same check on its own, unless it
+  // names the conversation that holds the target, whose thread is judged with the target.
   const { target: _target, to: _to, ...aliasArgs } = params.args;
   const aliasSpec = getChannelPlugin(params.channel)?.actions?.messageActionTargetAliases?.[
     params.action
@@ -539,7 +540,17 @@ export function enforceCrossContextPolicy(params: {
         aliasSpec,
       })
     : undefined;
-  const deniedTarget = [...resolveJudgedTargets(params, target, currentTarget), aliasTarget].find(
+  const judgedAliasTarget =
+    aliasTarget &&
+    target &&
+    normalizeTarget(params.channel, aliasTarget) ===
+      normalizeTarget(params.channel, resolveBaseConversation(params.channel, target))
+      ? undefined
+      : aliasTarget;
+  const deniedTarget = [
+    ...resolveJudgedTargets(params, target, currentTarget),
+    judgedAliasTarget,
+  ].find(
     (candidate): candidate is string =>
       candidate !== undefined &&
       isCrossContextTarget({
