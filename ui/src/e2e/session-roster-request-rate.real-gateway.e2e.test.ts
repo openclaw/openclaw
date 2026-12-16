@@ -252,7 +252,7 @@ suite.define(() => {
           published: 0,
           samples: Array.from({ length: 5 }, () => [true, 1, 0, []]),
         });
-        expect(rosterReads() - start).toBe(6);
+        await expect.poll(() => rosterReads() - start).toBe(6);
         const badge = sidebar.locator(".sidebar-agent-card__menu-unread");
         expect(await badge.count()).toBe(0);
         await emitter.request("sessions.patch", {
