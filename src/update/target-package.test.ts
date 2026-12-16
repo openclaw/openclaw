@@ -71,3 +71,32 @@ it("stages a local npm-packed archive without packing it again", async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it.each([
+  {
+    label: "channel",
+    request: { kind: "package" as const, channel: "stable" as const },
+    target: "latest",
+  },
+  {
+    label: "tag",
+    request: { kind: "package" as const, channel: "stable" as const, tag: "preview" },
+    target: "preview",
+  },
+])("queries the configured npm registry for $label lookups", async ({ request, target }) => {
+  vi.stubEnv("NPM_CONFIG_REGISTRY", "https://mirror.example.test/npm/");
+  vi.stubEnv("npm_config_userconfig", path.join(os.tmpdir(), "openclaw-no-such-npmrc"));
+  try {
+    http.intercept({
+      url: `https://mirror.example.test/npm/openclaw/${target}`,
+      reply: { json: { version: "2026.12.5", engines: { node: ">=24" } } },
+    });
+    await expect(resolveTarget(request)).resolves.toMatchObject({
+      kind: "package",
+      spec: "openclaw@2026.12.5",
+      version: "2026.12.5",
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

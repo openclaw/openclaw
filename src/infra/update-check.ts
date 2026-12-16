@@ -166,6 +166,7 @@ export async function resolveExtendedStablePackage(params: {
   installKind: "git" | "package" | "unknown";
   timeoutMs?: number;
   packageName?: string;
+  registryUrl?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }): Promise<ExtendedStableResolutionResult> {
@@ -175,7 +176,12 @@ export async function resolveExtendedStablePackage(params: {
   }
 
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
-  const registryTarget = resolveUpdateRegistryTarget(params);
+  const registryTarget = params.registryUrl
+    ? {
+        registryUrl: params.registryUrl,
+        packageName: params.packageName?.trim() || PUBLIC_NPM_PACKAGE_NAME,
+      }
+    : resolveUpdateRegistryTarget(params);
   const selector = await fetchNpmPackageTargetStatus({
     target: "extended-stable",
     timeoutMs,
@@ -559,6 +565,8 @@ export async function resolveNpmChannelTag(
       installKind: "package",
       timeoutMs: params.timeoutMs,
       signal: params.signal,
+      registryUrl: params.registryUrl,
+      packageName: params.packageName,
     });
     return resolved.status === "resolved"
       ? { tag: resolved.selector, version: resolved.version }
