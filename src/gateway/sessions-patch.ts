@@ -502,6 +502,9 @@ function* projectSessionPatchSteps(
       delete next.modelFallback;
     }
     const raw = patch.model;
+    if (raw === null) {
+      delete next.subscriptionOnly;
+    }
     let selection: (ModelRef & { profile?: string; isDefault: boolean }) | undefined;
     const clearedToDefault = raw === null ? getResolvedDefault() : undefined;
     if (clearedToDefault) {
