@@ -14,9 +14,11 @@ internal enum class ActiveTalkState(
 }
 
 internal sealed interface WearRealtimeReply {
-  data object Transcript : WearRealtimeReply
+  val turnId: String?
 
-  data class Admitted(val turnId: String?) : WearRealtimeReply
+  data class Transcript(override val turnId: String?) : WearRealtimeReply
+
+  data class Admitted(override val turnId: String?) : WearRealtimeReply
 }
 
 internal enum class WearRealtimeOutputState {
@@ -36,13 +38,13 @@ internal data class WearRealtimeTalkProgress(
     when {
       outputState == WearRealtimeOutputState.Playing -> this
       turnId != null && pendingReply is WearRealtimeReply.Admitted && pendingReply.turnId == turnId -> this
-      else -> copy(pendingReply = WearRealtimeReply.Transcript)
+      else -> copy(pendingReply = WearRealtimeReply.Transcript(turnId))
     }
 
   fun consultOpened(consult: RealtimeAgentConsult): WearRealtimeTalkProgress =
     copy(
       openConsults = openConsults + consult,
-      pendingReply = if (pendingReply == WearRealtimeReply.Transcript) null else pendingReply,
+      pendingReply = if (pendingReply is WearRealtimeReply.Transcript) null else pendingReply,
     )
 
   fun consultAnswerSubmitting(consult: RealtimeAgentConsult): WearRealtimeTalkProgress = if (consult in openConsults) copy(answeringConsults = answeringConsults + consult) else this
@@ -68,7 +70,7 @@ internal data class WearRealtimeTalkProgress(
 
   fun replyEnded(turnId: String? = null): WearRealtimeTalkProgress =
     when {
-      pendingReply == WearRealtimeReply.Transcript -> this
+      pendingReply is WearRealtimeReply.Transcript -> this
       pendingReply is WearRealtimeReply.Admitted && turnId != null && pendingReply.turnId != null && pendingReply.turnId != turnId -> this
       else -> copy(pendingReply = null)
     }
@@ -80,9 +82,8 @@ internal data class WearRealtimeTalkProgress(
     (if (turnCancelled) withoutConsults(openConsults) else this)
       .copy(
         outputState = if (outputState == WearRealtimeOutputState.Playing) WearRealtimeOutputState.Clearing else outputState,
-        pendingReply = if (pendingReply == WearRealtimeReply.Transcript) null else pendingReply,
+        pendingReply = pendingReply?.takeIf { it.turnId != null && turnId != null && it.turnId != turnId },
       )
-      .replyEnded(turnId)
 
   fun providerReady(): WearRealtimeTalkProgress = copy(openConsults = emptySet(), answeringConsults = emptySet(), pendingReply = null)
 

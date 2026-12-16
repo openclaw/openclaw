@@ -44,17 +44,13 @@ class WearRealtimeTalkControllerTest {
   @Test
   fun microphoneAcknowledgmentsPreserveProgressWithoutSendingTalkEvents() =
     runTest {
-      val (controller, sent) =
-        backgroundScope.recordingTalkController { method, _, _ ->
-          when (method) {
-            "talk.session.create" -> """{"relaySessionId":"relay-1"}"""
-            "talk.client.toolCall" -> CompletableDeferred<String>().await()
-            else -> """{"ok":true}"""
-          }
-        }
+      val (controller, sent) = backgroundScope.recordingTalkController()
       assertTrue(controller.start("watch-a", "session-a", "attempt-a", null))
       try {
-        controller.handleGatewayEvent("talk.event", consultToolCall("call-1"))
+        controller.handleGatewayEvent(
+          "talk.event",
+          """{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Check the repository","final":true}""",
+        )
         runCurrent()
         for (status in listOf(WearRealtimeTalkStatus.THINKING, WearRealtimeTalkStatus.SPEAKING)) {
           if (status == WearRealtimeTalkStatus.SPEAKING) {
@@ -1321,6 +1317,21 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `a clear from older playback preserves a newer transcript`() =
+    runTest {
+      val row = TransitionRow(this, "older playback clear after a new transcript")
+      assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
+      with(row) {
+        relay(relayAudio(turnId = "turn-a"), WearRealtimeTalkStatus.SPEAKING)
+        playbackEnds(WearRealtimeTalkStatus.LISTENING)
+        relay("""{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Question","final":true,"talkEvent":{"type":"transcript.done","turnId":"turn-b","final":true}}""", WearRealtimeTalkStatus.THINKING)
+        relay("""{"relaySessionId":"relay-1","type":"clear","talkEvent":{"type":"output.audio.done","turnId":"turn-a","final":true}}""", WearRealtimeTalkStatus.THINKING)
+        relay("""{"relaySessionId":"relay-1","type":"clear","talkEvent":{"type":"output.audio.done","turnId":"turn-b","final":true}}""", WearRealtimeTalkStatus.LISTENING)
+      }
+      assertTrue(row.controller.stop("watch-a"))
+    }
+
+  @Test
   fun `transcript ownership retains feedback for a newer or unidentified question`() =
     runTest {
       for ((turnId, keepsQuestion) in listOf("turn-a" to false, "turn-b" to true, null to true)) {
@@ -2066,11 +2077,7 @@ class WearRealtimeTalkControllerTest {
     }
 }
 
-private fun CoroutineScope.recordingTalkController(
-  requestGateway: suspend (String, String?, Long) -> String = { method, _, _ ->
-    if (method == "talk.session.create") """{"relaySessionId":"relay-1"}""" else """{"ok":true}"""
-  },
-): Pair<WearRealtimeTalkController, List<WearRealtimeTalkSnapshot>> {
+private fun CoroutineScope.recordingTalkController(): Pair<WearRealtimeTalkController, List<WearRealtimeTalkSnapshot>> {
   val sent = mutableListOf<WearRealtimeTalkSnapshot>()
   val bridge =
     WearProxyBridge(
@@ -2085,7 +2092,7 @@ private fun CoroutineScope.recordingTalkController(
       peerResolver = WearPeerResolver { setOf("watch-a") },
       handleRequest = { _, _ -> error("No watch request expected") },
     )
-  return testTalkController(requestGateway = requestGateway, onSnapshot = { bridge.publishTalk(WearRealtimeTalkCodec.encode(it)) }) to sent
+  return testTalkController(onSnapshot = { bridge.publishTalk(WearRealtimeTalkCodec.encode(it)) }) to sent
 }
 
 private fun CoroutineScope.testTalkController(
@@ -2252,7 +2259,13 @@ private fun consultCompletion(
   return """{"sessionKey":"session-a","runId":"$runId","state":"$state"$message}"""
 }
 
-private fun relayAudio(relaySessionId: String = "relay-1"): String = """{"relaySessionId":"$relaySessionId","type":"audio","audioBase64":"${Base64.encodeToString(ByteArray(4_800), Base64.NO_WRAP)}"}"""
+private fun relayAudio(
+  relaySessionId: String = "relay-1",
+  turnId: String? = null,
+): String {
+  val event = turnId?.let { """, "talkEvent":{"type":"output.audio.delta","turnId":"$it"}""" }.orEmpty()
+  return """{"relaySessionId":"$relaySessionId","type":"audio","audioBase64":"${Base64.encodeToString(ByteArray(4_800), Base64.NO_WRAP)}"$event}"""
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun TestScope.finishWatchPlayback() {
