@@ -132,14 +132,17 @@ it("runs the registered native ONNX worker and joins cancellation before replace
     // otherwise hide an unwanted dispatch from the process count.
     const target = { provider: "onnx", modelId };
     const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
-    for (const reasoning of ["on", "off"] as const) {
-      resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning }, target));
-      const pending = runtime.evaluateV2(batch, harness.decisionOptions());
-      await expect(pending).rejects.toThrow(
-        `does not support model profile fixture/decision reasoning "${reasoning}"`,
-      );
-      await expect(pending).rejects.toSatisfy(isRecordedModelFallbackStop);
-    }
+    const rejectUnsupported = async () => {
+      for (const reasoning of ["on", "off"] as const) {
+        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning }, target));
+        const pending = runtime.evaluateV2(batch, harness.decisionOptions());
+        await expect(pending).rejects.toThrow(
+          `does not support model profile fixture/decision reasoning "${reasoning}"`,
+        );
+        await expect(pending).rejects.toSatisfy(isRecordedModelFallbackStop);
+      }
+    };
+    await rejectUnsupported();
     expect(spawnedWorkers()).toHaveLength(0);
     expect(usage).toHaveLength(0);
     const first = await runtime.evaluateV2(batch, harness.decisionOptions());
@@ -208,6 +211,20 @@ it("runs the registered native ONNX worker and joins cancellation before replace
     });
     expect(spawnedWorkers()).toHaveLength(2);
     expect(usage).toHaveLength(3);
+    const warm = spawnedWorkers()[1];
+    assert(warm);
+    const send = vi.spyOn(warm, "send");
+    const classifications = () =>
+      send.mock.calls.filter(
+        ([message]) =>
+          message &&
+          typeof message === "object" &&
+          "kind" in message &&
+          message.kind === "classify",
+      );
+    await rejectUnsupported();
+    expect(classifications()).toHaveLength(0);
+    expect(usage).toHaveLength(3);
     resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "auto" }, target));
     expect(await runtime.evaluateV2(batch, harness.decisionOptions())).toEqual(first);
     expect(resolve.mock.results.at(-1)?.value).toMatchObject({
@@ -225,6 +242,7 @@ it("runs the registered native ONNX worker and joins cancellation before replace
     expect(resolve.mock.results.at(-1)?.value).toMatchObject({ behavior: { reasoning: "on" } });
     expect(spawnedWorkers()).toHaveLength(2);
     expect(usage).toHaveLength(5);
+    expect(classifications()).toHaveLength(2);
     expect(registry.decisionProviders[0]?.host.inspect(cfg).activeRequests).toBe(0);
   });
 }, 30_000);
