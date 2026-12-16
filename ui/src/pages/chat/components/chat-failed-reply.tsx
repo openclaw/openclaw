@@ -11,6 +11,7 @@ import {
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { resolveChatStartupErrorPresentation } from "../session-startup-error-presentation.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
@@ -88,6 +89,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
         }
       : undefined;
   };
+  const startup = createMemo(() => resolveChatStartupErrorPresentation(failure().summary));
   const actions = createMemo(() => {
     const futureReset = resetPending();
     const recovery = activeRecovery();
@@ -165,9 +167,15 @@ export function ChatFailedReply(props: ChatNoticeProps) {
         admitted.push({ id: "retry", run: retry });
       }
     }
-    return admitted;
+    return startup()?.newConversation
+      ? admitted.filter((action) => action.id !== "retry")
+      : admitted;
   });
   const description = () => {
+    const recovery = retired() ? undefined : startup()?.recovery;
+    if (recovery) {
+      return recovery;
+    }
     const presentation = resolvedPresentation();
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
   };
@@ -184,7 +192,11 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       >
         <ChatRunFailureNotice
           feedback={feedback()}
-          title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
+          title={
+            startup()?.title ??
+            retiredTitle() ??
+            readChatFailureTitle(failure(), resolvedPresentation())
+          }
           description={description()}
           details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
           repeatCount={props.item.repeatCount}

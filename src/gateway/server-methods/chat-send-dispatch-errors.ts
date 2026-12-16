@@ -34,6 +34,7 @@ import {
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { SESSION_REFRESH_GUIDANCE } from "../../shared/run-failure-notice.js";
+import { resolveSessionStartupErrorPresentation } from "../../shared/session-startup-error-presentation.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import {
   captureChatAbortRegistrationGuard,
@@ -213,6 +214,7 @@ function formatChatSendError(error: unknown): string {
     resolveChatSendStorageErrorMessage(error) ??
     renderAgentHarnessPreflightUserMessage(error) ??
     renderFailoverCodeUserCopy(failover.code, failover.reason) ??
+    resolveSessionStartupErrorPresentation(String(error))?.display ??
     String(error)
   );
 }

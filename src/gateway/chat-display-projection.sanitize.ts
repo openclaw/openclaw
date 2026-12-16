@@ -13,7 +13,6 @@ import { normalizeContextUsage } from "../agents/usage.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
-import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
@@ -39,6 +38,7 @@ import {
   isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
   markChatHistoryDisplayTruncated,
+  projectChatRunFailureDetails,
   shouldPreserveAssistantControlReplyText,
   stripAssistantMediaDirectivesForDisplay,
   stripPrivateToolCallContextForDisplay,
@@ -484,12 +484,13 @@ export function sanitizeChatHistoryMessage(
       !conflictDetails && messageHasToolResultShape(entry)
         ? projectToolResultDetails(entry.details, maxChars, entry)
         : undefined;
-    const runFailureDetails =
-      entry.role === "custom" &&
-      entry.customType === "run-failed-before-reply" &&
-      readRecord(entry.details)?.errorKind === "state_contention"
-        ? { errorKind: "state_contention", diagnostic: STATE_CONTENTION_DIAGNOSTIC }
-        : undefined;
+    const runFailure = projectChatRunFailureDetails(entry, maxChars);
+    if (runFailure?.noticeSummary) {
+      entry.openclawRunError = {
+        ...readRecord(entry.openclawRunError),
+        summary: runFailure.noticeSummary,
+      };
+    }
     const modelChange =
       entry.role === "custom" && entry.customType === "session-model-change"
         ? readRecord(entry.details)
@@ -505,7 +506,7 @@ export function sanitizeChatHistoryMessage(
     const projectedDetails =
       conflictDetails ??
       toolResultDetails?.details ??
-      runFailureDetails ??
+      runFailure?.details ??
       modelChangeDetails ??
       (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
@@ -514,7 +515,7 @@ export function sanitizeChatHistoryMessage(
       delete entry.details;
     }
     changed = true;
-    detailsTruncated = toolResultDetails?.truncated === true;
+    detailsTruncated = toolResultDetails?.truncated === true || runFailure?.truncated === true;
   }
 
   for (const field of ["usage", "cost"] as const) {

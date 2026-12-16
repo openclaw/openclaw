@@ -18,6 +18,16 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 import { catalogModel, configAuth } from "./model-catalog-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI chat error details" });
+async function captureDiagnosticProof(page: Page, name: string) {
+  if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+    await page.screenshot({
+      path: path.join(suite.artifactDir, `${name}.png`),
+      fullPage: false,
+      animations: "disabled",
+    });
+  }
+}
+
 const sessionKey = "agent:main:main";
 
 const diagnosticContext = {
@@ -55,6 +65,110 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
+  it("shows restored startup recovery without exposing the diagnostic", async () => {
+    await suite.withPage({ viewport: { height: 900, width: 1280 } }, async ({ page }) => {
+      const title = "OpenClaw couldn't find the saved conversation data needed to continue.";
+      const recovery = "Start a new conversation and send your request again.";
+      const content = `${title} ${recovery}`;
+      const diagnostic = "thread not loaded";
+      await installMockGateway(page, {
+        sessionKey,
+        historyMessages: [
+          {
+            role: "custom",
+            customType: "run-failed-before-reply",
+            content,
+            details: { diagnostic },
+            openclawRunError: { runId: "failed-run", summary: `${content}\n\n${diagnostic}` },
+            __openclaw: { id: "failure-notice", seq: 1, runId: "failed-run" },
+          },
+        ],
+        sessionInfo: {
+          key: sessionKey,
+          kind: "direct",
+          status: "failed",
+          hasActiveRun: false,
+          lastRunId: "failed-run",
+          lastRunError: content,
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const card = page.locator("[data-run-failure]");
+      await card.waitFor();
+      await expect
+        .poll(() => card.locator(".chat-run-failure__description").textContent())
+        .toBe(recovery);
+      expect(await card.textContent()).toContain(title);
+      expect(await card.textContent()).not.toContain(diagnostic);
+      expect(await card.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
+      expect(
+        await card.getByRole("button", { name: "Start a new session", exact: true }).count(),
+      ).toBe(0);
+      await captureDiagnosticProof(page, "restored-startup-recovery");
+    });
+  });
+
+  it.each([
+    [
+      "thread not loaded: synthetic-thread",
+      "OpenClaw couldn't find the saved conversation data needed to continue.",
+      "Start a new conversation and send your request again.",
+    ],
+    [
+      "managed worktree allocation lease core:managed-worktrees:create/capacity was lost",
+      "Couldn't finish preparing the code workspace.",
+      "Send your request again to retry workspace setup.",
+    ],
+  ])(
+    "shows recovery before opening details for startup failure: %s",
+    async (diagnostic, title, _guidance) => {
+      await suite.withPage({ viewport: { height: 900, width: 1280 } }, async ({ page }) => {
+        const gateway = await installMockGateway(page, { sessionKey });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const input = page.locator(".agent-chat__input textarea");
+        await input.fill("Continue the example project");
+        await page.getByRole("button", { name: "Send message" }).click();
+        const send = await gateway.waitForRequest("chat.send");
+        assert(isRecord(send.params) && typeof send.params.idempotencyKey === "string");
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey,
+          runId: send.params.idempotencyKey,
+          state: "error",
+          errorMessage: diagnostic,
+        });
+        const alert = page.locator(".chat-error");
+        await alert.waitFor();
+        await expect.poll(() => alert.locator(".chat-error__recovery").isVisible()).toBe(true);
+        await captureDiagnosticProof(
+          page,
+          title.includes("conversation") ? "startup-context" : "startup-workspace",
+        );
+        expect(await alert.textContent()).toContain(title);
+        await alert.locator("summary").click();
+        expect(await alert.getByLabel("Error details", { exact: true }).textContent()).toContain(
+          diagnostic,
+        );
+        await alert.locator("summary").click();
+        await expectMobileFit(page, alert);
+        await expect.poll(() => alert.locator(".chat-error__recovery").isVisible()).toBe(true);
+        await expect
+          .poll(() =>
+            alert
+              .locator(".chat-error__recovery")
+              .evaluate((node) => node.scrollWidth <= node.clientWidth),
+          )
+          .toBe(true);
+        expect(await alert.getByLabel("Error details", { exact: true }).isVisible()).toBe(false);
+        await captureDiagnosticProof(
+          page,
+          title.includes("conversation") ? "startup-context-mobile" : "startup-workspace-mobile",
+        );
+        expect(await alert.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      });
+    },
+  );
+
   it.each([true, false])(
     "offers card navigation only with Models read access: %s",
     async (canRead) => {

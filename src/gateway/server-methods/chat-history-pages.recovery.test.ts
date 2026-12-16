@@ -87,7 +87,7 @@ async function withTranscript(
     read: (options?: PageOptions) => ReturnType<typeof readChatHistoryPageKernel>;
     readPage: () => ReturnType<typeof readChatHistoryPage>;
     raw: () => ReturnType<typeof readSessionMessagesAsync>;
-    fail: (runId: string) => Promise<void>;
+    fail: (runId: string, error?: string) => Promise<void>;
   }) => Promise<void>,
   entryOptions: Pick<
     InternalSessionEntry,
@@ -143,7 +143,7 @@ async function withTranscript(
       readPage: () =>
         readChatHistoryPage({ ...pageParams({ max: 20 }), entry: loadSessionEntry(scope) }),
       raw: () => readSessionMessagesAsync(scope, { mode: "full", reason: "recovery immutability" }),
-      fail: async (runId) => {
+      fail: async (runId, error) => {
         entry.lifecycleRunId = undefined;
         entry.lastRunId = runId;
         entry.status = "failed";
@@ -151,15 +151,19 @@ async function withTranscript(
         await recordGatewaySessionRunFailure({
           target: scope,
           runId,
-          error: "429 rate limit exceeded for private-provider-request",
-          notice: "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-          errorObservation: {
-            provider: "openai",
-            model: "test-model",
-            failoverReason: "rate_limit",
-            rateLimitResetAt: 1_800_000_000_000,
-            providerErrorMessagePreview: "private-provider-request",
-          },
+          ...(error === undefined
+            ? {
+                error: "429 rate limit exceeded for private-provider-request",
+                notice: "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+                errorObservation: {
+                  provider: "openai",
+                  model: "test-model",
+                  failoverReason: "rate_limit",
+                  rateLimitResetAt: 1_800_000_000_000,
+                  providerErrorMessagePreview: "private-provider-request",
+                },
+              }
+            : { error }),
         });
       },
     });
@@ -288,6 +292,41 @@ describe("historical page recovery context", () => {
       expect(JSON.stringify(messages)).not.toContain(privateDiagnostic);
     });
   });
+
+  it.each([
+    [
+      "thread not loaded: synthetic-thread | password=synthetic-password\nCaused by: rollback at /private/operator/workspaces/example",
+      "OpenClaw couldn't find the saved conversation data needed to continue.",
+      "thread not loaded",
+    ],
+    [
+      "managed worktree allocation lease core:managed-worktrees:create/capacity was lost | password=synthetic-password",
+      "Couldn't finish preparing the code workspace.",
+      "managed worktree allocation lease was lost",
+    ],
+  ])(
+    "projects safe startup categories through persisted chat.history: %s",
+    async (error, title, diagnostic) => {
+      await withTranscript([["user", user]], async ({ read, fail }) => {
+        await fail("startup-run", error);
+        const page = await read({ max: 20, offset: 0, messageId: undefined });
+        const failure = page.messages.find(
+          (message) => readRunFailureNotice(message)?.runId === "startup-run",
+        );
+        expect(failure).toBeDefined();
+        expect(failure).toHaveProperty("content", expect.stringContaining(title));
+        expect(failure).toHaveProperty("content", expect.not.stringContaining(diagnostic));
+        expect(failure).toHaveProperty("details", {
+          diagnostic: expect.stringContaining(diagnostic),
+        });
+        const notice = readRunFailureNotice(failure);
+        expect(notice?.summary).toContain(title);
+        expect(notice?.summary).toContain(diagnostic);
+        expect(JSON.stringify(failure)).not.toContain("synthetic-password");
+        expect(JSON.stringify(failure)).not.toContain("/private/operator");
+      });
+    },
+  );
 
   it("hides active attempt diagnostics on reload and publishes one persisted final notice", async () => {
     const partial = { ...failed, content: [{ type: "text", text: "Useful partial output" }] };
