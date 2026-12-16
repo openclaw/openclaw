@@ -160,7 +160,10 @@ async function loadAgentEntryReadOperations() {
 }
 
 async function loadAgentEntryPatchOperations() {
-  const kernel = await import("../config/sessions/session-entry-patch.worker.js");
+  const [kernel, { readOptionalTerminalActivityInDatabase }] = await Promise.all([
+    import("../config/sessions/session-entry-patch.worker.js"),
+    import("../gateway/session-row-transcript-backfill.worker.js"),
+  ]);
   return {
     "session.entry.patch.prepare": (
       input: Parameters<typeof kernel.readSessionEntryPatchSnapshot>[1],
@@ -169,7 +172,10 @@ async function loadAgentEntryPatchOperations() {
       kernel
         .readSessionEntryPatchSnapshot(open(), input)
         .map(({ sessionKey, entry }) => ({ sessionKey, entry })),
-    "session.entry.patch.commit": kernel.commitSessionEntryPatch,
+    "session.entry.patch.commit": (
+      input: Parameters<typeof kernel.commitSessionEntryPatch>[0],
+      context,
+    ) => kernel.commitSessionEntryPatch(input, context, readOptionalTerminalActivityInDatabase),
   } satisfies Handlers;
 }
 

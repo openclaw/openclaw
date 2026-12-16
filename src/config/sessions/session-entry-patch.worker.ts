@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Transferable } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { backfillSessionRowTranscriptFieldsInDatabase } from "../../gateway/session-row-transcript-backfill.worker.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { readSqliteDatabaseScopedWriteToken } from "../../infra/sqlite-database-admission.js";
 import { bindSqliteWorkerDatabase } from "../../infra/sqlite-worker-binding.js";
@@ -165,6 +164,10 @@ export function readSessionEntryPatchSnapshot(
 export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
   { writeTransaction, admit }: AgentWorkerOperationContext,
+  readOptionalActivity?: (
+    database: OpenClawAgentDatabase,
+    target: { agentId: string; storePath: string; sessionKey: string; sessionId: string },
+  ) => number | undefined,
 ): SessionEntryPatchReceipt {
   const terminal = "operation" in input ? input.terminalCancellation : undefined;
   const write = (database: OpenClawAgentDatabase) => {
@@ -275,15 +278,15 @@ export function commitSessionEntryPatch(
             throw new Error("Terminal cancellation preimage changed before commit");
           }
           if (!input.preserveActivity) {
-            const fields = backfillSessionRowTranscriptFieldsInDatabase(database, {
+            if (!readOptionalActivity) {
+              throw new Error("Missing terminal activity reader");
+            }
+            op.lifecycle.visibleActivityAt = readOptionalActivity(database, {
               agentId: terminal.source.agentId,
               storePath: terminal.source.path,
               sessionKey: terminal.sessionKey,
               sessionId: terminal.sessionId,
             });
-            const preview = fields?.lastAssistantMessage;
-            const ts = preview && typeof preview !== "string" ? preview.timestamp : undefined;
-            op.lifecycle.visibleActivityAt = ts === undefined ? undefined : Math.trunc(ts);
           }
         }
         if (reuseEntry && fresh[0]?.sessionKey === input.sessionKey) {

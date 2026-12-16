@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SessionEntryPatchOperation } from "../config/sessions/session-entry-patch-operation.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import {
+  bindTerminalCancellationTarget,
+  type RpcCancellationOwner,
+} from "../config/sessions/terminal-cancellation-handoff.js";
 import { isUnsharedTerminalTarget } from "../config/sessions/terminal-cancellation-preimage.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { getAgentRunContext, getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
@@ -14,24 +18,7 @@ import {
   type RpcSourceRef,
 } from "./session-controller.rpc-sources.js";
 
-type Owner = {
-  runId: string;
-  sessionId: string;
-  sessionKey: string;
-  agentId: string;
-  path: string;
-  lifecycleGeneration: string;
-  lifecycleRevision: string;
-  assertCurrent(): void;
-};
-const publishing = new AsyncLocalStorage<Owner>();
-const operations = new WeakMap<
-  SessionEntryPatchOperation,
-  Owner & {
-    source: CapturedSessionEntryReadSource;
-    readOriginalActivity: () => Promise<number | undefined>;
-  }
->();
+const publishing = new AsyncLocalStorage<RpcCancellationOwner>();
 
 export function captureRpcCancellationPublication(
   ref: RpcSourceRef,
@@ -69,7 +56,7 @@ export function captureRpcCancellationPublication(
   ) {
     return undefined;
   }
-  const owner: Owner = {
+  const owner: RpcCancellationOwner = {
     runId,
     sessionId: id.sessionId,
     sessionKey: id.sessionKey,
@@ -190,16 +177,10 @@ export function captureTerminalCancellationTarget(
     ) {
       throw new Error("Terminal cancellation operation differs from its reserved event");
     }
-    operations.set(operation, {
+    bindTerminalCancellationTarget(operation, {
       ...owner,
       source: Object.freeze({ ...source }),
       readOriginalActivity,
     });
   };
-}
-
-export function takeTerminalCancellationTarget(operation: SessionEntryPatchOperation) {
-  const accepted = operations.get(operation);
-  operations.delete(operation);
-  return accepted;
 }

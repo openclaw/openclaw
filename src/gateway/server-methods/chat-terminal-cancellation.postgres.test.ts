@@ -37,6 +37,8 @@ it
     "same-session",
     "maintenance",
     "rollback",
+    "preview-decode",
+    "preview-cache",
     "stale-run",
     "stale-source",
     "unconfirmed",
@@ -106,6 +108,8 @@ it
       entered = createDeferred(),
       committed: string[] = [],
       events: string[] = [];
+    let armPreviewFailure: (() => Promise<void>) | undefined;
+    let previewFaultArmed = false;
     const terminalScope = new AsyncLocalStorage<boolean>();
     const initial = entryOwner.applySessionEntryTargetOperation;
     using entryProbe = vi
@@ -120,6 +124,10 @@ it
         }
         const phase = String(op.lifecycle.event.data.phase);
         events.push(phase);
+        if (phase === "end" && armPreviewFailure && !previewFaultArmed) {
+          await armPreviewFailure();
+          previewFaultArmed = true;
+        }
         entered.resolve();
         const nextScope =
           mode === "stale-source" && phase === "end" && scope.readSource
@@ -275,6 +283,44 @@ it
             )
           ).rows[0]!,
       );
+    let previewSeed: string | undefined;
+    let previousActivity: string | null | undefined;
+    const activity = () =>
+      observe(
+        async (c) =>
+          (
+            await c.query<{ last: string | null }>(
+              `SELECT last_activity_at::text AS last FROM ${schema}.session_nodes WHERE session_key=$1 AND current_session_id=$2`,
+              [target, a],
+            )
+          ).rows[0]!.last,
+      );
+    if (mode === "preview-decode" || mode === "preview-cache") {
+      const seeded = await rpc<{ messageId: string }>("chat.inject", {
+        sessionKey: target,
+        message: "Synthetic preview control.",
+      });
+      previewSeed = seeded.messageId;
+      expect(previewSeed).toBeTruthy();
+      armPreviewFailure = async () => {
+        previousActivity = await activity();
+        if (mode === "preview-cache") {
+          await control.query(`CREATE SEQUENCE ${schema}.preview_fault_probe;
+            CREATE FUNCTION ${schema}.reject_preview() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
+            PERFORM nextval('${name}.preview_fault_probe'); RAISE EXCEPTION 'fixture optional preview cache refused'; END$$;
+            CREATE TRIGGER preview_cache_only BEFORE UPDATE OF row_transcript_json ON ${schema}.session_windows
+            FOR EACH ROW EXECUTE FUNCTION ${schema}.reject_preview()`);
+        } else {
+          // Damage only the display payload of this private, already-indexed seed; its identity and row stay intact.
+          const changed = await control.query(
+            `UPDATE ${schema}.transcript_events SET event_json=$3,event_zstd=NULL,event_utf8_bytes=NULL
+             WHERE session_id=$1 AND seq=(SELECT seq FROM ${schema}.transcript_event_identities WHERE session_id=$1 AND event_id=$2)`,
+            [a, previewSeed, "fixture unreadable preview"],
+          );
+          expect(changed.rowCount).toBe(1);
+        }
+      };
+    }
     await rpc("sessions.subscribe", {});
     expect(
       await rpc("chat.send", {
@@ -296,6 +342,7 @@ it
       return p;
     };
     const release = createDeferred();
+    let observedFinalState = false;
     cleanup.defer(async () => {
       try {
         if (locked) {
@@ -306,6 +353,36 @@ it
         reportLoss.resolve();
         try {
           await Promise.allSettled(pending);
+          if (mode === "disjoint" && !observedFinalState) {
+            // Preserve the original failure; eventual persistence cannot turn it into a pass.
+            const [sql, drain] = await Promise.allSettled([
+              row(),
+              (async () => {
+                suspension ??= (
+                  await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
+                    requestId: randomUUID(),
+                    drain: true,
+                    terminalPolicy: "preserve",
+                  })
+                ).suspensionId;
+                return rpc("gateway.suspend.status", {
+                  suspensionId: suspension,
+                  includeLifecycle: true,
+                });
+              })(),
+            ]);
+            await annotate(
+              JSON.stringify({
+                phase: "failed-stop-after-release",
+                runId,
+                a,
+                b,
+                sql,
+                drain,
+                committed,
+              }),
+            );
+          }
         } finally {
           if (suspension) {
             await rpc("gateway.suspend.resume", { suspensionId: suspension });
@@ -515,6 +592,21 @@ it
     expect(committed).toEqual([runId]);
     const saved = await row();
     expect(saved).toMatchObject({ id: a, status: "killed", run: runId });
+    if (mode === "preview-decode" || mode === "preview-cache") {
+      expect(previewFaultArmed).toBe(true);
+      if (mode === "preview-cache") {
+        const hit = await observe(
+          async (c) =>
+            (await c.query(`SELECT is_called FROM ${schema}.preview_fault_probe`)).rows[0]
+              ?.is_called,
+        );
+        expect(hit).toBe(true);
+      }
+      expect(await activity()).toBe(previousActivity);
+      await annotate(
+        JSON.stringify({ mode, previewFaultArmed, previousActivity, saved, committed }),
+      );
+    }
     if (mode === "disjoint") {
       expect(
         await observe(
@@ -596,5 +688,6 @@ it
         committed,
       }),
     );
+    observedFinalState = true;
   },
 );

@@ -17,6 +17,7 @@ import {
 import {
   createObserverTimerTracker,
   declareObserverVisibility,
+  event as observerEvent,
   flushObserver,
   modelMessage,
   startAndAddToolNotes,
@@ -164,6 +165,79 @@ it("terminalizes a preamble-only digest without a utility model", async () => {
   await vi.advanceTimersByTimeAsync(2_000);
   expect(harness.broadcastToConnIds).toHaveBeenCalledTimes(terminalCount);
 });
+
+it.for(["success", "rejected", "superseded"] as const)(
+  "fences active preamble-only terminal synthesis on its exact save: %s",
+  async (mode) => {
+    const save = createDeferred();
+    void save.promise.catch(() => {});
+    const terminal = observerEvent({
+      stream: "lifecycle",
+      data: {
+        phase: "end",
+        aborted: true,
+        status: "cancelled",
+        stopReason: "rpc",
+        startedAt: 0,
+        endedAt: 40_000,
+      },
+    });
+    const observed = vi.fn((e: typeof terminal) => (e === terminal ? save.promise : undefined));
+    const harness = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+      observedCancellationSave: observed,
+    });
+    try {
+      await preamble(harness, "Observed work");
+      await flushObserver();
+      expectBroadcast(harness, { headline: "Observed work" }, 0);
+      expect(harness.completeModel).not.toHaveBeenCalled();
+      harness.readSession.mockClear();
+      harness.persistDigest.mockClear();
+      harness.broadcastToConnIds.mockClear();
+      const delivery = harness.observer.handleEventAsync(terminal);
+      await flushObserver();
+      expect(harness.readSession).toHaveBeenCalledTimes(0);
+      expect(harness.persistDigest).toHaveBeenCalledTimes(0);
+      expect(harness.broadcastToConnIds).toHaveBeenCalledTimes(0);
+      if (mode === "superseded") {
+        await emitEvent(
+          harness,
+          "lifecycle",
+          { phase: "start", startedAt: 50_000 },
+          { runId: "successor" },
+        );
+        await flushObserver();
+        harness.readSession.mockClear();
+        harness.persistDigest.mockClear();
+        harness.broadcastToConnIds.mockClear();
+      }
+      if (mode === "rejected") {
+        save.reject(new Error("unconfirmed cancellation"));
+      } else {
+        save.resolve();
+      }
+      await delivery;
+      await flushObserver();
+      await vi.advanceTimersByTimeAsync(0);
+      await flushObserver();
+      expect(observed).toHaveBeenCalledWith(terminal);
+      if (mode === "success") {
+        expect(harness.readSession.mock.calls.length).toBeGreaterThan(0);
+        expect(harness.persistDigest).toHaveBeenCalledTimes(1);
+        expectBroadcast(harness, { runId: terminal.runId, health: "failed" });
+      } else {
+        expect(harness.readSession).not.toHaveBeenCalled();
+        expect(harness.persistDigest).not.toHaveBeenCalled();
+        expect(harness.broadcastToConnIds).not.toHaveBeenCalled();
+      }
+    } finally {
+      save.resolve();
+    }
+  },
+);
 
 it("synthesizes terminal health when the final model request becomes stale", async ({ signal }) => {
   const config = { agents: { defaults: { utilityModel: "openai/gpt-a" } } };

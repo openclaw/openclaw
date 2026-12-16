@@ -498,6 +498,29 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         markSessionObserverRunSuperseded(terminalRuns, event.runId, event.ts);
       }
     }
+    const primary = terminal && agentId ? deps.observedCancellationSave?.(event) : undefined;
+    if (primary && agentId) {
+      const scope = resolveSessionSubscriptionKey(sessionKey, agentId);
+      const captured = states.get(scope);
+      const dormant = dormantRuns.get(event.runId);
+      const current = runStillCurrent(event.runId, sessionKey, agentId);
+      yield {
+        cancellation: primary,
+        stillCurrent: () =>
+          !work.closing &&
+          current() &&
+          states.get(scope) === captured &&
+          !work.resetting.has(scope),
+        discard: () => {
+          if (captured?.runId === event.runId && states.get(scope) === captured) {
+            lifecycle.dropState(captured);
+          }
+          if (dormant && dormantRuns.get(event.runId) === dormant) {
+            dormantRuns.delete(event.runId);
+          }
+        },
+      };
+    }
     const isPreamble = event.stream === "item" && event.data.kind === "preamble";
     if (!agentId) {
       if (terminal) {
