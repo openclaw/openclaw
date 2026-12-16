@@ -209,6 +209,50 @@ it.each([null, "review/personal"])(
   },
 );
 
+it("retries a confirmed view after a failed first recovery catalog request", async () => {
+  const { runtime, client, request, sync } = startRecoveryRuntime();
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+  runtime.selectReplacement("workspace", "review/personal");
+  request.mockRejectedValueOnce(new Error("Catalog unavailable"));
+  client.recoveryScopeReady = true;
+  sync();
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("failed"));
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
+  await runtime.refresh();
+  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/personal");
+});
+
+it.each(["absent", "withdrawn", "failed"])(
+  "allows a fallback when the chosen workspace is %s during recovery",
+  async (outcome) => {
+    const { runtime, client, request, sync } = startRecoveryRuntime();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+    runtime.selectReplacement("workspace", "review/personal");
+    const peer = { ...pluginDescriptor(), pluginId: "peer" };
+    request.mockResolvedValueOnce(
+      catalog(outcome === "absent" ? [peer] : [peer, pluginDescriptor("two")]),
+    );
+    initializeWith((host, owner) => {
+      if (owner.descriptor.revision === "two") {
+        if (outcome === "failed") {
+          throw new Error("Activation failed");
+        }
+        return;
+      }
+      host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+      host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
+      host.ui.selectReplacement("workspace", "custom");
+    });
+    client.recoveryScopeReady = true;
+    sync();
+    await vi.waitFor(() =>
+      expect(runtime.selectedReplacement("workspace")?.key).toBe("peer/custom"),
+    );
+    await runtime.refresh();
+    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+  },
+);
+
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
   const first = { pluginId: "review", id: "incident", version: 1, label: "Incident" };
   let inlineViews = [first, { ...first, version: 2 }];
