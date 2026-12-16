@@ -190,47 +190,67 @@ describe("chat pane header state", () => {
     }
   });
 
-  it("skips a no-ID header group move when the session leaves during the catalog write", async () => {
-    const restoreDialogPolyfill = installDialogPolyfill();
-    try {
-      const catalogWrite = createDeferred<"completed">();
-      const patch = vi.fn(async () => ({}));
-      const session = { ...workspaceSession };
-      const result = { ...sessionsResult([session]), path: "sessions.json" };
-      const groupsCreate = vi.fn(() => catalogWrite.promise);
-      const sessions = createSessionCapabilityFixture({
-        groupsCreate,
-        patch,
-        state: { error: null, groups: [], result },
-      });
-      const { pane } = createTestChatPane({ sessions });
+  it.each([false, true])(
+    "keeps the original header placement during a catalog write (moved: %s)",
+    async (moved) => {
+      const restoreDialogPolyfill = installDialogPolyfill();
+      try {
+        const catalogWrite = createDeferred<"completed">();
+        const patch = vi.fn(async () => ({}));
+        const session = { ...workspaceSession, ...(moved ? { sessionId: "same-chat" } : {}) };
+        const result = { ...sessionsResult([session]), path: "sessions.json" };
+        const groupsCreate = vi.fn(() => catalogWrite.promise);
+        const sessions = createSessionCapabilityFixture({
+          groupsCreate,
+          patch,
+          state: { error: null, groups: [], result },
+        });
+        const { pane } = createTestChatPane({ sessions });
 
-      const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
-      await waitForInputDialog();
-      await submitInputDialog("Projects");
-      await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
+        const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
+        await waitForInputDialog();
+        await submitInputDialog("Projects");
+        await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
 
-      result.sessions = [];
-      catalogWrite.resolve("completed");
-      await vi.waitFor(() =>
-        expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
-      );
-      expect((await waitForInputDialog()).value).toBe("Projects");
-      document.body
-        .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
-        ?.click();
-      await pending;
+        result.sessions = moved
+          ? [{ ...session, sidebarParentKey: "agent:main:dashboard:campaigns" }]
+          : [];
+        catalogWrite.resolve("completed");
+        if (moved) {
+          await pending;
+          expect(patch).toHaveBeenCalledWith(
+            session.key,
+            {
+              category: "Projects",
+              expectedSidebarRoot: false,
+              expectedSidebarParentKey: null,
+              expectedCategory: null,
+              expectedArchived: false,
+            },
+            expect.objectContaining({ expectedSessionId: "same-chat" }),
+          );
+          return;
+        }
+        await vi.waitFor(() =>
+          expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
+        );
+        expect((await waitForInputDialog()).value).toBe("Projects");
+        document.body
+          .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
+          ?.click();
+        await pending;
 
-      expect(patch).not.toHaveBeenCalled();
-      expect(showToast).toHaveBeenCalledWith({
-        severity: "error",
-        message: t("sessionsView.newGroupMoveSkipped"),
-      });
-    } finally {
-      document.body.replaceChildren();
-      restoreDialogPolyfill();
-    }
-  });
+        expect(patch).not.toHaveBeenCalled();
+        expect(showToast).toHaveBeenCalledWith({
+          severity: "error",
+          message: t("sessionsView.newGroupMoveSkipped"),
+        });
+      } finally {
+        document.body.replaceChildren();
+        restoreDialogPolyfill();
+      }
+    },
+  );
 
   it("detaches a surviving chat from its archived parent when assigning it independently", async () => {
     const patch = vi.fn(async () => ({}));

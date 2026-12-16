@@ -504,8 +504,8 @@ export async function assignSessionCategory(
     currentSession,
     {
       category,
-      ...expectedSessionPlacement(currentSession),
-      ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}),
+      ...expectedSessionPlacement(session),
+      ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}),
     },
     scope,
     { onConfirmed: unpin },

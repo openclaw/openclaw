@@ -59,6 +59,7 @@ export function createOptimisticArchivePatches(host: SessionMutationsHost) {
 export function deferSessionPatch(
   host: SessionMutationsHost,
   metadataFields: Record<MetadataField, MetadataFieldOwner>,
+  queuedCategories: Map<string, { sessionId: string; expectedCategory: string | null }>,
   archive: ArchiveOwner,
   patch: SessionPatchRoute,
   key: string,
@@ -107,24 +108,57 @@ export function deferSessionPatch(
       ]);
     }
   }
+  const lifecycle = typeof archived === "boolean";
+  const lifecycleKey = `sessions.lifecycle:${target.agentId}:${target.key}`;
+  const intentKey = lifecycle
+    ? lifecycleKey
+    : `sessions.patch:${target.agentId}:${target.key}:${Object.keys(patchParams).toSorted().join(",")}`;
+  const prior = queuedCategories.get(intentKey);
+  const filing =
+    target.sessionId &&
+    patchParams.category !== undefined &&
+    patchParams.expectedCategory !== undefined
+      ? {
+          sessionId: target.sessionId,
+          expectedCategory:
+            prior?.sessionId === target.sessionId
+              ? prior.expectedCategory
+              : patchParams.expectedCategory,
+        }
+      : undefined;
+  if (filing) {
+    queuedCategories.set(intentKey, filing);
+  }
+  const release = () => {
+    if (filing && queuedCategories.get(intentKey) === filing) {
+      queuedCategories.delete(intentKey);
+    }
+  };
   const prepared = prepareSessionDeferredMutation(
-    (runtime) => runtime.runSessionDeferredPatch(host, patch, preview, patchParams, options),
+    (runtime) =>
+      runtime.runSessionDeferredPatch(
+        host,
+        patch,
+        preview,
+        filing ? { ...patchParams, expectedCategory: filing.expectedCategory } : patchParams,
+        options,
+      ),
     host.connection,
     () => {
+      release();
       releaseSessionPatchPreview(preview);
       options.onDeferredSettled?.();
     },
   );
-  const lifecycle = typeof patchParams.archived === "boolean";
-  const lifecycleKey = `sessions.lifecycle:${target.agentId}:${target.key}`;
   if (
     !host.defer({
-      key: lifecycle
-        ? lifecycleKey
-        : `sessions.patch:${target.agentId}:${target.key}:${Object.keys(patchParams).toSorted().join(",")}`,
+      key: intentKey,
       group: lifecycleKey,
       preservePosition: lifecycle,
-      run: prepared.run,
+      run: () => {
+        release();
+        return prepared.run();
+      },
       discard: prepared.discard,
     })
   ) {

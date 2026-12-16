@@ -663,6 +663,34 @@ it.each([false, true])(
   },
 );
 
+it("replaces an offline filing without expecting the discarded category on reconnect", async () => {
+  const h = await setup(false, undefined, true);
+  h.setServerFields({ category: undefined });
+  await h.sessions.refresh({ agentId: "main" });
+  h.offline();
+  const placement = {
+    expectedSidebarRoot: false,
+    expectedSidebarParentKey: null,
+    expectedArchived: false,
+  };
+  const file = (category: string) =>
+    h.patchMetadata({ ...placement, expectedCategory: h.row()?.category ?? null, category });
+  await file("Research");
+  expect(h.row()?.category).toBe("Research");
+  await file("Projects");
+  expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
+  h.reconnect();
+  await vi.waitFor(() => expect(h.confirmed).toHaveBeenCalledOnce());
+  expect(h.patches()).toHaveLength(1);
+  expect(h.patches()[0]?.[1]).toMatchObject({
+    ...placement,
+    expectedCategory: null,
+    category: "Projects",
+  });
+  await h.sessions.refresh({ agentId: "main" });
+  expect(h.row()?.category).toBe("Projects");
+});
+
 it.each([false, true])("retains offline metadata on replacement=%s", async (replace) => {
   const h = await setup(false, undefined, true);
   await h.sessions.refresh({ agentId: "main" });

@@ -61,6 +61,10 @@ export function createSessionMutations(host: SessionMutationsHost) {
   const patchRowLocal = createSessionRowLocalPatch(host);
 
   const optimisticPins = createOptimisticPinPatches(host);
+  const queuedCategories = new Map<
+    string,
+    { sessionId: string; expectedCategory: string | null }
+  >();
   const optimisticCategories = createOptimisticRowField(host, "category");
   const metadataFields = {
     label: createOptimisticRowField(host, "label"),
@@ -360,6 +364,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     deferSessionPatch(
       host,
       metadataFields,
+      queuedCategories,
       optimisticArchive,
       patchNow,
       key,
