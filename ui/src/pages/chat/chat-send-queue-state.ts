@@ -178,7 +178,10 @@ export function finishChatDeliveryAdmission(
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
   if (
     chatSendHoldReason(host, route, false, current.agentId) ||
-    chatOutboxOwner(host).admissions.has(scope) ||
+    chatOutboxOwner(host).admissions.has(
+      scope,
+      storageMode === "memory" ? current.id : undefined,
+    ) ||
     (options?.routingSessionKey && !routeVisible(current.agentId)) ||
     (!sendsDuringActiveRun &&
       !current.sendAttempts &&

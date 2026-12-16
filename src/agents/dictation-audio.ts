@@ -36,6 +36,10 @@ export function isDictationRun(run: Run) {
   return current(run) !== undefined;
 }
 
+export function hasStartedDictationRequest(run: Run) {
+  return current(run)?.started === true;
+}
+
 export async function withDictationAudio<T>(
   turn: Turn,
   dispatch: (state: Delivery) => Promise<T>,

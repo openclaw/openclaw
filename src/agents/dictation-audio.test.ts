@@ -13,6 +13,7 @@ import "../llm/ai-transport-host.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   withDictationAudio,
@@ -27,6 +28,9 @@ import {
   createBaseInput,
   createSession,
 } from "./embedded-agent-runner/run/attempt-prompt-submit.test-support.js";
+import { recoverAfterTransportDrop } from "./embedded-agent-runner/run/attempt-recovery.test-support.js";
+import { RequestBoundaryCompactedSignal } from "./embedded-agent-runner/run/request-boundary-signal.js";
+import { createEmbeddedRunSessionPromptState } from "./embedded-agent-runner/run/session-prompt-state.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -186,6 +190,102 @@ it.each(routes)(
     );
   },
 );
+it("resumes a compacted dictation turn once and refuses recovery after dispatch", async () => {
+  const requests: string[] = [];
+  await withServer(
+    async (req, res) => {
+      requests.push(await text(req));
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify(routes[0].response)}\n\n`);
+    },
+    async (origin) => {
+      const { model, run } = fixture("openai-responses", origin + "/v1");
+      const { activeSession } = createSession();
+      const streamFn = routes[0].create();
+      activeSession.agent.streamFn = wrapStreamFnWithProviderPromptState({
+        streamFn,
+        state: {},
+        effectiveContextTokenBudget: 16000,
+      });
+      const input = createBaseInput();
+      const message = {
+        role: "user" as const,
+        content: input.transcriptPrompt,
+        timestamp: 1,
+        idempotencyKey: turn.runId,
+        __openclaw: { modelPromptProjection: { version: 1, text: input.transcriptPrompt } },
+      };
+      activeSession.agent.state.messages = [message];
+      const recorder = createUserTurnTranscriptRecorder({ message, target: () => undefined });
+      recorder.markRuntimePersisted(message);
+      const attempt = {
+        ...input.attempt,
+        runId: turn.runId,
+        sessionKey: turn.sessionKey,
+        userTurnTranscriptRecorder: recorder,
+      };
+      await using session = await createEmbeddedRunSessionPromptState({
+        runParams: {
+          ...attempt,
+          sessionPersistence: "detached",
+          sessionFile: "/tmp/dictation-boundary",
+          workspaceDir: "/tmp/dictation-boundary",
+          prompt: message.content,
+          timeoutMs: 60000,
+          suppressNextUserMessagePersistence: true,
+        },
+        sessionAgentId: "main",
+        resolvedSessionKey: turn.sessionKey,
+        lifecycleGeneration: turn.runId,
+        onInterrupt: () => {},
+      });
+      await withDictationAudio(turn, async (delivery) => {
+        const error = new RequestBoundaryCompactedSignal();
+        const submit = async () => {
+          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
+          await submitEmbeddedAttemptPrompt({
+            ...input,
+            activeSession,
+            attempt: {
+              ...attempt,
+              replayCurrentTranscript: session.activePrompt.replayCurrentTranscript,
+              skipPreparedUserTurnMessage: session.activePrompt.internal,
+            },
+            compactBeforeRequest: async () => {
+              if (!session.activePrompt.replayCurrentTranscript) {
+                throw error;
+              }
+            },
+            promptActiveSession: async (_prompt, options) => {
+              options?.preflightResult?.(true);
+              const stream = await activeSession.agent.streamFn(
+                model,
+                { messages: [message] },
+                { apiKey: "fixture" },
+              );
+              expect((await stream.result()).errorMessage).toBeUndefined();
+            },
+          });
+        };
+        await expect(submit()).rejects.toBe(error);
+        expect(requests).toHaveLength(0);
+        const recovery = await recoverAfterTransportDrop({
+          noTools: true,
+          boundaryMaintenance: { runId: turn.runId, sessionKey: turn.sessionKey, error },
+          continueFromCurrentTranscript: session.continueFromCurrentTranscript,
+        });
+        expect(recovery.recovery.action).toBe("retry");
+        await submit();
+        expect(delivery.confirmed).toBe(true);
+        expect(await recovery.recover()).toEqual({ action: "proceed" });
+        expect(recovery.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toContain(message.content);
+        expect(requests[0]?.split(turn.wavBase64)).toHaveLength(2);
+      });
+    },
+  );
+});
 it("enforces Google's exclusive byte limit after adding dictation audio", async () => {
   const received: number[] = [];
   await withServer(

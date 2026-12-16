@@ -53,6 +53,7 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
+  boundaryMaintenance?: { runId: string; sessionKey: string; error: Error };
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -191,6 +192,14 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       activeCount: scenario.activeCount ?? 0,
     },
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
+    ...(scenario.boundaryMaintenance && {
+      requestBoundaryCompacted: true,
+      terminal: {
+        kind: "failed",
+        source: "precheck",
+        error: scenario.boundaryMaintenance.error,
+      } as const,
+    }),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
     providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
@@ -251,7 +260,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
           sessionPersistence: "detached",
-          runId: "run:transport-drop",
+          runId: scenario.boundaryMaintenance?.runId ?? "run:transport-drop",
+          sessionKey: scenario.boundaryMaintenance?.sessionKey,
           onAgentEvent,
         },
         resolvedSessionKey: "agent:main:transport-drop",

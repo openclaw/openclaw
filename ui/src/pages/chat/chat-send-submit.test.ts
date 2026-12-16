@@ -29,7 +29,9 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -37,6 +39,7 @@ import { createChatWorkContextAttachment } from "./components/chat-work-context-
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
@@ -96,6 +99,110 @@ it.each(["app", "work", "resume"])(
     }
   },
 );
+
+async function holdDictationPreflight() {
+  vi.stubGlobal("location", new URL("https://example.test/chat"));
+  setDictationAudioEnabled(true);
+  onTestFinished(() => {
+    setDictationAudioEnabled(false);
+  });
+  const support = createDeferred<{ supported: boolean }>();
+  const send = vi.fn().mockResolvedValue({ status: "started" });
+  const sessionKey = "agent:main:dictation-preflight";
+  const sessionId = "idle-session";
+  const row = { key: sessionKey, sessionId, kind: "direct", updatedAt: 1, hasActiveRun: false };
+  const host = makeChatHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    chatMessage: "Keep these words",
+    requestHandlers: {
+      "chat.dictationSupport": support.promise,
+      "chat.history": { sessionId, messages: [], sessionInfo: row },
+      "chat.send": send,
+    },
+  });
+  const dictationAudio = { wavBase64: "clip" };
+  const submitting = handleSendChat(host, undefined, { dictationAudio });
+  await vi.waitFor(() => expectRequestCounts(host.request, { "chat.dictationSupport": 1 }));
+  await resumeStoredChatOutboxes(host, {
+    type: "event",
+    event: "sessions.changed",
+    payload: { sessionKey, ...row },
+  });
+  expect(send).not.toHaveBeenCalled();
+  const item = expectDefined(host.chatQueue[0], "pending transcript");
+  async function release(supported: boolean) {
+    support.resolve({ supported });
+    await submitting;
+    expect(chatOutboxOwner(host).admissions.has({ sessionKey, agentId: item.agentId })).toBe(false);
+  }
+  return { host, item, send, dictationAudio, release };
+}
+
+it.each(["supported", "unsupported", "quota"])(
+  "holds the transcript through session updates during dictation preflight: %s",
+  async (mode) => {
+    const { host, send, dictationAudio, release } = await holdDictationPreflight();
+    if (mode === "quota") {
+      vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+        throw new DOMException("quota exceeded", "QuotaExceededError");
+      });
+    }
+    await release(mode === "supported");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(findChatSendPayload(host).dictationAudio).toEqual(
+      mode === "supported" ? dictationAudio : undefined,
+    );
+    await resumeStoredChatOutboxes(host);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["blank", "new draft", "other session"])(
+  "recovers interrupted dictation without sending into a stale composer: %s",
+  async (mode) => {
+    const { host, item, send, release } = await holdDictationPreflight();
+    if (mode === "other session") {
+      host.sessionKey = "agent:main:other";
+    } else {
+      host.connected = false;
+      host.connectionEpoch += 1;
+      markQueuedChatSendsWaitingForReconnect(host);
+    }
+    if (mode !== "blank") {
+      host.chatMessage = "A newer draft";
+    }
+    await release(true);
+    host.connected = true;
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    const retained = chatOutboxOwner(host).locate(host, item.id)?.item;
+    if (mode === "blank") {
+      expect(host.chatMessage).toBe(item.text);
+      expect(retained).toBeUndefined();
+    } else {
+      expect(host.chatMessage).toBe("A newer draft");
+      expect(retained).toMatchObject({
+        sessionKey: item.sessionKey,
+        text: item.text,
+        sendState: "failed",
+      });
+    }
+  },
+);
+
+it("leaves a queued dictation edit alone and sends only the saved text", async () => {
+  const { host, item, send, release } = await holdDictationPreflight();
+  expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+  expect(updateQueuedMessageEdit(host, "Edited transcript")).toBe(true);
+  await release(true);
+  await resumeStoredChatOutboxes(host);
+  expect(send).not.toHaveBeenCalled();
+  await handleSendChat(host, "Edited transcript", { resumeQueuedMessageEditId: item.id });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(findChatSendPayload(host).message).toBe("Edited transcript");
+  expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
+});
 
 it.each(["rejected", "uncertain", "provider"])(
   "keeps %s dictation out of the outbox and retries only as text",
