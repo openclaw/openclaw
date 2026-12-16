@@ -1177,6 +1177,11 @@ containing the managed-helper authority fix, subsequent updates started through
 **from** the fixed version; it does not repair the 2026.9.4 macOS handoff in place.
 </Note>
 
+Registry package updates read `stable`, `beta` and `--tag` metadata with
+`npm view`, so the registry, scopes and credentials in `.npmrc` (for example a
+mirror) apply exactly as they do when `npm pack` downloads the package.
+`extended-stable` selection still reads the public npm registry.
+
 Registry package updates inspect the exact target's Node requirement before
 staging or running package lifecycle scripts. An incompatible Gateway runtime
 produces `preflight-node-runtime-incompatible`, with the target version, required

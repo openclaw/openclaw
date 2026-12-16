@@ -59,8 +59,6 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
   };
 }
 
-const SERVICE_PIN_REASON = "service-pins-release";
-
 export async function checkGatewayReleasePin(prefix: string, env: NodeJS.ProcessEnv) {
   const location =
     process.platform === "linux"
@@ -73,7 +71,7 @@ export async function checkGatewayReleasePin(prefix: string, env: NodeJS.Process
   const pinned = await findPinnedGatewayReleaseEntry(command, path.join(prefix, "releases"));
   return pinned
     ? {
-        reason: SERVICE_PIN_REASON,
+        reason: "service-pins-release",
         message: `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
       }
     : undefined;
@@ -89,11 +87,7 @@ export async function preflight(params: {
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
-  const refuse = (reason: string, message: string): PreflightResult => ({
-    ok: false,
-    reason,
-    message,
-  });
+  const refuse = (reason: string, message: string) => ({ ok: false as const, reason, message });
   let reason = "prefix-not-writable";
   try {
     const ancestor = await existingAncestor(params.prefix);
@@ -108,7 +102,7 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    reason = SERVICE_PIN_REASON;
+    reason = "service-pins-release";
     const pin = await checkGatewayReleasePin(params.prefix, env);
     if (pin) {
       return { ok: false, ...pin };
