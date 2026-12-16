@@ -170,7 +170,7 @@ export async function updateTopicMetadata(
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
   const changes = {
-    ...(patch.name !== undefined
+    ...(patch.name !== undefined && (source !== "creation" || existing?.name === undefined)
       ? { name: patch.name, implicitName: patch.implicitName ?? false }
       : {}),
     ...(patch.iconColor !== undefined ? { iconColor: patch.iconColor } : {}),
