@@ -135,6 +135,38 @@ it.each(["session", "thinking", "model", "runtime"] as const)(
   },
 );
 
+it.each([20_000_000_001, undefined])(
+  "reuses a queued profile within its size class and clears it for total %s",
+  (nextTotal) => {
+    const provider = "fixture";
+    const model = "model";
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      runtime: "openclaw",
+      selectedModel: { parameterCount: 2_000_000_000 },
+    });
+    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
+    const runs = populateRepresentations(queue, { provider, model, preparedModelProfile });
+    const update = (parameterCount?: number) =>
+      refresh({
+        nextThinking: {
+          agentRuntime: "openclaw",
+          catalog: [{ provider, id: model, name: "Fixture", parameterCount }],
+        },
+      });
+    update(20_000_000_000);
+    for (const run of runs) {
+      expect(run.preparedModelProfile).toBe(preparedModelProfile);
+    }
+    update(nextTotal);
+    for (const run of runs) {
+      expect(run.preparedModelProfile).toBeUndefined();
+    }
+  },
+);
+
 function thinkingRoute(model: string, level?: string, reasoning = true) {
   return {
     nextProvider: "openai",

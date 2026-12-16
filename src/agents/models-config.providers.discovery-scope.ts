@@ -1,10 +1,29 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { resolveOwningPluginIdsForProviderRef } from "../plugins/providers.js";
+import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
+import { normalizeProviderMapKeys } from "./models-config.merge.js";
 
 export type ProviderDiscoveryScope = ReadonlyMap<string, readonly string[]>;
+export type CustomCatalogTarget = { provider: ModelProviderConfig; modelIds: ReadonlySet<string> };
+
+export function servingContextDiscoveryModels(provider: ModelProviderConfig) {
+  if (provider.auth !== "none" || !provider.baseUrl) {
+    return [];
+  }
+  return (provider.models ?? []).filter((model) => {
+    const api = model.api ?? provider.api;
+    return (
+      model.contextWindow === undefined &&
+      supportsExplicitNoAuthApi(api) &&
+      modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
+    );
+  });
+}
 
 export function resolveImplicitProviderDiscoveryScope(params: {
   config?: OpenClawConfig;
@@ -12,6 +31,8 @@ export function resolveImplicitProviderDiscoveryScope(params: {
   env?: NodeJS.ProcessEnv;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "owners">;
   providerDiscoveryProviderIds?: readonly string[];
+  explicitProviders?: Record<string, ModelProviderConfig> | null;
+  customTargets?: Map<string, CustomCatalogTarget>;
 }): ProviderDiscoveryScope | undefined {
   const { config, workspaceDir, pluginMetadataSnapshot } = params;
   const env = params.env ?? process.env;
@@ -42,6 +63,7 @@ export function resolveImplicitProviderDiscoveryScope(params: {
   }
 
   const providerIdsByPluginId = new Map<string, string[]>();
+  const declared = normalizeProviderMapKeys(params.explicitProviders ?? config?.models?.providers);
   for (const id of new Set(providerIds)) {
     const metadataOwners = new Set<string>();
     if (pluginMetadataSnapshot) {
@@ -67,6 +89,17 @@ export function resolveImplicitProviderDiscoveryScope(params: {
       metadataOwners.size > 0
         ? [...metadataOwners].toSorted((left, right) => left.localeCompare(right))
         : (resolveOwningPluginIdsForProviderRef({ provider: id, config, workspaceDir, env }) ?? []);
+    const provider = declared[id];
+    if (owners.length === 0 && provider) {
+      const models = servingContextDiscoveryModels(provider);
+      if (models.length) {
+        params.customTargets?.set(id, {
+          provider,
+          modelIds: new Set(models.map((model) => model.id)),
+        });
+        continue;
+      }
+    }
     for (const pluginId of owners.length > 0 ? owners : [id]) {
       const ownedProviderIds = providerIdsByPluginId.get(pluginId) ?? [];
       if (!ownedProviderIds.includes(id)) {

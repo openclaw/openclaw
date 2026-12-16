@@ -9,6 +9,7 @@ import {
   cronRunRecordToScriptEvidence,
 } from "../run-history-detail.js";
 import { selectCronRunHistoryPage } from "../run-history.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { compareCronJobWithScript, MAX_COMPARED_RUNS } from "../script-offer.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
@@ -189,6 +190,15 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
+            const eventPlan = { outcomeIndex, job };
+            const checkAt = job.state.nextRunAtMs;
+            const expiredSlot =
+              completed.activeJobMarker?.scheduleMutated === true &&
+              completed.job.trigger?.once === true &&
+              checkAt !== undefined &&
+              checkAt <= policy.nowMs &&
+              checkAt === completed.job.state.nextRunAtMs &&
+              cronSchedulingInputsEqual(completed.job, job);
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -197,6 +207,7 @@ export function finalizeCronRunsInWorker(
                 interruptedByRestart: retryAfterRestart,
               },
               {
+                eventPlan,
                 request: completed.request,
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
@@ -208,12 +219,15 @@ export function finalizeCronRunsInWorker(
                 outcome.removedJobs.push(job);
               } else {
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
+                  if (expiredSlot) {
+                    delete job.state.runningScheduleChangeId;
+                  }
                   recomputeSingleJobForMaintenance(
                     state,
                     job,
                     {
                       nowMs: policy.nowMs,
-                      recomputeExpired: Boolean(completed.request),
+                      recomputeExpired: Boolean(completed.request) || expiredSlot,
                       deferredNotifications: outcome.notifications,
                     },
                     { reservations: new Map(), isJobActive: () => false },
@@ -261,7 +275,7 @@ export function finalizeCronRunsInWorker(
                     : {}
                   : undefined;
             }
-            outcome.eventPlans.push({ outcomeIndex, job });
+            outcome.eventPlans.push(eventPlan);
           }
           outcome.changed = outcome.upsertedJobs.length > 0 || outcome.removedJobs.length > 0;
           return {

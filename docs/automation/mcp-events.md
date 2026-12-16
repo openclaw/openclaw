@@ -107,6 +107,9 @@ The automation job shape is:
 }
 ```
 
+The full job includes `wakeMode` for compatibility. This deprecated field does
+not change when an event triggers the job.
+
 This example retains results in automation run history without sending a chat
 announcement. Configure the usual [delivery destination](/automation/cron-jobs/delivery)
 when results should be sent to a channel or conversation. Prefer isolated runs

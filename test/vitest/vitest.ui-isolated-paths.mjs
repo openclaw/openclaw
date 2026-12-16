@@ -1,6 +1,6 @@
-import { resolveUiTypeScriptPath } from "./vitest.ui-paths.mjs";
+import { matchesUiTypeScriptPath, resolveUiTypeScriptPath } from "./vitest.ui-paths.mjs";
 
-export const uiIsolatedTestFiles = [
+const uiIsolatedTestFiles = [
   "ui/src/app/app-host.server-prefs.test.ts",
   "ui/src/app/bootstrap.gateway-credentials.test.ts",
   "ui/src/app/bootstrap.test.ts",
@@ -71,10 +71,12 @@ export const uiIsolatedTestFiles = [
   "ui/src/pages/new-session/draft-persistence.test.ts",
   "ui/src/pages/new-session/new-session-attachment-lazy.test.ts",
   "ui/src/pages/sessions/sessions-page.archived.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];
 
-const uiIsolatedTestFileSet = new Set(uiIsolatedTestFiles);
+export function getUiIsolatedTestFiles(cwd) {
+  return uiIsolatedTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
 
-export function isUiIsolatedTestFile(value) {
-  return uiIsolatedTestFileSet.has(value.replaceAll("\\", "/"));
+export function isUiIsolatedTestFile(value, cwd) {
+  return matchesUiTypeScriptPath(value, uiIsolatedTestFiles, cwd);
 }

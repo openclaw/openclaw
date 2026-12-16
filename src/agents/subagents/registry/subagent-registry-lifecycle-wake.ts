@@ -24,7 +24,11 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
-import { hasConsumedRequesterInput } from "./subagent-delivery-state.js";
+import {
+  cancelLateExecCompletion,
+  hasConsumedRequesterInput,
+  pendingLateExecRunId,
+} from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -108,7 +112,7 @@ export async function retireSubagentObligationsInContext(
   assertCurrent();
   retireSubagentControllerInputs(entry);
   const detach = options.detachRequester === true;
-  if (!entry.requesterSettleWake && !detach) {
+  if (!detach && !entry.requesterSettleWake && !pendingLateExecRunId(entry)) {
     return;
   }
   const requesterNotified =
@@ -122,12 +126,18 @@ export async function retireSubagentObligationsInContext(
       if (
         !current ||
         !isSameSubagentRunOwner(current, entry) ||
-        (!detach &&
-          (!wake || current.execution.status !== "terminal" || isSubagentPausedByYield(current)))
+        (!detach && (current.execution.status !== "terminal" || isSubagentPausedByYield(current)))
       ) {
         return { value: undefined };
       }
       const next = { ...current };
+      const cancelled = cancelLateExecCompletion(next, current);
+      if (!wake && !detach) {
+        return {
+          value: undefined,
+          ...(cancelled ? { postimages: new Map([[next.runId, next]]) } : {}),
+        };
+      }
       if (current.delivery && hasConsumedRequesterInput(current)) {
         next.delivery = { ...current.delivery };
         settleRequesterBatchMemberDelivery(next, Date.now());

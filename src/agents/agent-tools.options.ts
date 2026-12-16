@@ -117,6 +117,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   toolPolicyScope?: "conversation" | "turn";
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: () => boolean;
+  runWaitsForJobs?: true;
 };
 
 export type PluginCodingToolsOptions = Omit<
@@ -125,4 +126,5 @@ export type PluginCodingToolsOptions = Omit<
   | "onProgressCardPlanSaved"
   | "onWebSearchConfiguration"
   | "sessionEventSteerNarrowed"
+  | "runWaitsForJobs"
 >;

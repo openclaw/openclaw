@@ -592,6 +592,7 @@ export async function runCodexAppServerSideQuestion(
             paramsForRun: sideRunParams,
             threadId: childThreadId,
             turnId,
+            defaultCwd: sandboxEnvironment?.cwd ?? cwd,
             nativeHookRelay,
             autoApprove: autoApproveMcpTools,
             signal,

@@ -125,9 +125,10 @@ async function configureProjectionFetch(
   }
 }
 
-export async function localWorkspaceProjectionPath(
-  owner: Pick<LocalWorkspaceOwner, "worktree" | "env">,
-) {
+export async function localWorkspaceProjectionPath(owner: {
+  worktree: { id: string };
+  env?: NodeJS.ProcessEnv;
+}) {
   if (!/^[a-f0-9-]{36}$/u.test(owner.worktree.id)) {
     throw new Error("Invalid managed worktree identity");
   }

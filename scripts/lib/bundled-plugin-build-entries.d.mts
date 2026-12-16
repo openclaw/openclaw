@@ -34,6 +34,7 @@ export function createBundledPluginBuildInventory(cwd?: string): {
   cwd: string;
   getCandidates: () => BundledPluginBuildCandidate[];
 };
+export function hasBundledPluginBuildSelection(env?: NodeJS.ProcessEnv): boolean;
 export function parseDockerSelectedPluginBuildIdFilter(env?: NodeJS.ProcessEnv): Set<string> | null;
 export function collectPluginSourceEntries(
   packageJson: unknown,
