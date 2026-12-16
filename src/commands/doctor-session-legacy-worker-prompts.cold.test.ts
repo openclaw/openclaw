@@ -1,0 +1,211 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it } from "vitest";
+import { SessionManager } from "../agents/sessions/session-manager.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { loadSessionEntry, replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { readSessionTranscriptBoundedMessageTailPage } from "../config/sessions/session-accessor.sqlite-active-events.js";
+import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { iterateSessionColdRecords } from "../config/sessions/session-cold-storage-chunks.js";
+import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
+import {
+  createSessionColdStorageFixture,
+  currentId,
+  historicalId,
+  maintenanceConfig,
+  setTranscriptActivity,
+} from "../config/sessions/session-cold-storage.test-support.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import type { DB } from "../state/openclaw-agent-db.generated.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createLegacyWorkerPromptFixture } from "./doctor-session-legacy-worker-prompts.test-support.js";
+import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
+
+it.each(["sqlite", "file"] as const)(
+  "repairs only affected cold %s history and retains a self-contained original backup",
+  async (storage) => {
+    await withOpenClawTestState(
+      { label: `legacy-worker-cold-${storage}`, scenario: "minimal" },
+      async (state) => {
+        const fixture = await createSessionColdStorageFixture(state.statePath("cold.sqlite"));
+        const cfg = { ...maintenanceConfig(fixture.options.path), plugins: { enabled: false } };
+        setRuntimeConfigSnapshot(cfg);
+        const scope = { ...fixture.scope, env: state.env };
+        const { user, metadata, events } = createLegacyWorkerPromptFixture({
+          text: "Describe the attachment.",
+          imageData: "image-bytes",
+          parentId: "history-assistant",
+        });
+        runOpenClawAgentWriteTransaction(
+          (database) => appendTranscriptEventsInTransaction(database, scope, events),
+          fixture.options,
+        );
+        await waitForSessionTranscriptIndexReconcile(fixture.options);
+        replaceSessionEntrySync(scope, { sessionId: currentId, updatedAt: 1, archivedAt: 100 });
+        setTranscriptActivity(fixture.options, historicalId);
+        setTranscriptActivity(fixture.options, currentId);
+        const database = () => openOpenClawAgentDatabase(fixture.options);
+        const canonical = readTranscriptEventRows(database(), historicalId);
+        const entry = loadSessionEntry(scope);
+        const history = () =>
+          readSessionTranscriptBoundedMessageTailPage(scope, {
+            maxMessages: 10,
+            maxBytes: 1_000_000,
+            offset: 0,
+          });
+        const generation = history().snapshot.generation;
+        const archiveResult = await runSessionColdStorageMaintenance({ config: cfg });
+        expect(archiveResult.archivedTranscripts).toBe(2);
+        const affectedArchive = readSessionColdTranscript(fixture.database(), historicalId)!;
+        const unaffectedArchive = readSessionColdTranscript(fixture.database(), currentId)!;
+        const files = await Promise.all(
+          [affectedArchive, unaffectedArchive].map(async (archive) => {
+            const file = resolveSessionColdArchivePath(scope.storePath, archive.archive_name);
+            return { archive, file, bytes: await fs.readFile(file) };
+          }),
+        );
+        if (storage === "sqlite") {
+          runOpenClawAgentWriteTransaction(({ db }) => {
+            const query = getNodeSqliteKysely<DB>(db);
+            for (const { archive, bytes } of files) {
+              executeSqliteQuerySync(
+                db,
+                query
+                  .updateTable("session_transcript_cold_archives")
+                  .set({ storage: "sqlite", archive_blob: bytes })
+                  .where("session_id", "=", archive.session_id),
+              );
+            }
+          }, fixture.options);
+          await Promise.all(files.map(({ file }) => fs.unlink(file)));
+        }
+        runOpenClawAgentWriteTransaction(({ db }) => {
+          executeSqliteQuerySync(
+            db,
+            getNodeSqliteKysely<DB>(db)
+              .deleteFrom("transcript_events")
+              .where("session_id", "=", historicalId),
+          );
+        }, fixture.options);
+        const coldState = fixture.snapshot();
+        const coldArchives = [historicalId, currentId].map((id) =>
+          readSessionColdTranscript(fixture.database(), id),
+        );
+        const originalRecords = [
+          ...iterateSessionColdRecords(fixture.database(), scope.storePath, coldArchives[0]!),
+        ];
+        const unaffectedRecords = [
+          ...iterateSessionColdRecords(fixture.database(), scope.storePath, coldArchives[1]!),
+        ];
+        const backups = async () =>
+          (await fs.readdir(path.dirname(database().path))).filter((name) =>
+            name.startsWith("openclaw-transcript-directives-recovery-"),
+          );
+        if (storage === "file") {
+          const { file, bytes } = files[0]!;
+          await fs.writeFile(file, Buffer.alloc(bytes.length));
+          try {
+            const refused = await withArtifactPreservingStateReads(() =>
+              planDoctorStartupMigrations({ cfg, env: state.env }),
+            );
+            const migration = refused.find((item) => item.id === "session-legacy-worker-prompts")!;
+            expect(migration.pending).toBe("work");
+            await expect(migration.apply()).rejects.toThrow();
+            expect(fixture.snapshot()).toEqual(coldState);
+            expect(await backups()).toEqual([]);
+          } finally {
+            await fs.writeFile(file, bytes);
+          }
+        }
+        const owners = await withArtifactPreservingStateReads(() =>
+          planDoctorStartupMigrations({ cfg, env: state.env }),
+        );
+        const owner = owners.find((migration) => migration.id === "session-legacy-worker-prompts")!;
+        expect(owner.pending).toBe("work");
+        expect(owner.databasePaths).toEqual([database().path]);
+        expect(fixture.snapshot()).toEqual(coldState);
+        expect(
+          [historicalId, currentId].map((id) => readSessionColdTranscript(fixture.database(), id)),
+        ).toEqual(coldArchives);
+        expect(await backups()).toEqual([]);
+        const result = await owner.apply();
+        expect(result.warnings).toEqual([]);
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
+        expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(coldArchives[1]);
+        expect([
+          ...iterateSessionColdRecords(fixture.database(), scope.storePath, coldArchives[1]!),
+        ]).toEqual(unaffectedRecords);
+        expect(loadSessionEntry(scope)).toEqual(entry);
+        const backupDirectories = await backups();
+        expect(backupDirectories).toHaveLength(1);
+        if (storage === "file") {
+          for (const { file, bytes } of files) {
+            expect(await fs.readFile(file)).toEqual(bytes);
+            await fs.unlink(file);
+          }
+        }
+        try {
+          const backupPath = path.join(
+            path.dirname(database().path),
+            backupDirectories[0]!,
+            "database.sqlite",
+          );
+          using backup = openNodeSqliteDatabase(backupPath, { readOnly: true });
+          const original = readSessionColdTranscript(backup, historicalId)!;
+          expect(original.storage).toBe("sqlite");
+          expect([...iterateSessionColdRecords(backup, backupPath, original)]).toEqual(
+            originalRecords,
+          );
+          expect([
+            ...iterateSessionColdRecords(
+              backup,
+              backupPath,
+              readSessionColdTranscript(backup, currentId)!,
+            ),
+          ]).toEqual(unaffectedRecords);
+        } finally {
+          if (storage === "file") {
+            await Promise.all(files.map(({ file, bytes }) => fs.writeFile(file, bytes)));
+          }
+        }
+        await waitForSessionTranscriptIndexReconcile(fixture.options);
+        const repaired = readTranscriptEventRows(database(), historicalId);
+        expect(repaired.map(({ seq }) => seq)).toEqual(canonical.map(({ seq }) => seq));
+        expect(repaired.slice(0, 3)).toEqual(canonical.slice(0, 3));
+        const after = history();
+        expect(after.snapshot.generation).not.toBe(generation);
+        expect(
+          after.events.find(({ event }) => isRecord(event) && event.id === "legacy-user")?.event,
+        ).toEqual({
+          ...user,
+          message: { ...user.message, __openclaw: metadata },
+        });
+        const manager = await SessionManager.openModelContextAsync(scope);
+        expect(manager.buildSessionContext().messages).toContainEqual({
+          ...user.message,
+          __openclaw: metadata,
+        });
+        const repeated = await planDoctorStartupMigrations({ cfg, env: state.env });
+        const repeatOwner = repeated.find((migration) => migration.id === owner.id)!;
+        expect(repeatOwner.pending).toBe("none");
+        expect(await repeatOwner.apply()).toMatchObject({ changes: [], warnings: [] });
+        expect(readTranscriptEventRows(database(), historicalId)).toEqual(repaired);
+        expect(history().snapshot.generation).toBe(after.snapshot.generation);
+        expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(coldArchives[1]);
+        expect(loadSessionEntry(scope)).toEqual(entry);
+        expect(await backups()).toEqual(backupDirectories);
+      },
+    );
+  },
+);

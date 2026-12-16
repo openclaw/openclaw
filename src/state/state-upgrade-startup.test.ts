@@ -6,19 +6,32 @@ import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
+import { createLegacyWorkerPromptFixture } from "../commands/doctor-session-legacy-worker-prompts.test-support.js";
+import { ReadOnlySqliteTranscriptReader } from "../commands/doctor-session-sqlite-transcript-readers.js";
 import { createConfigIO } from "../config/io.factory.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
+import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import * as sqliteRecovery from "../infra/sqlite-index-recovery.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
-import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
+import { readConfigMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "./openclaw-agent-db.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -418,3 +431,99 @@ it.each([true, false])(
     expectBytesEqual(fs.readFileSync(file), original, "converged state database");
   },
 );
+
+it("retries saved instruction repair failures on the same build while preserving ambiguous history", async () => {
+  await withOpenClawTestState({ label: "boot-worker-prompt-retry" }, async (state) => {
+    const cfg = {
+      ...startupPrimaryConfig,
+      agents: { defaults: { model: "local-fixture/local" }, entries: { main: {} } },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
+    expect(buildId).toBeTruthy();
+    const scope = {
+      agentId: "main",
+      sessionId: "legacy-worker",
+      sessionKey: "agent:main:legacy-worker",
+      env: state.env,
+    };
+    const fixture = createLegacyWorkerPromptFixture({ text: "Continue." });
+    const { user } = fixture;
+    const events: TranscriptEvent[] = [
+      { type: "session", version: 3, id: scope.sessionId, timestamp: "2026-12-12T12:00:00Z" },
+      ...fixture.events,
+    ];
+    const ambiguousScope = {
+      ...scope,
+      sessionId: "unproven-worker",
+      sessionKey: "agent:main:unproven-worker",
+    };
+    runOpenClawAgentWriteTransaction((database) => {
+      appendTranscriptEventsInTransaction(database, scope, events);
+      appendTranscriptEventsInTransaction(database, ambiguousScope, [
+        {
+          type: "session",
+          version: 3,
+          id: ambiguousScope.sessionId,
+          timestamp: "2026-12-12T12:00:00Z",
+        },
+        { ...user, parentId: null },
+      ]);
+    }, scope);
+    await waitForSessionTranscriptIndexReconcile(scope);
+    await waitForSessionTranscriptIndexReconcile(ambiguousScope);
+    const databasePath = openOpenClawAgentDatabase(scope).path;
+    const rows = (sessionId: string) =>
+      readTranscriptEventRows(openOpenClawAgentDatabase(scope), sessionId);
+    const original = rows(scope.sessionId);
+    const ambiguous = rows(ambiguousScope.sessionId);
+    const backups = () =>
+      fs
+        .readdirSync(path.dirname(databasePath))
+        .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-"));
+    await closeOpenClawAgentDatabasesAsync();
+    openOpenClawStateDatabase({ env: state.env });
+    await closeOpenClawStateDatabaseAsync();
+
+    for (const failure of ["backup", "read"] as const) {
+      const fault =
+        failure === "backup"
+          ? vi
+              .spyOn(sqliteRecovery, "backupDoctorSqliteRepair")
+              .mockRejectedValue(new Error("forced recovery backup failure"))
+          : vi
+              .spyOn(ReadOnlySqliteTranscriptReader.prototype, "userPromptRepairSnapshot")
+              .mockReturnValue({ ok: false, error: new Error("forced transcript read failure") });
+      try {
+        await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
+          status: expect.stringMatching(/^(current|upgraded)$/),
+        });
+        expect(fault).toHaveBeenCalled();
+        expect(
+          readConfigMachineState("state.upgrade.convergedBuild", { env: state.env }),
+        ).toBeUndefined();
+        expect(rows(scope.sessionId)).toEqual(original);
+        expect(rows(ambiguousScope.sessionId)).toEqual(ambiguous);
+        expect(backups()).toEqual([]);
+      } finally {
+        fault.mockRestore();
+        await closeOpenClawAgentDatabasesAsync();
+        await closeOpenClawStateDatabaseAsync();
+      }
+    }
+
+    await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
+      status: "upgraded",
+    });
+    expect(readConfigMachineState("state.upgrade.convergedBuild", { env: state.env })).toBe(
+      buildId,
+    );
+    expect(rows(scope.sessionId).map((row) => JSON.parse(row.eventJson))).toContainEqual({
+      ...user,
+      message: { ...user.message, __openclaw: { unrelated: "preserved" } },
+    });
+    expect(rows(ambiguousScope.sessionId)).toEqual(ambiguous);
+    expect(backups()).toHaveLength(1);
+  });
+});

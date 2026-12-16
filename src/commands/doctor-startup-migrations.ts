@@ -1,6 +1,8 @@
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { repairSessionLegacyWorkerPrompts } from "./doctor-session-legacy-worker-prompts.js";
+import { listDoctorSessionTranscriptTargets } from "./doctor-session-transcript-scan.js";
 import { readCronStoreSelectionForDoctor } from "./doctor/cron/default-store-selection.js";
 import { hasLegacyCronStoreRepairWork } from "./doctor/cron/legacy-repair-plan.js";
 import {
@@ -23,7 +25,7 @@ export async function planDoctorStartupMigrations(params: {
 }): Promise<readonly DoctorStartupMigration[]> {
   const { cfg, env } = params;
   if (resolveStateDir(env) !== resolveStateDir(process.env)) {
-    return ["cron-payloads"].map((id): DoctorStartupMigration => ({
+    return ["cron-payloads", "session-legacy-worker-prompts"].map((id): DoctorStartupMigration => ({
       id,
       pending: "undecidable",
       databasePaths: [],
@@ -46,6 +48,13 @@ export async function planDoctorStartupMigrations(params: {
         (await hasLegacyCronStoreRepairWork({ cfg, state, recoverQuarantinedScheduleJobs: true }))
       ? "work"
       : "none";
+  const transcriptTargets = listDoctorSessionTranscriptTargets({ cfg, env });
+  const workerPrompts = await repairSessionLegacyWorkerPrompts({
+    cfg,
+    env,
+    targets: transcriptTargets,
+    shouldRepair: false,
+  });
   return [
     {
       id: "cron-payloads",
@@ -71,6 +80,26 @@ export async function planDoctorStartupMigrations(params: {
               recoverQuarantinedScheduleJobs: true,
             })
           : { changes: [], warnings: [] };
+      },
+    },
+    {
+      id: "session-legacy-worker-prompts",
+      pending: workerPrompts.failed ? "work" : workerPrompts.pending,
+      databasePaths:
+        workerPrompts.pending === "none"
+          ? []
+          : transcriptTargets.map((target) => target.sqlitePath),
+      apply: async () => {
+        const result = await repairSessionLegacyWorkerPrompts({
+          cfg,
+          env,
+          targets: transcriptTargets,
+          shouldRepair: true,
+        });
+        if (result.failed) {
+          throw new Error([...result.changes, ...result.warnings].join("\n"));
+        }
+        return result;
       },
     },
   ];

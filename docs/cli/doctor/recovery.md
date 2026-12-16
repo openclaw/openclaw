@@ -1,13 +1,13 @@
 ---
-summary: "Recover the Gateway service, a remote Gateway, Control UI assets, and Gateway tokens"
-title: "Gateway and service recovery"
+summary: "Recover the Gateway service, saved worker instructions, Control UI assets, and Gateway tokens"
+title: "Gateway, service, and history recovery"
 read_when:
   - Doctor reports a missing, stale, or unmanaged Gateway service
   - You hit persistent unauthorized errors or missing Control UI assets
 ---
 
 These sections cover repairing the Gateway service, its remote and Control UI
-prerequisites, and the credentials it starts with.
+prerequisites, startup credentials, and saved worker instructions.
 
 Doctor's Gateway health checks and heartbeat schedule planning reuse existing
 identities without creating a device identity, including during `--fix`.
@@ -226,6 +226,24 @@ service owner stops its instance.
 Doctor waits for a starting local Gateway using the shared 60-second readiness budget, both on its initial check and after an approved restart. It reports the observed startup phase while waiting. A Gateway that still reports startup at the deadline produces a non-failing “still starting” result; Doctor leaves it running and does not offer another restart. Connection failure without startup evidence remains a diagnostic failure. This also applies when an installed updater invokes the candidate Doctor.
 
 Plugin initialization and database startup checks can make a cold start take longer than ten seconds on a loaded or older host. Let the existing Gateway finish starting before requesting a separate restart. Remote Gateway diagnostics keep using the configured remote target.
+
+## Saved worker instructions
+
+Older worker sessions can retain generated instruction updates after you replace
+the rules. Upgrade startup and `openclaw doctor --fix` repair updates that can be
+verified against the saved instruction history, without resetting the conversation.
+
+Repair saves a verified database backup first. Your original messages,
+attachments, and unrelated saved text remain unchanged. Repeating a completed
+repair does not remove more text or create another backup. Keep the reported
+backup for recovery.
+
+Incomplete or ambiguous history is preserved and reported rather than guessed.
+Text you pasted that resembles an instruction update is not itself evidence for
+removal. Cold archives are verified before repair; only affected transcripts are
+restored, without changing their archived-session status. Recovery backups include
+the original archived content. Preserve unresolved history for inspection; do not
+delete messages to suppress a warning.
 
 ## Remote Gateway recovery
 
