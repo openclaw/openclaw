@@ -192,6 +192,8 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       }
       if (
         command.sourcePath !== resolveGatewayTaskScriptPath(env) ||
+        Object.keys(saved.environment ?? {}).some((key) => key.toUpperCase() === "PATH") ||
+        (command.workingDirectory && isPathInside(previousRoot, command.workingDirectory)) ||
         (await readTaskFile(command.sourcePath)).split(/\r?\n/).some((line) => {
           const parsed = stripTrailingCmdRedirections(line);
           return parsed !== null && line.slice(parsed.length).includes(">");
