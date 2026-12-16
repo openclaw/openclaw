@@ -2204,13 +2204,20 @@ it.each([
             },
           });
           expect(JSON.stringify(failure)).not.toMatch(/private-native-token|synthetic check/);
-          expect(commandsWith("xcresulttool")).toHaveLength(1);
-          expectFixtures(
-            proof,
-            scenario === "capability-test-results-failure"
-              ? { capabilityResultsUnavailable: true }
-              : { capabilityResults: matching({ results: ["Passed"] }) },
-          );
+          if (scenario === "capability-test-timeout") {
+            expect(commandsWith("xcresulttool")).toHaveLength(0);
+            const [fixture] = proof.fixtures as Record<string, unknown>[];
+            expect(fixture).not.toHaveProperty("capabilityResults");
+            expect(fixture).not.toHaveProperty("capabilityResultsUnavailable");
+          } else {
+            expect(commandsWith("xcresulttool")).toHaveLength(1);
+            expectFixtures(
+              proof,
+              scenario === "capability-test-results-failure"
+                ? { capabilityResultsUnavailable: true }
+                : { capabilityResults: matching({ results: ["Passed"] }) },
+            );
+          }
         }
       } finally {
         await resources.cleanup();
