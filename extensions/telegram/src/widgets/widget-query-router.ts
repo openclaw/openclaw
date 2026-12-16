@@ -21,7 +21,6 @@ import { TELEGRAM_WIDGET_REQUEST_PREFIX } from "./widget-guidance.js";
 import { getPreparedTelegramWidgetQuery } from "./widget-query-context.js";
 import { lookupTelegramSentWidget, recordTelegramWidgetTap } from "./widget-store.js";
 
-// Same budget as Control UI widget prompts: 10 per minute per widget.
 const WIDGET_REQUEST_WINDOW_MS = 60_000;
 const WIDGET_REQUEST_MAX_PER_WINDOW = 10;
 const WIDGET_REQUEST_GATE_MAX_KEYS = 500;
@@ -29,11 +28,6 @@ const TAP_SOURCE_MAX_CHARS = 8_000;
 
 type WidgetRequestHistory = { at: number; data: string; queryId: string }[];
 
-/**
- * Telegram cannot tell a tap from a widget's background request, so the router admits a
- * request text once per window per widget. A widget polling with the same data reaches the
- * agent once; a person tapping different buttons is not limited beyond the window budget.
- */
 export function createTelegramWidgetRequestGate(now: () => number = Date.now) {
   const history = new Map<string, WidgetRequestHistory>();
   return (key: string, data: string, queryId: string): boolean => {
@@ -41,7 +35,6 @@ export function createTelegramWidgetRequestGate(now: () => number = Date.now) {
     const recent = (history.get(key) ?? []).filter(
       (entry) => at - entry.at < WIDGET_REQUEST_WINDOW_MS,
     );
-    // Durable ingress replays a retryable query under the same id; it was already admitted.
     if (recent.some((entry) => entry.queryId === queryId)) {
       return true;
     }
@@ -65,10 +58,6 @@ export function createTelegramWidgetRequestGate(now: () => number = Date.now) {
   };
 }
 
-/**
- * The tap turn may run before the agent has loaded show_widget, so the request names its
- * widget and how to answer in place.
- */
 function formatTelegramWidgetRequestText(
   data: string,
   widget?: { title: string; state?: string; source?: string },
@@ -77,7 +66,6 @@ function formatTelegramWidgetRequestText(
   const state = widget?.state
     ? ` Its current state is ${JSON.stringify(widget.state)}; keep the shape its code reads.`
     : "";
-  // The tap can land in a later session that never saw the widget; its code shows the state shape.
   const code =
     widget?.source && widget.source.length <= TAP_SOURCE_MAX_CHARS
       ? `\nWidget code:\n${widget.source}`
@@ -86,7 +74,6 @@ function formatTelegramWidgetRequestText(
 }
 
 function isAdmissibleWidgetRequestText(data: string): boolean {
-  // Parity with Control UI widget prompts: no slash commands or shell escapes from widget code.
   return data.length > 0 && !data.startsWith("/") && !data.startsWith("!");
 }
 
@@ -105,11 +92,9 @@ export function createTelegramWidgetQueryRouter({
   admit?: ReturnType<typeof createTelegramWidgetRequestGate>;
 }) {
   const handleQuery = async (ctx: Context, query: TelegramWidgetQuery) => {
-    // Widgets reach production only in private chats; groups and inline copies stay unrouted.
     if (query.chat.type !== "private") {
       return;
     }
-    // Widgets are opt-in; a tap on a widget sent before they were turned off is dropped.
     const authorizationCfg = getRuntimeConfig();
     if (resolveTelegramAccount({ cfg: authorizationCfg, accountId }).config.widgets !== true) {
       logVerbose("telegram: widget request dropped; widgets are disabled for this account");
@@ -127,8 +112,6 @@ export function createTelegramWidgetQueryRouter({
       chatId: String(chatId),
       messageId: query.message_id,
     });
-    // Queries omit the topic. Use the origin that already chose this update's lane, so the
-    // turn runs in the session whose lane it waited in.
     const messageThreadId = getPreparedTelegramWidgetQuery(ctx.update)?.messageThreadId;
     const widgetMessage: Message = {
       message_id: query.message_id,
@@ -164,7 +147,6 @@ export function createTelegramWidgetQueryRouter({
       queryId: query.id,
       tap: { chatId: String(chatId), messageId: query.message_id },
     });
-    // The request replies to the widget, so the agent sees which widget asked.
     const syntheticMessage: Message = {
       ...buildSyntheticTextMessage({
         base: widgetMessage,
@@ -183,6 +165,7 @@ export function createTelegramWidgetQueryRouter({
         threadSpec: eventAuthContext.threadSpec,
         forceWasMentioned: true,
         messageIdOverride: query.id,
+        channelIngressResolvers: [authorized],
       },
     });
     if (result?.kind === "failed-retryable") {
@@ -201,7 +184,6 @@ export function createTelegramWidgetQueryRouter({
         await handleQuery(ctx, query);
       } catch (error) {
         runtime.error?.(danger(`widget query handler failed: ${String(error)}`));
-        // The query was acknowledged at admission; keep it retryable instead of tombstoning it.
         if (isTelegramSpooledReplayUpdate(ctx.update)) {
           recordTelegramMessageProcessingResult({ kind: "failed-retryable", error });
           return;

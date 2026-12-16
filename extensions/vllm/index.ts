@@ -19,10 +19,11 @@ const provider = defineSelfHostedOpenAICompatibleProvider({
   apiKeyEnvVar: VLLM_DEFAULT_API_KEY_ENV_VAR,
   modelPlaceholder: VLLM_MODEL_PLACEHOLDER,
   overrides: {
-    buildUnknownModelHint: () =>
-      "vLLM requires authentication to be registered as a provider. " +
-      'Set VLLM_API_KEY (any value works) or run "openclaw configure". ' +
-      "See: https://docs.openclaw.ai/providers/vllm",
+    buildUnknownModelHint: ({ env }) =>
+      env[VLLM_DEFAULT_API_KEY_ENV_VAR]?.trim()
+        ? undefined
+        : "Check the declared model ID or run `openclaw models list --refresh --provider vllm` for discovery. " +
+          "If no key is configured for discovery, set VLLM_API_KEY.",
     resolveThinkingProfile,
     normalizeResolvedModel: normalizeVllmResolvedModel,
     wrapStreamFn: wrapVllmProviderStream,

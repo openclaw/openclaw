@@ -9,6 +9,7 @@ import { llamaCppProviderDiscovery } from "../provider-discovery.js";
 import { LLAMA_CPP_PROVIDER_ID, LLAMA_CPP_PROVIDER_LABEL } from "./defaults.js";
 import { LLAMA_CPP_SERVER, LLAMA_SERVER_DEFAULT_ORIGIN } from "./external-server/defaults.js";
 import { createLlamaServerAuthMethod } from "./external-server/registration.js";
+import { isLlamaCppModelCacheError } from "./runtime-error.js";
 
 function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   const providerConfig = ctx.config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
@@ -18,18 +19,44 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
   }
   return async (...args) => {
     const { wrapLlamaServerStream } = await import("./external-server/stream.js");
+    const send = wrapLlamaServerStream(ctx);
     if (providerConfig?.localService && selectedModel) {
       const { ensureManagedLlamaServerForChat } = await import("./managed-server.js");
       const signal = args[2]?.signal;
       signal?.throwIfAborted();
-      await ensureManagedLlamaServerForChat({
+      const disableDraft = await ensureManagedLlamaServerForChat({
         provider: providerConfig,
         model: selectedModel,
         ...(signal ? { signal } : {}),
       });
       signal?.throwIfAborted();
+      if (disableDraft) {
+        const stream = await send(...args);
+        const iterator = stream[Symbol.asyncIterator]();
+        const first = await iterator.next();
+        if (
+          !first.done &&
+          first.value.type === "error" &&
+          first.value.reason === "error" &&
+          first.value.error.errorCode === "500" &&
+          !signal?.aborted &&
+          (await disableDraft())
+        ) {
+          signal?.throwIfAborted();
+          return send(...args);
+        }
+        return {
+          result: () => stream.result(),
+          async *[Symbol.asyncIterator]() {
+            if (!first.done) {
+              yield first.value;
+              yield* { [Symbol.asyncIterator]: () => iterator };
+            }
+          },
+        };
+      }
     }
-    return wrapLlamaServerStream(ctx)(...args);
+    return send(...args);
   };
 }
 
@@ -84,6 +111,10 @@ export function registerLlamaCppProvider(
     },
     reconcileLocalService: async (ctx) =>
       (await import("./managed-server.js")).reconcileManagedLlamaServer(ctx),
+    classifyFailoverReason: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? "model_not_found" : undefined,
+    formatUserFacingError: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? errorMessage : undefined,
     wrapSimpleCompletionStreamFn: wrapLlamaCppStream,
     wrapStreamFn: wrapLlamaCppStream,
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),

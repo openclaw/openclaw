@@ -27,7 +27,6 @@ function send(message: SqliteIntegrityWorkerMessage): Promise<void> {
   }
   const sendMessage = process.send.bind(process);
   return new Promise((resolve, reject) => {
-    // Flush each phase before native work can block this child's event loop.
     sendMessage(message, (error) => {
       if (error) {
         reject(error);
@@ -73,7 +72,6 @@ async function check(input: SqliteIntegrityWorkerInput): Promise<SqliteIntegrity
       try {
         await sendPhase("closing");
       } catch (error) {
-        // Reporting failure cannot replace a native failure or skip native close.
         failure ??= toStringifiedError(error);
       }
     }
@@ -104,7 +102,6 @@ if (synchronous) {
   const input = deserialize(fs.readFileSync(0)) as SqliteIntegrityWorkerInput;
   fs.writeFileSync(1, serialize(await check(input)));
 } else {
-  // Plain inputs and results remain compatible with published one-shot parents.
   // SAFETY: Only the private integrity parent sends these requests; node:events leaves IPC payloads untyped.
   for await (const [input] of on(process, "message") as AsyncIterable<
     [SqliteIntegrityWorkerInput | { type: "close" }]

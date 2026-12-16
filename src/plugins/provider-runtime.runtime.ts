@@ -1,7 +1,6 @@
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
 
-// Keep each execution owner behind the same deferred invocation boundary.
 const bindProviderAuth = createLazyRuntimeMethodBinder(
   createLazyImportLoader(() => import("./provider-runtime-auth.js")).load,
 );

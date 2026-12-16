@@ -57,7 +57,7 @@ function messageUpdate(params: {
   directMessagesTopicId?: number;
   entities?: Array<{ type: string; offset: number; length: number }>;
 }) {
-  const { updateId = 2, text = "stop", senderId = OWNER_ID } = params;
+  const { updateId = 2, text = "/stop", senderId = OWNER_ID } = params;
   return {
     update_id: updateId,
     message: {
@@ -134,7 +134,7 @@ describe("telegram ingress supersede policy", () => {
       getConfig: getRuntimeConfig,
       accountId: "default",
     });
-    const next = candidate("stop");
+    const next = candidate("/stop");
     const prior = pending();
     expect(await predicate(next, prior)).toBe(false);
 
@@ -215,6 +215,7 @@ describe("telegram ingress supersede policy", () => {
 
   it.each([
     ["/deploy", false],
+    ["stop", false],
     ["/stop", true],
     ["/reset", true],
   ])("only cancellation commands supersede pending input: %s", async (text, expected) => {
@@ -232,6 +233,20 @@ describe("telegram ingress supersede policy", () => {
           ),
         ).toBe(expected && target !== "@otherbot");
       }
+    }
+  });
+
+  it("does not let a forwarded stop or reset cancel pending input", async () => {
+    for (const text of ["/stop", "/reset"]) {
+      const forwarded = messageUpdate({ updateId: 2, text });
+      const update = {
+        ...forwarded,
+        message: {
+          ...forwarded.message,
+          forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Someone" },
+        },
+      };
+      expect(await shouldSupersede(record("2", update), pending())).toBe(false);
     }
   });
 
@@ -282,11 +297,11 @@ describe("telegram ingress supersede policy", () => {
     });
     const shouldSupersedeTopic = supersedeFor(topicRestrictedAuth);
     expect(
-      await shouldSupersedeTopic(candidate("stop", STRANGER_ID, topic), pending(OWNER_ID, topic)),
+      await shouldSupersedeTopic(candidate("/stop", STRANGER_ID, topic), pending(OWNER_ID, topic)),
     ).toBe(false);
     expect(
       await shouldSupersedeTopic(
-        candidate("stop", OWNER_ID, { ...topic, updateId: 3 }),
+        candidate("/stop", OWNER_ID, { ...topic, updateId: 3 }),
         pending(OWNER_ID, topic),
       ),
     ).toBe(true);
@@ -303,7 +318,7 @@ describe("telegram ingress supersede policy", () => {
         },
       },
     });
-    const update = candidate("stop", OWNER_ID, {
+    const update = candidate("/stop", OWNER_ID, {
       ...group,
       isDirectMessages: true,
       directMessagesTopicId: 77,
@@ -327,11 +342,11 @@ describe("telegram ingress supersede policy", () => {
     const pairingAuth = authFor({ dmPolicy: "pairing" });
     const shouldSupersedePaired = supersedeFor(pairingAuth);
 
-    expect(await shouldSupersedePaired(candidate("stop", pairedId), pending(pairedId))).toBe(true);
+    expect(await shouldSupersedePaired(candidate("/stop", pairedId), pending(pairedId))).toBe(true);
 
     expect(
       await shouldSupersedePaired(
-        candidate("stop", STRANGER_ID, { updateId: 3 }),
+        candidate("/stop", STRANGER_ID, { updateId: 3 }),
         pending(pairedId),
       ),
     ).toBe(false);

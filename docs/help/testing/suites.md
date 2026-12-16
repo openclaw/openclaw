@@ -567,9 +567,10 @@ provider cache hits.
 
 Each transport route makes four requests: an initial long conversation, two
 tool-result continuations, and a new user turn. It checks serialized prefix stability,
-provider cache identity, and cached-token usage while moving transient runtime
-context beyond the cacheable history. Failures identify the first differing
-segment with digests; output does not include prompt contents. Usage records
+provider cache identity, and cached-token usage while appending distinct runtime
+context snapshots and retaining every earlier snapshot in the cached prefix.
+Failures identify the first differing segment with digests; output does not
+include prompt contents. Usage records
 include input, output, cache reads and writes, and request gaps so provider
 availability and cache misses remain distinguishable from changed inputs.
 

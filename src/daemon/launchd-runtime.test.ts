@@ -33,6 +33,23 @@ it.each([
     job("\tstate = waiting\n\tpid = 123abc\n\tlast exit status = 7ms\n\tlast exit reason = exited"),
     { state: "stopped", runtime: { state: "waiting", lastExitReason: "exited" } },
   ],
+  [
+    "idle registration",
+    job("\tstate = not running\n\tproperties = inferred program"),
+    {
+      state: "stopped",
+      idle: true,
+      runtime: { state: "not running" },
+    },
+  ],
+  [
+    "pending conditional KeepAlive",
+    job("\tstate = not running\n\tproperties = inferred program\n\tsemaphores = {\n\t}"),
+    {
+      state: "stopped",
+      runtime: { state: "not running" },
+    },
+  ],
   ["foreign job", job("\tstate = running\n\tpid = 4242", "gui/501/ai.openclaw.other"), unknownJob],
   ["duplicate state", job("\tstate = running\n\tstate = waiting"), unknownJob],
   [
@@ -63,7 +80,6 @@ it.each([
         return nativeExit();
       }
       if (bootCalls++ === 0) {
-        // The wall clock jumps between the deadline seed and the remaining read.
         vi.setSystemTime(Date.now() + wallJumpMs);
         return nativeExit("", "bootstrap failed: 5", 1);
       }

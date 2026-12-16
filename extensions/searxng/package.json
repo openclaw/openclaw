@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/searxng-plugin",
-  "version": "2026.12.1",
+  "version": "2026.12.12",
   "description": "OpenClaw SearXNG plugin",
   "license": "MIT",
   "type": "module",
@@ -19,10 +19,10 @@
       "allowInvalidConfigRecovery": true
     },
     "compat": {
-      "pluginApi": ">=2026.12.1"
+      "pluginApi": ">=2026.12.12"
     },
     "build": {
-      "openclawVersion": "2026.12.1",
+      "openclawVersion": "2026.12.12",
       "bundledDist": false
     },
     "release": {

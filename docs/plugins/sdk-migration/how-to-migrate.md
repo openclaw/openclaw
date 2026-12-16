@@ -496,6 +496,11 @@ Use `prepareSkillCommandsForAgents` and `prepareSkillCommandsForWorkspace` from
 existing command helpers. Await preparation before registering commands or
 publishing a menu so managed-library selection runs through its database worker.
 
+For a shared native menu, pass a `Set<string>` as `collectReservedNames` to
+`prepareSkillCommandsForAgents`. Pass that set as `reservedSecondaryNames` to
+`mergeNativeCommandSpecs` when adding plugin commands. This keeps a plugin
+from taking a shortcut that belongs to different skills on different agents.
+
 The synchronous `listSkillCommandsForAgents` and `listSkillCommandsForWorkspace`
 methods retain their array results until an announced later stable release. They are
 deprecated and warn once per plugin and capability family on use. Bundled
@@ -641,6 +646,10 @@ its deprecation period, warns once per plugin, and will be removed in a later
 release after stable deprecation. Bundled harnesses use the asynchronous factory.
 
 ## Prepare session catalog identities
+
+This section covers bundled integrations using the private-local transcript helpers.
+For raw events in an external plugin, await `loadTranscriptEvents` from
+`openclaw/plugin-sdk/session-store-runtime`.
 
 Await `readSessionTranscriptCatalogTitleAsync({ agentId, sessionKey, storePath, entry })`
 from `openclaw/plugin-sdk/session-transcript-runtime` when deriving a catalog title.
@@ -890,9 +899,14 @@ compatibility route never retries a failed worker mutation.
 
 ## Await locked transcript preparation
 
-Replace `withSessionTranscriptWriteLock` with `withSessionTranscriptWrite` from
-`openclaw/plugin-sdk/session-transcript-runtime`. Pass message preparation and
-the host's prepared source authority in `preparation`.
+The write scope below is for bundled integrations. External plugins can use
+[background session notices](/plugins/sdk-runtime#background-session-notices)
+to post a notice through the host.
+
+In bundled code, replace `withSessionTranscriptWriteLock` with
+`withSessionTranscriptWrite` from the private-local
+`openclaw/plugin-sdk/session-transcript-runtime` subpath. Pass message preparation
+and the host's prepared source authority in `preparation`.
 
 The legacy form runs opaque preparation inside the native transaction:
 

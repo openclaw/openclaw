@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/nextcloud-talk",
-  "version": "2026.12.1",
+  "version": "2026.12.12",
   "description": "OpenClaw Nextcloud Talk channel plugin for conversations.",
   "license": "MIT",
   "repository": {
@@ -13,7 +13,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.1"
+    "openclaw": ">=2026.12.12"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -135,10 +135,10 @@
       "minHostVersion": ">=2026.9.7"
     },
     "compat": {
-      "pluginApi": ">=2026.12.1"
+      "pluginApi": ">=2026.12.12"
     },
     "build": {
-      "openclawVersion": "2026.12.1"
+      "openclawVersion": "2026.12.12"
     },
     "release": {
       "publishToClawHub": true,

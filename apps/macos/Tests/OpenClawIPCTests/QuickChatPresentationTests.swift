@@ -225,7 +225,7 @@ struct QuickChatPresentationTests {
         try await TestWait.observed("selected notes session") { model.sessionKey == "agent:main:notes" }
         #expect(controller.replyBinding.route == nil)
         #expect(controller.replyBinding.viewModel == nil, "Hidden replies cannot retain another conversation's context")
-        #expect(model.text == "Keep this next draft.")
+        #expect(model.text.isEmpty)
     }
 
     private func waitForDisclosure(

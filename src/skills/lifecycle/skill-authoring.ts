@@ -26,14 +26,8 @@ import {
   readWorkspaceSupportFile,
 } from "./workspace-skill-write.js";
 
-// Authoring operations for a skills root a caller owns, such as a plugin's per-agent
-// `agentSkillsDir`. Path confinement, file limits, frontmatter rules and the security scan
-// live here so every writer refuses the same content; committed changes refresh discovery
-// and reach `skill_changed` observers exactly once.
-
 export const SKILL_FILE = "SKILL.md";
 export const MAX_SKILL_SUPPORT_FILE_BYTES = MAX_WORKSPACE_SKILL_SUPPORT_FILE_BYTES;
-/** The Agent Skills description limit. */
 export const MAX_SKILL_DESCRIPTION_BYTES = 1024;
 const DEFAULT_MAX_SKILL_BYTES = 1024 * 1024;
 const PLAIN_SEGMENT = /^[^/\\]+$/u;
@@ -49,7 +43,6 @@ export type SkillAuthoringErrorCode =
   | "unsafe_content"
   | "no_skills_root";
 
-/** Refusal whose message says what to change; `code` lets callers add their own guidance. */
 export class SkillAuthoringError extends Error {
   override name = "SkillAuthoringError";
   readonly code: SkillAuthoringErrorCode;
@@ -74,7 +67,6 @@ function assertPlainSegment(value: string, label: string): void {
   }
 }
 
-/** One skill's directory, refused unless it stays inside the skills root through links. */
 export function resolveSkillDir(skillsRoot: string, skillName: string): string {
   assertPlainSegment(skillName, "Skill name");
   const skillDir = path.join(skillsRoot, skillName);
@@ -86,7 +78,6 @@ export function resolveSkillDir(skillsRoot: string, skillName: string): string {
   return skillDir;
 }
 
-/** `SKILL.md`, or a support path below assets/, examples/, references/, scripts/ or templates/. */
 export function normalizeSkillFilePath(input: string | undefined): string {
   const trimmed = input?.trim();
   if (!trimmed || trimmed === SKILL_FILE) {
@@ -99,19 +90,16 @@ export function normalizeSkillFilePath(input: string | undefined): string {
   }
 }
 
-/** Bounded read that refuses links; null when the file does not exist. */
 export async function readSkillDirFile(skillDir: string, filePath: string): Promise<string | null> {
   return filePath === SKILL_FILE
     ? await readWorkspaceSkillFile(path.join(skillDir, SKILL_FILE))
     : await readWorkspaceSupportFile({ skillDir, relativePath: filePath });
 }
 
-/** Regular files below one skill directory, SKILL.md first; links and dot entries are skipped. */
 export async function listSkillDirFiles(
   skillDir: string,
 ): Promise<{ files: string[]; sizeBytes: number; updatedAtMs: number }> {
   const entries = await listDirectoryTreeStrict(skillDir, {
-    // Dependencies and hidden metadata are not support files; never spend the inventory budget on them.
     skipDirectory: ({ dirent }) => dirent.name.startsWith(".") || dirent.name === "node_modules",
   });
   const files: string[] = [];
@@ -136,7 +124,6 @@ export async function listSkillDirFiles(
 
 export { parseSkillFrontmatter, resolveAgentSkillsRoot };
 
-/** Lenient split for advisory reads: broken frontmatter yields an empty record, never a throw. */
 export function splitSkillFrontmatter(content: string): {
   frontmatter: Record<string, string>;
   body: string;
@@ -144,9 +131,7 @@ export function splitSkillFrontmatter(content: string): {
   let frontmatter: Record<string, string> = {};
   try {
     frontmatter = parseSkillFrontmatter(content);
-  } catch {
-    // Callers that need valid frontmatter use validateSkillFileContent.
-  }
+  } catch {}
   return { frontmatter, body: stripFrontmatterBlock(content) };
 }
 
@@ -185,15 +170,10 @@ function validateSkillMarkdown(skillName: string, content: string, maxSkillBytes
   return description;
 }
 
-/**
- * Validates one file's next content: support path shape, SKILL.md frontmatter or support size,
- * then the security scan. Returns the SKILL.md description. Throws SkillAuthoringError.
- */
 export function validateSkillFileContent(params: {
   skillName: string;
   filePath: string;
   content: string;
-  /** SKILL.md size limit; defaults to the 1 MiB read limit. */
   maxSkillBytes?: number;
 }): { description?: string } {
   const { skillName, filePath, content } = params;
@@ -237,14 +217,12 @@ export function validateSkillFileContent(params: {
   return description === undefined ? {} : { description };
 }
 
-/** Validates, then writes one file of one skill inside the skills root. */
 export async function writeSkillRootFile(params: {
   skillsRoot: string;
   skillName: string;
   filePath: string;
   content: string;
   maxSkillBytes?: number;
-  /** Host-held authority; runs after awaited work and immediately before the write. */
   assertCurrent?: () => void;
 }): Promise<{ description?: string }> {
   const assertCurrent = params.assertCurrent ?? noop;
@@ -265,12 +243,10 @@ export async function writeSkillRootFile(params: {
   return validated;
 }
 
-/** Removes one support file; SKILL.md goes only with the whole skill. */
 export async function removeSkillRootFile(params: {
   skillsRoot: string;
   skillName: string;
   filePath: string;
-  /** Host-held authority; runs immediately before the removal. */
   assertCurrent?: () => void;
 }): Promise<void> {
   const filePath = normalizeSkillFilePath(params.filePath);
@@ -290,23 +266,14 @@ export async function removeSkillRootFile(params: {
 
 const log = createSubsystemLogger("skills/authoring");
 
-/**
- * Runs one skill change, then refreshes skill discovery and dispatches `skill_changed` once
- * with the before/after artifacts. Serializing overlapping changes stays with the caller.
- * A failed `apply` dispatches nothing and leaves discovery as it was. `assertCurrent` runs
- * after each awaited step and immediately before the dispatch; discovery still refreshes for
- * files `apply` committed, because it mirrors the disk, not the caller.
- */
 export async function commitSkillRootChange<T>(params: {
   config: OpenClawConfig;
   agentId: string;
   skillsRoot: string;
   skillName: string;
   source: PluginHookSkillChangedEvent["source"];
-  /** Host-resolved plugin owner, reported with `source: "plugin"`. */
   pluginId?: string;
   apply: () => Promise<T>;
-  /** Caller bookkeeping after discovery refresh; a throw skips the dispatch. */
   beforeDispatch?: (result: T) => Promise<void>;
   assertCurrent?: () => void;
 }): Promise<T> {
@@ -328,9 +295,6 @@ export async function commitSkillRootChange<T>(params: {
   const after = await snapshot();
   try {
     const { refreshSkillsDiscovery } = await import("../runtime/refresh.js");
-    // `skills.changed` broadcasts this reason: a plugin's per-agent skills root is the
-    // "workshop" discovery tier, so its commits keep the shipped "workshop" reason; other
-    // authors use the existing generic "manual".
     await refreshSkillsDiscovery({
       config: params.config,
       reason: params.source === "workshop" || params.source === "plugin" ? "workshop" : "manual",

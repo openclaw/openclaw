@@ -8,14 +8,13 @@ import type { DesktopAudio } from "./desktop-audio.ts";
 import type { DesktopClient } from "./desktop-client.ts";
 import type { DesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
 import type { DesktopPictureInPicture } from "./desktop-picture-in-picture.ts";
+import type { DesktopTarget } from "./desktop-source.ts";
 import type { HostDesktopRuntimeConfig } from "./host-desktop-setup.ts";
 
-/** Supplied by the native shell, independently of the pane's width. */
 export type DesktopPanelPresentationContext = {
   platform: "desktop" | "mobile";
   expanded?: boolean;
   onToggleExpanded?: () => void;
-  /** The shell's current native focus URL, with its session/source and control mode. */
   openWindowHref?: string;
 };
 
@@ -26,11 +25,10 @@ export type DesktopPanelInputs = {
   suppressed: boolean;
   documentMode: boolean;
   presentation?: DesktopPanelPresentationContext | null;
-  requestedSource: string | null;
+  requestedSource: DesktopTarget;
   sessionKey: string | null;
   documentControl: boolean;
   basePath: string;
-  /** Host-owned inventory; null preserves the standalone/session inventory owner. */
   suppliedEnvironments: readonly EnvironmentSummary[] | null;
   workspaceControls: boolean;
   embedded: boolean;
@@ -40,9 +38,7 @@ export type DesktopPanelInputs = {
   onFocusTargetChange:
     | ((target: Extract<ControlUiFocusBuildTarget, { kind: "desktop" }>) => void)
     | null;
-  /** Host-owned config authority for Host Desktop setup; null hides the enable action. */
   runtimeConfig: HostDesktopRuntimeConfig | null;
-  /** Browser tests replace the transport without opening a real RFB socket. */
   desktopClientFactory: () => Pick<DesktopClient, "connect">;
 };
 

@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/agentsapi",
-  "version": "2026.12.1",
+  "version": "2026.12.12",
   "description": "OpenClaw OpenAI Agents API harness with hosted or self-hosted sessions.",
   "license": "MIT",
   "repository": {
@@ -9,7 +9,7 @@
   },
   "type": "module",
   "dependencies": {
-    "openai": "7.47.0",
+    "openai": "7.68.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -20,10 +20,10 @@
       "./index.ts"
     ],
     "compat": {
-      "pluginApi": ">=2026.12.1"
+      "pluginApi": ">=2026.12.12"
     },
     "build": {
-      "openclawVersion": "2026.12.1"
+      "openclawVersion": "2026.12.12"
     }
   }
 }

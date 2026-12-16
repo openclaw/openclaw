@@ -12,21 +12,16 @@ export type SystemdUserTransport =
   | { kind: "session-bus" | "runtime-bus" | "private"; address: string; runtimeDir: string }
   | { kind: "machine"; user: string };
 
-/** systemd supervision fields used to spot unhealthy or given-up gateway service state. */
 type GatewayServiceSystemdRuntime = {
   scope?: "user" | "system";
   transport?: SystemdUserTransport;
   unit?: string;
   startRefusal?: SystemdServiceStartRefusal;
-  /** Native D-Bus credential of the observed manager, not the service account or CLI UID. */
   managerUid?: number;
   controlGroup?: string;
   killMode?: string;
   tasksCurrent?: number;
   memoryCurrent?: number;
-  // systemd `Result` (e.g. success, exit-code, start-limit-hit) plus the restart
-  // counter and configured StartLimitBurst. Together they detect a crash-loop
-  // give-up that the collapsed `status` string and `Result` alone cannot.
   result?: string;
   nRestarts?: number;
   startLimitBurst?: number;
@@ -43,17 +38,15 @@ export type GatewayServiceRuntime = {
   lastRunResult?: string;
   lastRunTime?: string;
   detail?: string;
-  /** Bounded platform detail for classifiers/debug JSON; never render as the primary status. */
   inspectionFailure?: {
     code: "service-runtime-inspection-failed";
     detail: string;
-    /** Present only when the native inspection timed out, with its enforced budget. */
     timeoutMs?: number;
   };
   cachedLabel?: boolean;
   missingUnit?: boolean;
+  windowsStartupEntry?: boolean;
   missingGuiSession?: boolean;
-  /** Same-label system-domain owner or an ownership probe that failed closed. */
   systemLaunchDaemon?: {
     status: "loaded" | "installed" | "unverifiable";
     serviceTarget: string;
@@ -62,7 +55,6 @@ export type GatewayServiceRuntime = {
   systemd?: GatewayServiceSystemdRuntime;
 };
 
-/** Native start policy is diagnostic; it never establishes process or definition ownership. */
 export function resolveSystemdServiceStartRefusal(facts: {
   unit: string;
   scope?: "user" | "system";
@@ -102,7 +94,6 @@ export function resolveSystemdServiceStartRefusal(facts: {
   return undefined;
 }
 
-/** Positive process observations protect serving files, but grant no service-control authority. */
 export function isGatewayServiceStateLive(state: {
   running: boolean;
   runtime?: GatewayServiceRuntime;
@@ -131,7 +122,6 @@ export function formatServiceInspectionDetail(error: unknown, maxLength = 500): 
   return truncateUtf16Safe(sanitizeForLog(rawDetail), maxLength);
 }
 
-/** Keeps native probe failures bounded and diagnostic-only for status presentation owners. */
 export function createServiceRuntimeInspectionFailure(
   error: unknown,
   timeoutMs?: number,
@@ -154,8 +144,6 @@ export function createServiceRuntimeInspectionFailure(
 const SYSTEMD_TASKS_CURRENT_WARNING_THRESHOLD = 200;
 const SYSTEMD_MEMORY_CURRENT_WARNING_BYTES = 2 * 1024 * 1024 * 1024;
 
-// EX_CONFIG deliberately stops through systemd's RestartPreventExitStatus=78;
-// accumulated NRestarts from earlier crashes must not imply start-limit exhaustion.
 const SYSTEMD_NO_RESTART_EXIT_STATUS = 78;
 
 export function getSystemdCgroupHygieneSummary(
@@ -165,7 +153,6 @@ export function getSystemdCgroupHygieneSummary(
   if (!runtime || (killMode !== "process" && killMode !== "none")) {
     return null;
   }
-  // KillMode=process/none only becomes noisy when the cgroup is visibly large.
   const details: string[] = [];
   if (
     runtime.tasksCurrent !== undefined &&
@@ -192,9 +179,6 @@ export function isSystemdCgroupHygieneRisk(runtime?: GatewayServiceSystemdRuntim
   return getSystemdCgroupHygieneSummary(runtime) !== null;
 }
 
-/** Start-limit latches need reset-failed + restart. systemd 249 retains Result=exit-code
- * after real crashes, so detection also needs the restart counter; an explicit
- * Result=start-limit-hit remains authoritative even after EX_CONFIG. */
 export function isSystemdStartLimitHit(runtime?: GatewayServiceRuntime): boolean {
   if (!runtime || normalizeLowercaseStringOrEmpty(runtime.state) !== "failed") {
     return false;

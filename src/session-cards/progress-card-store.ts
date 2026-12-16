@@ -13,7 +13,6 @@ import { normalizeProgressCardWrite } from "./progress-card-values.js";
 type ProgressCardDatabase = Pick<OpenClawAgentKyselyDatabase, "session_progress_cards">;
 type StoredProgressCardRow = Selectable<ProgressCardDatabase["session_progress_cards"]>;
 
-// Reads run in the transcript/progress workers; the native reset path only clears rows.
 function selectProgressCard(
   db: EngineConnection,
   sessionKey: string,
@@ -45,7 +44,6 @@ function clearProgressCardInTransaction(
       updated_at: Date.now(),
     }))
     .where("session_key", "=", sessionKey);
-  // Card payloads do not change session entries or transcripts, including during reset.
   return withSqliteDatabaseWriteScope(
     db,
     [],
@@ -110,7 +108,6 @@ export function readSessionProgressCard(
   return row ? rowToProgressCard(row) : null;
 }
 
-/** Retain revision tombstones, but keep never-used lazy storage dormant during reset. */
 export function clearSessionProgressCardForReset(
   db: EngineConnection,
   sessionKey: string,
@@ -147,7 +144,6 @@ export function prepareSessionProgressCardWrite(input: {
   };
 }
 
-/** The progress-card worker owns writes; native lifecycle reset uses the separate clearer. */
 export function writePreparedSessionProgressCard(
   db: EngineConnection,
   sessionKey: string,

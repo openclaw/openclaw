@@ -49,13 +49,11 @@ type MattermostSendOpts = Pick<
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   workspaceDir?: string;
-  /** Fail the send if media cannot be loaded/uploaded instead of posting text-only. */
   requireMediaUpload?: boolean;
   replyToId?: string;
   props?: Record<string, unknown>;
   buttons?: Array<unknown>;
   attachmentText?: string;
-  /** Report the provider-finalized send before later fallible bookkeeping. */
   onDeliveryResult?: (result: MattermostSendResult) => Promise<void> | void;
 };
 
@@ -74,8 +72,6 @@ const channelByNameCache = new Map<string, string>();
 const dmChannelCache = new Map<string, string>();
 
 function cacheOutboundEntry<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
-  // Cache reads stay insertion ordered; only a newly resolved value refreshes
-  // recency before the oldest retained entry is pruned.
   cache.delete(key);
   cache.set(key, value);
   pruneMapToMaxSize(cache, maxEntries);
@@ -98,7 +94,6 @@ export async function sendMessageMattermost(
     accountId: opts.accountId,
   });
 
-  // Keep lookup, DM creation, and delivery on the same account transport policy.
   const { client } = createMattermostAccountClient(account, opts, opts.assertDirectAdapterHandoff);
   const dmRetryOptions = account.config.dmChannelRetry;
 
@@ -180,8 +175,6 @@ export async function sendMessageMattermost(
       return channel.id;
     })();
   } catch (error) {
-    // Target preparation cannot have posted a message. Recheck outside its
-    // retry history before returning the failure to delivery settlement.
     client.assertRequestCurrent?.();
     throw error;
   }
@@ -231,7 +224,6 @@ export async function sendMessageMattermost(
     } catch (err) {
       client.assertRequestCurrent?.();
       uploadError = err instanceof Error ? err : new Error(String(err));
-      // An unchecked URL fallback would bypass an explicit operator media cap.
       if (opts.requireMediaUpload || mediaMaxBytes !== undefined) {
         throw new Error(`Mattermost media upload failed: ${uploadError.message}`, {
           cause: err,
@@ -266,9 +258,6 @@ export async function sendMessageMattermost(
     throw new Error("Mattermost message is empty");
   }
 
-  // Callers chunk text-only replies, but a file post carries its whole text. Split
-  // long captions the same way: the first chunk goes with the file and the rest
-  // follow as plain posts in the same thread.
   const messageParts =
     fileIds?.length && message
       ? resolveTextChunksWithFallback(
@@ -285,7 +274,6 @@ export async function sendMessageMattermost(
   const kind = fileIds?.length ? "media" : opts.buttons?.length || props ? "card" : "text";
   type SentPost = { messageId: string; content: string; sentAt: number };
   const posts: SentPost[] = [];
-  // Stamp each post once so progress reports and the returned receipt agree.
   const createResult = (sent: readonly SentPost[]): MattermostSendResult => ({
     messageId: sent[0]!.messageId,
     channelId,
@@ -314,8 +302,6 @@ export async function sendMessageMattermost(
         ...(index === 0 ? { fileIds, props } : {}),
       });
       posts.push({ messageId: post.id, content: post.message ?? part, sentAt: Date.now() });
-      // Core must learn each provider identity before a later post or local
-      // bookkeeping can fail.
       await opts.onDeliveryResult?.(createResult(posts.slice(-1)));
     }
     getOptionalMattermostRuntime()?.channel.activity.record({
@@ -327,8 +313,6 @@ export async function sendMessageMattermost(
     if (posts.length === 0) {
       throw error;
     }
-    // Earlier posts are already durable. Preserve their identities so callers do not
-    // retry and duplicate visible messages when a later step fails.
     const sent = createResult(posts);
     throw createChannelPartialDeliveryError(error, {
       messageIds: listMessageReceiptPlatformIds(sent.receipt),

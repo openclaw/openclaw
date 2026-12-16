@@ -1,13 +1,3 @@
-/**
- * Checked metadata reuse for 44 plugins across discovery, registry, and index reads.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-metadata-read-measure.ts
- *   --iterations 2000 [--allocations] [--owner .local/plugin-cache-files-base.ts]
- * Save the baseline owner before editing; the hook preserves its import resolution.
- * Alternate base/candidate in separate processes. Setup, admission, verification,
- * and forced GC are outside measurement; allocation sampling is a separate pass.
- * Accept identical bytes/identity with lower CPU/allocation. This measures warm
- * metadata reads, not cold file admission or whole-Gateway startup latency.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

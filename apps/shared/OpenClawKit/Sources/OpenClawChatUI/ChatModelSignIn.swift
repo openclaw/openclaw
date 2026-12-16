@@ -167,6 +167,7 @@ final class ChatModelSignInModel {
     var confirmation = false
     private let context: OpenClawChatModelSignInContext
     private let onAuthChanged: @MainActor () async -> Void
+    var onSignedIn: ((String) -> Void)?
     private var closed = false
     private var cancelRequested = false
 
@@ -261,6 +262,35 @@ final class ChatModelSignInModel {
             let data = try await self.request("wizard.next", params)
             try await self.advance(id, result: JSONDecoder().decode(WizardNextResult.self, from: data))
         }
+    }
+
+    /// The Google AI Ultra sign-in page that returns to `http://127.0.0.1:<port>` can return to this device, wherever
+    /// the
+    /// Gateway runs, so the app listens there while the page is open.
+    static func loopbackRedirect(of step: WizardStep, authChoice: String?) -> ChatModelSignInLoopback.Redirect? {
+        guard authChoice == "google/google-ai-ultra" else { return nil }
+        guard wizardStepType(step) == "text", wizardStepExecutor(step) != "gateway",
+              let url = step.externalurl.flatMap(URL.init(string:)), url.scheme == "https" || url.scheme == "http",
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let state = query.first(where: { $0.name == "state" })?.value, !state.isEmpty,
+              query.filter({ $0.name == "state" }).count == 1,
+              let redirect = query.first(where: { $0.name == "redirect_uri" })?.value
+                  .flatMap(URLComponents.init(string:)),
+                  redirect.scheme == "http", redirect.host == "127.0.0.1",
+                  let port = redirect.port.flatMap(UInt16.init(exactly:)), port > 0
+        else { return nil }
+        return .init(
+            url: url,
+            port: port,
+            path: redirect.percentEncodedPath.isEmpty ? "/" : redirect.percentEncodedPath,
+            state: state)
+    }
+
+    /// The redirect answers only the step whose page produced it, as a paste would.
+    func answerRedirect(_ redirect: String, stepID: String) async {
+        guard self.step?.id == stepID else { return }
+        self.text = redirect
+        await self.answer()
     }
 
     func cancel() async {
@@ -365,6 +395,7 @@ final class ChatModelSignInModel {
             let provider: String
             let profileId: String
             let warning: String?
+            let billingRouteWarnings: [String]?
         }
         guard self.canSetAPIKey, !self.busy, self.sessionID == nil, let key = key.trimmedNonEmpty,
               authStatus?.providerCapabilities?.contains(where: {
@@ -381,12 +412,15 @@ final class ChatModelSignInModel {
             let receipt = try JSONDecoder().decode(Receipt.self, from: data)
             do { try await self.readStatus() } catch { self.outcome = .loadFailed }
             if await self.context.isCurrent(), !self.closed {
+                self.onSignedIn?(provider)
                 await self.onAuthChanged()
             }
-            if receipt.warning?.trimmedNonEmpty != nil {
-                return String(localized: "API key saved, but some provider settings couldn’t be updated.")
-            }
-            return String(localized: "API key saved.")
+            let saved = receipt.warning?.trimmedNonEmpty != nil
+                ? String(localized: "API key saved, but some provider settings couldn’t be updated.")
+                : String(localized: "API key saved.")
+            // Billing-route notices come from the Gateway and describe a successful save.
+            let notices = (receipt.billingRouteWarnings ?? []).compactMap(\.trimmedNonEmpty)
+            return ([saved] + notices).joined(separator: "\n")
         } catch {
             return String(localized: "Couldn’t confirm whether the API key was saved. Refresh before trying again.")
         }
@@ -467,7 +501,13 @@ final class ChatModelSignInModel {
         } catch {
             self.outcome = .endedStatusUnknown
         }
-        if await self.context.isCurrent(), !self.closed { await self.onAuthChanged() }
+        if await self.context.isCurrent(), !self.closed {
+            if case .finished = self.outcome, let option = self.attempt,
+               let provider = self.authStatus?.providerCapabilities?.first(where: {
+                   $0.loginOptions?.contains(where: { $0.id == option.id }) == true
+               })?.provider { self.onSignedIn?(provider) }
+            await self.onAuthChanged()
+        }
     }
 
     private func readStatus() async throws {

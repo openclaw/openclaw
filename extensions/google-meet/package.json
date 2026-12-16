@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/google-meet",
-  "version": "2026.12.1",
+  "version": "2026.12.12",
   "description": "OpenClaw Google Meet participant plugin for joining calls through Chrome or Twilio transports.",
   "license": "MIT",
   "repository": {
@@ -10,14 +10,14 @@
   "type": "module",
   "dependencies": {
     "jszip": "3.10.2",
-    "typebox": "1.4.3"
+    "typebox": "1.4.5"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*",
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.1"
+    "openclaw": ">=2026.12.12"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -35,10 +35,10 @@
       "minHostVersion": ">=2026.4.20"
     },
     "compat": {
-      "pluginApi": ">=2026.12.1"
+      "pluginApi": ">=2026.12.12"
     },
     "build": {
-      "openclawVersion": "2026.12.1"
+      "openclawVersion": "2026.12.12"
     },
     "release": {
       "publishToClawHub": true,

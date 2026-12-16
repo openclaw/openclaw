@@ -89,8 +89,10 @@ does not install it. The exact archive bytes bind the review to installation
 through the existing live Add owner; no publication or restart is needed. The
 origin and ClawHub scan status of a local file are unverified. Current operator-admin authority is required. Canceling,
 leaving the page, or changing the connection drops the browser's pending archive.
-After a successful import, the Control UI opens the new agent's chat. If the UI
-can't open it, choose **Retry opening chat** to try again without reinstalling.
+After a successful import, the Control UI opens the new agent's chat.
+If the first reply takes longer than expected, OpenClaw finishes installing
+the items you approved. Choose **Open chat** to see the reply when it arrives.
+If the chat fails to open, choose **Retry opening chat** without reinstalling.
 After an uncertain installation result, inspect the agent before uploading again.
 
 For API clients, the same `templates.add.plan` and `templates.add.apply` methods
@@ -328,6 +330,23 @@ automations:
     message: Summarize active incidents.
 ```
 
+### Optional scripts in public Templates
+
+When you publish a draft, OpenClaw moves workspace and bundled skill scripts
+to `template-scripts/` in the package. The rest of each path is where the
+script belongs in the new workspace. For example, `template-scripts/scripts/brief.py`
+becomes `scripts/brief.py` only after the recipient turns it on. Keep these
+files outside the folders and workspace files declared in `CLAW.md`. Older
+clients can add the agent and ignore the optional scripts.
+
+**Add** leaves the scripts out. In **Settings → Agents**, choose the new
+agent and open **Files → Optional scripts**. Select **Review script** to
+read the code. Choose **Turn on script** only if you trust it. This copies
+the file without running it or replacing an existing file. Private drafts
+and local projects keep their original files.
+
+### Bundled skills
+
 A bundled skill folder must contain a valid root `SKILL.md`. Add installs that
 folder under the new agent's ordinary workspace `skills/` directory, using its
 native skill identity. Supporting files are included automatically, including
@@ -507,13 +526,18 @@ local path takes precedence over a registry name; use `./name` to make a local
 source explicit.
 
 Registry previews require network access but do not create an agent, workspace,
-installed dependency, or retained Template source. Review the exact version,
+installed dependency, or retained Template source. A `templates.add.plan` request
+from a client without `operator.admin` checks bundled plugins without installing
+their npm dependencies, so dependency install-policy warnings appear only in the
+review of a client that can add the Template. Review the exact version,
 digest, requirements, and trust warnings in `--dry-run --json` output. A warned
 Template release requires `--acknowledge-clawhub-risk` when adding it. Template
 approval never approves its skill or plugin dependencies: their existing trust
 acknowledgments and `--accept-capabilities` checks still apply independently.
 
-Each Add chooses an unused agent ID. The CLI reports that ID so you can open
+Each Add chooses an unused agent ID. Like `openclaw agents add`, Add rejects
+reserved system agent IDs such as `openclaw`; choose another ID with
+`--agent-id` or in the Template manifest. The CLI reports the chosen ID so you can open
 or configure the agent afterward. The first assistant response is a normal
 personality/SOUL greeting, not a saved canned greeting or a message sent on your
 behalf. Later setup failure retains the exposed agent and conversation;
@@ -624,9 +648,9 @@ A Template release that ClawHub flagged for review still needs your confirmation
 The catalog shows the ClawHub warning with **Add anyway** before any agent is kept.
 
 `--dry-run --json` remains available for automation or local-source inspection.
-`--agent-id` selects an unused ID, or names an agent that a failed Gateway Add
-kept so Add continues its setup. `--workspace` selects a new path for local
-preview or offline Add. Ordinary Add binds its review internally and does not
+`--agent-id` selects an unused, non-reserved ID, or names an agent that a failed
+Gateway Add kept so Add continues its setup. `--workspace` selects a new path for
+local preview or offline Add. Ordinary Add binds its review internally and does not
 require a separate plan token. Trust warnings and plugin capabilities still
 require their separate explicit acknowledgements.
 

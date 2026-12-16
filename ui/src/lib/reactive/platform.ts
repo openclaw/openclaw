@@ -15,7 +15,6 @@ type MediaSubscription = {
 const mediaQueries = new WeakMap<Document, Map<string, MediaSubscription>>();
 const visibility = new WeakMap<Document, BooleanSubscription>();
 
-/** Synchronous native reads share a query; only subscribers retain its change listener. */
 export function createMediaQuerySource(query: string) {
   const ownerDocument = document;
   const queries = mediaQueries.get(ownerDocument) ?? new Map<string, MediaSubscription>();
@@ -78,7 +77,6 @@ export function createMediaQuerySource(query: string) {
   };
 }
 
-/** A browser capability that follows changes after the owner settles. */
 export function createMediaQuery(query: string, fallback = false) {
   const source = createMediaQuerySource(query);
   const [matches, setMatches] = createSignal(fallback);
@@ -90,7 +88,6 @@ export function createMediaQuery(query: string, fallback = false) {
   return matches;
 }
 
-/** Share native visibility events; initial delivery belongs to each consumer's lifecycle. */
 export function subscribeDocumentVisibility(
   ownerDocument: Document,
   notify: BooleanListener,
@@ -127,7 +124,6 @@ export function subscribeDocumentVisibility(
   };
 }
 
-/** Whether the document can present work; refresh on setup in case it changed before settlement. */
 export function createDocumentVisibility() {
   const ownerDocument = document;
   const [visible, setVisible] = createSignal(ownerDocument.visibilityState !== "hidden");

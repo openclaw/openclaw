@@ -2,7 +2,6 @@ import { normalizeModelPricingCatalog } from "openclaw/plugin-sdk/model-catalog-
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { asFiniteNumberInRange, asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/** Chutes publishes numeric USD-per-million rates, not OpenRouter's per-token strings. */
 export function normalizeChutesModelPricing(
   value: unknown,
 ): ModelDefinitionConfig["cost"] | undefined {

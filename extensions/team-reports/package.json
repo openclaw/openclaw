@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/team-reports",
-  "version": "2026.12.1",
+  "version": "2026.12.12",
   "description": "OpenClaw team activity reports plugin (GitHub org + Discord activity with model summaries)",
   "license": "MIT",
   "repository": {
@@ -13,7 +13,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.1"
+    "openclaw": ">=2026.12.12"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -34,10 +34,10 @@
       "minHostVersion": ">=2026.9.2"
     },
     "compat": {
-      "pluginApi": ">=2026.12.1"
+      "pluginApi": ">=2026.12.12"
     },
     "build": {
-      "openclawVersion": "2026.12.1",
+      "openclawVersion": "2026.12.12",
       "bundledDist": false,
       "workerEntries": [
         "./src/store.worker.ts",

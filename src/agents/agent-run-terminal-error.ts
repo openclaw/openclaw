@@ -1,7 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import type { AgentRunTerminalOutcome } from "./agent-run-terminal-outcome.types.js";
 
-/** Carries a canonical terminal outcome when an embedded attempt exits by throwing. */
 export class AgentRunTerminalOutcomeError extends Error {
   readonly terminalOutcome: AgentRunTerminalOutcome;
 

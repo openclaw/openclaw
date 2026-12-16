@@ -23,7 +23,7 @@ This page covers local hosting, updates, recovery, and runtime details.
 
 <a id="automatic-setup" />
 
-On a fresh setup, choose **Use this Mac** on the welcome screen. The app
+On a fresh setup, leave **On this Mac** selected and choose **Next**. The app
 prepares its runtime, starts the Gateway, and continues to AI setup.
 
 - **Getting things ready** shows each step. If a step fails, the error stays on
@@ -54,6 +54,8 @@ from claiming the default. No configuration or Gateway state is moved or merged.
 For a different installation, use its full command path, for example
 `~/.openclaw-<profile>/bin/openclaw qr`. Explicit `--profile` flags and inherited
 `OPENCLAW_PROFILE` override the launcher default.
+Terminal commands start with the bundled CLI. If the updater has configured that copy
+to forward commands, they also follow the selected release.
 
 Apps running from Downloads, Desktop, a disk image, or a temporary directory
 such as `/tmp` do not change shell profiles. The app preserves operator-created
@@ -82,6 +84,17 @@ change Chrome data. For setup and troubleshooting, see
 [Chrome extension](/tools/chrome-extension).
 
 ## Manual recovery
+
+**OpenClaw couldn’t repair your saved startup settings.** If you see this alert
+at startup, run `openclaw gateway status --deep` in Terminal. Use the
+[command for the affected profile](/platforms/mac/bundled-gateway#terminal-commands).
+
+- If OpenClaw can't verify the saved startup command, the app leaves the service
+  alone. Don't force a reinstall. Ask whoever set up that Gateway to check the
+  command and restore the original settings.
+- If the command matches the service this app manages for that profile, run
+  `openclaw gateway install --force`. This can restart the Gateway. Reopen
+  OpenClaw after the repair succeeds.
 
 Use **Retry setup** after a failed bundled setup. If the bundled runtime is
 missing or incompatible, reinstall OpenClaw.app. Installing a global CLI does
@@ -153,6 +166,34 @@ Enabling an existing service from the app preserves its saved runtime pin.
 If the pin is invalid, enabling fails with the CLI error; reinstall explicitly with
 `--runtime` or `--runtime-path` to replace the saved pin.
 Disabling it uninstalls the LaunchAgent, which removes the pin.
+
+New app-managed background services append the profile’s CLI directory to
+`PATH` so other tools keep their priority. When a plugin runs `openclaw` by
+name through the verified app launcher, it uses the build serving the Gateway,
+even during an update or after rollback. The launcher takes priority over a
+competing `openclaw` beside the pinned runtime. If the service selects your
+own CLI instead, plugins use that command. Relative CLI directories are
+resolved from the service’s working directory.
+
+To restore CLI lookup on an older service, **update OpenClaw.app first**.
+Reopen the affected profile so the app can refresh its launcher. Reinstalling
+the service alone can leave the old launcher in place. If the app can’t verify
+the saved startup command, follow [Manual recovery](#manual-recovery) instead.
+
+For the default profile, check the launcher before reinstalling. For a named
+profile such as `work`, use `~/.openclaw-work/bin/openclaw` and `--profile work`.
+
+```bash
+cli=~/.openclaw/bin/openclaw
+if grep -Fq 'OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1' "$cli"; then
+  "$cli" --profile default gateway install --force
+else
+  echo "Launcher not refreshed. Check the profile and retry setup in OpenClaw.app."
+fi
+```
+
+If the check fails, use **Retry setup** in the updated app. Keep any custom
+launcher you installed yourself. The app leaves those files alone.
 
 In service mode:
 
@@ -488,6 +529,13 @@ Local connections prefer configured `gateway.auth.token` or
 matching Gateway startup. Environment credentials are fallbacks when no
 configured credential resolves. Remote connections keep environment overrides.
 
+If your token comes from a file, a command, or the secret store, the Mac app
+may say it can’t read the token even though the Gateway is running. To reconnect,
+make the same token available to both the app and the Gateway in an environment
+variable, such as `LOCAL_GATEWAY_TOKEN`. Change `gateway.auth.token` to refer to
+that variable (`"${LOCAL_GATEWAY_TOKEN}"`), then reopen the app. Setting the
+variable alone won’t override the old source.
+
 If token authentication is selected or implicit and no credentials exist in
 config or the child environment, the app saves a token before starting its
 Gateway. Failure to save stops setup with a retryable error. Existing credentials,
@@ -501,8 +549,16 @@ Credential and local runtime-pin migrations run before the app selects its
 Gateway runtime. Existing private keys and explicit pins are preserved;
 a migration conflict stops startup and shows recovery guidance.
 
-After an in-place app update, the app stops a previous build's app-managed
-Gateway before preparing credentials and installing the updated service.
+After an in-place app update, the app hands its new runtime to the
+[release launcher](/install/updating) instead of stopping and reinstalling the
+Gateway itself. The new build checks the saved configuration without opening
+state, then the service restarts once into a trial. The new Gateway migrates its
+databases at boot; if it cannot start, the launcher restores the previous build
+and its pre-migration databases and the app reports the failure. Credentials are
+prepared only after the trial settles. Releases run on the stable
+`runtime/service/bun`, which follows the newest app, and keep the SQLite library
+the service was converted with; the app retains that build's library while the
+service uses it.
 If the app’s separate identity directory contains an older OpenClaw shared SQLite
 database, the bundled Doctor verifies and migrates that database before the app
 opens its control socket. Native credential-only databases keep their read-only

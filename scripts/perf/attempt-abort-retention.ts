@@ -1,10 +1,3 @@
-// Synthetic attempt-owner retention probe. Run on Node with --expose-gc --import ./scripts/tsx.mjs.
-// Example: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-abort-retention.ts
-//   --operations 100 --mode retention --expect-released
-// --owner and --deferred-owner accept exact baseline modules with imports resolved to this checkout.
-// Alternate baseline/current processes. Use allocation and --trace-gc-nvp --mode promotion separately;
-// --pairs N alternates baseline/current in one warmed process; omit baseline paths for A/A.
-// Timing/GC output excludes the forced collections used only to count survivors.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -13,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { queryObjects, writeHeapSnapshot } from "node:v8";
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -114,16 +108,10 @@ async function measure(factories: typeof baseline, arm: "base" | "candidate", pa
     await deferred.complete();
     return { owner, deferred };
   }
-  async function collect() {
-    for (let pass = 0; pass < 4; pass++) {
-      await nextTurn();
-      global.gc!();
-    }
-  }
   for (let index = 0; index < 10; index++) {
     await completedAttempt(index);
   }
-  await collect();
+  await collectGarbage(4);
   const beforeManagers = queryObjects(SessionManager, { format: "count" });
   const beforeHeap = process.memoryUsage().heapUsed;
   const collections: Array<{ kind: number; duration: number }> = [];
@@ -164,7 +152,7 @@ async function measure(factories: typeof baseline, arm: "base" | "candidate", pa
   await nextTurn();
   await nextTurn();
   observer.disconnect();
-  await collect();
+  await collectGarbage(4);
   const retainedBytes = process.memoryUsage().heapUsed - beforeHeap;
   const retainedManagers = queryObjects(SessionManager, { format: "count" }) - beforeManagers;
   if (values.snapshot) {
@@ -204,7 +192,6 @@ async function measure(factories: typeof baseline, arm: "base" | "candidate", pa
       }),
     }),
   );
-  // Keep every disposed owner observable until after collection.
   for (const { owner, deferred } of held) {
     owner.dispose();
     await deferred.complete();

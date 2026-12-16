@@ -1,4 +1,3 @@
-// Appcast tests validate generated update appcast metadata.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";

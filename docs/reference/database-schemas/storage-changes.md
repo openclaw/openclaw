@@ -617,7 +617,10 @@ reads. Transfer capabilities keep their separate authority and lifetime checks.
 Attachment reads remain available during unrelated
 metadata commits only when the worker proves that the complete attachment record
 is unchanged, including the activity timestamp used by idle-cleanup guards.
-Replacement, closure, and activity changes retain their publication fence.
+Replacement and closure retain their publication fence. Binding-only attachment
+reads can continue during the activity-touch command, which changes no ownership
+fields. Timestamp-sensitive reads retain the activity fence for idle cleanup.
+Activity recording warns on persistence failure without failing an authorized request.
 List and keyed inventory reads use the projection.
 
 Bound worker execution identities and delegated approval checks prepare selected placement
@@ -2557,6 +2560,16 @@ before opening a replacement generation, so transient lifecycle contention does
 not permanently disable history eviction. Cleanup rechecks the original database
 identity and request authority; it never replays the failed operation. Explicit
 resource revocation remains terminal. Schemas, retention, and update behavior are unchanged.
+
+The Gateway keeps up to four idle agent database workers ready for reuse.
+If an eviction fails, the warning identifies the affected agent. Its worker
+no longer counts toward the four reusable slots. The same owner keeps the
+failed generation and lease until cleanup succeeds.
+
+A failed close can retire a shared SQLite worker. The other agents on that
+worker reopen their databases on the next request. Agents on surviving
+workers keep their prepared databases without retrying the failed cleanup.
+
 Successful pooled-agent close relays its recorded WAL checkpoint after native and
 lease cleanup settle. The original generation and physical database identities
 fence that observation, and the budget owner releases deferral only for a newer
@@ -3098,6 +3111,32 @@ rewritten by an older build never pairs with a stale summary. No table, index or
 schema version changes; older builds ignore the scope, so rollback needs no
 migration.
 
+The `session-cost-usage-fork-recount` scope holds one row per agent database
+(key `inherited-history-v1`) recording that a one-time recount of forked
+sessions finished. Earlier builds charged a fork again for the history it
+copied from its source. Until the row exists, each full usage refresh finds,
+with one read per agent database that joins each session to its first event by
+primary key, forks with intact warm transcripts whose headers list
+`inheritedThrough`. This includes sessions archived in place. The normal rollup
+write replaces each fork's month partitions and usage rows, including rows
+owned by transcript appends. Appends committed during the recount rejoin the
+chain in the same write.
+
+Fork recounts keep the refresh's file and time budget; forks beyond a batch
+travel with the batches that continue it. The row is written once the batch
+that recounts the last listed fork has scanned and committed all of its files,
+before it prunes stale rollups. A failure or cancellation before that point
+leaves the row absent, and the next full refresh lists and recounts every fork
+again with the same result; a failure while pruning keeps it.
+Other targeted refreshes neither recount nor write it. Once the row exists,
+refreshes check only that key.
+
+PostgreSQL agent databases keep no usage rows, so the recount replaces only the
+fork's rollup and month partitions. Deleted and cold-stored sessions and JSONL
+transcripts keep their stored totals. No table, index or schema version changes.
+Older builds ignore the completion row. If a downgrade inflates totals again,
+the row prevents another automatic recount on upgrade.
+
 The Usage overview (`sessions.usage` with `projection: "overview"`) and the
 `usage.cost` summary read rollup envelopes and quarter rows only. One worker pass
 per agent folds them column by column per family and report day in the requested
@@ -3108,8 +3147,10 @@ report snapshot, selects and re-checks visible sessions, and a compute worker
 expands those rows and runs the shared overview aggregation, returning only the
 page, selected rows and aggregates.
 Quarter grain is exact for zones whose offsets and transitions fall on quarter
-hours (including +05:30, +05:45 and DST changes). A per-day p95 is the largest
-quarter p95. Ranges or zones that split a quarter with activity report
+hours (including +05:30, +05:45 and DST changes). Daily latency carries no p95. On
+SQLite, the report and per-session p95 are read from the transcript at request time;
+the stored quarter p95 is read only when the transcript has no timed turn for the range
+or row. Ranges or zones that split a quarter with activity report
 `aggregate-boundary` for the overview; `usage.cost` replays those transcripts
 within its bounded allowance. Overview and summary freshness compare the checkpoint
 with the session window's last mutation time and rewrite generation instead of

@@ -201,7 +201,6 @@ async function restore(
   return { result, calls, writes: calls.filter((call) => call.startsWith("api -X POST")) };
 }
 
-// Exercise main(), the real client and the printer; only gh's external transport is synthetic.
 function priorityCli({
   args = [],
   skipped = [100],

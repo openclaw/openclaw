@@ -1,5 +1,11 @@
+import { createReadStream } from "node:fs";
 import { createStatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  createChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
+import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
@@ -66,6 +72,7 @@ function message(overrides: MessageOverrides = {}): Message {
 }
 function prepare(overrides: Partial<PrepareParams> = {}) {
   return prepareWhatsAppInboundContext({
+    buildContext: buildChannelInboundEventContext,
     combinedBody: "hi",
     msg: message(),
     route: route(),
@@ -169,6 +176,19 @@ beforeEach(() => {
 });
 
 describe("prepared WhatsApp inbound boundary", () => {
+  it("carries the display dimensions of a received EXIF portrait into the turn", async () => {
+    await withTempHome(async () => {
+      const photo = new URL("./fixtures/portrait-exif-6.jpg", import.meta.url);
+      const saved = await saveMediaStream(createReadStream(photo), "image/jpeg", "inbound");
+      const { ctxPayload } = await prepare({
+        msg: message({
+          payload: { media: { path: saved.path, type: "image/jpeg", kind: "image" } },
+        }),
+      });
+      expect(ctxPayload.media).toMatchObject([{ width: 296, height: 640 }]);
+    });
+  });
+
   it("projects portable group facts and self identity without transport callbacks", async () => {
     const command = { kind: "text-slash", body: "/status", authorized: false } as const;
     const msg = message({
@@ -273,6 +293,30 @@ describe("prepared WhatsApp inbound boundary", () => {
     expect(target).toMatchObject({ replyToId: null });
     expect(buildWhatsAppInboundTransportContext(msg).correlationId).toBeUndefined();
   });
+
+  it.each([
+    { name: "incoming direct message", sender: "  Alice  ", expected: "Alice" },
+    { name: "missing sender name", kind: "direct" as const },
+    { name: "blank sender name", sender: "   " },
+    { name: "self-sent direct message", sender: "Owner", fromMe: true },
+    { name: "incoming group message", sender: "Alice", kind: "group" as const, chatId: "123@g.us" },
+  ])(
+    "resolves ConversationLabel for $name",
+    async ({ sender, fromMe = false, kind = "direct", chatId = "+1000", expected = chatId }) => {
+      const prepared = await prepare({
+        msg: message({
+          platform: { chatJid: kind === "direct" ? "1000@s.whatsapp.net" : chatId, fromMe },
+          admission: { conversation: { kind, id: chatId } },
+          ...(kind === "group" ? { group: { subject: "Team Room" } } : {}),
+        }),
+        route: route({ sessionKey: `agent:main:whatsapp:${kind}:${chatId}` }),
+        sender: { id: "+1000", name: sender, e164: "+1000" },
+      });
+      expect(prepared.inbound.conversation.label).toBe(expected);
+      expect(prepared.ctxPayload.ConversationLabel).toBe(expected);
+      expect(prepared.ctxPayload.SenderName).toBe(sender);
+    },
+  );
 });
 
 describe("WhatsApp reply delivery", () => {
@@ -546,7 +590,6 @@ describe("WhatsApp reply delivery", () => {
     expect(clear).toHaveBeenCalledOnce();
     await clear.mock.results[0]?.value;
     expect(reactions).toEqual(["👀", ""]);
-    // Recovery has no source callback; even a retained caller cannot revive finished activity.
     settle(terminal);
     expect(reactions).toEqual(["👀", ""]);
     expect(clear).toHaveBeenCalledOnce();

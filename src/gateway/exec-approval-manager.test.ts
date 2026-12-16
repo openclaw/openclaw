@@ -130,6 +130,21 @@ describe("ExecApprovalManager", () => {
     return { manager, runtime, bind };
   }
 
+  it("persists what allow-always grants only while no other verdict has won", async () => {
+    const { manager } = createManager();
+    const persistAllowAlways = vi.fn(async () => {});
+    const approval = await register(manager, "approval", 60_000, undefined, {
+      persistAllowAlways,
+    });
+    const [denied, allowed] = await Promise.all([
+      manager.resolveDetailed(approval.id, "deny", device),
+      manager.resolveDetailed(approval.id, "allow-always", device),
+    ]);
+    expect(denied.outcome).toBe("resolved");
+    expect(allowed.outcome).not.toBe("resolved");
+    expect(persistAllowAlways).not.toHaveBeenCalled();
+  });
+
   function deadlineTimers(timers: ApprovalClockWake[], delays: number[]) {
     const deadlines = timers.filter(({ delayMs }) => delayMs !== 15_000);
     expect(deadlines.map(({ delayMs }) => delayMs)).toEqual(delays);

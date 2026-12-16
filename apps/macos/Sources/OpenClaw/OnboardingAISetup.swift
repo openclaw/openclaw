@@ -85,6 +85,7 @@ final class OnboardingAISetupModel {
     @ObservationIgnored private var authSessionID: String?
     @ObservationIgnored private var authAttemptID = UUID()
     @ObservationIgnored private var authRequestID: UUID?
+    @ObservationIgnored private var browserInputRead: Task<Void, Never>?
     /// Only a just-completed provider flow may trust setupComplete without re-probing.
     @ObservationIgnored private var providerAuthReconciliationPending: ProviderAuthReconciliation?
 
@@ -1334,6 +1335,7 @@ extension OnboardingAISetupModel {
                     step: result.step,
                     status: wizardStatusString(result.status),
                     error: result.error,
+                    reason: result.reason,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
                     activationRejection: result.activationrejection,
@@ -1362,6 +1364,67 @@ extension OnboardingAISetupModel {
                     sessionID: authSessionID,
                     serverLease: serverLease)
             }
+        }
+    }
+
+    var llamaSetupActions: LlamaSetupActions? {
+        guard self.isPreparingLlama, let step = self.authStep,
+              wizardStepExecutor(step) == "client", wizardStepType(step) == "select",
+              step.devicecode == nil, step.externalurl == nil, step.sensitive != true
+        else { return nil }
+        let options = self.authWizardOptions
+        guard options.count == 2,
+              let primary = options.first(where: { $0.value?.value as? String != "cancel" }),
+              let value = primary.value?.value as? String, value == "retry" || value == "use",
+              let cancel = options.first(where: { $0.value?.value as? String == "cancel" }),
+              !primary.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !cancel.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return LlamaSetupActions(
+            attempt: self.authAttemptID, stepID: step.id, value: value, title: primary.label, cancelTitle: cancel.label)
+    }
+
+    @discardableResult
+    func answerLlamaSetup(_ actions: LlamaSetupActions, cancel: Bool = false) -> Task<Void, Never>? {
+        guard !self.authBusy, self.providerAuthCancellation == nil,
+              self.llamaSetupActions == actions
+        else { return nil }
+        return self.advanceProviderAuth(stepID: actions.stepID, value: AnyCodable(cancel ? "cancel" : actions.value))
+    }
+
+    var failedLlamaAttempt: UUID? {
+        guard self.isPreparingLlama, self.authError != nil, self.authSessionID == nil,
+              self.authRequestID == nil, self.providerAuthCancellation == nil, !self.isBusy,
+              self.serverLease != nil
+        else { return nil }
+        return self.authAttemptID
+    }
+
+    @discardableResult
+    func retryLlamaSetup(_ attempt: UUID) -> Task<Void, Never>? {
+        guard self.failedLlamaAttempt == attempt, let option = self.activeAuthOption,
+              let previous = self.serverLease, let context = self.captureAttemptContext()
+        else { return nil }
+        let displayName = self.authDisplayName
+        let failure = self.authError
+        self.authBusy = true
+        self.authError = nil
+        return Task {
+            let lease = try? await self.gateway.acquireServerLease(ifSameRouteAs: previous, timeoutMs: 5000)
+            guard self.authAttemptID == attempt else { return }
+            self.authBusy = false
+            self.authError = failure
+            guard self.isCurrentAttempt(context), !Task.isCancelled, self.failedLlamaAttempt == attempt else { return }
+            guard let lease else {
+                self.retireProviderAuthSession()
+                self.authError = Failure(
+                    summary: String(localized: "Check the connection to your Gateway, then try again."),
+                    detail: nil)
+                return
+            }
+            self.serverLease = lease
+            self.clearProviderAuth()
+            await self.startProviderWizard(option, kind: .prepare, displayName: displayName)?.value
         }
     }
 
@@ -1415,10 +1478,23 @@ extension OnboardingAISetupModel {
     }
 
     @discardableResult
-    func advanceProviderAuth(stepID: String?, value: AnyCodable?) -> Task<Void, Never>? {
+    func advanceProviderAuth(
+        stepID: String?, value: AnyCodable?, observingInput: String? = nil) -> Task<Void, Never>?
+    {
         guard let sessionID = authSessionID, let serverLease else { return nil }
-        self.authBusy = true
-        self.authError = nil
+        if let stepID, let read = self.browserInputRead {
+            guard !self.authBusy else { return nil }
+            self.authBusy = true
+            return Task {
+                await read.value
+                guard self.authStep?.id == stepID, self.providerAuthCancellation == nil else { return }
+                await self.advanceProviderAuth(stepID: stepID, value: value)?.value
+            }
+        }
+        if observingInput == nil {
+            self.authBusy = true
+            self.authError = nil
+        }
         var params: [String: AnyCodable] = ["sessionId": AnyCodable(sessionID)]
         if let stepID {
             var answer: [String: AnyCodable] = ["stepId": AnyCodable(stepID)]
@@ -1434,7 +1510,10 @@ extension OnboardingAISetupModel {
         return Task {
             var requestLease = serverLease
             defer {
-                if self.authRequestID == requestID { self.authRequestID = nil }
+                if self.authRequestID == requestID {
+                    self.authRequestID = nil
+                    if observingInput != nil { self.browserInputRead = nil }
+                }
             }
             do {
                 let data: Data
@@ -1462,11 +1541,16 @@ extension OnboardingAISetupModel {
                 }
                 guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
                 let result = try JSONDecoder().decode(WizardNextResult.self, from: data)
+                if let observingInput {
+                    self.browserInputRead = nil
+                    if !result.done, result.step?.id == observingInput { return }
+                }
                 self.applyAuthWizardResult(
                     done: result.done,
                     step: result.step,
                     status: wizardStatusString(result.status),
                     error: result.error,
+                    reason: result.reason,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
                     activationRejection: result.activationrejection,
@@ -1514,11 +1598,21 @@ extension OnboardingAISetupModel {
         }
         // Reconciliation also returns false when a replacement retires this flow.
         guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
+        if self.isPreparingLlama {
+            self.authError = Failure(
+                summary: cancellation == .unresolved
+                    ? Self.providerAuthCancellationUnconfirmed().summary
+                    : String(localized: "Check the connection to your Gateway, then try again."),
+                detail: self.llamaSetupDetail(error.localizedDescription))
+        } else {
+            self.authError = Self.transportFailure(error.localizedDescription)
+        }
         if cancellation != .unresolved {
             self.retireProviderAuthSession()
+        } else if self.isPreparingLlama {
+            self.providerAuthCancellation = .unconfirmed
         }
         self.authBusy = false
-        self.authError = Self.transportFailure(error.localizedDescription)
     }
 
     private func applyAuthWizardResult(
@@ -1526,6 +1620,7 @@ extension OnboardingAISetupModel {
         step: WizardStep?,
         status: String?,
         error: String?,
+        reason: String? = nil,
         preparedModelRef: String?,
         modelActivation: [String: AnyCodable]? = nil,
         activationRejection: [String: AnyCodable]? = nil,
@@ -1549,18 +1644,24 @@ extension OnboardingAISetupModel {
             self.clearProviderAuth()
             return
         }
+        if status == "cancelled" {
+            self.clearProviderAuth()
+            return
+        }
         let validationError = !done && status == "running" && error?.isEmpty == false
         let preserveEnteredValue = validationError && self.authStep?.id == step?.id
         if status == "error" || (done && error != nil) {
+            if self.isPreparingLlama {
+                self.authError = Failure(
+                    summary: Self.llamaSetupSummary(reason: reason),
+                    detail: self.llamaSetupDetail(error))
+            } else {
+                self.authError = Self.failure(
+                    label: self.authDisplayName ?? option.label,
+                    status: "unavailable",
+                    error: error)
+            }
             self.retireProviderAuthSession()
-            self.authError = Self.failure(
-                label: self.authDisplayName ?? option.label,
-                status: "unavailable",
-                error: error)
-            return
-        }
-        if status == "cancelled" {
-            self.clearProviderAuth()
             return
         }
         if done || status == "done" {
@@ -1618,6 +1719,32 @@ extension OnboardingAISetupModel {
         }
     }
 
+    func followBrowserSignInStep(_ step: WizardStep) async {
+        guard self.providerWizardKind == .auth,
+              let kind = self.activeAuthOption?.kind, ["oauth", "device-code"].contains(kind),
+              self.authStep?.id == step.id, wizardStepExecutor(step) == "client",
+              self.providerAuthCancellation == nil,
+              OnboardingProviderAuthLink.safeURL(step.externalurl) != nil
+        else { return }
+        switch wizardStepType(step) {
+        case "note":
+            guard !self.authBusy else { return }
+            await self.advanceProviderAuth(stepID: step.id, value: nil)?.value
+        case "text":
+            while !Task.isCancelled, self.authStep?.id == step.id, self.providerAuthCancellation == nil {
+                if !self.authBusy, self.authRequestID == nil {
+                    let read = self.advanceProviderAuth(stepID: nil, value: nil, observingInput: step.id)
+                    self.browserInputRead = read
+                    await read?.value
+                }
+                guard self.authStep?.id == step.id else { return }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        default:
+            break
+        }
+    }
+
     private func reconcileProviderAuthAfterUnknownOutcome(
         token: UUID,
         authAttemptID: UUID,
@@ -1659,6 +1786,7 @@ extension OnboardingAISetupModel {
     }
 
     private func retireProviderAuthSession() {
+        self.browserInputRead = nil
         // Settled sessions revoke outstanding replies even while their terminal
         // error remains visible for inspection and dismissal.
         self.authAttemptID = UUID()

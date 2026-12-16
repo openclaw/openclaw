@@ -836,7 +836,6 @@ it.each(["qa-lab", "qa-channel"] as const)(
     expect(readText(packageDir, "package.json")).toBe(sourcePackageText);
     expect(readText(packageDir, "openclaw.plugin.json")).toBe(sourceManifestText);
 
-    // Metadata selection must not reintroduce parent-tooling dependencies when bundling is requested.
     const bundled = resolvePackageJson({
       ...fixture,
       bundleDependencies: true,
@@ -1214,7 +1213,6 @@ it.each([
     writeJsonFile(join(packageDir, "package.json"), sourceManifest);
   }
   if (bundling === "isolated") {
-    // pnpm's content-addressed hardlink store deduplicates identical declarations.
     writeFileText(join(installedDir, "index.d.ts"), "declare const value: 2; export = value;\n");
     fs.linkSync(join(installedDir, "index.d.ts"), join(installedDir, "index.d.mts"));
   }
@@ -1288,7 +1286,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
             ...registryEnv,
             OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT: repoDir,
             OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES:
-              bundling === "all" || bundling.startsWith("nested-") || optOut ? "1" : "0",
+              bundling.startsWith("nested-") || optOut ? "1" : "0",
           },
         },
       );
@@ -1341,7 +1339,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
       expect(published.openclaw.release.bundleRuntimeDependencies).toBe(false);
     }
     expect(published.bundledDependencies).toEqual(
-      ["partial", "all", "explicit-all"].includes(bundling) || bundling.startsWith("nested-")
+      ["partial", "explicit-all"].includes(bundling) || bundling.startsWith("nested-")
         ? ["local-runtime-dep", "unpatched-sibling"]
         : ["local-runtime-dep"],
     );
@@ -1363,10 +1361,6 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
 });
 
 it("installs bundled dependencies whose shared node npm reloads under another override set", async () => {
-  // Mirrors amazon-bedrock-mantle: `core` is reachable through `parent`'s scoped `types`
-  // pin and through the globally pinned `format`. pnpm locks `core` in two peer contexts,
-  // so no `core>types` rule exists, and npm's first lock pass and its reload of that lock
-  // give the shared `core` node different override sets; `npm ci` then rejects the lock.
   const { repoDir, packageDir } = makePublishableFixture("npm-override-reload");
   const manifests: Record<string, Record<string, string>> = {
     "leaf@1.0.0": {},
@@ -1382,7 +1376,6 @@ it("installs bundled dependencies whose shared node npm reloads under another ov
     "parent@1.0.0": { creds: "1.0.0", format: "1.0.0", types: ">=1.0.0" },
     "modern@1.0.0": { creds: "1.1.0" },
   };
-  // pnpm snapshots carry exact resolutions; registry manifests above carry npm ranges.
   const snapshots: Record<string, Record<string, string>> = {
     "leaf@1.0.0": {},
     "types@1.0.0": { leaf: "1.0.0" },
@@ -1408,7 +1401,6 @@ it("installs bundled dependencies whose shared node npm reloads under another ov
     writeFileText(join(sourceDir, "index.js"), "module.exports = true;\n");
     return sourceDir;
   });
-  // npm 12 keys pack JSON by name, so pack the fixture's versions separately.
   const artifacts = ["1.0.0", "1.1.0"].flatMap((version) =>
     packRegistryPackages(
       sourceDirs.filter((dir) => dir.endsWith(`@${version}`)),
@@ -1455,7 +1447,6 @@ it("installs bundled dependencies whose shared node npm reloads under another ov
       },
     );
     const files = parseNpmPackResult(packed.stdout).files.map((entry) => entry.path);
-    // `parent` keeps its pinned types@1.0.0 while `core` gets the types@1.1.0 it requires.
     expect(files).toContain("node_modules/parent/node_modules/types/package.json");
     expect(files).toContain(
       "node_modules/parent/node_modules/core/node_modules/types/package.json",

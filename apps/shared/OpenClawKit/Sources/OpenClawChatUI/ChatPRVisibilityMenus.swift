@@ -28,29 +28,29 @@ struct ChatPRHideActions: View {
     }
 }
 
-struct ChatPRSheetActions: ViewModifier {
+struct ChatPRMoreMenu: View {
     let viewModel: OpenClawChatViewModel
     let id: String
-    let dismiss: DismissAction
+    let url: URL
+    let didHide: () -> Void
 
-    func body(content: Content) -> some View {
-        content.toolbar {
-            let linked = self.viewModel.linkedPullRequests
-            if let pr = linked.first(where: { $0.id == self.id }),
-               let url = URL(string: pr.url)
-            {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        ChatPRHideActions(id: pr.id, linked: linked, scope: self.viewModel.prVisibilityScope) {
-                            self.dismiss()
-                        }
-                        Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
-                        ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
-                    } label: { Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly) }
-                        .tint(.primary).accessibilityIdentifier("chat-activity-pr-menu")
+    var body: some View {
+        let linked = self.viewModel.linkedPullRequests
+        Menu {
+            // A PR opened from a link in a message has no pill to hide.
+            if let pr = linked.first(where: { $0.id == self.id }) {
+                ChatPRHideActions(id: pr.id, linked: linked, scope: self.viewModel.prVisibilityScope) {
+                    self.didHide()
                 }
             }
+            Button { UIPasteboard.general.url = self.url } label: { Label("Copy link", systemImage: "link") }
+            ShareLink(item: self.url) { Label("Share…", systemImage: "square.and.arrow.up") }
+        } label: {
+            OpenClawFloatingActionSymbol(systemName: "ellipsis")
         }
+        .openClawFloatingAction(.circle)
+        .accessibilityLabel(Text("More actions"))
+        .accessibilityIdentifier("chat-activity-pr-menu")
     }
 }
 
@@ -78,7 +78,7 @@ public struct ChatPRRestoreMenu: View {
                         Label("Show all", systemImage: "eye")
                     }
                 }
-            } label: { Label("Pull requests", systemImage: "arrow.triangle.branch") }
+            } label: { Label("Hidden Pull Requests", systemImage: "eye.slash") }
         }
     }
 }

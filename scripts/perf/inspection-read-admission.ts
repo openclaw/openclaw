@@ -1,11 +1,3 @@
-/**
- * Warm agent-read admission CPU/allocation probe (not whole-Gateway evidence).
- * Run on each source revision: node --import ./scripts/tsx.mjs
- * scripts/perf/inspection-read-admission.ts > /absolute/result.json
- * Five timing and five sampled-allocation rounds, 5,000 reads each alternating
- * halves of a 10,000-path inventory. The outer turn models a nested session read;
- * no files, workers, or operator state are opened. Compare counterbalanced runs.
- */
 import { Session } from "node:inspector/promises";
 import os from "node:os";
 import { performance } from "node:perf_hooks";

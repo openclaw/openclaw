@@ -4,7 +4,9 @@ import { formatByteSize, resolveIntegerOption } from "@openclaw/normalization-co
 import { LruCache } from "../infra/lru-cache.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { ImageMetadata } from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import * as imageOps from "../media/image-ops.js";
+import { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } from "../media/image-processor-config.js";
 import { isTextContentBlock } from "./content-blocks.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
@@ -26,17 +28,8 @@ type ToolImageSanitizationOptions = ImageSanitizationLimits & {
   onOmission?: (reason: ImageOmissionReason) => void;
 };
 
-// Anthropic Messages API rejects oversized images; sanitize here so replayed
-// tool outputs do not break later turns or silent channel replies.
-// Hard cap on decoded input bytes before Buffer.from/resizer allocation. A
-// conservative limit well below demonstrated OOM thresholds, leaving headroom
-// for canonicalization, decode, and image-processing allocations while still
-// permitting legitimate tool-output images.
 export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024;
 const log = createSubsystemLogger("agents/tool-images");
-// Replay re-sanitizes persisted images every attempt without rewriting them. A decoded
-// outcome depends only on the bytes and limits, so content-addressed entries never go
-// stale; byte-bounded LRU eviction is their only lifecycle. `null` means verified as-is.
 const verifiedImageOutcomes = new LruCache<string | null>(4096, {
   maxBytes: 16 * 1024 * 1024,
   sizeOf: (replacement) => 128 + (replacement?.length ?? 0),
@@ -49,9 +42,6 @@ type PreparedImage = {
   omission?: { reason: ImageOmissionReason; message: string };
   digest?: string;
 };
-// Keep byte validation with the block's lifetime, not a second content-addressed
-// payload store. Mutable blocks invalidate on either input; decode outcomes and
-// backend retries remain owned by the bounded cache above.
 const preparedImages = new WeakMap<ImageContentBlock, PreparedImage>();
 
 function prepareImage(block: ImageContentBlock): PreparedImage {
@@ -60,7 +50,6 @@ function prepareImage(block: ImageContentBlock): PreparedImage {
     return cached;
   }
   const prepared: PreparedImage = { data: block.data, mimeType: block.mimeType };
-  // Enforce the raw input ceiling before trim/canonicalize/decode allocations.
   if (estimateBase64DecodedBytes(block.data) > MAX_IMAGE_INPUT_BYTES) {
     prepared.omission = {
       reason: "image size limit exceeded",
@@ -75,7 +64,6 @@ function prepareImage(block: ImageContentBlock): PreparedImage {
         message: data ? "omitted image payload: invalid base64" : "omitted empty image payload",
       };
     } else if (canonicalData !== block.data) {
-      // Already-canonical input retains only the original string reference.
       prepared.canonicalData = canonicalData;
     }
   }
@@ -110,7 +98,7 @@ function inferMimeTypeFromBase64(base64: string): string | undefined {
 
 function imageWithinLimits(
   buffer: Buffer,
-  metadata: ImageMetadata | null,
+  metadata: imageOps.ImageMetadata | null,
   maxDimensionPx: number,
   maxBytes: number,
   maxInputPixels: number,
@@ -176,12 +164,8 @@ function inferImageFileName(params: {
   return undefined;
 }
 
-async function verifyImageDecodability(
-  buffer: Buffer,
-  imageOps: typeof import("../media/image-ops.js"),
-): Promise<boolean> {
+async function verifyImageDecodability(buffer: Buffer): Promise<boolean> {
   try {
-    // Rastermill probes only headers; discard a tiny encode to verify full decodability.
     await imageOps.resizeToJpeg({ buffer, maxSide: 1, quality: 1, withoutEnlargement: true });
     return true;
   } catch (err) {
@@ -222,14 +206,6 @@ export async function sanitizeContentBlocksImages(
       continue;
     }
     const canonicalData = prepared.canonicalData ?? prepared.data;
-    // Only actual image work loads the backend; text replay stays data-only.
-    const [imageOps, imageMetadata] = await Promise.all([
-      import("../media/image-ops.js"),
-      import("../media/image-header-metadata.js"),
-    ]);
-    const { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } =
-      await import("../media/image-processor-config.js");
-
     let failureReason: ImageOmissionReason = "image processing failed";
     try {
       const inferredMimeType = inferMimeTypeFromBase64(canonicalData);
@@ -237,7 +213,6 @@ export async function sanitizeContentBlocksImages(
       const fileName = inferImageFileName({ block, label });
       const verifyDecodability = opts.verifyDecodability;
       const resized = await (async (): Promise<{ base64: string; mimeType: string }> => {
-        // Only callers sanitizing persisted bytes verify them, and only those bytes repeat.
         const cacheKey = verifyDecodability
           ? `${(prepared.digest ??= createHash("sha256").update(canonicalData).digest("base64url"))}:${maxDimensionPx}:${maxBytes}`
           : undefined;
@@ -248,16 +223,14 @@ export async function sanitizeContentBlocksImages(
             : { base64: cached, mimeType: "image/jpeg" };
         }
         const buf = Buffer.from(canonicalData, "base64");
-        const meta =
-          imageMetadata.readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
+        const meta = readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
         const overBytes = buf.byteLength > maxBytes;
         const overDimensions =
           meta !== null && (meta.width > maxDimensionPx || meta.height > maxDimensionPx);
         if (
           imageWithinLimits(buf, meta, maxDimensionPx, maxBytes, imageOps.MAX_IMAGE_INPUT_PIXELS)
         ) {
-          // An unavailable backend passes images through unverified; never record that.
-          if (cacheKey !== undefined && (await verifyImageDecodability(buf, imageOps))) {
+          if (cacheKey !== undefined && (await verifyImageDecodability(buf))) {
             verifiedImageOutcomes.set(cacheKey, null);
           }
           return {
@@ -283,7 +256,6 @@ export async function sanitizeContentBlocksImages(
         let smallestSize: number | undefined;
         for (const side of sideGrid) {
           for (const quality of imageOps.IMAGE_REDUCE_QUALITY_STEPS) {
-            // Every candidate is downscaled to maxDimensionPx, so oversized sources stay admissible.
             const candidateBuffer = await imageOps.resizeToJpeg({
               buffer: buf,
               maxSide: side,
@@ -345,7 +317,6 @@ export async function sanitizeContentBlocksImages(
           `Image could not be reduced below ${formatBytesShort(maxBytes)} (got ${formatBytesShort(bestSize)})`,
         );
       })();
-      // Preserve the source identity used by provider image preparation.
       const sanitized =
         resized.base64 === block.data && resized.mimeType === block.mimeType
           ? block

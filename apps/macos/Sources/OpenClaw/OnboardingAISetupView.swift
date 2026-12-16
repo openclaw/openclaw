@@ -467,7 +467,10 @@ struct OnboardingAISetupView: View {
     }
 
     private var isConnecting: Bool {
-        self.model.activeAuthOption != nil || self.model.phase == .testing || self.model.manualTesting
+        if self.model.isPreparingLlama {
+            return self.model.authBusy && self.model.providerAuthCancellation == nil
+        }
+        return self.model.activeAuthOption != nil || self.model.phase == .testing || self.model.manualTesting
     }
 
     private func failure(for row: OnboardingAIPicker.Row) -> OnboardingAISetupModel.Failure? {
@@ -506,7 +509,7 @@ struct OnboardingAISetupView: View {
         case .claude: Text("Claude")
         case .gemini: Text("Gemini")
         case .apiKey: Text("API key")
-        case .localModel: Text("A model on your own computer")
+        case .localModel: Text("Run a local model on your own computer")
         case .found: Text(verbatim: row.candidate?.label ?? "")
         }
     }
@@ -536,7 +539,7 @@ struct OnboardingAISetupView: View {
             } else {
                 Text("OpenAI, Anthropic, OpenRouter and more")
             }
-        case .localModel: Text("Ollama or LM Studio")
+        case .localModel: Text("Using Llama, LM Studio and Ollama")
         case .found: Text(verbatim: row.candidate?.detail ?? "")
         }
     }
@@ -546,8 +549,7 @@ struct OnboardingAISetupView: View {
         case .chatGPT: ["openai"]
         case .claude: ["anthropic"]
         case .gemini: ["google"]
-        case .apiKey: []
-        case .localModel: ["ollama"]
+        case .apiKey, .localModel: []
         case let .found(kind): [row.candidate?.brandId, kind]
         }
     }
@@ -951,13 +953,10 @@ struct OnboardingErrorCard: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
-                    Button("Open help…") {
-                        if let url = URL(string: "https://docs.openclaw.ai/\(docsSlug)") {
-                            AppActivation.shared.open(url)
-                        }
+                    if let url = URL(string: "https://docs.openclaw.ai/\(docsSlug)") {
+                        StatusHelpLink(title: Text("Open help…"), destination: url)
+                            .font(.caption)
                     }
-                    .buttonStyle(.link)
-                    .font(.caption)
                     if details == nil {
                         Button("Copy error") {
                             OnboardingErrorDetails.copy(self.message)

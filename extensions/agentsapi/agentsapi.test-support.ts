@@ -67,6 +67,7 @@ export function createHostedSession(status: AgentSession["status"] = "idle"): Ag
     metadata: {},
     object: "agent.session",
     required_actions: [],
+    spend_control: { consumed: null, limit: null },
     status,
     usage: null,
     vault_ids: [],

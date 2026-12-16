@@ -1,5 +1,3 @@
-// Prints a Gateway agent reply. A turn that yields to its subagents ends before its
-// answer exists, so the CLI waits for the session's follow-up (the Gateway route and --local).
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readAcceptedRunWarning } from "../../packages/gateway-client/src/agent-run-warning.js";
@@ -53,7 +51,6 @@ export function readAcceptedRunContext(payload: unknown) {
   };
 }
 
-/** The Gateway route's `--json` document for a turn: the `agent` response. */
 export function formatGatewayAgentJsonEnvelope(reply: GatewayAgentResponse): object {
   const deliveryStatus = reply.result?.deliveryStatus;
   return deliveryStatus === undefined ? reply : { ...reply, deliveryStatus };
@@ -81,7 +78,6 @@ export async function printGatewayAgentReply(
     return;
   }
   if (payloads.length === 0) {
-    // A yielded turn's own acknowledgment is its reply until the follow-up answers.
     const acknowledgment = reply.result?.meta?.yieldAcknowledgment?.trim();
     if (reply.status !== "ok") {
       runtime.log(reply.summary ? reply.summary : "No reply from agent.");
@@ -91,7 +87,6 @@ export async function printGatewayAgentReply(
     return;
   }
   for (const payload of payloads) {
-    // Lazy: plain CLI startup must not load outbound formatting.
     const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
     const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
     const { normalizeMessagePresentation } = await import("../interactive/payload.js");
@@ -110,7 +105,6 @@ export async function printGatewayAgentReply(
   }
 }
 
-/** How the follow-up ended. A `reply` without `payloads` completed, but its result was unread. */
 type YieldFollowUp =
   | { kind: "reply"; payloads?: unknown[] }
   | { kind: "failed"; reason: string }
@@ -127,20 +121,8 @@ function messageText(message: unknown): string | undefined {
   );
 }
 
-/**
- * Waits for a yielded turn's follow-up. The Gateway connection (an unscoped session-event
- * audience; see server-broadcast.transport.test.ts) and `--local`'s in-process event bus feed it
- * `agent` lifecycle events from the first frame: no subscription, no gap before the yield.
- * The follow-up is the first run that starts in the session after one of the turn's children
- * ends, and ends with its own lifecycle `end`/`error`; its outcome and final payloads then come
- * from `agent.wait` for that exact run id. A follow-up that yields again is followed on.
- * Accepted edge: another turn (heartbeat, inbound message) starting in that idle window is taken
- * for the follow-up; exact matching needs the settle run's identity, which `agent` does not carry.
- * Text mode prints the follow-up's `chat` final text, which precedes the `agent.wait` reply.
- */
 export function createYieldFollower(params: {
   json?: boolean;
-  /** Explicit --timeout only; without it the wait ends with the follow-up, Ctrl-C or disconnect. */
   timeoutSeconds?: number;
   runtime: RuntimeEnv;
 }) {
@@ -153,7 +135,6 @@ export function createYieldFollower(params: {
   let envelope: object | undefined;
   let gatewayRunId: string | undefined;
   return {
-    /** True once a yielded turn's follow-up is being waited for. */
     get following() {
       return envelope !== undefined;
     },
@@ -184,24 +165,16 @@ export function createYieldFollower(params: {
         buffered.push(payload);
       }
     },
-    /**
-     * Resolves once the follow-up settles, the wait times out or the connection closes.
-     * Returns false, without waiting, for a turn that did not yield to a completing child.
-     */
     async follow(input: {
       turn: {
         meta?: { yielded?: boolean };
         acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
       };
-      /** The route's `--json` document for the yielded turn. */
       envelope: object;
-      /** The Gateway's run id for the failure envelope; `--local` has none. */
       gatewayRunId?: string;
       sessionKey: string | undefined;
       connection: AbortSignal;
-      /** The follow-up run's `agent.wait` result, read by its exact run id. */
       readRun: (params: { runId: string; timeoutMs?: 0 }) => Promise<unknown>;
-      /** Text mode prints the turn's own reply before the wait. */
       printTurnReply?: () => Promise<void>;
       progress?: ProgressReporter;
     }): Promise<boolean> {
@@ -219,9 +192,7 @@ export function createYieldFollower(params: {
       );
       envelope = input.envelope;
       gatewayRunId = input.gatewayRunId;
-      // A live spinner redraws over lines printed beneath it; stop it before the reply.
       input.progress?.done();
-      // --json prints one document after the wait, so the turn's reply waits for finish().
       if (!json) {
         await input.printTurnReply?.();
       }
@@ -233,7 +204,6 @@ export function createYieldFollower(params: {
       const done = Promise.withResolvers<YieldFollowUp>();
       let yieldedRunId = gatewayRunId;
       const settle = async (runId: string, phase: unknown) => {
-        // agent.wait's existing fields plus `payloads` (absent from a Gateway without it).
         const run = asOptionalRecord(await input.readRun({ runId }).catch(() => undefined));
         const status = run?.status;
         if (status === "ok" && run?.yielded === true) {
@@ -247,7 +217,6 @@ export function createYieldFollower(params: {
           });
           return;
         }
-        // A run's own timeout or abort carries its end time; a bare `timeout` is the wait's.
         if (status === "error" || (status === "timeout" && run?.endedAt !== undefined)) {
           const reason = run?.error;
           done.resolve({
@@ -266,13 +235,10 @@ export function createYieldFollower(params: {
         );
       };
       let childEnded = false;
-      // The follow-up being waited on: at most one run, matched like `children`.
       const followUp = new Set<string>();
       observe = (event) => {
         const runId = String(event.runId);
         if (event.state === "aborted") {
-          // The frame belongs to the chat, not necessarily this command. Only its own
-          // committed job outcome can end the wait; an unrelated Stop is just a wake.
           if (event.sessionKey === input.sessionKey && yieldedRunId) {
             void input
               .readRun({ runId: yieldedRunId, timeoutMs: 0 })
@@ -312,7 +278,6 @@ export function createYieldFollower(params: {
       for (const event of buffered.splice(0)) {
         observe(event);
       }
-      // Only an explicit --timeout bounds the wait; omitted or `0` leaves it to the follow-up.
       if (timeoutSeconds !== undefined && timeoutSeconds > 0) {
         const deadline = AbortSignal.timeout(timeoutSeconds * 1000);
         deadline.addEventListener("abort", () => done.resolve({ kind: "timeout" }), { once: true });
@@ -320,7 +285,6 @@ export function createYieldFollower(params: {
       input.connection.addEventListener("abort", () => done.resolve({ kind: "disconnected" }), {
         once: true,
       });
-      // The connection can close while the turn's own reply prints.
       if (input.connection.aborted) {
         done.resolve({ kind: "disconnected" });
       }
@@ -331,10 +295,6 @@ export function createYieldFollower(params: {
       }
       return true;
     },
-    /**
-     * After a follow() that waited. --json writes one document: the turn's envelope plus
-     * `followUpPayloads` (the `result.payloads` shape), or the standard failure envelope.
-     */
     finish(sessionKey: string | undefined): void {
       const where = sessionKey ? `session ${sessionKey}` : "the session";
       if (!outcome || outcome.kind === "reply") {
@@ -371,7 +331,7 @@ export function createYieldFollower(params: {
         writeRuntimeJson(runtime, formatCliJsonFailure(failure));
       }
       runtime.error?.(message);
-      process.exitCode = 1;
+      process.exitCode = outcome.kind === "timeout" || outcome.kind === "disconnected" ? 75 : 1;
     },
   };
 }

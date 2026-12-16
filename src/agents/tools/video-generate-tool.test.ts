@@ -44,6 +44,7 @@ import * as videoGenerateBackground from "./media-generate-background.js";
 import {
   defineMediaGenerationCancellationTests,
   defineMediaGenerationDuplicateTests,
+  defineMediaGenerationReferenceIdentityTests,
   withHeldMediaGenerationResult,
 } from "./media-generation-lifecycle.test-support.js";
 import { createVideoGenerateStatusActionResult } from "./video-generate-tool.actions.js";
@@ -730,6 +731,28 @@ describe("createVideoGenerateTool", () => {
     ],
   });
 
+  defineMediaGenerationReferenceIdentityTests({
+    kind: "video",
+    primary: "video-plugin/vid-v1",
+    references: ["image", "video", "audio"],
+    tasks: taskExecutorMocks,
+    createTool: createTaskTool,
+    requesterOrigin: { channel: "discord", to: "channel:1" },
+    setupProviders: () => {
+      mockVideoPluginProvider({
+        imageToVideo: { enabled: true, maxInputImages: 1 },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+        maxInputAudios: 1,
+      });
+      wakeCompletion();
+      return mockGeneratedVideo({
+        provider: "video-plugin",
+        model: "vid-v1",
+        videos: [{ url: "https://example.test/proof.mp4", mimeType: "video/mp4" }],
+      });
+    },
+  });
+
   const duration = { requested: 5, applied: 6, supportedValues: [4, 6, 8] };
   const aspectRatio = { applied: "16:9", derivedFrom: "size" };
   const geometryMetadata = { requestedSize: "1280x720", normalizedAspectRatio: "16:9" };
@@ -820,9 +843,14 @@ describe("createVideoGenerateTool", () => {
     };
     mockProvider({
       defaultModel: "text-video",
-      models: ["text-video", "image-video"],
-      capabilities: { generate: { maxDurationSeconds: 10 } },
+      models: ["text-video", "image-video", "other-video"],
+      capabilities: {
+        generate: { maxDurationSeconds: 10 },
+        imageToVideo: { enabled: true },
+        videoToVideo: { enabled: true },
+      },
       catalogByModel: {
+        "text-video": { capabilities: { generate: { maxVideos: 1 } } },
         "image-video": {
           capabilities: imageToVideoCapabilities,
           modes: ["imageToVideo"],
@@ -833,7 +861,23 @@ describe("createVideoGenerateTool", () => {
       }),
     });
 
-    const { text } = await executeVideo("video-plugin/text-video", { action: "list" });
+    const { text, details } = await executeVideo("video-plugin/text-video", { action: "list" });
+    expect(details.providers).toMatchObject([
+      {
+        catalog: [
+          { model: "text-video", source: "static", modes: ["generate"] },
+          { model: "image-video", source: "static", modes: ["imageToVideo"] },
+          {
+            model: "other-video",
+            source: "static",
+            modes: ["generate", "imageToVideo", "videoToVideo"],
+          },
+        ],
+      },
+    ]);
+    expect(text.split("\n").map((line) => line.trim())).toContain(
+      "model text-video: modes=generate, maxVideos=1",
+    );
     expect(text).toContain(
       "model image-video: modes=imageToVideo, maxInputImages=1, maxDurationSeconds=15, supportedDurationSeconds=5/10/15, resolution, aspectRatio",
     );

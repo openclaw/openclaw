@@ -34,7 +34,7 @@ async function loadSessionsRoute(
     expect(request).not.toHaveBeenCalled();
   }
   expect(data).toEqual({
-    expandedSessionKey: expectedQuery.search ?? null,
+    linkedSessionKey: expectedQuery.search ?? null,
     statusFilter: expectedQuery.archivedFilter,
   });
   expect(
@@ -46,12 +46,12 @@ async function loadSessionsRoute(
         includeUnknown: false,
         limit: "50",
       },
-      data.expandedSessionKey,
+      data.linkedSessionKey,
     ),
   ).toEqual({
     source: "sessions-page",
     rowMode: "compact",
-    excludeDock: !data.expandedSessionKey,
+    excludeDock: !data.linkedSessionKey,
     limit: 50,
     includeGlobal: true,
     includeUnknown: false,

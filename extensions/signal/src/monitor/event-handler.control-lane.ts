@@ -14,7 +14,6 @@ import type { SignalSender } from "../identity.js";
 import type { SignalIngressLifecycle } from "./event-handler.types.js";
 
 export type SignalInboundEntry = {
-  /** Admission and buffered dispatch share this receipt-time snapshot. */
   cfg: OpenClawConfig;
   sender: SignalSender;
   senderName: string;
@@ -44,7 +43,6 @@ export type SignalInboundEntry = {
   resolveChannelIngress: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  /** Batched messages this Stop dropped before dispatch (`CommandCancelledQueuedCount`). */
   cancelledQueuedCount?: number;
 };
 
@@ -102,7 +100,6 @@ export function isSignalActiveRunControlText(text: string): boolean {
     entry.textAliases.some((candidate) => candidate.trim().toLowerCase() === alias),
   );
   if (command?.key === "queue") {
-    // Bare `/queue` only reads current settings. Every argument form can mutate them.
     return normalizedBody.slice(alias.length).trim() === "";
   }
   return command ? SIGNAL_ACTIVE_RUN_CONTROL_COMMAND_KEYS.has(command.key) : false;
@@ -137,15 +134,12 @@ export function createSignalPendingInboundRegistry(accountId: string) {
     }
   };
 
-  // Entries the debouncer handed to `cancelled` during the current Stop's cancel.
   let cancelledCount = 0;
-  /** The debouncer's onCancel: the entries never reach dispatch. */
   const cancelled = (entries: SignalInboundEntry[]) => {
     cancelledCount += entries.length;
     complete(entries);
   };
 
-  /** Drops the conversation's batched messages for an authorized Stop; returns how many. */
   const cancelPendingOnAbort = (
     entry: SignalInboundEntry,
     cancelKey: (key: string) => boolean,
@@ -157,15 +151,12 @@ export function createSignalPendingInboundRegistry(accountId: string) {
     if (!conversationKey) {
       return 0;
     }
-    // Group members have distinct normal debounce keys, but stop applies to the shared session.
-    // Cancel every still-tracked sender lane before core interrupts the active run.
     const inboundKeys = new Set<string>();
     for (const tracked of trackedEntries.values()) {
       if (tracked.conversationKey === conversationKey) {
         inboundKeys.add(tracked.inboundKey);
       }
     }
-    // cancelKey reports its dropped entries to onCancel synchronously.
     cancelledCount = 0;
     for (const inboundKey of inboundKeys) {
       cancelKey(inboundKey);

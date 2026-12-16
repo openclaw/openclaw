@@ -1,16 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-delivery-generation-measure.ts
- *   --scratch /absolute/synthetic/scratch [--owner-dir /absolute/baseline-overlay]
- *   [--mode cpu|allocation] [--iterations 10000] [--preparations 50] [--sessions 10000]
- * Run fresh processes as A/A controls and at least five interleaved A/B pairs.
- * The sparse overlay contains changed owner modules at their original paths and a
- * root package.json with {"type":"module"}.
- * This measures real database owners, not a Gateway turn: assertion counts per turn
- * depend on its tools and deliveries. Filesystem counts and allocation are main-isolate
- * only; process CPU includes workers. Worker admission is included in preparation time.
- * Database bytes are reported, not inflated to mimic a 35 GiB store: inode probes do
- * not read database pages or traverse workspaces. No production data is used.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -18,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 
 const { values } = parseArgs({
   options: {
@@ -42,10 +30,7 @@ process.env.TMPDIR = values.scratch;
 if (values["profile-dir"]) {
   fs.mkdirSync(values["profile-dir"], { recursive: true });
 }
-if (values["owner-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["owner-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["owner-dir"]);
 const [{ withOpenClawTestState }, agent, entries, owner, { chatRef }] = await Promise.all([
   import("../../src/test-utils/openclaw-test-state.ts"),
   import("../../src/state/openclaw-agent-db.ts"),

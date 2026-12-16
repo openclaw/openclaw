@@ -346,7 +346,6 @@ export async function startMidturnProvider(
           });
           await delay(50);
         }
-        // Finish the text item to flush the coalesced preview, but keep the response uncommitted.
         writeSseEvent(response, {
           type: "response.output_text.done",
           item_id: item.id,
