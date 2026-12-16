@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
+import { isManagedReleaseLauncher, writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
 async function switchLink(target: string, prefix: string) {
@@ -723,6 +724,24 @@ describe("resident update launcher", () => {
       path.join(prefix, "releases/old/openclaw"),
     );
   });
+});
+
+it("recognizes any release's unedited launcher and keeps an edited one custom", async () => {
+  const { prefix, launcher } = await fixture("ready();");
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.dirname(prefix) };
+  const digestLine = /^\/\/ OpenClaw launcher digest: .*\n/m;
+  const unsigned = (await fs.readFile(launcher, "utf8")).replace(digestLine, "");
+  const sign = (body: string) =>
+    body.replace(
+      "\n",
+      `\n// OpenClaw launcher digest: ${createHash("sha256").update(body).digest("hex")}\n`,
+    );
+  // Another release's launcher, unknown to this build.
+  await fs.writeFile(launcher, sign(`${unsigned}// another release\n`));
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
+  // A hand edit keeps the header and the digest line but no longer matches it.
+  await fs.writeFile(launcher, `${sign(unsigned)}// local edit\n`);
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(false);
 });
 
 it("refreshes old format-4 content once without downgrading a newer launcher", async () => {
