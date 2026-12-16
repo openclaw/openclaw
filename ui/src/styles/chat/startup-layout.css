@@ -337,11 +337,11 @@ div.chat-thread:where(.chat-thread--annotations) {
     --chat-group-inset: 0px;
     --chat-avatar-column: 0px;
     --chat-avatar-gap: 0px;
-  }
 
-  .chat-group .chat-avatar,
-  .chat-group .chat-avatar-slot {
-    display: none;
+    & .chat-avatar,
+    & .chat-avatar-slot {
+      display: none;
+    }
   }
 }
 
