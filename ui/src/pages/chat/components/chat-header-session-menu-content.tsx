@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, merge, onSettled, Show } from "solid-js";
+import { createMemo, createProjection, merge, onSettled, Show } from "solid-js";
 import { serializeSidebarEntry } from "../../../app-navigation.ts";
 import { isNativeLocalGateway } from "../../../app/native-editor-locality.runtime.ts";
 import { resolveSidebarSessionParentKey } from "../../../components/app-sidebar-session-parent.ts";
@@ -176,7 +176,11 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     };
   });
   const header = createHeaderMenuPresentation(() => inputs.menuProps.readPresentationActions?.());
-  const props = merge(() => inputs.menuProps, panePresentation, header.props);
+  const props = createProjection(
+    () => ({ ...inputs.menuProps, ...panePresentation(), ...header.props() }),
+    null,
+    { key: "id" },
+  );
   const controls = inputs.controls;
   const presented = () => inputs.presented;
   const onAction = (action: HeaderMenuAction) => {

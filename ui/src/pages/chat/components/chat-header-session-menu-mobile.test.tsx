@@ -5,9 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { openSubmenu } from "../../../test-helpers/session-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createChatMobileHostFixture } from "../chat-mobile-host.test-support.ts";
 import { chatPaneLayoutModel } from "./chat-header-panel-actions.tsx";
-import type { HeaderSessionMenuPage } from "./chat-header-session-menu-mobile.tsx";
 import "./chat-header-session-menu.ts";
+import type { HeaderSessionMenuPage } from "./chat-header-session-menu-mobile.tsx";
+import { chatPaneHeaderSessionMenu, mountChatPaneHeader } from "./chat-pane-header.test-support.ts";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -315,3 +317,42 @@ it.each(["keyboard", "pointer", "close", "suspend", "newer focus", "dispose"] as
     }
   },
 );
+
+it("retains session actions while pane activity changes and applies current actions", async () => {
+  const sessionMenuAction = chatPaneHeaderSessionMenu();
+  const { container, update } = mountChatPaneHeader([], {
+    narrow: true,
+    mergedChrome: true,
+    detailsControl: {
+      mobile: true,
+      mobileHost: createChatMobileHostFixture("session"),
+      presentation: true,
+      setRef: vi.fn(),
+      elements: {},
+      chat: undefined,
+    },
+    sessionMenuAction,
+  });
+  const menu = container.querySelector("openclaw-chat-header-session-menu")!;
+  await menu.updateComplete;
+  expect(menu.openMenu()).toBe(true);
+  await import("./chat-header-session-menu-content.tsx");
+  await waitForSolid(() => expect(menu.querySelector('[value="mobile-copy"]')).not.toBeNull());
+  const panel = menu.querySelector(".chat-header-session-menu__panel")!;
+  const observer = new MutationObserver(() => {});
+  observer.observe(panel, { childList: true, subtree: true });
+  update({ runningSubagentCount: 1 });
+  const records = observer.takeRecords();
+  observer.disconnect();
+  expect(records).toHaveLength(0);
+  const onActivate = vi.fn();
+  update({
+    sessionMenuAction: {
+      ...sessionMenuAction,
+      sessionActions: [{ id: "example", label: "Example", icon: "plug", onActivate }],
+    },
+  });
+  await menu.updateComplete;
+  menu.querySelector<HTMLButtonElement>('[value="quick:example"]')!.click();
+  expect(onActivate).toHaveBeenCalledOnce();
+});
