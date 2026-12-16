@@ -14,8 +14,8 @@ For proof selection, follow the canonical
 This page is an index. The testing reference is documented on six pages, one
 per reader job. Open the page that matches your task.
 
-| Page                                                           | Read it when                                                                       |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Page                                                   | Read it when                                                                       |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------- |
 | [Run tests locally](test/local.md)                     | Focused local proof, the core command table, and optional full local runs.         |
 | [Control UI, TUI, and E2E lanes](test/lanes.md)        | Control UI, TUI, extension, Gateway, and live lane commands and fixture rules.     |
 | [Docker test suites](test/docker.md)                   | The weighted Docker scheduler, its knobs, and the notable Docker lanes.            |
