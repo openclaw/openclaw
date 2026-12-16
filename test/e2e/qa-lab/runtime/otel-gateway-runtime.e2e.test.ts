@@ -168,36 +168,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       toolOutputCallId?: string;
       toolOutput?: string;
     };
-    const scenarioRequests = await readDebug<ProviderRequest[]>(
-      `requests?after=${requestCursor.cursor}`,
-    );
-    const readPlans = scenarioRequests.filter((request) => request.plannedToolName === "read");
-    expect(readPlans).toHaveLength(1);
-    expect(readPlans[0]?.plannedToolCallId).toBeTruthy();
-    expect(readPlans[0]?.plannedWireToolName).toBe("exec");
-    expect(scenarioRequests).toHaveLength(3);
-    const continuation = scenarioRequests[1]!;
-    expect(continuation.toolOutputCallId).toBe(readPlans[0]?.plannedToolCallId);
-    expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);
-    expect(continuation.allInputText).not.toContain(CODE_MODE_RECONCILIATION_NEEDLE);
-    expect(continuation.body?.tools?.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["exec", "wait"]),
-    );
-    const continuationInput = continuation.body?.input ?? [];
-    for (const type of ["function_call", "function_call_output"]) {
-      expect(
-        continuationInput.filter(
-          (item) => item.type === type && item.call_id === readPlans[0]?.plannedToolCallId,
-        ),
-      ).toHaveLength(1);
-    }
-    const completionCheck = scenarioRequests[2]!;
-    const check = completionCheck.body?.input?.findLast((item) => item.role === "user");
-    expect(JSON.stringify(check?.content)).toContain(
-      "Continue unfinished work from the current results",
-    );
-    expect(completionCheck.plannedToolName).toBeUndefined();
-
+    // The bus can expose the answer before the tool-free completion check reaches the provider.
     const expectedTraceCounts = [1, 1, 3];
     const failureEvidence = await waitFor(
       () => {
@@ -228,6 +199,36 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     );
 
     expectTraceParents(failureEvidence.sameTrace, failureEvidence.toolError, expectedTraceCounts);
+
+    const scenarioRequests = await readDebug<ProviderRequest[]>(
+      `requests?after=${requestCursor.cursor}`,
+    );
+    const readPlans = scenarioRequests.filter((request) => request.plannedToolName === "read");
+    expect(readPlans).toHaveLength(1);
+    expect(readPlans[0]?.plannedToolCallId).toBeTruthy();
+    expect(readPlans[0]?.plannedWireToolName).toBe("exec");
+    expect(scenarioRequests).toHaveLength(3);
+    const continuation = scenarioRequests[1]!;
+    expect(continuation.toolOutputCallId).toBe(readPlans[0]?.plannedToolCallId);
+    expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);
+    expect(continuation.allInputText).not.toContain(CODE_MODE_RECONCILIATION_NEEDLE);
+    expect(continuation.body?.tools?.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["exec", "wait"]),
+    );
+    const continuationInput = continuation.body?.input ?? [];
+    for (const type of ["function_call", "function_call_output"]) {
+      expect(
+        continuationInput.filter(
+          (item) => item.type === type && item.call_id === readPlans[0]?.plannedToolCallId,
+        ),
+      ).toHaveLength(1);
+    }
+    const completionCheck = scenarioRequests[2]!;
+    const check = completionCheck.body?.input?.findLast((item) => item.role === "user");
+    expect(JSON.stringify(check?.content)).toContain(
+      "Continue unfinished work from the current results",
+    );
+    expect(completionCheck.plannedToolName).toBeUndefined();
 
     const successEvidence = activeReceiver.capturedSpans.find(
       (span) =>
