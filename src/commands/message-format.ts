@@ -67,7 +67,7 @@ function renderObjectSummary(payload: unknown, opts: FormatOpts): string {
 
   const rows = keys.slice(0, 20).map((k) => {
     const value = renderSummaryValue(obj[k]);
-    return { Key: k, Value: shortenText(value, 96) };
+    return { Key: k, Value: shortenText(value, k === "warning" ? 768 : 96) };
   });
   return renderTerminalSafeTable({
     width: opts.width,

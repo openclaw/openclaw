@@ -57,6 +57,18 @@ describe("normalizeMessageActionInput", () => {
     expect(canonical).not.toHaveProperty("thread_id");
   });
 
+  it.each(["send", "poll", "upload-file", "thread-reply", "thread-close"] as const)(
+    "normalizes numeric thread IDs before policy and dispatch for %s",
+    (action) => {
+      const normalize = (id: number) =>
+        normalizeMessageActionInput({ action, args: { target: "C1", thread_id: id } });
+      expect(normalize(77)).toMatchObject({ threadId: "77" });
+      for (const invalid of [77.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
+        expect(() => normalize(invalid)).toThrow(/safe integer/);
+      }
+    },
+  );
+
   it.each(["thread-close", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
     "requires explicit and consistent destinations for %s",
     (action) => {
@@ -67,6 +79,14 @@ describe("normalizeMessageActionInput", () => {
       expect(() => normalize({ to: "T1", channel_id: "T2" })).toThrow(/conflicting/);
       expect(() => normalize({ target: "C1", threadId: 6, thread_id: "7" })).toThrow(/conflicting/);
       expect(() => normalize({ target: "C1", thread_id: { id: 7 } })).toThrow(/string or number/);
+      expect(normalize({ target: "C1:topic:77", threadId: null, thread_id: 88 })).toMatchObject({
+        to: "C1:topic:77",
+        threadId: "88",
+      });
+      expect(normalize({ channelId: null, channel_id: "C1", threadId: "77" })).toMatchObject({
+        to: "C1",
+        threadId: "77",
+      });
       expect(normalize({ target: "C1", thread_id: "7" })).toMatchObject({
         to: "C1",
         threadId: "7",

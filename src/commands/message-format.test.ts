@@ -270,6 +270,13 @@ describe("formatMessageCliText send results", () => {
   });
 });
 
+it("shows the recovery instruction at the end of a long thread warning", () => {
+  const warning =
+    "The service applied the change, but the local topic directory could not be updated. Check the topic in Telegram before retrying.";
+  const output = render(actionResult("thread-close", { ok: true, warning }));
+  expect(output).toContain("retrying.");
+});
+
 it("preserves generic object primitive summaries", () => {
   const result = actionResult(
     "channel-info",
