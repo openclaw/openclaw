@@ -189,17 +189,11 @@ export function mergeProviderConfigWithPersona(params: {
   personaBinding: "applied" | "missing" | "none";
 } {
   if (!params.persona) {
-    return {
-      providerConfig: params.providerConfig,
-      personaBinding: "none",
-    };
+    return { providerConfig: params.providerConfig, personaBinding: "none" };
   }
   const personaProviderConfig = resolvePersonaProviderConfig(params.persona, params.providerId);
   if (!personaProviderConfig) {
-    return {
-      providerConfig: params.providerConfig,
-      personaBinding: "missing",
-    };
+    return { providerConfig: params.providerConfig, personaBinding: "missing" };
   }
   return {
     providerConfig: {

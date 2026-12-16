@@ -483,9 +483,6 @@ export type SpeechProviderPlugin = {
   models?: readonly string[];
   voices?: readonly string[];
   resolveConfig?: (ctx: SpeechProviderResolveConfigContext) => SpeechProviderConfig;
-  resolveModelOverride?: (
-    overrides: { model?: unknown; modelId?: unknown } | undefined,
-  ) => string | undefined;
   parseDirectiveToken?: (ctx: SpeechDirectiveTokenParseContext) => SpeechDirectiveTokenParseResult;
   resolveTalkConfig?: (ctx: SpeechProviderResolveTalkConfigContext) => SpeechProviderConfig;
   resolveTalkOverrides?: (

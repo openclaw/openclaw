@@ -79,13 +79,9 @@ function resolveXiaomiTtsProviderConfig(config: SpeechProviderConfig) {
   };
 }
 
-const resolveModelOverride: NonNullable<SpeechProviderPlugin["resolveModelOverride"]> = (
-  overrides,
-) => trimToUndefined(overrides?.model) ?? trimToUndefined(overrides?.modelId);
-
 function readXiaomiTtsOptions(options: SpeechProviderOverrides | undefined) {
   return {
-    model: resolveModelOverride(options),
+    model: trimToUndefined(options?.model) ?? trimToUndefined(options?.modelId),
     voice:
       trimToUndefined(options?.speakerVoice) ??
       trimToUndefined(options?.speakerVoiceId) ??
@@ -126,7 +122,6 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
     models: XIAOMI_TTS_MODELS,
     voices: XIAOMI_TTS_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeXiaomiTtsProviderConfig(rawConfig),
-    resolveModelOverride,
     parseDirectiveToken,
     listVoices: async () => XIAOMI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
     isConfigured,

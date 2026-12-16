@@ -2,7 +2,6 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import {
   buildTtsSystemPromptHint,
   createMockSpeechProvider,
@@ -181,20 +180,14 @@ describe("TTS runtime native voice-note routing", () => {
     ),
     { pinSource: "ignored persona", primary: undefined, modelKey: "model" },
     { pinSource: "ignored request", primary: undefined, modelKey: "modelId" },
-    { pinSource: "request alias", primary: undefined, modelKey: "modelId" },
-    { pinSource: "request alias", primary: undefined, modelKey: "model" },
   ])(
     "produces fallback audio after the $pinSource $modelKey fails with primary=$primary",
     async ({ pinSource, primary, modelKey }) => {
       const requestedModels: unknown[] = [];
       const audioBuffer = Buffer.from("fallback audio");
-      const aliasKey = modelKey === "model" ? "modelId" : "model";
-      const resolveModelOverride = (overrides: Record<string, unknown> | undefined) =>
-        normalizeOptionalString(overrides?.[pinSource === "request alias" ? aliasKey : modelKey]);
       installSpeechProviders([
         createMockSpeechProvider("mock", {
           models: ["primary", "pinned", "fallback"],
-          resolveModelOverride,
           resolveConfig: ({ rawConfig }) => {
             const providers = requireRecord(rawConfig.providers, "providers");
             const config = requireRecord(providers.mock, "mock provider");
@@ -205,11 +198,7 @@ describe("TTS runtime native voice-note routing", () => {
             };
           },
           synthesize: async ({ providerConfig, providerOverrides }) => {
-            const request = {
-              ...providerConfig,
-              ...providerOverrides,
-              [modelKey]: resolveModelOverride(providerOverrides) ?? providerConfig[modelKey],
-            };
+            const request = { ...providerConfig, ...providerOverrides };
             expect(request.speakerVoice).toBe("narrator");
             expect(request.instructions).toBe("Speak calmly.");
             requestedModels.push(request[modelKey]);
@@ -252,13 +241,11 @@ describe("TTS runtime native voice-note routing", () => {
         text: "Use my fallback voice model.",
         cfg,
         overrides:
-          pinSource === "request alias"
-            ? { providerOverrides: { mock: { [aliasKey]: "pinned" } } }
-            : pinSource === "directive"
-              ? { providerOverrides: { mock: pin } }
-              : pinSource === "ignored request"
-                ? { providerOverrides: { mock: { model: "fallback" } } }
-                : undefined,
+          pinSource === "directive"
+            ? { providerOverrides: { mock: pin } }
+            : pinSource === "ignored request"
+              ? { providerOverrides: { mock: { model: "fallback" } } }
+              : undefined,
       });
 
       expect(requestedModels).toEqual(["pinned", "fallback"]);
@@ -319,13 +306,6 @@ describe("TTS runtime native voice-note routing", () => {
     { pin: undefined, configKey: "modelId", ignoredRequestKey: "model", expected: ["fallback"] },
     { pin: undefined, configResolver: false, personaModelKey: "model", expected: ["fallback"] },
     { pin: undefined, configResolver: false, ignoredRequestKey: "model", expected: ["fallback"] },
-    {
-      pin: undefined,
-      configResolver: false,
-      modelReader: true,
-      personaModelKey: "model",
-      expected: ["fallback"],
-    },
     { pin: undefined, personaModelKey: "modelId", personaModel: "", expected: ["", "fallback"] },
   ])(
     "preserves sources with pin=$pin, override=$override, prepared=$prepareModel, personaKey=$personaModelKey, personaModel=$personaModel, ignoredRequestKey=$ignoredRequestKey and disableFallback=$disableFallback",
@@ -335,7 +315,6 @@ describe("TTS runtime native voice-note routing", () => {
       prepareModel,
       configKey = "modelId",
       configResolver = true,
-      modelReader,
       personaModelKey,
       personaModel = "pinned",
       ignoredRequestKey,
@@ -352,9 +331,6 @@ describe("TTS runtime native voice-note routing", () => {
                 const providerConfig = requireRecord(providers.mock, "mock provider");
                 return { [configKey]: providerConfig.modelId ?? providerConfig.model };
               }
-            : undefined,
-          resolveModelOverride: modelReader
-            ? (overrides) => normalizeOptionalString(overrides?.modelId)
             : undefined,
           prepareSynthesis: () =>
             prepareModel ? { providerOverrides: { modelId: prepareModel } } : undefined,
