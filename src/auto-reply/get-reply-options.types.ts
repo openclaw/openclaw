@@ -161,6 +161,22 @@ export type ReasoningStreamPayload = Pick<
 
 type ProgressCallbackResult = boolean | void;
 
+type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext" | "timestamp"> & {
+  id?: string;
+  omission?: "marked" | "hidden";
+};
+
+export type GroupHistorySnapshot = {
+  entries: readonly {
+    senderIds: readonly string[];
+    sender: string;
+    timestamp?: number;
+    mediaType?: string;
+    parts: GroupHistoryPart[];
+  }[];
+  truncated?: true;
+};
+
 export type GetReplyOptions = {
   pendingGroupHistory?: {
     owner: symbol;
@@ -174,9 +190,13 @@ export type GetReplyOptions = {
     retainQueuedRows?: (
       pending: () => readonly HistoryEntry[],
       until: AbortSignal,
+      onEdit?: () => void | Promise<void>,
     ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
+    capture?: (snapshot: GroupHistorySnapshot) => Promise<void>;
+    parts?: (entry: HistoryEntry) => readonly GroupHistoryPart[] | undefined;
+    truncated?: boolean;
   };
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   groupThreadReplyFormatter?: (

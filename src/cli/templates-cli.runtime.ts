@@ -211,9 +211,16 @@ export async function runTemplatesAddCommand(
         coordinate: { packageName: sourcePath },
         mode: request.mode,
         acknowledgeClawHubRisk: opts.acknowledgeClawhubRisk,
-        run: async (source, trust) => {
+        run: async (source, trust, persistSource) => {
           sourceRunStarted = true;
-          await runTemplatesAddFromSource(source, opts, config, request, trust);
+          await runTemplatesAddFromSource(
+            source,
+            opts,
+            config,
+            request,
+            trust,
+            source.source.scripts ? persistSource : undefined,
+          );
           sourceRunFinished = true;
         },
       });
@@ -263,6 +270,7 @@ async function runTemplatesAddFromSource(
   config: OpenClawConfig,
   request: TemplateAddLocalRequest,
   trust?: ClawHubTemplateTrust,
+  persistSource?: () => Promise<TemplateReadResult>,
 ): Promise<void> {
   if (!result.ok) {
     emitTemplateFailure(opts.json, formatTemplateDiagnostics(result.diagnostics), {
@@ -468,8 +476,12 @@ async function runTemplatesAddFromSource(
         });
         const { withLocalCronService } = await import("../cron/local-service.js");
         const { createTemplateCronGateway } = await import("../templates/cron-gateway.js");
-        const applied = await withLocalCronService(getRuntimeConfig, async (cron) =>
-          applyTemplateAddPlanStateless(plan, {
+        const applied = await withLocalCronService(getRuntimeConfig, async (cron) => {
+          if (persistSource) {
+            assertCurrent();
+            await persistSource();
+          }
+          return applyTemplateAddPlanStateless(plan, {
             ...conversation,
             config,
             assertCurrent,
@@ -484,8 +496,8 @@ async function runTemplatesAddFromSource(
             consentPlanIntegrity: plan.planIntegrity,
             runtime: opts.json ? { ...runtime, log: () => undefined } : runtime,
             cronGateway: createTemplateCronGateway(cron, getRuntimeConfig, assertCurrent),
-          }),
-        );
+          });
+        });
         if (applied.agentRetained && applied.status !== "complete") {
           await seedDeferredWorkspaceDefaults(
             plan.agent.workspace,

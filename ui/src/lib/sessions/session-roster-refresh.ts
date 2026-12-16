@@ -209,7 +209,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
           const mergeWithCurrent =
             !currentState.resultCached && append && requestOptions.offset !== undefined;
           const currentResult = currentState.resultCached ? null : currentState.result;
-          const observed = observations.accept(result, currentState, null, requestOptions.agentId);
+          const observed = observations.accept(result, currentState, requestOptions.agentId);
           let nextResult =
             observed && mergeWithCurrent && currentResult
               ? appendSessionResults(currentResult, observed)

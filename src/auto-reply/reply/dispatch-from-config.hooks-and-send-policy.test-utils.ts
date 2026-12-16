@@ -51,6 +51,25 @@ import { buildTestCtx } from "./test-ctx.js";
 
 const NO_VISIBLE_REPLY_FALLBACK_TEXT = MISSING_REPLY_NOTICE_TEXT;
 
+const fallbackNotice = {
+  text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
+  isError: true,
+  isStatusNotice: true,
+};
+
+function expectInboundClaim(
+  bindingId: string,
+  message: { channel: string; content: string; threadId?: number },
+) {
+  const [plugin, event, context] = firstMockCall(
+    hookMocks.runner.runInboundClaimForPluginOutcome,
+    "plugin inbound claim",
+  );
+  expect(plugin).toBe("openclaw-codex-app-server");
+  expect(event).toMatchObject(message);
+  expect(context).toMatchObject({ pluginBinding: { bindingId } });
+}
+
 function createThreadedSlackContext(
   sessionKey: string,
   body: string,
@@ -94,6 +113,21 @@ function createArchivedDiscordContext(to: string, sessionKey: string) {
 
 function groupSilenceConfig(group: "allow" | "disallow"): OpenClawConfig {
   return { agents: { defaults: { silentReply: { group } } } };
+}
+
+type DispatchArgs = Parameters<typeof dispatchReplyFromConfig>[0];
+
+function dispatchWithGroupSilenceDisallowed(
+  ctx: DispatchArgs["ctx"],
+  dispatcher: DispatchArgs["dispatcher"],
+  replyResolver: DispatchArgs["replyResolver"],
+) {
+  return dispatchReplyFromConfig({
+    ctx,
+    cfg: groupSilenceConfig("disallow"),
+    dispatcher,
+    replyResolver,
+  });
 }
 
 function createMentionedGroupContext(channel: "telegram" | "feishu" = "telegram") {
@@ -377,7 +411,6 @@ describe("before_dispatch hook", () => {
   });
 
   it("suppresses before_dispatch handled reply when sendPolicy is deny", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     hookMocks.runner.runBeforeDispatch.mockResolvedValue({ handled: true, text: "Blocked" });
     const dispatcher = createDispatcher();
@@ -408,9 +441,9 @@ describe("before_dispatch hook", () => {
 
 describe("sendPolicy deny — suppress delivery, not processing (#53328)", () => {
   beforeEach(describe2BeforeEach0);
+  beforeEach(setNoAbort);
 
   it("still calls the replyResolver when sendPolicy is deny", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -430,7 +463,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("passes suppressUserDelivery to tail reply_dispatch when sendPolicy is deny", async () => {
-    setNoAbort();
     diagnosticMocks.logMessageDispatchStarted.mockClear();
     diagnosticMocks.logMessageDispatchCompleted.mockClear();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
@@ -487,7 +519,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("suppresses final reply delivery when sendPolicy is deny", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "agent reply" }) satisfies ReplyPayload);
@@ -506,7 +537,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("suppresses private reply delivery without logging its text", async () => {
-    setNoAbort();
     globalMocks.logVerbose.mockClear();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
@@ -546,7 +576,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       required: true,
     },
   ])("only reports empty admitted output when required for $name", async ({ cfg, required }) => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = buildTestCtx({
@@ -565,11 +594,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     });
 
     if (required) {
-      expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
-        text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-        isError: true,
-        isStatusNotice: true,
-      });
+      expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(fallbackNotice);
     } else {
       expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     }
@@ -594,7 +619,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       cfg: groupSilenceConfig("disallow"),
     },
   ])("does not let a silence callback waive a required reply in $name", async ({ ctx, cfg }) => {
-    setNoAbort();
     const deliver = vi.fn(async () => {});
     const dispatcher = createReplyDispatcher({ deliver });
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -607,10 +631,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     await dispatcher.waitForIdle();
 
     expect(replyResolver).toHaveBeenCalledOnce();
-    expect(deliver).toHaveBeenCalledExactlyOnceWith(
-      { text: NO_VISIBLE_REPLY_FALLBACK_TEXT, isError: true, isStatusNotice: true },
-      { kind: "final" },
-    );
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(fallbackNotice, { kind: "final" });
     expect(result.noVisibleReplyFallbackDelivered).toBe(true);
     expect(result.deliberateSilentTerminalReply).toBeUndefined();
   });
@@ -618,7 +639,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it.each(["required", "optional", "blocked"] as const)(
     "preserves the public silence projection for an authoritative %s completion",
     async (completion) => {
-      setNoAbort();
       const dispatcher = createDispatcher();
       const result = await dispatchReplyFromConfig({
         ctx: buildTestCtx({ ChatType: "direct" }),
@@ -653,7 +673,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it.each(["internal event"] as const)(
     "does not add a missing-answer backstop after an empty %s",
     async (kind) => {
-      setNoAbort();
       const dispatcher = createDispatcher();
       const result = await dispatchReplyFromConfig({
         ctx: buildTestCtx({
@@ -687,7 +706,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   );
 
   it("does not send a second missing-answer notice after the system error settles", async () => {
-    setNoAbort();
     const deliver = vi.fn(async () => {});
     const dispatcher = createReplyDispatcher({ deliver });
     const result = await dispatchReplyFromConfig({
@@ -711,7 +729,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("does not infer terminal silence from a sibling NO_REPLY payload", async () => {
-    setNoAbort();
     const deliveredTexts: string[] = [];
     const dispatcher = createReplyDispatcher({
       deliver: vi.fn(async (payload) => {
@@ -741,7 +758,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   registerQueuedFollowupNoticeCases();
 
   it("does not report a pending continuation as an empty terminal reply", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: InternalGetReplyOptions) => {
       opts?.onPendingContinuation?.();
@@ -768,23 +784,13 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers core no-visible-reply fallback for disallowed empty mentioned group turns", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = createMentionedGroupContext("feishu");
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
-      text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-      isError: true,
-      isStatusNotice: true,
-    });
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(fallbackNotice);
     expect(result).toEqual({
       queuedFinal: true,
       counts: { tool: 0, block: 0, final: 0 },
@@ -800,7 +806,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   ] as const)(
     "keeps the missing-answer notice independent of run identity (supplied=%s, observed=%s, routed=%s)",
     async (runId, generatedRunId, routed) => {
-      setNoAbort();
       const dispatcher = createDispatcher();
       const onAgentRunStart = vi.fn();
       const replyOptions = { runId, onAgentRunStart };
@@ -824,16 +829,11 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
         replyResolver,
         replyOptions,
       });
-      const payload = {
-        text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-        isError: true,
-        isStatusNotice: true,
-      };
       if (routed) {
-        expect(firstRouteReplyCall().payload).toEqual(payload);
+        expect(firstRouteReplyCall().payload).toEqual(fallbackNotice);
         expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
       } else {
-        expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(payload);
+        expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(fallbackNotice);
       }
       expect(result.noVisibleReplyFallbackDelivered).toBe(true);
       expect(readAgentRunTerminalOutcome(result)).toBe(generatedRunId ? "completed" : undefined);
@@ -843,7 +843,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   );
 
   it("reports an active-run accepted turn as deferred instead of empty", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       const runState = resolveReplyOperationRunState(opts);
@@ -874,8 +873,13 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     });
   });
 
-  it("keeps room_event turns silent even when silence policy is disallow", async () => {
-    setNoAbort();
+  it.each([
+    { condition: "silence policy is disallow", mention: {} },
+    {
+      condition: "they carry a mention",
+      mention: { WasMentioned: true },
+    },
+  ] as const)("keeps room_event turns silent even when $condition", async ({ mention }) => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = buildTestCtx({
@@ -884,55 +888,17 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       Provider: "telegram",
       SessionKey: "agent:main:telegram:group:oc_group",
       InboundEventKind: "room_event",
+      ...mention,
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith({
-      text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-      isError: true,
-      isStatusNotice: true,
-    });
-    expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
-    expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
-  });
-
-  it("keeps room_event turns silent even when they carry a mention", async () => {
-    setNoAbort();
-    const dispatcher = createDispatcher();
-    const replyResolver = vi.fn(async () => undefined);
-    const ctx = buildTestCtx({
-      ChatType: "group",
-      Surface: "telegram",
-      Provider: "telegram",
-      SessionKey: "agent:main:telegram:group:oc_group",
-      InboundEventKind: "room_event",
-      WasMentioned: true,
-    });
-
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
-
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith({
-      text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-      isError: true,
-      isStatusNotice: true,
-    });
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith(fallbackNotice);
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
   });
 
   it("delivers fallback for mentioned group turns even when group silence is allowed", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = createMentionedGroupContext();
@@ -944,27 +910,17 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
-      text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-      isError: true,
-      isStatusNotice: true,
-    });
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(fallbackNotice);
     expect(result.noVisibleReplyFallbackDelivered).toBe(true);
   });
 
   it("does not deliver no-visible fallback when sendPolicy is deny", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = createMentionedGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(result.queuedFinal).toBe(false);
@@ -974,7 +930,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("does not deliver no-visible fallback under message_tool_only source delivery", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
@@ -997,7 +952,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("does not deliver no-visible fallback after observed reply delivery", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const observedReplyDelivery = vi.fn();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -1030,7 +984,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers routed fallback when routing drops an empty final without sending", async () => {
-    setNoAbort();
     mocks.routeReply.mockImplementation(async ({ payload }: { payload: ReplyPayload }) =>
       payload.text?.trim()
         ? { ok: true, delivered: true, messageId: "fallback-1" }
@@ -1040,12 +993,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => ({ text: "" }));
     const ctx = crossChannelGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
     const fallbackCall = mocks.routeReply.mock.calls.find(
       (call) =>
@@ -1058,36 +1006,24 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("keeps eligibility when an empty routed final precedes a suppressed fallback", async () => {
-    setNoAbort();
     mocks.routeReply.mockResolvedValue({ ok: true, delivered: false, suppressed: true });
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "" }));
     const ctx = crossChannelGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     expect(result.noVisibleReplyFallbackEligible).toBe(true);
   });
 
   it("does not report a hook-suppressed routed fallback as delivered", async () => {
-    setNoAbort();
     mocks.routeReply.mockResolvedValue({ ok: true, delivered: false, suppressed: true });
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = crossChannelGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
     expect(result.queuedFinal).toBe(false);
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
@@ -1095,7 +1031,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("does not deliver no-visible fallback after a routed media-only block", async () => {
-    setNoAbort();
     mocks.routeReply.mockResolvedValue({
       ok: true,
       delivered: true,
@@ -1108,12 +1043,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     });
     const ctx = crossChannelGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
     const fallbackCall = mocks.routeReply.mock.calls.find(
       (call) =>
@@ -1125,7 +1055,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("does not deliver no-visible fallback after streamed blocks invisible to dispatcher counts", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       await opts?.onBlockReply?.({ text: "Streamed answer content." });
@@ -1133,23 +1062,13 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     });
     const ctx = createMentionedGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith({
-      text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-      isError: true,
-      isStatusNotice: true,
-    });
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith(fallbackNotice);
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
   });
 
   it("does not duplicate a final accepted by a legacy dispatcher", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     delete dispatcher.supportsSettledReceipt;
     dispatcher.waitForIdle = vi.fn(async () => {});
@@ -1165,27 +1084,16 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
       text: "Legacy final answer.",
     });
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith({
-      text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-      isError: true,
-      isStatusNotice: true,
-    });
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
   });
 
   it("does not infer receipt visibility from a custom dispatcher's queued block", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     dispatcher.getQueuedCounts = vi.fn(() => ({ tool: 0, block: 1, final: 0 }));
     const replyResolver = vi.fn(async () => undefined);
     const ctx = createMentionedGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
     expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
     expect(result.queuedFinal).toBe(true);
@@ -1194,31 +1102,20 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("keeps no-visible fallback eligible when core fallback delivery fails", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     dispatcher.sendFinalReply = vi.fn(() => false);
     const replyResolver = vi.fn(async () => undefined);
     const ctx = createMentionedGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
-      text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
-      isError: true,
-      isStatusNotice: true,
-    });
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(fallbackNotice);
     expect(result.queuedFinal).toBe(false);
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     expect(result.noVisibleReplyFallbackEligible).toBe(true);
   });
 
   it("delivers routed fallback when a suppressed contentful final settles invisible", async () => {
-    setNoAbort();
     mocks.routeReply.mockImplementation(async (paramsUnknown: unknown) => {
       const params = paramsUnknown as { payload?: { text?: string } };
       return params.payload?.text === NO_VISIBLE_REPLY_FALLBACK_TEXT
@@ -1229,12 +1126,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => ({ text: "real answer" }));
     const ctx = crossChannelGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
 
     const fallbackCall = mocks.routeReply.mock.calls.find(
       (call) =>
@@ -1246,7 +1138,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers fallback when a queued streamed block is cancelled before delivery", async () => {
-    setNoAbort();
     const deliver = vi.fn(async (_payload: ReplyPayload) => {});
     const dispatcher = createReplyDispatcher({
       deliver,
@@ -1258,12 +1149,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     });
     const ctx = createMentionedGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
 
@@ -1275,7 +1161,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it.each([undefined, "Working"])(
     "keeps eligibility when a hook cancels the queued fallback after status %s",
     async (status) => {
-      setNoAbort();
       const deliver = vi.fn(async (_payload: ReplyPayload) => {});
       const dispatcher = createReplyDispatcher({
         deliver,
@@ -1299,7 +1184,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   );
 
   it("delivers fallback when a beforeDeliver hook cancels the model final", async () => {
-    setNoAbort();
     const deliver = vi.fn(async (_payload: ReplyPayload) => {});
     const dispatcher = createReplyDispatcher({
       deliver,
@@ -1309,12 +1193,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => ({ text: "cancelled answer" }));
     const ctx = createMentionedGroupContext();
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
 
@@ -1324,7 +1203,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("suppresses tool result delivery when sendPolicy is deny", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
     let capturedOnToolResult: ((payload: ReplyPayload) => Promise<void>) | undefined;
@@ -1350,7 +1228,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("suppresses block reply delivery when sendPolicy is deny", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
     let capturedOnBlockReply:
@@ -1378,7 +1255,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers replies normally when sendPolicy is allow", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "agent reply" }) satisfies ReplyPayload);
@@ -1396,7 +1272,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers provider conversation-state runner payloads as outbound channel replies", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const exactProviderError = "Custom tool call output is missing for call id: call_live_123.";
     const dispatcher = createDispatcher();
@@ -1431,7 +1306,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers replies normally when sendPolicy is unset (defaults to allow)", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "s1",
       updatedAt: 0,
@@ -1504,7 +1378,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("rejects archived plugin-bound work before the plugin handler runs", async () => {
-    setNoAbort();
     mockPluginBindingClaim(
       {
         status: "handled",
@@ -1557,7 +1430,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   ])(
     "restores admitted archived channel work before reply-operation admission: $name",
     async ({ blocked, suppliedOwner }) => {
-      setNoAbort();
       const sessionId = "archived-channel-session";
       const sessionKey = "agent:main:discord:channel:restored-test";
       const archivedAt = Date.now() - 1_000;
@@ -1632,7 +1504,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   );
 
   it("does not add a lifecycle parent lookup for an ordinary healthy threaded turn", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "healthy-thread-session",
       updatedAt: Date.now(),
@@ -1657,7 +1528,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("skips plugin-bound claim hook under deny and falls through to suppressed agent dispatch", async () => {
-    setNoAbort();
     mockPluginBindingClaim();
     mockPluginBoundDiscordBinding({
       bindingId: "binding-deny",
@@ -1785,7 +1655,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   }>)(
     "routes plugin-owned bindings under message-tool-only source delivery: $name",
     async (params) => {
-      setNoAbort();
       mockPluginBindingClaim({
         status: "handled",
         result: params.pluginReply
@@ -1841,7 +1710,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   );
 
   it("keeps unmentioned plugin-bound fallback from ordinary group agent dispatch", async () => {
-    setNoAbort();
     mockPluginBindingClaim({
       status: "no_handler",
     });
@@ -1863,19 +1731,10 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       counts: { tool: 0, block: 0, final: 0 },
       sourceReplyDeliveryMode: "message_tool_only",
     });
-    const claimCall = firstMockCall(
-      hookMocks.runner.runInboundClaimForPluginOutcome,
-      "plugin inbound claim",
-    );
-    expect(claimCall[0]).toBe("openclaw-codex-app-server");
-    expect(claimCall[1]).toMatchObject({
+    expectInboundClaim("binding-message-tool-fallback", {
       channel: "telegram",
       content: "observed message",
       threadId: 11,
-    });
-    const claimContext = claimCall[2] as { pluginBinding?: { bindingId?: string } };
-    expect(claimContext.pluginBinding).toMatchObject({
-      bindingId: "binding-message-tool-fallback",
     });
     expect(replyResolver).not.toHaveBeenCalled();
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
@@ -1894,7 +1753,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       expectedDispatches: 0,
     },
   ])("$name", async ({ groupRequireMention, expectedDispatches }) => {
-    setNoAbort();
     mockPluginBindingClaim({
       status: "no_handler",
     });
@@ -1933,18 +1791,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       createMessageToolOnlyDispatchArgs(ctx, dispatcher, replyResolver),
     );
 
-    const claimCall = firstMockCall(
-      hookMocks.runner.runInboundClaimForPluginOutcome,
-      "plugin inbound claim",
-    );
-    expect(claimCall[0]).toBe("openclaw-codex-app-server");
-    expect(claimCall[1]).toMatchObject({
+    expectInboundClaim("binding-imessage-always-on-fallback", {
       channel: "imessage",
       content: "observed message",
-    });
-    const claimContext = claimCall[2] as { pluginBinding?: { bindingId?: string } };
-    expect(claimContext.pluginBinding).toMatchObject({
-      bindingId: "binding-imessage-always-on-fallback",
     });
     expect(replyResolver).toHaveBeenCalledTimes(expectedDispatches);
     expect(result.queuedFinal).toBe(false);
@@ -1955,7 +1804,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("lets authorized control commands without CommandSource escape plugin-bound fallback", async () => {
-    setNoAbort();
     mockPluginBindingClaim({
       status: "no_handler",
     });
@@ -1987,7 +1835,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("keeps unauthorized native commands on the plugin-bound claim path", async () => {
-    setNoAbort();
     mockPluginBindingClaim();
     hookMocks.runner.runInboundClaimForPluginOutcome.mockClear();
     mockTelegramTopicPluginBinding("binding-native-unauthorized");
@@ -2009,22 +1856,14 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    const claimCall = firstMockCall(
-      hookMocks.runner.runInboundClaimForPluginOutcome,
-      "plugin inbound claim",
-    );
-    expect(claimCall[0]).toBe("openclaw-codex-app-server");
-    expect(claimCall[1]).toMatchObject({
+    expectInboundClaim("binding-native-unauthorized", {
       channel: "telegram",
       content: "/status",
     });
-    const claimContext = claimCall[2] as { pluginBinding?: { bindingId?: string } };
-    expect(claimContext.pluginBinding).toMatchObject({ bindingId: "binding-native-unauthorized" });
     expect(replyResolver).not.toHaveBeenCalled();
   });
 
   it("keeps structured normal command turns on the plugin-bound claim path", async () => {
-    setNoAbort();
     mockPluginBindingClaim();
     hookMocks.runner.runInboundClaimForPluginOutcome.mockClear();
     mockTelegramTopicPluginBinding("binding-structured-normal-turn");
@@ -2051,24 +1890,14 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    const claimCall = firstMockCall(
-      hookMocks.runner.runInboundClaimForPluginOutcome,
-      "plugin inbound claim",
-    );
-    expect(claimCall[0]).toBe("openclaw-codex-app-server");
-    expect(claimCall[1]).toMatchObject({
+    expectInboundClaim("binding-structured-normal-turn", {
       channel: "telegram",
       content: "/think high through this",
-    });
-    const claimContext = claimCall[2] as { pluginBinding?: { bindingId?: string } };
-    expect(claimContext.pluginBinding).toMatchObject({
-      bindingId: "binding-structured-normal-turn",
     });
     expect(replyResolver).not.toHaveBeenCalled();
   });
 
   it("keeps message-tool-only source delivery private while still processing the turn", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const callbacks = {
@@ -2152,7 +1981,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("treats message-tool-only observed delivery as visible for fallback eligibility", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const observedReplyDelivery = vi.fn();
@@ -2186,7 +2014,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("preserves hook-blocked metadata when source delivery is message-tool-only", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const blockedReply = setReplyPayloadMetadata(
@@ -2217,7 +2044,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("suppresses fast auto progress in message-tool-only mode without verbose progress", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -2240,7 +2066,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers fast auto progress in message-tool-only mode when verbose progress is on", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const payload = {
@@ -2276,7 +2101,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   ] as const)(
     "suppresses $label fast auto progress for room-event message-tool-only turns",
     async ({ forceToolResultProgress, verboseLevel }) => {
-      setNoAbort();
       sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", {
         verboseLevel,
       });
@@ -2321,7 +2145,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   registerFastAutoProgressCases();
 
   it("lets the channel own forced tool progress at verbosity off", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const onToolResult = vi.fn(() => false);
@@ -2398,7 +2221,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   ] satisfies Array<{ label: string; payload: ReplyPayload }>)(
     "keeps forced $label durable when channel progress is available",
     async ({ payload }) => {
-      setNoAbort();
       sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
       const dispatcher = createDispatcher();
       const onToolResult = vi.fn(() => false);
@@ -2429,7 +2251,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   );
 
   it("delivers forced tool progress in message-tool-only mode without verbose progress", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -2458,7 +2279,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers verbose tool progress in message-tool-only mode", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const onToolResult = vi.fn(() => false);
@@ -2491,7 +2311,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("delivers marked runtime failure notices in message-tool-only mode", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const failureNotice = setReplyPayloadMetadata(

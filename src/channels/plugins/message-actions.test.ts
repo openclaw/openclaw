@@ -134,6 +134,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("rejects direct actions on a disabled channel before asking the adapter", async () => {
+  register();
+  await expect(dispatch({ cfg: { channels: { discord: { enabled: false } } } })).rejects.toThrow(
+    "Channel discord is disabled",
+  );
+  expect(supportsAction).not.toHaveBeenCalled();
+  expect(handleAction).not.toHaveBeenCalled();
+});
+
 it.each([undefined, "trusted-user"])("gates moderation sender: %s", async (sender) => {
   register({
     actions: {
@@ -458,8 +467,8 @@ function discoveryPlugin(
   };
 }
 
-function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>, id = "demo") {
-  activate(discoveryPlugin(id, () => description));
+function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>) {
+  activate(discoveryPlugin("demo", () => description));
 }
 
 function activateCapabilities() {

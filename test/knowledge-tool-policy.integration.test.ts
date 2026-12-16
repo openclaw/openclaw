@@ -944,7 +944,7 @@ it("asks the session creator only for history operations the participant's sende
     "held history",
   );
   const request = vi.mocked(requestParticipationToolAccess);
-  request.mockResolvedValue({ status: "allowed" });
+  request.mockResolvedValue({ status: "allowed", forSession: false });
   onTestFinished(() => {
     request.mockReset();
   });

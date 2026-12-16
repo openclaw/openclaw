@@ -38,6 +38,7 @@ import {
   isOpenClawBridgeCommand,
   resolveAgentCommand,
   splitCommandParts,
+  withNpmPackagePrefix,
   type AcpxAgentCommand,
 } from "./command-line.js";
 import {
@@ -443,7 +444,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       launchScope: this.launchLeaseScope,
       wrapperRoot: this.wrapperRoot,
     });
-    this.agentRegistry = options.agentRegistry;
+    const wrapperRoot = this.wrapperRoot;
+    this.agentRegistry = wrapperRoot
+      ? {
+          resolve: (agentName) =>
+            withNpmPackagePrefix(options.agentRegistry.resolve(agentName), wrapperRoot),
+          list: () => options.agentRegistry.list(),
+        }
+      : options.agentRegistry;
     this.scopedAgentRegistry = {
       resolve: (agentName) => {
         const launch = this.launchCommandScope.getStore();
@@ -1111,12 +1119,17 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     generation: AcpxGeneration,
   ): Promise<OpenClawRuntimeHandle> {
     assertSupportedRuntimeSessionMode(logicalInput.mode);
-    const command =
+    const resolvedCommand =
       logicalInput.agentCommand ??
       resolveAgentCommand({
         agentName: logicalInput.agent,
         agentRegistry: this.agentRegistry,
       });
+    // Reuse checks and the launch must agree on the npm-prefixed command.
+    const command =
+      resolvedCommand && this.wrapperRoot
+        ? withNpmPackagePrefix(resolvedCommand, this.wrapperRoot)
+        : resolvedCommand;
     const delegate = this.generationRegistry.resolveDelegate(
       generation,
       resolveBridgeSession(logicalInput)?.native === true,
