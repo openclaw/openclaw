@@ -7,6 +7,7 @@ import {
   isClaudeStopHookNotification,
   isClaudeSubagentRecord,
   isClaudeSyntheticNoResponse,
+  isClaudeToolUseBlockType,
 } from "./cli-output-records.js";
 
 export function createClaudeNativeReplies(
@@ -49,7 +50,10 @@ export function createClaudeNativeReplies(
           sourceText.startsWith(current) ? sourceText : current + sourceText,
         "",
       );
-      if (acceptedText.trim() !== text.trim()) {
+      if (
+        acceptedText.trim() !== text.trim() &&
+        candidates.at(-1)?.reply.text.trim() !== text.trim()
+      ) {
         return;
       }
       for (const { reply } of candidates) {
@@ -96,16 +100,21 @@ export function createClaudeNativeReplies(
         return false;
       }
       const { content, id } = record.message;
-      const raw =
-        Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
-          ? content
-              .flatMap((block) =>
-                isRecord(block) && block.type === "text" && typeof block.text === "string"
-                  ? [block.text]
-                  : [],
-              )
-              .join("")
-          : "";
+      let raw = "";
+      let segmentText = "";
+      if (Array.isArray(content) && !isClaudeSyntheticNoResponse(record)) {
+        for (const block of content) {
+          if (!isRecord(block)) {
+            continue;
+          }
+          if (isClaudeToolUseBlockType(block.type)) {
+            segmentText = "";
+          } else if (block.type === "text" && typeof block.text === "string") {
+            raw += block.text;
+            segmentText += block.text;
+          }
+        }
+      }
       const text = claudeVisibleText(raw);
       if (!text) {
         return false;
@@ -130,7 +139,11 @@ export function createClaudeNativeReplies(
           replies.clear();
           segmentHasReplies = true;
         }
-        replies.set(externalId, { reply, sourceText });
+        replies.set(externalId, {
+          reply,
+          sourceText:
+            claudeVisibleText(segmentText) + segmentText.slice(segmentText.trimEnd().length),
+        });
       }
       return raw;
     },

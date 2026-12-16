@@ -361,6 +361,53 @@ it.each([
   },
 );
 
+it("keeps an accepted post-tool answer in mixed cumulative native history", async () => {
+  const { target, context } = await prepareHistoryRun("mixed-held", "mixed-held-run");
+  const replies: CliNativeReply[] = [];
+  const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
+  const note = { type: "text", text: "Checking." };
+  const tool = { type: "tool_use", id: "read", name: "Read", input: {} };
+  const answer = { type: "text", text: "The answer is 42." };
+  const snapshot = (uuid: string, content: unknown[], id = "parent") => ({
+    type: "assistant",
+    uuid,
+    message: { id, role: "assistant", stop_reason: null, content },
+  });
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native-mixed" },
+      snapshot("note", [note]),
+      snapshot("tool", [note, tool]),
+      snapshot("answer", [note, tool, answer]),
+      { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
+      snapshot("final", [{ type: "text", text: "Done." }], "child"),
+      { type: "result", subtype: "success", result: "Done." },
+      "",
+    ),
+  );
+  parser.finish();
+  execute.mockImplementationOnce(async (_context, _session, options) => {
+    for (const reply of replies) {
+      options?.onNativeReply?.(reply);
+    }
+    return parser.getOutput();
+  });
+  await runPreparedCliAgent(context);
+  const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+  expect(history).toHaveLength(4);
+  expect(history.slice(0, 2)).toMatchObject([
+    { __openclaw: { externalId: "note" }, openclawStreamFallback: { source: "segment" } },
+    { __openclaw: { externalId: "tool" }, openclawStreamFallback: { source: "segment" } },
+  ]);
+  expect(history[2]).toMatchObject({
+    __openclaw: { externalId: "answer" },
+    content: [{ text: note.text + answer.text }],
+  });
+  expect(history[2]).not.toHaveProperty("openclawStreamFallback");
+  expect(history[3]).toMatchObject({ content: [{ text: "Done." }] });
+  expect(history[3]).not.toHaveProperty("openclawStreamFallback");
+});
+
 it.each([
   { transformed: false, interrupted: false, yielded: false },
   { transformed: true, interrupted: false, yielded: false },
