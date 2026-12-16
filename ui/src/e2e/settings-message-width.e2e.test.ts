@@ -8,13 +8,14 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { expectRequestCounts } from "./model-setup-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Settings message width" });
 
 suite.define(() => {
-  it("retains the last valid reading width when CSS math is mistyped", async () => {
+  it("keeps the last valid message width until it is cleared or reset", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      await installMockGateway(page, {
+      const gateway = await installMockGateway(page, {
         historyMessages: [{ role: "assistant", content: "A comfortable reading column." }],
       });
       const settingsUrl = `${suite.server.baseUrl}settings/appearance#settings-appearance-chat`;
@@ -80,8 +81,31 @@ suite.define(() => {
       await widthInput.fill("");
       await widthInput.press("Tab");
       await browserExpect.poll(storedWidth).toBeUndefined();
+      const reset = page
+        .locator('[id="local.chatMessageMaxWidth"]')
+        .getByRole("button", { name: "Reset", exact: true });
+      await browserExpect(reset).toBeDisabled();
+      const terminalFont = page.locator("[data-settings-terminal-font]");
+      await terminalFont.fill("Menlo");
+      await widthInput.fill("960px");
+      await widthInput.press("Tab");
+      await browserExpect.poll(storedWidth).toBe("960px");
+      await widthInput.fill("calc(100%-2rem)");
+      await widthInput.press("Tab");
+      await browserExpect(widthInput).toHaveJSProperty("validationMessage", rejected.message);
+      await reset.click();
+      await browserExpect(widthInput).toHaveValue("");
+      await browserExpect(widthInput).toHaveJSProperty("validationMessage", "");
+      await browserExpect.poll(storedWidth).toBeUndefined();
+      await expectRequestCounts(gateway, {
+        "config.patch": 0,
+        "users.prefs.set": 0,
+        "sessions.patch": 0,
+      });
       await page.reload();
       await browserExpect(widthInput).toHaveValue("");
+      await browserExpect(reset).toBeDisabled();
+      await browserExpect(terminalFont).toHaveValue("Menlo");
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
       await transcript.getByText("A comfortable reading column.").waitFor();
       expect(await transcript.evaluate((element) => getComputedStyle(element).maxWidth)).toBe(

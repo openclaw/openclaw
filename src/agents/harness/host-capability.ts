@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
@@ -13,6 +14,7 @@ import { prepareSystemRunMutableFileApproval } from "../../infra/system-run-appr
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import {
+  bindGatewayContextResolver,
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -29,6 +31,7 @@ import {
 import type { SkillEntry } from "../../skills/types.js";
 import {
   getAdmittedRunDelegatedAuthority,
+  prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
   retainAdmittedRunBeforeToolCallRecovery,
 } from "../admitted-run-context.js";
@@ -168,10 +171,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
       ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
       : undefined;
-  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
-    admittedRunContext: attempt.admittedRunContext,
-    receiptAuthority: assertActive,
-    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
+  const callerSource = {
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
     userTurnEntryId: userTurnEntryId(),
@@ -180,6 +180,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
     turnSourceAccountId: attempt.agentAccountId,
     turnSourceThreadId: attempt.currentThreadTs,
+  };
+  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
+    ...callerSource,
+    admittedRunContext: attempt.admittedRunContext,
+    receiptAuthority: assertActive,
+    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
   });
   const workspaceReadiness = prepareHostWorkspaceReadiness(sessionKey, assertActive);
   const observeCoreTtsToolResult = (result: unknown) => {
@@ -397,6 +403,48 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       release: recovery.release,
       runBeforeToolCall: async (request) =>
         await runBeforeToolCallWithAssertion(assertRecoveryActive, request),
+      withApproval: async (signal, run) => {
+        if (!callerIdentity || sourceCaller?.workerTurnClaim || denyToolCalls) {
+          return undefined;
+        }
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          assertRecoveryActive();
+        };
+        assertCurrent();
+        const admission = prepareSystemAgentRunAdmission(
+          config ?? {},
+          `native-approval:${randomUUID()}`,
+          callerIdentity.agentId,
+          "native-child-approval",
+          assertCurrent,
+          callerIdentity.operatorAuthority,
+        );
+        try {
+          const admittedRunContext = await admission.admit("plugin-harness");
+          bindGatewayContextResolver(admittedRunContext, callerIdentity.gatewayContextResolver);
+          const caller = createAdmittedGatewayToolCallerIdentity({
+            ...callerSource,
+            admittedRunContext,
+            approvalSignals: [signal],
+          });
+          return await withGatewayToolCallerIdentity(caller, () =>
+            run({
+              ...createGatewayApprovalBroker({
+                pluginId: params.pluginId,
+                assertActive: admission.assertCurrent,
+                withCaller: (operation) => operation(),
+              }),
+              assertActive: admission.assertCurrent,
+              prepareMutableFileApproval: prepareSystemRunMutableFileApproval,
+              runBeforeToolCall: (request) =>
+                runBeforeToolCallWithAssertion(admission.assertCurrent, request),
+            }),
+          );
+        } finally {
+          admission.close();
+        }
+      },
     };
   });
 

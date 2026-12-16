@@ -277,7 +277,8 @@ async function removeDefaultAuthProfile(
 
 async function discoverForSetup(
   ctx: ProviderAppGuidedSetupContext,
-  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
+  server: LlamaServerIdentity,
+  availabilityOnly = false,
 ) {
   const provider = ctx.config.models?.providers?.[server.id];
   if (provider?.localService) {
@@ -311,7 +312,8 @@ async function discoverForSetup(
     const discovery = await discoverLlamaServer({
       server,
       baseUrl: provider?.baseUrl ?? server.defaultOrigin,
-      requireAppListener: server.id === LLAMA_APP_SERVER.id && !provider,
+      requireAppListener: server.id === LLAMA_APP_SERVER.id && (!provider || availabilityOnly),
+      availabilityOnly,
       apiKey,
       headers,
       allowPrivateNetwork: provider?.request?.allowPrivateNetwork,
@@ -324,6 +326,12 @@ async function discoverForSetup(
   } catch {
     return null;
   }
+}
+
+export async function detectLlamaAppAvailability(
+  ctx: ProviderAppGuidedSetupContext,
+): Promise<boolean> {
+  return (await discoverForSetup(ctx, LLAMA_APP_SERVER, true)) !== null;
 }
 
 export async function detectLlamaServerSetup(
