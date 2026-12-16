@@ -158,6 +158,7 @@ export function captureExecRequestProcessOwnership(source?: ExecRequestIdentity)
     });
   return (independentService: boolean) => ({
     requestOwners: independentService ? undefined : requestOwners,
+    wakeOwners: independentService ? requestOwners : undefined,
     independentService,
     accessLossOwners: independentService ? forkExecRequestOwners(requestOwners) : undefined,
   });
@@ -194,6 +195,17 @@ export function captureExecRequestOwners(
 ): readonly ExecRequestOwner[] | undefined {
   const turn = state.context.getStore();
   return turn && matchesExecRequestTurn(turn.identity, identity) ? turn.owners : undefined;
+}
+
+export function captureExecWaitOwners(
+  runId: string,
+  { agentId, sessionKey }: Pick<ExecRequestIdentity, "agentId" | "sessionKey">,
+): readonly ExecRequestOwner[] | undefined {
+  const turn = state.context.getStore();
+  return turn?.identity.runId === runId &&
+    matchesExecRequestSession(turn.identity, { agentId, sessionKey })
+    ? turn.owners
+    : undefined;
 }
 
 export function captureExecRequestCustody(

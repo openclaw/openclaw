@@ -181,7 +181,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       execStallNoticed.has(session) ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun ||
+      session.resumesYieldedRun !== undefined ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit

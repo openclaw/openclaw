@@ -6,7 +6,7 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import type { ExecRequestOwner } from "../infra/exec-request-context.js";
+import { captureExecWaitOwners, type ExecRequestOwner } from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -136,6 +136,7 @@ export interface ProcessSession {
   backgrounded: boolean;
   independentService?: true;
   accessLossOwners?: readonly ExecRequestOwner[];
+  wakeOwners?: readonly ExecRequestOwner[];
   adopted?: {
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
   };
@@ -327,6 +328,7 @@ export function waitForExecYieldWake(runId: string, sessionKey: string, signal: 
 
 function releaseYieldWaiter(session: ProcessSession) {
   detachYieldWaiter(session);
+  delete session.wakeOwners;
   if (session.yieldWakeListeners) {
     notifyListeners(session.yieldWakeListeners, adoptedExitNotices.has(session));
     delete session.yieldWakeListeners;
@@ -353,23 +355,28 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
     waiters.set(session, session.notifySessionTarget?.sessionKey);
     yieldWaiters.set(runId, waiters);
     session.yieldWaiterRunId = runId;
+    if (session.independentService) {
+      session.wakeOwners = captureExecWaitOwners(runId, session);
+    }
   }
   const rearm = session.resumesYieldedRun === false;
   if (!session.resumesYieldedRun) {
     session.resumesYieldedRun = true;
     queueProcessChange(session);
   }
-  return rearm ? session.durable?.setWakeRetired?.(false) : undefined;
+  if (rearm) {
+    exitWakeRecorder?.backgrounded(session);
+    return session.durable?.setWakeRetired?.(false);
+  }
+  return undefined;
 }
 
-export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+export function retireExecExitWakes(sessions: readonly ProcessSession[]) {
   const writes: Promise<void>[] = [];
-  for (const session of yieldWaiters.get(runId)?.keys() ?? []) {
-    if (!matchesProcessOwner(session, { agentId, sessionKey })) {
-      continue;
-    }
+  for (const session of sessions) {
     releaseYieldWaiter(session);
     session.resumesYieldedRun = false;
+    exitWakeRecorder?.exited(session);
     const write = session.durable?.setWakeRetired?.(true);
     if (write) {
       writes.push(write);
@@ -378,6 +385,14 @@ export function retireExecYieldWake(runId: string, sessionKey: string, agentId?:
     queueProcessChange(session);
   }
   return writes;
+}
+
+export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+  return retireExecExitWakes(
+    Array.from(yieldWaiters.get(runId)?.keys() ?? []).filter((session) =>
+      matchesProcessOwner(session, { agentId, sessionKey }),
+    ),
+  );
 }
 
 export function isProcessSessionIdTaken(id: string): boolean {
@@ -692,7 +707,7 @@ export function recordNotifyOnExitRemoval(
 }
 
 export function beginNotifyOnExit(session: ProcessSession) {
-  if (session.yieldWaiterRunId) {
+  if (session.yieldWaiterRunId || session.wakeOwners) {
     pendingYieldWakes.add(session);
   }
 }
