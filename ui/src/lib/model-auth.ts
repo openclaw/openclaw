@@ -26,6 +26,12 @@ export function needsAccountReconnect(profile: ModelAuthStatusProfile): boolean 
   );
 }
 
+export function hasDirectAccountRecovery(profile: ModelAuthStatusProfile): boolean {
+  return (
+    profile.type === "oauth" || (profile.type === "api_key" && profile.logoutSupported === true)
+  );
+}
+
 export function hasRoutineOAuthExpiry(
   status: "expired" | "expiring",
   profiles: readonly ModelAuthStatusProfile[],

@@ -199,14 +199,12 @@ describe("model auth attention", () => {
       expect(items.map((item) => [item.inlineAction?.label, item.meta?.context])).toEqual(expected);
     },
   );
-  it("opens provider settings for a rejected key managed outside OpenClaw", () => {
+  it.each([
+    { type: "api_key", status: "static", reconnectRequired: true },
+    { type: "token", status: "expired", logoutSupported: true },
+  ] as const)("opens provider settings for a $type without a direct repair", (profile) => {
     const snapshot = authStatus(1, "ok");
-    snapshot.providers[0]!.profiles.push({
-      profileId: "openai:managed",
-      type: "api_key",
-      status: "static",
-      reconnectRequired: true,
-    });
+    snapshot.providers[0]!.profiles.push({ profileId: "openai:managed", ...profile });
     expect(authItems("main", snapshot)[0]?.action).toEqual({
       kind: "navigate",
       routeId: "model-providers",

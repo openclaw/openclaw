@@ -9,7 +9,11 @@ import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
 import { modelAccountLabel } from "../../lib/model-account-label.ts";
-import { canonicalModelAuthProviderId, needsAccountReconnect } from "../../lib/model-auth.ts";
+import {
+  canonicalModelAuthProviderId,
+  hasDirectAccountRecovery,
+  needsAccountReconnect,
+} from "../../lib/model-auth.ts";
 import { buildModelProviderCards } from "./data.ts";
 import { hasProviderAccounts } from "./profiles-view.tsx";
 
@@ -156,20 +160,17 @@ export function connectAction(
     );
     for (const provider of providers) {
       const profile = provider.profiles.find((entry) => entry.profileId === connectProfile);
-      if (!profile || !needsAccountReconnect(profile)) {
+      if (!profile || !needsAccountReconnect(profile) || !hasDirectAccountRecovery(profile)) {
         continue;
       }
-      if (profile.type !== "api_key") {
-        const signInAs = modelAccountLabel(
-          profile,
-          providers.flatMap((entry) => entry.profiles),
-        );
-        return () => void login.open([provider.provider], { signInAs });
-      }
-      if (profile.logoutSupported) {
+      if (profile.type === "api_key") {
         return () => openApiKey(provider.provider, profile.profileId);
       }
-      break;
+      const signInAs = modelAccountLabel(
+        profile,
+        providers.flatMap((entry) => entry.profiles),
+      );
+      return () => void login.open([provider.provider], { signInAs });
     }
   } else if (pluginId) {
     return login.busy ? undefined : () => void login.open(undefined, { pluginId });

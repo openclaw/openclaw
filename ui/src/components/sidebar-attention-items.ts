@@ -5,6 +5,7 @@ import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provi
 import { clampText, formatTimeAgo } from "../lib/format.ts";
 import { modelAccountLabel } from "../lib/model-account-label.ts";
 import {
+  hasDirectAccountRecovery,
   hasRoutineOAuthExpiry,
   needsAccountReconnect,
   listEffectiveModelAuthProviders,
@@ -44,7 +45,7 @@ export function buildSidebarAttentionEntries(params: {
     agentSignature?: string,
     legacySignature?: string,
   ) => {
-    const canConnect = shared?.type !== "api_key" || shared.logoutSupported;
+    const canConnect = shared && hasDirectAccountRecovery(shared);
     const { status, label: actionLabel } = accountRecovery(type);
     entries.push({
       type: "attention",
