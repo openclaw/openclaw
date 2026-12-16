@@ -37,6 +37,7 @@ export type SessionActionRow = Pick<
   | "archived"
   | "active"
   | "category"
+  | "parentSessionKey"
   | "spawnedBy"
   | "updatedAt"
   | "sidebarParentHidden"

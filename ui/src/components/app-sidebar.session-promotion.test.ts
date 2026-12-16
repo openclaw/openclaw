@@ -308,6 +308,44 @@ it.each(["promoted", "archived parent", "hidden parent"])(
   },
 );
 
+it("excludes the inherited parent when title search omits the off-page source", async () => {
+  const { sidebar, family, patches } = await mountFamily({
+    activeParent: true,
+    destinations: true,
+    parentOnly: true,
+  });
+  const modal = createModalDialogTestFixture();
+  try {
+    const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+    const operation = modal.track(
+      runSessionAction(
+        sidebar.sessionOrganizer,
+        { ...row, key: "agent:main:dashboard:off-page", sessionId: "off-page" },
+        { kind: "move-under-session" },
+      ),
+    );
+    const input = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLInputElement>(".session-parent-picker input");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    input.value = "Archived parent";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await expect
+      .poll(() => document.querySelector(".session-parent-picker__results")?.textContent, {
+        timeout: 1500,
+      })
+      .toBe("No eligible sessions found.");
+    document
+      .querySelector<HTMLButtonElement>(".session-parent-picker .oc-dialog__footer button")!
+      .click();
+    await operation;
+    expect(patches).toHaveLength(0);
+  } finally {
+    await modal.cleanup();
+  }
+});
+
 function sessionDrag(sidebar: Awaited<ReturnType<typeof mountFamily>>["sidebar"]) {
   const transfer = createDataTransferStub();
   return (key: string, type: string) => {

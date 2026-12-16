@@ -68,7 +68,7 @@ export function pickSessionParent(
             agentsList: scope.context.agents.state.agentsList,
             hello: scope.gateway.snapshot.hello,
           });
-          const sourceParent = resolveUiSessionPlacementParentKey(rows.get(session.key));
+          const sourceParent = resolveUiSessionPlacementParentKey(rows.get(session.key) ?? session);
           return result.sessions.filter((row) => {
             if (
               !canArchiveSessionRow(row, mainKey) ||
