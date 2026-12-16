@@ -83,6 +83,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   [
+    "ELEVENLABS_REALTIME_TRANSCRIPTION",
+    "extensions/elevenlabs/model-profiles/realtime-transcription.yml",
+    {
+      provider: "elevenlabs",
+      task: "transcription",
+      classId: "openclaw:elevenlabs-realtime-transcription",
+      segmentation: "commit-strategy",
+    },
+  ],
+  [
     "ELEVENLABS_SPEECH",
     "extensions/elevenlabs/model-profiles/speech.yml",
     { provider: "elevenlabs", task: "speech-synthesis" },
