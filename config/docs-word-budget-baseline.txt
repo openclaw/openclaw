@@ -242,7 +242,7 @@ docs/reference/database-schemas/state-schema-history.md	73
 docs/reference/database-schemas/storage-changes.md	336
 docs/reference/database-schemas/versioning.md	101
 docs/reference/database-schemas/worker-access-inventory.md	234
-docs/reference/database-schemas/worker-access.md	713
+docs/reference/database-schemas/worker-access.md	709
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
 docs/reference/prompt-caching.md	134

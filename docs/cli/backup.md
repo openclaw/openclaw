@@ -457,16 +457,7 @@ The repository contains one directory per committed snapshot. Each snapshot dire
 
 Snapshot creation verifies the live database before reading it, uses SQLite's online backup API to capture committed WAL state without holding one long read transaction, closes the live database, compacts into a sibling file in the private staging directory with `VACUUM INTO`, verifies the generated database again, and publishes the completed directory without overwriting existing paths. Global snapshots remove every delivery queue row before compaction, including pending work, failed ownership fences, and completion receipts or records used to prevent duplicate sends, so neither payload detail nor ownership tombstones are published or retained in free pages. Restoring this sanitized, portable snapshot is therefore not an exactly-once delivery continuation boundary. This is an intentional privacy and no-replay portability tradeoff.
 
-Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability artifact. Copy only completed snapshot directories.
-
-For an agent, SQLite snapshots and Git backups include trajectory logs in the
-private database copy. Restoring that copy makes the events readable before
-capture resumes. A raw copy of the live database omits events stored in logs.
-If a trajectory file changes during capture, including an append, backup
-creation can fail. Retry during a quiet period or stop the Gateway first.
-Restore to a fresh path without an existing `.trajectories` directory. For a
-manual copy, stop the Gateway and keep the database and its matching log
-directory together.
+Copy only completed snapshots. Live database files omit [trajectory logs](/tools/trajectory), which SQLite snapshots and Git backups include.
 
 When a database contains cold transcripts, snapshot creation embeds each
 referenced compressed archive in its private database copy after checking
