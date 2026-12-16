@@ -1,2 +1,2 @@
-# Telegram preview retirement adds 570 regression lines across cache, draft and fan-out contracts.
-570
+# Telegram preview retirement adds 651 regression lines across cache, draft and fan-out contracts.
+651
