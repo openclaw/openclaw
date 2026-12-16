@@ -32,7 +32,7 @@ import {
 } from "../utils/stream-first-event-timeout.js";
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
-import { modelDictationRecording } from "./dictation.js";
+import { encodeCompletionsWav, modelDictationRecording } from "./dictation.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
 import { prepareModelRequestBody, supportsDictationAudio } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
@@ -281,7 +281,7 @@ function prepareCompletionsBody(
     return prepareModelRequestBody(options);
   }
   const encode = prepareModelRequestBody(options, (payload) => {
-    if (!supportsDictationAudio(model) || options?.cachePrewarm) {
+    if (!supportsDictationAudio(model, encodeCompletionsWav) || options?.cachePrewarm) {
       throw new Error("Dictation audio is unavailable for this route. Send again as text.");
     }
     if (!isRecord(payload) || !Array.isArray(payload.messages)) {
@@ -320,7 +320,7 @@ function prepareCompletionsBody(
         item === source
           ? {
               ...source,
-              content: [...content, { type: "input_audio", input_audio: { data, format: "wav" } }],
+              content: [...content, encodeCompletionsWav(data)],
             }
           : item,
       ),

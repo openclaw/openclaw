@@ -6,7 +6,7 @@ import type { ResponseInput } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import type { createOpenAIResponsesClient } from "../providers/openai-provider-client.js";
 import { registerSessionResourceCleanup } from "../session-resources.js";
-import { modelDictationRecording } from "./dictation.js";
+import { encodeResponsesWav, modelDictationRecording } from "./dictation.js";
 import { prepareModelRequestBody, supportsDictationAudio } from "./model-request-body.js";
 import {
   DEFAULT_AZURE_OPENAI_API_VERSION,
@@ -44,7 +44,7 @@ export function prepareResponsesBody(model: Model, options?: object) {
   const encodeBody = prepareModelRequestBody(
     options,
     (payload) => {
-      if (!supportsDictationAudio(model)) {
+      if (!supportsDictationAudio(model, encodeResponsesWav)) {
         throw new Error("Dictation audio is unavailable for this route. Send again as text.");
       }
       if (!isRecord(payload) || !Array.isArray(payload.input)) {
@@ -62,7 +62,7 @@ export function prepareResponsesBody(model: Model, options?: object) {
       ) {
         throw new Error("Dictation audio cannot be replayed. Send again as text.");
       }
-      const content = source.content;
+      const content = [...source.content, encodeResponsesWav(audio)];
       return {
         ...payload,
         store:
@@ -71,10 +71,7 @@ export function prepareResponsesBody(model: Model, options?: object) {
           item === source
             ? {
                 ...source,
-                content: [
-                  ...content,
-                  { type: "input_audio", audio_url: `data:audio/wav;base64,${audio}` },
-                ],
+                content,
               }
             : item,
         ),

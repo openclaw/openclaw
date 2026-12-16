@@ -1,13 +1,33 @@
-export function supportsDictationAudio(model: {
-  api?: string;
-  input?: readonly string[];
-  catalogInput?: readonly string[];
-}): boolean {
+export const encodeResponsesWav = (data: string) => ({
+  type: "input_audio",
+  audio_url: `data:audio/wav;base64,${data}`,
+});
+export const encodeCompletionsWav = (data: string) => ({
+  type: "input_audio",
+  input_audio: { data, format: "wav" },
+});
+export const encodeGeminiWav = (data: string) => ({ inlineData: { mimeType: "audio/wav", data } });
+
+type DictationEncoder = (data: string) => object;
+const dictationEncoders = new Map<string, DictationEncoder>([
+  ["openai-responses", encodeResponsesWav],
+  ["openai-completions", encodeCompletionsWav],
+  ["google-generative-ai", encodeGeminiWav],
+]);
+
+export function supportsDictationAudio(
+  model: {
+    api?: string;
+    input?: readonly string[];
+    catalogInput?: readonly string[];
+  },
+  expected?: DictationEncoder,
+): boolean {
   const input = model.catalogInput ?? model.input;
+  const encoder = model.api && dictationEncoders.get(model.api);
   return (
-    (model.api === "openai-responses" ||
-      model.api === "openai-completions" ||
-      model.api === "google-generative-ai") &&
+    Boolean(encoder) &&
+    (!expected || encoder === expected) &&
     Array.isArray(input) &&
     input.includes("text") &&
     input.includes("audio")

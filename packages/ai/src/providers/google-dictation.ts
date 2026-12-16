@@ -1,5 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { modelDictationRecording, supportsDictationAudio } from "../transports/dictation.js";
+import {
+  encodeGeminiWav,
+  modelDictationRecording,
+  supportsDictationAudio,
+} from "../transports/dictation.js";
 import { prepareModelRequestBody } from "../transports/model-request-body.js";
 
 export function prepareGoogleDictation(
@@ -10,7 +14,7 @@ export function prepareGoogleDictation(
   if (!recording || typeof recording !== "object") {
     return undefined;
   }
-  if (model.api !== "google-generative-ai" || !supportsDictationAudio(model)) {
+  if (!supportsDictationAudio(model, encodeGeminiWav)) {
     throw new Error("Dictation audio is unavailable for this route. Send again as text.");
   }
   const attach = <T>(payload: T): T => {
@@ -32,7 +36,7 @@ export function prepareGoogleDictation(
     if (!data) {
       throw new Error("Dictation audio cannot be replayed. Send again as text.");
     }
-    const parts = [...turn.parts, { inlineData: { mimeType: "audio/wav", data } }];
+    const parts = [...turn.parts, encodeGeminiWav(data)];
     return {
       ...payload,
       contents: payload.contents.map((item: unknown) =>
