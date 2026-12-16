@@ -73,6 +73,10 @@ openclaw plugins update openclaw-codex-app-server --acknowledge-install-policy-w
 
 Updates apply to tracked plugin installs in the managed plugin index and tracked hook-pack installs in shared SQLite state. They reuse the source that the user already chose when installing the plugin, so they do not require a second source acknowledgement.
 
+Use `--dry-run` to preview updates without changing config, installed packages, or
+saved state. Config checks are read-only too, so a preview can run while the
+Gateway is running or against a backup copy.
+
 Eligible official OpenClaw npm plugins follow the running host's release cohort
 when their recorded selector is bare, `latest`, or an older OpenClaw release.
 This applies to named updates and `--all`, so recovering a stale plugin uses the
