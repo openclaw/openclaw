@@ -2,6 +2,7 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import {
+  MODEL_FALLBACK_SKIPPED_CODE,
   PROVIDER_REFUSAL_FAILOVER_CODE,
   PROVIDER_REFUSAL_FAILOVER_LABEL,
 } from "../agents/model-fallback.types.js";
@@ -50,7 +51,11 @@ function formatFallbackAttemptErrorPreview(attempt: RuntimeFallbackAttempt): str
 }
 
 function formatFallbackAttemptReason(attempt: RuntimeFallbackAttempt): string {
-  if (attempt.code === PROVIDER_REFUSAL_FAILOVER_CODE) {
+  if (
+    attempt.code === PROVIDER_REFUSAL_FAILOVER_CODE ||
+    (attempt.code === MODEL_FALLBACK_SKIPPED_CODE &&
+      attempt.error?.includes(PROVIDER_REFUSAL_FAILOVER_LABEL))
+  ) {
     return PROVIDER_REFUSAL_FAILOVER_LABEL;
   }
   const errorPreview = formatFallbackAttemptErrorPreview(attempt);

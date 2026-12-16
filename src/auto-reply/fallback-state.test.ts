@@ -198,3 +198,20 @@ it("says the selected model's safety filter declined instead of an unknown reaso
     }),
   ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; provider safety filter declined)");
 });
+
+it("keeps the safety filter reason on a later turn that starts on the fallback", () => {
+  expect(
+    buildFallbackNotice({
+      ...pair("primary", "a", "fallback", "b"),
+      attempts: [
+        {
+          provider: "primary",
+          model: "a",
+          error: "Trying fallback/b first after the provider safety filter declined this session",
+          reason: "unknown",
+          code: "MODEL_FALLBACK_SKIPPED",
+        },
+      ],
+    }),
+  ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; provider safety filter declined)");
+});

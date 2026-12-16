@@ -4,6 +4,7 @@ import { resolveGlobalMap } from "../shared/global-singleton.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   PROVIDER_REFUSAL_FAILOVER_CODE,
+  PROVIDER_REFUSAL_FAILOVER_LABEL,
   type FallbackAttempt,
   type ModelCandidate,
   type ModelFallbackCandidate,
@@ -67,7 +68,7 @@ export function takeStickySessionFallback(
     skippedAttempt = {
       provider: requested.provider,
       model: requested.model,
-      error: `Trying ${modelKey(stickyCandidate.provider, stickyCandidate.model)} first after ${refusal ? "the provider safety filter declined this session" : "a recent rate limit in this session"}`,
+      error: `Trying ${modelKey(stickyCandidate.provider, stickyCandidate.model)} first after ${refusal ? `the ${PROVIDER_REFUSAL_FAILOVER_LABEL} this session` : "a recent rate limit in this session"}`,
       reason: refusal ? "unknown" : "rate_limit",
       code: MODEL_FALLBACK_SKIPPED_CODE,
     };
