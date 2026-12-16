@@ -791,6 +791,9 @@ function maybeEmitFailureAlert(
     });
     return;
   }
+  if (ownerConversation && !plainOnly) {
+    alert.followUpWithOwner = true;
+  }
   params.deferredNotifications.push(alert);
 }
 

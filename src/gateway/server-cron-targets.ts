@@ -925,7 +925,13 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
+    const {
+      jobId,
+      requireExactSessionKey,
+      skipRepairAfterPost,
+      postedFailureAlertId,
+      ...eventOpts
+    } = opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       return Promise.resolve({
         ok: false,
@@ -933,8 +939,14 @@ export function createGatewayCronTargetResolver(
       });
     }
     const enqueue = async (expectedTarget = eventOpts.expectedTarget) => {
-      let posted = false;
-      if (jobId !== undefined && expectedTarget?.sessionId) {
+      let posted = Boolean(postedFailureAlertId);
+      if (posted && !expectedTarget?.sessionId) {
+        return {
+          ok: false as const,
+          error: "The alert's owner conversation is no longer available.",
+        };
+      }
+      if (!posted && jobId !== undefined && expectedTarget?.sessionId) {
         const { storePath, sessionId, lifecycleRevision } = expectedTarget;
         if (
           !storePath ||
@@ -979,7 +991,10 @@ export function createGatewayCronTargetResolver(
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
       }
-      const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
+      const input = posted
+        ? buildPostedNoticeInput(text, postedFailureAlertId ? jobId : undefined)
+        : text;
+      const receipt = enqueueSessionEventForHost(input, {
         ...eventOpts,
         ...(expectedTarget ? { expectedTarget } : {}),
         agentId,
@@ -997,7 +1012,13 @@ export function createGatewayCronTargetResolver(
           return;
         }
         log.warn({ result }, "Session event did not complete");
-        if (posted && result.status === "failed" && !result.executionStarted && !result.retryable) {
+        if (
+          posted &&
+          !postedFailureAlertId &&
+          result.status === "failed" &&
+          !result.executionStarted &&
+          !result.retryable
+        ) {
           enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
         }
       });
@@ -1007,16 +1028,28 @@ export function createGatewayCronTargetResolver(
       return enqueue();
     }
     const context = resolveGatewayContext?.();
-    if (!context) {
+    if (!context && !postedFailureAlertId) {
       return eventOpts.expectedTarget
         ? enqueue()
         : captureSessionEventTargetForHost(agentId, sessionKey, { env }).then(enqueue);
     }
-    const job = context.cron.getJob(jobId);
-    if (!job) {
+    const job = context?.cron.getJob(jobId);
+    if (!context || !job) {
       return Promise.resolve({
         ok: false,
         error: "The automation for this notice no longer exists.",
+      });
+    }
+    if (
+      postedFailureAlertId &&
+      (job.owner?.sessionKey !== sessionKey ||
+        (job.owner.agentId && job.owner.agentId !== agentId) ||
+        job.state.lastFailureNotificationId !== postedFailureAlertId ||
+        job.state.lastFailureNotificationDeliveryStatus !== "delivered")
+    ) {
+      return Promise.resolve({
+        ok: false,
+        error: "The failure alert no longer belongs to this conversation.",
       });
     }
     return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
@@ -1248,7 +1281,15 @@ export function createGatewayCronTargetResolver(
   };
 }
 
-function buildPostedNoticeInput(text: string): string {
+function buildPostedNoticeInput(text: string, alertedJobId?: string): string {
+  if (alertedJobId) {
+    return [
+      "The scheduler already sent this failure alert to the user. Do not repeat or acknowledge it.",
+      `Check the latest runs of automation ${JSON.stringify(alertedJobId)} and any prior repair in this conversation. Decide whether a repair is needed. If it is, fix the cause within your permissions. Do not repeat completed work or retry uncertain effects without checking them first.`,
+      `Report a fix or ask for needed help. If nothing needs attention, reply with exactly ${SILENT_REPLY_TOKEN}.`,
+      wrapPromptDataBlock({ label: "Delivered failure alert", text, maxChars: 4_000 }),
+    ].join("\n");
+  }
   return [
     "Automation notice from the scheduler, not a user message. It is already shown to the user in this conversation, with what they need to do: do not repeat, paraphrase or acknowledge it.",
     `If you can fix the cause yourself, do it and reply with one line saying what you changed. Leave a disabled automation disabled unless you fixed its cause. Otherwise reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,

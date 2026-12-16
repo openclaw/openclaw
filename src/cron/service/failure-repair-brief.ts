@@ -32,7 +32,7 @@ export function buildCronFailureRepairBrief(params: {
     `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
     params.terminal
       ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). The user was not alerted; you are their notice.`
-      : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. The user was not alerted.`,
+      : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. This request was queued instead of an alert for that run. Check for later runs and notices before acting.`,
     wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
     wrapPromptDataBlock({
       label: "Job definition",
@@ -58,7 +58,7 @@ export function buildCronFailureRepairBrief(params: {
           `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
           `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}. The user is not told; if the next run fails too, the scheduler alerts them.`,
           "3. Otherwise: tell the user in one or two plain sentences what is broken and exactly what you need from them. Do not paste the raw error.",
-          "This is the only repair request for this failure streak.",
+          "A later failure alert may arrive as a follow-up. Check what has already been done before retrying.",
         ]),
     `${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
   ].join("\n");

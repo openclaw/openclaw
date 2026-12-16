@@ -3,10 +3,14 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
-import { openEventToolHost } from "../auto-reply/reply/session-event.test-support.js";
+import {
+  openEventToolHost,
+  startEmbeddedTurn,
+} from "../auto-reply/reply/session-event.test-support.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
+import type { CronServiceDeps } from "../cron/service/state.js";
 import { persistDevicePairingStoreState } from "../infra/device-pairing-store.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -17,7 +21,10 @@ import {
   createOperatorRecoveryFixture,
   pairedOperator,
 } from "./operator-run-recovery.test-support.js";
-import { createGatewayCronFailureRepair } from "./server-cron-notifications.js";
+import {
+  createGatewayCronFailureRepair,
+  sendGatewayCronFailureAlert,
+} from "./server-cron-notifications.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   createCronFixture,
@@ -37,6 +44,105 @@ await Promise.all([
   ),
 ]);
 installRequesterCronAuthorityTestHooks();
+
+it.each([false, true])(
+  "feeds a visible failure alert to its owner once (busy: %s)",
+  async (busy) => {
+    const config: OpenClawConfig = {
+      agents: { entries: { main: { model: "openai/gpt-4.1" } } },
+      plugins: { enabled: false },
+    };
+    setRuntimeConfigSnapshot(config);
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const prompts: string[] = [];
+    runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+      await startEmbeddedTurn(params, "owner alert");
+      expect(params.sessionKey).toBe(SESSION);
+      prompts.push(params.prompt);
+      if (prompts.length === 1) {
+        first.resolve();
+        if (busy) {
+          await release.promise;
+        }
+      }
+      return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+    });
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+    const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>();
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (alert) =>
+      sendGatewayCronFailureAlert({
+        ...alert,
+        deps: {},
+        logger: { warn: vi.fn() },
+        resolveCronAgent: () => ({ agentId: "main", cfg: config }),
+      }),
+    );
+    const deps: Partial<CronServiceDeps> = {
+      runIsolatedAgentJob: async () => ({ status: "error", error: "invalid report definition" }),
+      enqueueSessionEvent: enqueue,
+      runCronFailureRepair: repair,
+      sendCronFailureAlert: send,
+    };
+    const { context } = createCronFixture(undefined, config, deps);
+    const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() }, () => context);
+    enqueue.mockImplementation(resolver.enqueueSessionEvent);
+    repair.mockImplementation(
+      createGatewayCronFailureRepair(config, () => context).runCronFailureRepair,
+    );
+    const job = await context.cron.add({
+      name: "Report",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 3600000 },
+      sessionTarget: "current",
+      sessionKey: SESSION,
+      wakeMode: "next-heartbeat",
+      payload: { kind: "agentTurn", message: "Check report" },
+      delivery: { mode: "announce" },
+      owner: { agentId: "main", sessionKey: SESSION },
+    });
+    using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+    try {
+      await context.cron.run(job.id, "force");
+      await first.promise;
+      if (!busy) {
+        await repair.mock.results[0]?.value;
+      }
+      await context.cron.run(job.id, "force");
+      await send.mock.results[0]?.value;
+      const text = expectDefined(send.mock.calls[0]?.[0].payload.text, "alert");
+      expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+        "delivered",
+      );
+      expect(handoff).toHaveBeenCalledTimes(2);
+      if (busy) {
+        expect(prompts).toHaveLength(1);
+      }
+      release.resolve();
+      const receipt = expectDefined(handoff.mock.results[1]?.value, "posted alert");
+      expect(await receipt.settled).toMatchObject({ executionStarted: true, status: "completed" });
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain(text);
+      expect(prompts[1]).toContain(job.id);
+      const shown = projectChatDisplayMessages(
+        (
+          await readVisibleSessionTranscriptMessageEntries({
+            agentId: "main",
+            sessionKey: SESSION,
+            sessionId: SESSION_ID,
+          })
+        ).map((entry) => entry.message),
+      );
+      expect(shown.filter((m) => JSON.stringify(m).includes("Report")).map((m) => m.role)).toEqual([
+        "assistant",
+      ]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(handoff.mock.results.map((r) => r.value?.settled));
+    }
+  },
+  120000,
+);
 
 const outcomes = {
   owner: { update: "ok", description: "fixed by repair" },

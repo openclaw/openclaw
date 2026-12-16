@@ -194,6 +194,37 @@ async function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
+        const owner = params.job.owner;
+        if (
+          params.followUpWithOwner &&
+          recordResult === "recorded" &&
+          outcome.status === "delivered" &&
+          notificationId &&
+          owner?.sessionKey &&
+          params.payload.text
+        ) {
+          try {
+            if (!state.deps.enqueueSessionEvent) {
+              throw new Error("Session event execution is unavailable");
+            }
+            const accepted = await state.deps.enqueueSessionEvent(params.payload.text, {
+              jobId,
+              agentId: owner.agentId,
+              sessionKey: owner.sessionKey,
+              requireExactSessionKey: true,
+              contextKey: `cron-failure-alert:${notificationId}`,
+              postedFailureAlertId: notificationId,
+            });
+            if (accepted && !accepted.ok) {
+              throw new Error(accepted.error);
+            }
+          } catch (error) {
+            state.deps.log.warn(
+              { jobId, error: formatErrorMessage(error) },
+              "cron: failure alert follow-up was not accepted",
+            );
+          }
+        }
         if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
           await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
