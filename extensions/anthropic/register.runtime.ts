@@ -437,6 +437,8 @@ export function buildAnthropicProvider(): ProviderPlugin {
     auth: [
       {
         ...cli,
+        runGuided: async (ctx) =>
+          (await import("./claude-subscription.js")).connectClaudeSubscription(ctx),
         wizard: {
           ...cli.wizard,
           assistantPriority: -20,

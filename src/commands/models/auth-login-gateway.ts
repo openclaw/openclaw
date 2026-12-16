@@ -253,7 +253,11 @@ export async function runGatewayLoginWizard(
           : message,
       );
     }
-    runtime.log("Provider sign-in saved and connection update confirmed by the Gateway.");
+    runtime.log(
+      result.modelActivation
+        ? `Verified ${sanitizeTerminalText(result.modelActivation.modelRef)}. Your default model is unchanged. Open Settings → Models to start a chat with this connection.`
+        : "Provider sign-in saved and connection update confirmed by the Gateway.",
+    );
   } catch (error) {
     if (!done && !signal.aborted) {
       await request("wizard.cancel", { sessionId, closeInput: true });

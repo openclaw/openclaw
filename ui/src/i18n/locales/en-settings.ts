@@ -1220,6 +1220,12 @@ const enSettings = {
       noAccounts: "No saved accounts for this provider yet.",
       connectAccount: "Add an account",
       apiKeyHint: "Use an API key from your provider account.",
+      claudeDescription: "How would you like to use Claude?",
+      claudeApiHint: "API usage is billed separately from your Claude subscription.",
+      claudeVerified:
+        "Your new chat with {model} uses the account currently signed in to Claude Code. Your default is unchanged.",
+      claudeSubscription: "Claude subscription",
+      claudeSubscriptionHint: "Sign in with your Claude account. No API key needed.",
       apiKeyFor: "{provider} API key",
       compareMethods: "Compare sign-in methods",
       noProviders: "No providers available yet.",

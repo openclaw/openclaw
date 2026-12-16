@@ -15,6 +15,7 @@ import type {
   PreparedConfiguredRuntimeModel,
   PreparedModelCatalogInventory,
   PreparedModelCatalogRefreshOptions,
+  PreparedNativeLoginRecheck,
   PreparedNativeModelSelection,
   PreparedRuntimeCapabilityModel,
   PreparedModelRuntimeInput,
@@ -84,7 +85,7 @@ export type PreparedModelRuntimeCatalogAccess = Readonly<{
   withRefreshStatus: (catalog: ModelCatalogSnapshot) => ModelCatalogSnapshot;
   readFullModelCatalog: () => ModelCatalogSnapshot | undefined;
   readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
-  recheckNativeLogin: (options?: { force?: boolean }) => void | Promise<void>;
+  recheckNativeLogin: PreparedNativeLoginRecheck;
   refreshExpiredModelCatalog: () => void;
   readPublishedModels: () => ReadonlyMap<string, readonly Model[]> | undefined;
   loadFullModelCatalog: (

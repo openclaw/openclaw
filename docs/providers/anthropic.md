@@ -9,7 +9,24 @@ title: "Anthropic"
 Anthropic builds the **Claude** model family. OpenClaw supports two auth routes:
 
 - **API key** - Anthropic API access with usage-based billing
-- **Claude CLI** - reuse an existing Claude Code login through the installed executable on the same host
+- **Claude subscription** - use Claude Code on the computer running the Gateway
+
+In **Settings → Models**, choose **Claude → Connect → Claude subscription**.
+First [install Claude Code](https://code.claude.com/docs/en/setup) on the computer running OpenClaw. The `claude` command must be available to OpenClaw.
+Claude Code manages the login. Confirm the account before testing the model.
+Plan limits and extra usage charges may apply. A successful test does not prove
+that Anthropic billed the request against your included allowance.
+
+If you cannot open a browser on a remote Gateway, follow the displayed command
+once in a terminal on that computer as the Gateway user. Enter any sign-in code
+only in Claude Code, then retry in OpenClaw. Signing in on the computer running
+your browser does not sign in the remote Gateway.
+
+Testing Claude does not set or replace your default model.
+Use the new chat button to try the verified connection without switching existing chats.
+That chat stops if Claude Code is unavailable instead of automatically trying
+a different provider. Choosing a different model or runtime manually ends this
+restriction. Other chats keep their own fallback settings.
 
 ## Choose a model route
 
@@ -69,7 +86,8 @@ for the new tokenizer and account-bound thinking requirements.
 OpenClaw detects the available Anthropic credential and selects the matching usage surface:
 
 - OpenClaw-managed subscription/setup credentials show quota windows and optional extra-usage budget.
-- File-backed native Claude CLI logins show the same quota windows on demand (`/status`, `openclaw status --usage`, Control UI **Usage**) when no other Anthropic credential reports them and config routes Claude through `claude-cli`. Quota is fetched directly from Anthropic's usage endpoint and stays local (`openclaw models status` only prints usage next to stored OAuth/token profiles).
+- In a chat started with **Claude subscription**, `/status` checks the Claude Code account used by that chat. If Claude Code stores the login in a readable credentials file, OpenClaw can show its usage limits even when you have another Anthropic credential saved and no default model configured. If those limits are unavailable, `/status` does not substitute another account’s quota.
+- For general usage reports (`openclaw status --usage` and Control UI **Usage**) and `/status` without a selected account, OpenClaw checks a file-backed Claude Code login when the configuration routes Claude through `claude-cli` and no other Anthropic credential reports quota. OpenClaw fetches quota directly from Anthropic and keeps it local. `openclaw models status` only prints usage next to stored OAuth or token profiles.
 - `ANTHROPIC_ADMIN_KEY` or `ANTHROPIC_ADMIN_API_KEY` shows 30 days of provider-reported organization cost and Messages API usage in Control UI **Usage**, including daily spend, token/cache totals, top models, and cost categories.
 - An `sk-ant-admin...` credential stored in the Anthropic provider profile is detected as an Admin API key automatically.
 

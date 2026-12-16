@@ -108,13 +108,17 @@ export function createModelProviderLogin(options: {
     notify,
   });
   const completionCatalog = new ModelCatalogReader(notify, {
-    onResult: (catalog) =>
+    onResult: (catalog) => {
+      if (signIn.claudeSubscription) {
+        return;
+      }
       modelSelection.updateCatalog(
         catalog.models,
         signIn.authProviderId,
         signIn.mode === "activate",
         verifiedModelRef,
-      ),
+      );
+    },
   });
   const view = projectSource(null, {
     read: () => null,
@@ -134,6 +138,7 @@ export function createModelProviderLogin(options: {
     getScope: options.getScope,
     getGeneration: () => generation,
     getModel: () => completionModel,
+    subscriptionOnly: () => signIn.claudeSubscription,
     canStart: options.canContinue,
     onCreated: reset,
     onError: (error) => {
@@ -395,11 +400,13 @@ export function createModelProviderLogin(options: {
           ? t("modelProviders.profiles.signInAgainFor", { account: picker.signInAs })
           : recovery
             ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
-            : picker.allowSetup
-              ? t("modelProviders.login.setupDescription")
-              : provider?.choices.some((choice) => choice.requiresSetup)
-                ? t("modelProviders.login.nativeDescription")
-                : t("modelProviders.login.description"),
+            : provider?.id === "anthropic"
+              ? t("modelProviders.login.claudeDescription")
+              : picker.allowSetup
+                ? t("modelProviders.login.setupDescription")
+                : provider?.choices.some((choice) => choice.requiresSetup)
+                  ? t("modelProviders.login.nativeDescription")
+                  : t("modelProviders.login.description"),
       onClose: () => reset(),
       onQuery: (value: string) => {
         setQuery(value);
@@ -480,6 +487,20 @@ export function createModelProviderLogin(options: {
     }
     const { context, agentId } = options.getScope();
     verifiedModelRef = modelRef;
+    if (signIn.claudeSubscription) {
+      const [provider, ...parts] = modelRef.split("/");
+      const id = parts.join("/");
+      if (id && provider === "anthropic") {
+        completionModel = {
+          provider,
+          id,
+          name: completion.modelActivation?.modelName ?? id,
+          agentRuntime: { id: "claude-cli", source: "model" },
+        };
+      }
+      notify();
+      return;
+    }
     completionModel = verifiedStarterModel(
       readAgentModelCatalog(context.gateway.snapshot.client, agentId),
       modelRef,
@@ -495,7 +516,10 @@ export function createModelProviderLogin(options: {
     const currentGeneration = generation;
     const providerId = signIn.authProviderId;
     const activating = signIn.mode === "activate";
-    if (activating && !completion.modelActivation) {
+    if (
+      (activating && !completion.modelActivation) ||
+      (signIn.claudeSubscription && !completionModel)
+    ) {
       runner.fail(t("modelSetup.errors.activationFailed"));
       return;
     }
@@ -538,7 +562,7 @@ export function createModelProviderLogin(options: {
     if (currentGeneration !== generation || context.gateway.snapshot.client !== client) {
       return;
     }
-    if (client && agentId && providerId) {
+    if (client && agentId && providerId && !signIn.claudeSubscription) {
       completionCatalog.bind(context.gateway, { agentId });
       void completionCatalog.read();
     }
@@ -675,11 +699,14 @@ export function createModelProviderLogin(options: {
         doneMessage: connectedLabel
           ? t("modelSetup.providerConnected", { provider: connectedLabel })
           : t("modelSetup.wizard.connected"),
-        doneDescription: `${signIn.signedInEmail ?? ""}\n${
-          completionModel && !modelSelection.choosing
-            ? t("modelProviders.login.modelReady", { model: completionModel.name })
-            : ""
-        }`.trim(),
+        doneDescription:
+          signIn.claudeSubscription && completionModel
+            ? t("modelProviders.login.claudeVerified", { model: completionModel.name })
+            : `${signIn.signedInEmail ?? ""}\n${
+                completionModel && !modelSelection.choosing
+                  ? t("modelProviders.login.modelReady", { model: completionModel.name })
+                  : ""
+              }`.trim(),
       });
       return {
         ...current,

@@ -108,7 +108,8 @@ export function requiresChatModelSetup(state: ChatModelSetupState): boolean {
     return false;
   }
   return (
-    !state.selectedAgent.model?.primary?.trim() ||
+    (!(state.activeSession?.subscriptionOnly && state.activeSession.model?.trim()) &&
+      !state.selectedAgent.model?.primary?.trim()) ||
     hasNoConnectedChatModel(state.chatModelCatalog ?? [], state.modelAuthStatusResult)
   );
 }

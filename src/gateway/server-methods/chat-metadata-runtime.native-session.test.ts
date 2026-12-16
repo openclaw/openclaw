@@ -105,6 +105,35 @@ describe("gateway chat metadata native session ownership", () => {
     ).toEqual(models);
   });
 
+  test("leaves the selected subscription login to native execution without masking a rejection", () => {
+    const selected = {
+      provider: "anthropic",
+      id: "claude-opus-5-5",
+      name: "Opus",
+      agentRuntime: { id: "claude-cli", source: "session" as const },
+    };
+    const scope = {
+      agentId: "main",
+      sessionEntry: {
+        providerOverride: selected.provider,
+        modelOverride: selected.id,
+        agentRuntimeOverride: selected.agentRuntime.id,
+        subscriptionOnly: true,
+      },
+    };
+    const missing = { ...selected, available: false, unavailableReason: "missing-auth" as const };
+    const other = { ...missing, id: "claude-sonnet" };
+    const rejected = { ...missing, unavailableReason: "auth-failed" as const };
+    expect(projectSessionModelCatalog(scope, [missing, other, rejected], {}, undefined)).toEqual([
+      selected,
+      other,
+      rejected,
+    ]);
+    expect(projectSessionModelCatalog(scope, [missing], {}, undefined, "admitted")).toEqual([
+      missing,
+    ]);
+  });
+
   test("projects only ambient worker-owned auth failures as available", () => {
     const models = [sol, luna].map((model) =>
       Object.assign({}, model, { available: false, unavailableReason: "missing-auth" as const }),

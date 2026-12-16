@@ -461,3 +461,10 @@ it("does not guess a restart host when target classification fails", async () =>
   );
   expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
 });
+
+it("reports a verified model without claiming a saved credential or a new default", async () => {
+  await gateway([{ ...done, modelActivation: { modelRef: "anthropic/claude-test" } }]).run();
+  expect(runtime.log).toHaveBeenCalledWith(
+    "Verified anthropic/claude-test. Your default model is unchanged. Open Settings → Models to start a chat with this connection.",
+  );
+});

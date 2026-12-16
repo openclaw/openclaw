@@ -407,7 +407,10 @@ async function resolveReplyFromConfig(
           )))
         : undefined;
     assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
-    const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
+    const utilityModelSelectionLocked = isModelSelectionLocked(
+      preprocessingState?.sessionEntry,
+      "run",
+    );
 
     if (mediaUnderstandingRequested) {
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
@@ -498,7 +501,7 @@ async function resolveReplyFromConfig(
     } = sessionState;
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
-    const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
+    const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry, "run");
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,

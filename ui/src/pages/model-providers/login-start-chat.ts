@@ -11,6 +11,7 @@ export async function openModelProviderChat(params: {
   agentId: string;
   model: string;
   agentRuntime?: string;
+  subscriptionOnly?: boolean;
   firstRun: boolean;
   isCurrent: () => boolean;
   onCreated?: () => void;
@@ -21,7 +22,7 @@ export async function openModelProviderChat(params: {
     model: params.model,
     ...(params.agentRuntime ? { agentRuntime: params.agentRuntime } : {}),
   };
-  if (params.firstRun) {
+  if (params.firstRun && !params.subscriptionOnly) {
     const welcome = await firstRunChatTarget(context);
     if (!params.isCurrent()) {
       return null;
@@ -44,7 +45,7 @@ export async function openModelProviderChat(params: {
     }
   }
   const key = await context.sessions.create(
-    { agentId, ...modelSelection },
+    { agentId, ...modelSelection, ...(params.subscriptionOnly ? { subscriptionOnly: true } : {}) },
     params.signal ? { signal: params.signal } : undefined,
   );
   if (params.isCurrent()) {
@@ -65,6 +66,7 @@ export function createModelProviderStartChat(options: {
     firstRun: boolean;
   };
   getGeneration: () => number;
+  subscriptionOnly: () => boolean;
   getModel: () => ModelCatalogEntry | undefined;
   canStart: () => boolean;
   onCreated: () => void;
@@ -114,6 +116,7 @@ export function createModelProviderStartChat(options: {
           model: `${selectedModel.provider}/${selectedModel.id}`,
           ...(agentRuntime ? { agentRuntime } : {}),
           firstRun: scope.firstRun,
+          subscriptionOnly: options.subscriptionOnly(),
           isCurrent,
           onCreated: options.onCreated,
           signal: request.signal,

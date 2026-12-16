@@ -76,6 +76,24 @@ it("selects the configured profile after model activation", () =>
     ).resolves.toMatchObject({ profileId: SECONDARY, source: "user" });
   }));
 
+it("leaves a subscription chat independent of a missing default API profile", () =>
+  withAuthState(async (state) => {
+    await expect(
+      resolveSessionSelection({
+        agentDir: state.agentDir(),
+        cfg: { agents: { defaults: { model: "anthropic/claude-opus-5-5@anthropic:missing" } } },
+        provider: "anthropic",
+        modelId: "claude-opus-5-5",
+        sessionEntry: {
+          sessionId: "s1",
+          updatedAt: 1,
+          agentRuntimeOverride: "claude-cli",
+          subscriptionOnly: true,
+        },
+      }),
+    ).resolves.toBeUndefined();
+  }));
+
 it("retains a removed explicit pin that also names the configured default", () =>
   withProfiles(async (state) => {
     const sessionEntry = createAutomaticSessionEntry({ authProfileOverrideSource: "user" });

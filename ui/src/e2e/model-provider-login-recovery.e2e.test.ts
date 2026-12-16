@@ -134,6 +134,79 @@ suite.define(() => {
     });
   });
 
+  it("retains subscription-only routing when the sign-in option disappears on reload", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const modelRef = "anthropic/claude-test";
+      let finished = false;
+      const gateway = await installMockGateway(
+        page,
+        {
+          featureMethods: [...defaultControlUiFeatureMethods, "models.authLogin", "wizard.next"],
+          methodResponses: { "models.authLogin": { done: false, status: "running" } },
+        },
+        {
+          requestHandlers: {
+            "models.authStatus": () => ({
+              ts: 1,
+              providers: [],
+              providerCapabilities: finished
+                ? []
+                : [
+                    {
+                      provider: "anthropic",
+                      apiKeySupported: false,
+                      quickApiKeySetup: false,
+                      loginOptions: [
+                        {
+                          id: "anthropic/anthropic-cli",
+                          brandId: "anthropic",
+                          label: "Claude subscription",
+                          kind: "oauth",
+                          requiresSetup: true,
+                          featured: true,
+                        },
+                      ],
+                    },
+                  ],
+            }),
+            "wizard.next": () =>
+              finished
+                ? {
+                    done: true,
+                    status: "done",
+                    modelActivation: { modelRef, modelName: "Claude test" },
+                  }
+                : {
+                    done: false,
+                    status: "running",
+                    step: {
+                      id: "confirm",
+                      type: "confirm",
+                      executor: "client",
+                      message: "Confirm Claude account",
+                    },
+                  },
+          },
+        },
+      );
+      await page.goto(`${suite.server.baseUrl}settings/model-providers`);
+      await page.locator('[data-models-catalog-provider="anthropic"] button').click();
+      await page
+        .getByText("Confirm Claude account", { exact: false })
+        .first()
+        .waitFor({ timeout: 7000 });
+      finished = true;
+      await page.reload();
+      await page.locator("[data-login-start-chat]").click({ timeout: 7000 });
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        model: modelRef,
+        agentRuntime: "claude-cli",
+        subscriptionOnly: true,
+      });
+      expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
+    });
+  });
+
   it("keeps a plugin sign-in from activating a default model after reload", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       let finished = false;

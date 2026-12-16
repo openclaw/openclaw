@@ -158,6 +158,7 @@ export type ProviderAuthMethod = {
     existing: AuthProfileCredential,
   ) => boolean;
   run: (ctx: ProviderAuthContext) => Promise<ProviderAuthResult>;
+  runGuided?: (ctx: ProviderAuthContext) => Promise<ProviderAuthResult>;
   runNonInteractive?: (
     ctx: ProviderAuthMethodNonInteractiveContext,
   ) => Promise<OpenClawConfig | null>;

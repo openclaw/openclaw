@@ -14,6 +14,8 @@ import { hasProviderAccounts } from "./profiles-view.tsx";
 
 registerModelSetupEnglish();
 
+export const CLAUDE_SUBSCRIPTION_CHOICE = "anthropic/anthropic-cli";
+
 export type LoginChoice = ProviderLoginOption & { authProvider: string };
 
 export type LoginProvider = {
@@ -73,7 +75,16 @@ export function buildLoginProviders({
       const group = ensureGroup(groupId || option.brandId, capability.provider, option.groupLabel);
       if (!choices.has(option.id)) {
         choices.add(option.id);
-        group.choices.push({ ...option, authProvider: capability.provider });
+        group.choices.push({
+          ...option,
+          authProvider: capability.provider,
+          ...(option.id === CLAUDE_SUBSCRIPTION_CHOICE
+            ? {
+                label: t("modelProviders.login.claudeSubscription"),
+                hint: t("modelProviders.login.claudeSubscriptionHint"),
+              }
+            : {}),
+        });
       }
     }
     const brands = new Set(
@@ -99,8 +110,9 @@ export function buildLoginProviders({
   }
   for (const group of groups.values()) {
     const names = labels.get(group.id);
-    group.label =
-      names?.size === 1
+    group.label = group.choices.some((choice) => choice.id === CLAUDE_SUBSCRIPTION_CHOICE)
+      ? "Claude"
+      : names?.size === 1
         ? [...names][0]!
         : group.authProviders.length > 1
           ? formatRawProviderLabel(group.id)

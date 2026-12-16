@@ -419,6 +419,7 @@ type SessionEntryCore = SessionEntryProvenance &
     modelProvider?: string;
     model?: string;
     modelSelectionLocked?: boolean;
+    subscriptionOnly?: boolean;
     agentHarnessId?: string;
     fallbackNotice?: FallbackNoticeState;
     ultrafastFallbackNotice?: { model: string; speed: "fast" | "standard" };

@@ -661,6 +661,20 @@ describe("/model chat UX", () => {
       agentRuntimeOverride: "claude-cli",
       nativeRuntimeConsent: "claude-cli",
     });
+  it("releases a matching subscription pin on /model default", async () => {
+    const { sessionEntry, result } = await persistModelDirectiveForTest({
+      command: "/model default",
+      cfg: { agents: { defaults: { model: { primary: "anthropic/claude-opus-4-6" } } } },
+      directiveOnly: true,
+      sessionEntry: { ...pinnedSession(), subscriptionOnly: true, modelOverrideSource: "user" },
+    });
+    expect(result).not.toMatchObject({ preRunRejection: "model-selection-rejected" });
+    expect(sessionEntry.modelOverrideSource).toBe("default");
+    expect(sessionEntry.subscriptionOnly).toBeUndefined();
+    expect(sessionEntry.agentRuntimeOverride).toBeUndefined();
+    expect(sessionEntry.nativeRuntimeConsent).toBeUndefined();
+  });
+
   const selectGpt = (runtime: "openclaw" | "codex", sessionEntry: SessionEntry) => {
     const models = { "openai/gpt-4o": { agentRuntime: { id: runtime } } };
     const model = { provider: "openai", id: "gpt-4o", name: "GPT-4o" };

@@ -306,7 +306,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         provider,
         model,
       };
-      const effectiveFallbacksOverride = isModelSelectionLocked(sessionEntry)
+      const effectiveFallbacksOverride = isModelSelectionLocked(sessionEntry, "run")
         ? []
         : (params.opts.modelFallbacksOverride ??
           resolveEffectiveModelFallbacks({
@@ -332,7 +332,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           prompt: body,
           images: params.opts.images,
           cwd,
-          modelSelectionLocked: isModelSelectionLocked(sessionEntry),
+          modelSelectionLocked: isModelSelectionLocked(sessionEntry, "run"),
           context: {
             trigger: "user",
             ...buildAgentHookContextChannelFields({

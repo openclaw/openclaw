@@ -503,6 +503,7 @@ export function materializeSessionRow(
         : resolveSessionModelOverrideSource(entry),
     ),
     ...definedSessionRowField("modelSelectionLocked", entry?.modelSelectionLocked),
+    ...definedSessionRowField("subscriptionOnly", entry?.subscriptionOnly),
     ...definedSessionRowField(
       "runtimeSelectionLocked",
       input.thinkingProjection.runtimeSelectionLocked,

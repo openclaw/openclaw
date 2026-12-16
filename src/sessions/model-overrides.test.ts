@@ -111,13 +111,19 @@ describe("applyModelOverrideToSessionEntry", () => {
   });
   it("marks a profile-only switch pending", () => {
     const entry = update(
-      { ...override, authProfileOverride: "oldprofile", authProfileOverrideSource: "user" },
+      {
+        ...override,
+        subscriptionOnly: true,
+        authProfileOverride: "oldprofile",
+        authProfileOverrideSource: "user",
+      },
       {
         selection: openai,
         profileOverride: "newprofile",
         markLiveSwitchPending: true,
       },
     );
+    expect(entry.subscriptionOnly).toBeUndefined();
     expect(entry).toMatchObject({
       authProfileOverride: "newprofile",
       liveModelSwitchPending: true,

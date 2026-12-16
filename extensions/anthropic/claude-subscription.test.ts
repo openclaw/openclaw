@@ -1,0 +1,87 @@
+import fs from "node:fs/promises";
+import { hostname } from "node:os";
+import path from "node:path";
+import {
+  createRuntimeEnv,
+  createTestWizardPrompter,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { ProviderAuthContext } from "openclaw/plugin-sdk/provider-auth";
+import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { expect, it, vi } from "vitest";
+import { buildAnthropicProvider } from "./register.runtime.js";
+
+it.skipIf(process.platform === "win32")(
+  "requires Claude Code and verifies the signed-in subscription before starting a chat",
+  () =>
+    withTempDir("claude-connect-", async (home) => {
+      const method = buildAnthropicProvider().auth.find((entry) => entry.id === "cli");
+      if (!method?.runGuided) {
+        throw new Error("Missing Claude subscription setup");
+      }
+      const messages: string[] = [];
+      const ctx: ProviderAuthContext = {
+        config: {},
+        env: {
+          HOME: home,
+          PATH: home,
+          DISPLAY: ":1",
+          ANTHROPIC_API_KEY: "synthetic",
+          CLAUDE_CONFIG_DIR: "/example/settings",
+          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/example/storage",
+        },
+        prompter: createTestWizardPrompter({
+          confirm: async ({ message }) => {
+            messages.push(message);
+            return messages.length > 1;
+          },
+        }),
+        runtime: createRuntimeEnv(),
+        isRemote: true,
+        openUrl: vi.fn(),
+        oauth: { createVpsAwareHandlers: vi.fn() },
+      };
+      await expect(method.runGuided(ctx)).rejects.toThrow(`install Claude Code on ${hostname()}`);
+      expect(messages).toHaveLength(0);
+      await fs.writeFile(
+        path.join(home, "claude"),
+        `#!/bin/sh
+set -eu
+[ -z "\${ANTHROPIC_API_KEY:-}" ]
+case "$*" in
+  'auth login') echo max > "$HOME/login" ;;
+  'auth status --json')
+    if [ -f "$HOME/login" ]; then
+      read -r plan < "$HOME/login"
+      echo '{"loggedIn":true,"authMethod":"claude.ai","email":"user@example.test","subscriptionType":"'"$plan"'"}'
+    else
+      echo '{"loggedIn":false}'
+      exit 1
+    fi ;;
+  *) exit 2 ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      await expect(method.runGuided(ctx)).rejects.toThrow(/cancel/i);
+      await expect(fs.stat(path.join(home, "login"))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(method.runGuided(ctx)).resolves.toMatchObject({
+        profiles: [],
+        agentRuntimeId: "claude-cli",
+        defaultModel: "anthropic/claude-opus-5-5",
+      });
+      expect(messages).toHaveLength(3);
+      expect(messages[1]).toContain(hostname());
+      expect(messages[1]).toContain("CLAUDE_CONFIG_DIR");
+      expect(messages[1]).toContain("CLAUDE_SECURESTORAGE_CONFIG_DIR");
+      expect(messages[2]).toMatch(/user@example.test.*Max/);
+      expect(ctx.openUrl).not.toHaveBeenCalled();
+      const login = path.join(home, "login");
+      ctx.prompter.confirm = async () => {
+        await fs.writeFile(login, "team\n");
+        return true;
+      };
+      await expect(method.runGuided(ctx)).rejects.toThrow(/account changed/);
+      await fs.writeFile(login, "redacted\n");
+      await expect(method.runGuided(ctx)).rejects.toThrow(/supported subscription plan/);
+    }),
+);

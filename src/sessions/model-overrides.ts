@@ -11,7 +11,7 @@ export {
 } from "./model-selection-error.js";
 
 export type ModelOverrideSelection =
-  | { provider: string; model: string; isDefault?: boolean }
+  | { provider: string; model: string; isDefault?: boolean; resetToDefault?: true }
   | { provider?: undefined; model?: undefined; isDefault: true };
 
 export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
@@ -19,8 +19,24 @@ export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
 export const MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE =
   "Model-selection-locked sessions cannot create child sessions from parent context.";
 
-export function isModelSelectionLocked(entry: SessionEntry | undefined): boolean {
-  return entry?.modelSelectionLocked === true;
+export function isModelSelectionLocked(
+  entry: Pick<SessionEntry, "modelSelectionLocked" | "subscriptionOnly"> | undefined,
+  scope: "selection" | "run" = "selection",
+): boolean {
+  return (
+    entry?.modelSelectionLocked === true || (scope === "run" && entry?.subscriptionOnly === true)
+  );
+}
+
+export function resolveOneShotModelRunError(
+  entry: Pick<SessionEntry, "modelSelectionLocked" | "subscriptionOnly"> | undefined,
+): string | undefined {
+  if (!isModelSelectionLocked(entry, "run")) {
+    return undefined;
+  }
+  return entry?.subscriptionOnly
+    ? "Claude subscription chats cannot be used for one-shot model runs. Start a separate chat."
+    : "Agent harness-owned sessions cannot be used for one-shot model runs.";
 }
 
 export function assertModelSelectionUnlocked(
@@ -73,12 +89,28 @@ export function applyModelOverrideToSessionEntry(params: {
   let selectionUpdated: boolean;
   let profileUpdated = false;
 
-  if (selection.isDefault) {
+  const retainSubscriptionPin =
+    entry.subscriptionOnly &&
+    selection.provider &&
+    !selection.resetToDefault &&
+    entry.providerOverride === selection.provider &&
+    entry.modelOverride === selection.model &&
+    !profileOverride;
+  if (selection.isDefault && !retainSubscriptionPin) {
     selectionUpdated = params.explicitDefaultSelection
       ? setField(entry, "modelOverrideSource", "default")
       : clearDefinedFields(entry, "modelOverrideSource");
     selectionUpdated =
       clearDefinedFields(entry, "providerOverride", "modelOverride") || selectionUpdated;
+    if (entry.subscriptionOnly && (!selection.provider || selection.resetToDefault)) {
+      selectionUpdated =
+        clearDefinedFields(
+          entry,
+          "agentRuntimeOverride",
+          "agentRuntimeOverrideSource",
+          "nativeRuntimeConsent",
+        ) || selectionUpdated;
+    }
     updated = clearDefinedFields(entry, "modelOverrideRouteResolution") || selectionUpdated;
   } else {
     selectionUpdated = setField(entry, "providerOverride", selection.provider);
@@ -93,6 +125,12 @@ export function applyModelOverrideToSessionEntry(params: {
       "modelOverrideFallbackOriginModel",
     ) || updated;
 
+  if (
+    (selectionUpdated && selectionSource === "user") ||
+    (profileOverride && profileOverrideSource === "user")
+  ) {
+    updated = clearDefinedFields(entry, "subscriptionOnly") || updated;
+  }
   const runtimeModel = normalizeOptionalString(entry.model) ?? "";
   const runtimeProvider = normalizeOptionalString(entry.modelProvider) ?? "";
   const runtimePresent = runtimeModel.length > 0 || runtimeProvider.length > 0;

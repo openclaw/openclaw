@@ -754,6 +754,42 @@ describe("runPreparedReply media-only handling", () => {
     ]);
   });
 
+  it.each([undefined, true])(
+    "resolves Claude CLI fallbacks with subscriptionOnly=%s",
+    async (subscriptionOnly) => {
+      const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
+      const model = "claude-sonnet-4-6";
+      const fallbacks = ["openai/gpt-5.5"];
+      await runPrepared({
+        cfg: createConfig({
+          agents: { defaults: { model: { primary: `anthropic/${model}`, fallbacks } } },
+        }),
+        provider: "anthropic",
+        model,
+        sessionEntry: {
+          sessionId: "session-claude",
+          updatedAt: 1,
+          providerOverride: "anthropic",
+          modelOverride: model,
+          modelOverrideSource: "user",
+          agentRuntimeOverride: "claude-cli",
+          subscriptionOnly,
+        },
+      });
+      const { run } = requireRunReplyAgentCall().followupRun;
+      expect(run.modelSelectionLocked).toBe(subscriptionOnly === true);
+      const options = resolveModelFallbackOptions(run);
+      if (subscriptionOnly) {
+        expect(options.fallbacksOverride).toEqual([]);
+      } else {
+        expect(options.modelFallbackAvailability).toMatchObject({
+          kind: "active",
+          models: fallbacks,
+        });
+      }
+    },
+  );
+
   it("loads workspace skills and runs in the visible child's managed worktree", async () => {
     const params = baseParams({
       sessionKey: "agent:default:dashboard:worktree-session",

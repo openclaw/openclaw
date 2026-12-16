@@ -49,6 +49,7 @@ type DashboardSessionTitleModelEntry = Pick<
   | "modelProvider"
   | "modelSelectionLocked"
   | "providerOverride"
+  | "subscriptionOnly"
 >;
 
 const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
@@ -284,6 +285,9 @@ async function generateDashboardSessionTitle(params: {
   retryAfter?: Promise<void>;
   onFallback?: () => void;
 }): Promise<string | null> {
+  if (params.entry?.subscriptionOnly) {
+    return null;
+  }
   const sourceText = params.sourceText;
   const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!sessionPrimary) {

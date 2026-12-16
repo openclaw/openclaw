@@ -352,6 +352,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     | "authProfileOverrideCompactionCount"
     | "providerOverride"
     | "modelProvider"
+    | "subscriptionOnly"
   >;
 }): Promise<
   | { kind: "unavailable"; message: string }
@@ -383,7 +384,14 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!published) {
     return { kind: "unavailable", message: unavailable };
   }
-  await published.recheckNativeLogin?.();
+  const subscriptionLoginMissing =
+    params.sessionEntry?.subscriptionOnly &&
+    params.runtimeId &&
+    published.metadataSnapshot.owners.cliBackends.has(params.runtimeId) &&
+    !materializePreparedModelCatalogOwner(published).authModes[params.runtimeId];
+  await published.recheckNativeLogin?.(
+    subscriptionLoginMissing ? { force: true, runtimeId: params.runtimeId } : undefined,
+  );
   let nativeCatalog: ModelCatalogSnapshot | undefined;
   if (params.prepareNativeCatalog) {
     const configuredEntry = findModelInCatalog(
@@ -443,6 +451,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     pluginRegistry: candidate.pluginRegistry,
     observationConfig: candidate.observationConfig,
     isCurrent: candidate.isCurrent,
+    ignoreConfiguredProfile: params.sessionEntry?.subscriptionOnly,
     preferredProfileId: params.sessionEntry?.authProfileOverride,
     pinnedProfileId:
       resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"

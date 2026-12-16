@@ -97,6 +97,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "activeRunIds",
   "subagentRunState",
   "modelSelectionLocked",
+  "subscriptionOnly",
   "hasAutomation",
   "agentStatus",
   "observerDigest",

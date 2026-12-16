@@ -33,7 +33,7 @@ export type SystemAgentConfiguredRoute = {
   agentId: string;
   authProfileId?: string;
 } & (
-  | { runner: "cli" }
+  | { runner: "cli"; subscriptionOnly?: boolean }
   | {
       runner: "embedded";
       agentHarnessRuntimeOverride?: string;
@@ -41,6 +41,7 @@ export type SystemAgentConfiguredRoute = {
 );
 
 export type SystemAgentConfiguredRouteDeps = {
+  subscriptionOnly?: boolean;
   modelTarget?: "primary" | "utility";
   pluginMetadataPlugins?: PluginMetadataSnapshot["plugins"];
 };
@@ -154,9 +155,13 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
       config: runConfig,
       agentId: modelOwnerAgentId,
     });
+  if (deps.subscriptionOnly && (!isCliRoute || executionProvider !== "claude-cli")) {
+    return null;
+  }
   const cliAuthProfileId = allowCliAuthProfileForwarding
     ? await resolveCliExecutionAuthProfileId({
         cliExecutionProvider: executionProvider,
+        subscriptionOnly: deps.subscriptionOnly,
         authProfileProvider: selection.provider,
         config: runConfig,
         agentDir: selection.agentDir,
@@ -193,7 +198,7 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
     ...(authProfileId ? { authProfileId } : {}),
   };
   if (isCliRoute) {
-    return { runner: "cli", ...base };
+    return { runner: "cli", ...base, ...(deps.subscriptionOnly ? { subscriptionOnly: true } : {}) };
   }
   const policy = harnessPolicy.resolveAgentHarnessPolicy({
     config: runConfig,

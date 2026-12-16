@@ -117,9 +117,9 @@ export async function prepareModelCatalogDecisions(
 export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) {
   const metadataSnapshot = params.metadataSnapshot;
   const workspaceDir = params.workspaceDir ?? resolveAgentWorkspaceDir(params.cfg, params.agentId);
-  const configuredProfileId = splitTrailingAuthProfile(
-    resolveNativeModelPrimary(params.cfg, params.agentId) ?? "",
-  ).profile;
+  const configuredProfileId = params.ignoreConfiguredProfile
+    ? undefined
+    : splitTrailingAuthProfile(resolveNativeModelPrimary(params.cfg, params.agentId) ?? "").profile;
   const primary = resolveDefaultModelForAgent({ ...params, manifestPlugins: metadataSnapshot });
   const primaryEntry = primary && { provider: primary.provider, id: primary.model };
   const modelKeyOf = createModelCatalogIdentityKeyResolver();

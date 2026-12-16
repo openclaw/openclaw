@@ -383,6 +383,30 @@ describe("provider usage auth boundary", () => {
       expect(resolvePlugin).not.toHaveBeenCalled();
     });
 
+    it("includes the selected native account's backend without a configured default", async () => {
+      const requiredAuthProfileId = "anthropic:claude-cli";
+      resolvePlugin.mockImplementationOnce(async ({ context }) =>
+        context.configuredCliBackends?.includes("claude-cli") &&
+        context.requiredAuthProfileId === requiredAuthProfileId
+          ? { token: "native-login-token", authProfileId: requiredAuthProfileId }
+          : { handled: true },
+      );
+      expect(
+        await resolveProviderAuths({
+          providers: ["anthropic"],
+          config: {},
+          env: {},
+          requiredAuthProfileId,
+        }),
+      ).toEqual([
+        {
+          provider: "anthropic",
+          token: "native-login-token",
+          authProfileId: requiredAuthProfileId,
+        },
+      ]);
+    });
+
     it("tells the plugin no CLI backend is routed when only an API key admits it", async () => {
       resolvePlugin.mockResolvedValueOnce({ handled: true });
       expect(

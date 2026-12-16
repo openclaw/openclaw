@@ -275,7 +275,11 @@ function PickerDialog(props: {
                                 })
                               : (provider().apiKeyLabel ?? t("modelProviders.status.apiKey"))
                           }
-                          hint={t("modelProviders.login.apiKeyHint")}
+                          hint={t(
+                            apiKeyProvider() === "anthropic"
+                              ? "modelProviders.login.claudeApiHint"
+                              : "modelProviders.login.apiKeyHint",
+                          )}
                           apiKey
                           card
                           disabled={current().disabled}

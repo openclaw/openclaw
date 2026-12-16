@@ -39,18 +39,45 @@ function readPreservedCliEnv(env: NodeJS.ProcessEnv): ReadonlySet<string> {
   return new Set(raw.split(/[,\s]+/).filter(Boolean));
 }
 
-export async function probeClaudeCliAuthStatus(params?: {
-  command?: string;
-  env?: NodeJS.ProcessEnv;
-  signal?: AbortSignal;
-}) {
-  const env = { ...(params?.env ?? process.env) };
+function claudeAuthEnvironment(source: NodeJS.ProcessEnv = process.env) {
+  const env = { ...source };
   const preserved = readPreservedCliEnv(env);
   for (const name of CLAUDE_CLI_CLEAR_ENV) {
     if (!preserved.has(name)) {
       delete env[name];
     }
   }
+  return env;
+}
+
+export async function signInToLocalClaudeCode(params: {
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}) {
+  const env = claudeAuthEnvironment(params.env);
+  const program = resolveWindowsSpawnProgram({
+    command: "claude",
+    env,
+    packageName: "@anthropic-ai/claude-code",
+  });
+  const invocation = materializeWindowsSpawnProgram(program, ["auth", "login"]);
+  const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
+    baseEnv: env,
+    signal: params.signal,
+    timeoutMs: 300_000,
+    killProcessTree: true,
+    outputCapture: "discard",
+  });
+  params.signal?.throwIfAborted();
+  return result.termination === "exit" && result.code === 0;
+}
+
+export async function probeClaudeCliAuthStatus(params?: {
+  command?: string;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}) {
+  const env = claudeAuthEnvironment(params?.env);
   try {
     const program = resolveWindowsSpawnProgram({
       command: params?.command ?? "claude",
@@ -107,4 +134,25 @@ export async function probeClaudeCliAuthStatus(params?: {
           : ("unreadable" as const),
     };
   }
+}
+
+export function verifiedClaudeSubscription(
+  status: Awaited<ReturnType<typeof probeClaudeCliAuthStatus>>,
+) {
+  return status.status === "available" &&
+    status.authMethod === "claude.ai" &&
+    status.email &&
+    status.subscriptionType
+    ? {
+        email: status.email,
+        subscriptionType: status.subscriptionType,
+        configDirectory: status.configDirectory,
+      }
+    : undefined;
+}
+
+export async function hasClaudeSubscription(
+  params: Parameters<typeof probeClaudeCliAuthStatus>[0],
+) {
+  return Boolean(verifiedClaudeSubscription(await probeClaudeCliAuthStatus(params)));
 }

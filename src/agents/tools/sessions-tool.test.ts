@@ -8,6 +8,7 @@ import {
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { createAgentPatchedSessionModelFallback } from "../../config/sessions/session-model-fallback.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { isAgentSessionModelPatchOrigin } from "../../gateway/session-model-patch-origin.js";
@@ -600,6 +601,28 @@ describe("sessions tool", () => {
       expect(session.read()).toMatchObject({ model: "good", modelProvider: "openai" });
     }
     expect(session.read()).not.toHaveProperty("modelFallback");
+  });
+
+  it("restores subscription routing when an agent-selected model fails", async () => {
+    const original = {
+      ...modelSelection("claude-opus-5-5", "anthropic"),
+      subscriptionOnly: true,
+      agentRuntimeOverride: "claude-cli",
+      agentRuntimeOverrideSource: "user" as const,
+    };
+    const session = await modelSession({
+      ...modelSelection("bad", "broken"),
+      agentRuntimeOverride: "openclaw",
+      modelFallback: createAgentPatchedSessionModelFallback({
+        entry: original,
+        model: original.model,
+        provider: original.modelProvider,
+        ts: 1,
+      }),
+    });
+    const guard = await session.guard();
+    await guard.fail({ status: 404, message: "No endpoints found for broken/bad." });
+    expect(session.read()).toMatchObject(original);
   });
 
   it("promotes the newest validated model across overlapping patches", async () => {

@@ -191,6 +191,20 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     );
   });
 
+  it("uses the local title fallback for a subscription chat without calling a utility model", async () => {
+    const entry = {
+      ...baseEntry,
+      providerOverride: "anthropic",
+      modelOverride: "claude-opus-5-5",
+      agentRuntimeOverride: "claude-cli",
+      subscriptionOnly: true,
+    };
+    mockSessionUpdate(entry);
+    await maybeGenerateDashboardSessionTitle(titleParams(entry));
+    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(mocks.load().titleFallbackReady).toBe(true);
+  });
+
   it("preserves a locked session harness as the title runtime owner", async () => {
     await expectTitleRoute(
       { agentHarnessRuntimeOverride: "codex" },

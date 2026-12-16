@@ -341,6 +341,7 @@
       "provider": "anthropic",
       "method": "cli",
       "choiceId": "anthropic-cli",
+      "appGuidedAuth": "oauth",
       "deprecatedChoiceIds": ["claude-cli"],
       "choiceLabel": "Anthropic Claude CLI",
       "choiceHint": "Keep using an existing Claude Code CLI login on this host",

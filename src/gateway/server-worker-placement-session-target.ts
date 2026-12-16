@@ -190,6 +190,7 @@ const runtimeEntryFields = [
   "previousSessionId",
   "agentHarnessId",
   "modelSelectionLocked",
+  "subscriptionOnly",
   "pluginOwnerId",
   "agentRuntimeOverride",
   "authProfileOverride",

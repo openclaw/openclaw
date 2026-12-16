@@ -87,12 +87,14 @@ export async function prepareModelSelectionRuntime(params: {
   model: string;
   catalog: readonly ModelCatalogEntry[];
   rawRuntime?: string;
+  resetToDefault?: true;
   hydrateThinkingCatalog?: boolean;
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   thinkingPolicyRequired?: boolean;
   profileOverride?: string;
   sessionEntry?: Pick<
     SessionEntry,
+    | "subscriptionOnly"
     | "agentRuntimeOverride"
     | "authProfileOverride"
     | "authProfileOverrideSource"
@@ -110,7 +112,10 @@ export async function prepareModelSelectionRuntime(params: {
     }
   | { status: "rejected"; reason: "invalid-runtime" | "unknown-provider"; message: string }
 > {
-  const runtimeSelection = resolveModelRuntimeDirective(params);
+  const runtimeSelection =
+    params.resetToDefault && params.sessionEntry?.subscriptionOnly && !params.rawRuntime
+      ? { kind: "clear" as const }
+      : resolveModelRuntimeDirective(params);
   if (runtimeSelection.kind === "invalid") {
     return { status: "rejected", reason: "invalid-runtime", message: runtimeSelection.errorText };
   }
@@ -125,7 +130,9 @@ export async function prepareModelSelectionRuntime(params: {
       }
     : params.sessionEntry;
   const sessionEntry =
-    runtime.kind === "clear" ? { ...accountEntry, agentRuntimeOverride: undefined } : accountEntry;
+    runtime.kind === "clear"
+      ? { ...accountEntry, agentRuntimeOverride: undefined, subscriptionOnly: undefined }
+      : accountEntry;
   const selected = findSelectedCatalogEntry(params);
   if (!isKnownModelSelectionProvider(params)) {
     return {

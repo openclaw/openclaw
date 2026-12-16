@@ -10,7 +10,7 @@ import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
-import type { LoginProvider } from "./login-providers.ts";
+import { CLAUDE_SUBSCRIPTION_CHOICE, type LoginProvider } from "./login-providers.ts";
 import "../../styles/plugins.css";
 
 const POPULAR_FALLBACK_SIZE = 8;
@@ -18,6 +18,10 @@ const POPULAR_FALLBACK_SIZE = 8;
 function waysIn(provider: LoginProvider, connected: boolean): string {
   const ways = new Set(connected ? [t("modelProviders.catalog.connected")] : []);
   for (const choice of provider.choices) {
+    if (choice.id === CLAUDE_SUBSCRIPTION_CHOICE) {
+      ways.add(t("chat.modelControls.subscription"));
+      continue;
+    }
     ways.add(
       t(
         choice.kind === "secret"

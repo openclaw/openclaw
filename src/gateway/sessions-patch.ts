@@ -492,7 +492,9 @@ function* projectSessionPatchSteps(
         : previousModel &&
           createAgentPatchedSessionModelFallback({
             ...previousModel,
-            entry: { ...next, fastMode: existing?.fastMode },
+            entry: existing?.subscriptionOnly
+              ? existing
+              : { ...next, fastMode: existing?.fastMode },
             ts: now,
           })
       : undefined;
@@ -627,7 +629,7 @@ function* projectSessionPatchSteps(
         entry: next,
         currentProvider:
           next.providerOverride ?? next.modelProvider ?? getResolvedDefault()?.provider,
-        selection,
+        selection: raw === null ? { ...selection, resetToDefault: true } : selection,
         explicitDefaultSelection: selection.isDefault,
         profileOverride: selection.profile,
         recordedProvider,

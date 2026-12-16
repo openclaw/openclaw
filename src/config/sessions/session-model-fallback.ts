@@ -1,6 +1,13 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 
+type SubscriptionRuntime = {
+  agentRuntimeOverride?: string;
+  agentRuntimeOverrideSource?: "user";
+  nativeRuntimeConsent?: string;
+};
+
 export type AgentPatchedSessionModelFallback = {
+  prevSubscription?: SubscriptionRuntime;
   prevModel: string;
   prevProvider: string;
   prevModelOverride?: string;
@@ -23,7 +30,8 @@ export type AgentPatchedSessionModelFallback = {
 export function createAgentPatchedSessionModelFallback(params: {
   model: string;
   provider: string;
-  entry: {
+  entry: SubscriptionRuntime & {
+    subscriptionOnly?: boolean;
     modelOverride?: string;
     providerOverride?: string;
     modelOverrideSource?: "auto" | "user" | "default";
@@ -41,6 +49,15 @@ export function createAgentPatchedSessionModelFallback(params: {
 }): AgentPatchedSessionModelFallback {
   const { entry } = params;
   return {
+    ...(entry.subscriptionOnly
+      ? {
+          prevSubscription: {
+            agentRuntimeOverride: entry.agentRuntimeOverride,
+            agentRuntimeOverrideSource: entry.agentRuntimeOverrideSource,
+            nativeRuntimeConsent: entry.nativeRuntimeConsent,
+          },
+        }
+      : {}),
     prevModel: params.model,
     prevProvider: params.provider,
     ...(entry.modelOverride ? { prevModelOverride: entry.modelOverride } : {}),

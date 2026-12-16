@@ -785,6 +785,36 @@ describe("gateway sessions patch", () => {
     },
   );
 
+  test("distinguishes resetting a subscription chat from choosing the same default model", async () => {
+    const store = mainStoreEntry({
+      providerOverride: "anthropic",
+      modelOverride: ANTHROPIC_SONNET_ID,
+      modelOverrideSource: "user",
+      agentRuntimeOverride: "claude-cli",
+      agentRuntimeOverrideSource: "user",
+      nativeRuntimeConsent: "claude-cli",
+      subscriptionOnly: true,
+    });
+    const params = {
+      store,
+      cfg: modelConfig(ANTHROPIC_SONNET_MODEL),
+      catalogRefs: [ANTHROPIC_SONNET_MODEL],
+    };
+    const selected = await applyMainModelPatch({ ...params, model: ANTHROPIC_SONNET_MODEL });
+    expect(selected).toMatchObject({
+      subscriptionOnly: true,
+      modelOverride: ANTHROPIC_SONNET_ID,
+      modelOverrideSource: "user",
+    });
+    const reset = await applyMainModelPatch({ ...params, model: null });
+    expect(reset.modelOverrideSource).toBe("default");
+    expect(reset.modelOverride).toBeUndefined();
+    expect(reset.subscriptionOnly).toBeUndefined();
+    expect(reset.agentRuntimeOverride).toBeUndefined();
+    expect(reset.agentRuntimeOverrideSource).toBeUndefined();
+    expect(reset.nativeRuntimeConsent).toBeUndefined();
+  });
+
   test("snapshots prior selection atomically and retains it across consecutive agent patches", async () => {
     const cfg = createAllowlistedAnthropicModelCfg();
     cfg.agents!.defaults!.models![ANTHROPIC_OPUS_MODEL] = { alias: "opus" };

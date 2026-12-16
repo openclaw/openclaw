@@ -334,15 +334,24 @@ describe("buildStatusReply subagent summary", () => {
         },
         agentDir,
       );
-      const text = await renderStatus({
+      const options = {
         cfg: { auth: { order: { anthropic: [profileId] } } },
         provider: "anthropic",
         model: "claude-sonnet-5",
         resolvedHarness: "claude-cli",
-      });
+      };
+      const text = await renderStatus(options);
       expectText(text, ["token (anthropic:work)", "quota unavailable for the selected account"]);
       expect(providerUsageMock.loadProviderUsageSummary).toHaveBeenCalledWith(
         expect.objectContaining({ requiredAuthProfileId: profileId }),
+      );
+      const subscription = await renderStatus({
+        ...options,
+        sessionEntry: { ...statusDefaults.sessionEntry, subscriptionOnly: true },
+      });
+      expectText(subscription, ["native (claude-cli)"], [profileId]);
+      expect(providerUsageMock.loadProviderUsageSummary).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requiredAuthProfileId: "anthropic:claude-cli" }),
       );
     });
   });

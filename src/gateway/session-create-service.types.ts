@@ -131,6 +131,7 @@ export type CreateGatewaySessionParams = {
   category?: string;
   model?: string;
   agentRuntime?: string;
+  subscriptionOnly?: boolean;
   personalModelSelection?: UserModelAccountSelection;
   personalAccountDefaults?: ModelAccountConnectAction;
   contextWindow?: string;

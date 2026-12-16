@@ -18,7 +18,10 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareModelChoice, preparePublishedModelRuntimeChoice } from "./model-runtime-choice.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
-import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
+import type {
+  PreparedModelRuntimeSnapshot,
+  PreparedNativeLoginRecheck,
+} from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}));
@@ -384,7 +387,7 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
   }
 });
 
-it("points a signed-out Claude CLI route at claude auth login", async () => {
+it("keeps ordinary Claude selections throttled and refreshes after subscription setup", async () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "");
   cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
   const entry: ModelCatalogEntry = {
@@ -413,8 +416,30 @@ it("points a signed-out Claude CLI route at claude auth login", async () => {
   expect(selection).toEqual({
     kind: "unavailable",
     message:
-      "A runtime is not available for anthropic/claude-fixture: sign-in needed. If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.",
+      "A runtime is not available for anthropic/claude-fixture: sign-in needed. If Claude Code is signed out, reconnect Claude in Settings → Models, or choose another model.",
   });
+  Object.assign(owner, {
+    recheckNativeLogin: ((options) => {
+      if (options?.force && options.runtimeId) {
+        Object.assign(owner, {
+          authModes: { [options.runtimeId]: { source: "native", mode: "oauth" } },
+        });
+      }
+    }) satisfies PreparedNativeLoginRecheck,
+  });
+  const explicit = {
+    cfg,
+    agentId: "main",
+    provider: entry.provider,
+    model: entry.id,
+    runtimeId: "claude-cli",
+  };
+  await expect(preparePublishedModelRuntimeChoice(explicit)).resolves.toMatchObject({
+    kind: "unavailable",
+  });
+  await expect(
+    preparePublishedModelRuntimeChoice({ ...explicit, sessionEntry: { subscriptionOnly: true } }),
+  ).resolves.toMatchObject({ kind: "ready", runtimeId: "claude-cli" });
 });
 
 it.each([
@@ -482,6 +507,18 @@ it.each([
             }
           : undefined,
     });
+    if (source === "default" && runtime === "claude-cli") {
+      await expect(
+        preparePublishedModelRuntimeChoice({
+          cfg,
+          agentId: "main",
+          provider: entry.provider,
+          model: entry.id,
+          runtimeId: runtime,
+          sessionEntry: { subscriptionOnly: true },
+        }),
+      ).resolves.toMatchObject({ kind: "ready", runtimeId: runtime });
+    }
     expect(selection).toEqual({
       kind: "unavailable",
       message: `A runtime is not available for anthropic/claude-fixture: selected account "${profileId}" is unavailable. Restore that account, or change the explicit or default account selection.`,

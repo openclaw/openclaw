@@ -41,6 +41,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     templateInitialization: entry.templateInitialization,
     providerReview: entry.providerReview,
     modelSelectionLocked: entry.modelSelectionLocked,
+    subscriptionOnly: entry.subscriptionOnly,
     pluginOwnerId: entry.pluginOwnerId,
     skillLibrarySelections: entry.skillLibrarySelections,
     pendingProjectGitUrl: entry.pendingProjectGitUrl,

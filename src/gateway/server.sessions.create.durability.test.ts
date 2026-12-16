@@ -3,6 +3,11 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  createClaudeCliBackends,
+  testing as cliBackendsTesting,
+} from "../agents/cli-backends.test-support.js";
+import * as runtimeChoice from "../agents/model-runtime-choice.js";
 import { loadPersistedPluginModelCatalogs } from "../agents/plugin-model-catalog-execution.js";
 import { preparePluginModelCatalogSave } from "../agents/plugin-model-catalog-save.js";
 import {
@@ -32,7 +37,7 @@ import {
   dashboardTitleScheduleMocks,
   setupSessionCreateTestHarness,
 } from "./server.sessions.create.test-support.js";
-import { rpcReq } from "./test-helpers.js";
+import { agentDiscoveryMock, rpcReq, testState } from "./test-helpers.js";
 
 const dispatch = vi.hoisted(() => ({ start: vi.fn<(params: StartChatDispatchParams) => void>() }));
 const turnBoundary = vi.hoisted(() => ({
@@ -476,5 +481,97 @@ test("dispatches the original bytes of a committed initial input", async () => {
     await fixture.drain();
     applyLoggingConfig(previousLogging);
     ws.close();
+  }
+});
+
+test("sessions.create pins only subscription-only chats until a manual runtime change", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const model = "anthropic/claude-sonnet-4-6";
+  testState.agentConfig = { model: { primary: model, fallbacks: ["openai/gpt-5.5"] } };
+  agentDiscoveryMock.enabled = true;
+  agentDiscoveryMock.models = [{ provider: "anthropic", id: "claude-sonnet-4-6", name: "Sonnet" }];
+  const { ws } = await openClient();
+  try {
+    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    vi.spyOn(runtimeChoice, "preparePublishedModelRuntimeChoice").mockImplementation(
+      async ({ runtimeId, preferredRuntimeId }) => ({
+        kind: "ready",
+        runtimeId: runtimeId ?? preferredRuntimeId ?? "openclaw",
+        validate: () => undefined,
+      }),
+    );
+    const selection = { agentId: "main", model, agentRuntime: "claude-cli" };
+    const { key } = await accepted(
+      rpcReq<{ key: string }>(ws, "sessions.create", { ...selection, subscriptionOnly: true }),
+    );
+    expect(runtimeChoice.preparePublishedModelRuntimeChoice).toHaveBeenCalledTimes(1);
+    expect(runtimeChoice.preparePublishedModelRuntimeChoice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionEntry: expect.objectContaining({ subscriptionOnly: true }),
+      }),
+    );
+    const read = (sessionKey: string) =>
+      expectDefined(loadSessionEntry({ storePath, sessionKey }), "created chat");
+    expect(read(key)).toMatchObject({
+      subscriptionOnly: true,
+      providerOverride: "anthropic",
+      modelOverride: "claude-sonnet-4-6",
+      agentRuntimeOverride: "claude-cli",
+    });
+    expect(read(key).modelSelectionLocked).toBeUndefined();
+    await accepted(
+      rpcReq<{ session: { subscriptionOnly: boolean } }>(ws, "sessions.describe", {
+        key,
+        agentId: "main",
+      }),
+      { session: { subscriptionOnly: true } },
+    );
+    await accepted(rpcReq(ws, "sessions.patch", { key, model, agentRuntime: "claude-cli" }));
+    expect(read(key)).toMatchObject({
+      subscriptionOnly: true,
+      modelOverride: "claude-sonnet-4-6",
+      agentRuntimeOverride: "claude-cli",
+    });
+    await accepted(rpcReq(ws, "sessions.patch", { key, model }));
+    expect(runtimeChoice.preparePublishedModelRuntimeChoice).toHaveBeenLastCalledWith(
+      expect.objectContaining({ runtimeId: "claude-cli" }),
+    );
+    const reused = await rpcReq(ws, "sessions.create", {
+      ...selection,
+      key,
+      subscriptionOnly: true,
+    });
+    expect(reused.ok).toBe(false);
+    expect(read(key).subscriptionOnly).toBe(true);
+    const child = await accepted(
+      rpcReq<{ key: string }>(ws, "sessions.create", {
+        agentId: "main",
+        parentSessionKey: key,
+        fork: true,
+      }),
+    );
+    expect(read(child.key)).toMatchObject({
+      subscriptionOnly: true,
+      modelOverride: "claude-sonnet-4-6",
+      agentRuntimeOverride: "claude-cli",
+    });
+    const ordinary = await accepted(rpcReq<{ key: string }>(ws, "sessions.create", selection));
+    expect(read(ordinary.key).subscriptionOnly).toBeUndefined();
+    const adopted = await rpcReq(ws, "sessions.create", {
+      ...selection,
+      key: ordinary.key,
+      subscriptionOnly: true,
+    });
+    expect(adopted.ok).toBe(false);
+    expect(adopted.error?.message).toContain("subscription-only");
+    expect(read(ordinary.key).subscriptionOnly).toBeUndefined();
+    await accepted(rpcReq(ws, "sessions.patch", { key, agentRuntime: null }));
+    expect(read(key).subscriptionOnly).toBeUndefined();
+  } finally {
+    ws.close();
+    cliBackendsTesting.resetDepsForTest();
+    agentDiscoveryMock.enabled = false;
+    agentDiscoveryMock.models = [];
+    testState.agentConfig = undefined;
   }
 });

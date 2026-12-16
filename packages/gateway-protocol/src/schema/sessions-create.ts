@@ -47,6 +47,7 @@ export const SessionsCreateParamsSchema = closedObject({
   category: Type.Optional(SessionLabelString),
   model: Type.Optional(NonEmptyString),
   agentRuntime: Type.Optional(NonEmptyString),
+  subscriptionOnly: Type.Optional(Type.Boolean()),
   contextWindow: Type.Optional(NonEmptyString),
   thinkingLevel: Type.Optional(NonEmptyString),
   cyberAccessProgram: Type.Optional(Type.Union([CyberAccessProgramSchema, Type.Null()])),

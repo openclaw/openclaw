@@ -12,6 +12,7 @@ export function captureSessionExecutionPolicy(entry: SessionSharingEntry | undef
     sandbox: entry.sandbox,
     sandboxMode: entry.sandboxMode,
     modelSelectionLocked: entry.modelSelectionLocked,
+    subscriptionOnly: entry.subscriptionOnly,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
     modelOverrideSource: entry.modelOverrideSource,

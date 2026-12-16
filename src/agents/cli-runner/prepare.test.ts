@@ -940,6 +940,59 @@ describe("prepareCliRunContext", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "requires current native subscription access before Claude dispatch",
+    async () => {
+      const command = path.join(fixture.session.dir, "claude-subscription");
+      const prepareExecution = vi.fn(async () => undefined);
+      setCliBackendForPrepareTest({ command, prepareExecution, authEpochMode: "profile-only" });
+      const prepare = () =>
+        fixture.prepare({
+          provider: "claude-cli",
+          model: "sonnet",
+          sessionEntry: { sessionId: "subscription", updatedAt: 1, subscriptionOnly: true },
+          authProfileId: "claude-cli:work",
+        });
+      const status = (authMethod: string) =>
+        fs.writeFileSync(
+          command,
+          `#!/bin/sh
+[ "$*" = 'auth status --json' ] || exit 1
+echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","email":"fixture@example.invalid"}'
+`,
+          { mode: 0o700 },
+        );
+      status("claude.ai");
+      await prepare();
+      expect(prepareExecution).toHaveBeenCalledWith(
+        expect.objectContaining({ authProfileId: undefined, authCredential: undefined }),
+      );
+      for (const key of ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]) {
+        vi.stubEnv(key, undefined);
+        await expect(
+          fixture.prepare({
+            provider: "claude-cli",
+            model: "sonnet",
+            subscriptionOnly: true,
+            skillsSnapshot: { prompt: "", skills: [{ name: "different-login" }] },
+            config: {
+              skills: {
+                entries: {
+                  "different-login": {
+                    env: { [key]: path.join(fixture.session.dir, "other") },
+                  },
+                },
+              },
+            },
+          }),
+        ).rejects.toThrow("Could not verify a Claude subscription");
+      }
+      status("api_key");
+      await expect(prepare()).rejects.toThrow("Could not verify a Claude subscription");
+      expect(prepareExecution).toHaveBeenCalledOnce();
+    },
+  );
+
   it("runs an imported Claude CLI OAuth login natively without forwarding a credential", async () => {
     const credential = {
       type: "oauth" as const,

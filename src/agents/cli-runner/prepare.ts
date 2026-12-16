@@ -142,7 +142,11 @@ import {
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
 import { isClaudeCliBackendId } from "./helpers.js";
-import { admitCliHistoryAccount, CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
+import {
+  admitCliHistoryAccount,
+  CLI_FORK_HISTORY_REFUSAL,
+  resolvePreparedChildEnv,
+} from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
@@ -392,9 +396,49 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend ${backendResolved.id} cannot run with tools disabled because it exposes native tools`,
     );
   }
-  const requestedAuthProfileId = params.authProfileId?.trim() || undefined;
-  let effectiveAuthProfileId =
-    requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined;
+  const subscriptionOnly = params.subscriptionOnly || params.sessionEntry?.subscriptionOnly;
+  if (subscriptionOnly) {
+    if (backendResolved.id !== "claude-cli" || nodeClaudePlacement) {
+      throw new Error(
+        "To use your subscription, Claude Code needs to run on the same computer as OpenClaw. Ask whoever manages OpenClaw to check the setup, or choose another model.",
+      );
+    }
+    const env = resolvePreparedChildEnv(params, { backend: backendResolved.config });
+    if (
+      env.CLAUDE_CONFIG_DIR !== process.env.CLAUDE_CONFIG_DIR ||
+      env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR
+    ) {
+      throw new Error(
+        "Could not verify a Claude subscription because this chat looks for your sign-in in a different folder. Ask whoever manages OpenClaw to use the same Claude Code settings for this chat, or choose another model.",
+      );
+    }
+    const { loadBundledPluginPublicArtifactModuleSync } =
+      await import("../../plugins/public-surface-loader.js");
+    const { hasClaudeSubscription } = loadBundledPluginPublicArtifactModuleSync<{
+      hasClaudeSubscription: (params: {
+        command: string;
+        env: NodeJS.ProcessEnv;
+        signal?: AbortSignal;
+      }) => Promise<boolean>;
+    }>({ dirName: "anthropic", artifactBasename: "cli-auth-api.js" });
+    if (
+      !(await hasClaudeSubscription({
+        env,
+        command: backendResolved.config.command,
+        signal: params.abortSignal,
+      }))
+    ) {
+      throw new Error(
+        "Could not verify a Claude subscription. Reconnect Claude Code and try again.",
+      );
+    }
+  }
+  const requestedAuthProfileId = subscriptionOnly
+    ? undefined
+    : params.authProfileId?.trim() || undefined;
+  let effectiveAuthProfileId = subscriptionOnly
+    ? undefined
+    : (requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined);
   let authStore: AuthProfileStore | undefined;
   let resolvedProfileAuth: ResolvedProviderAuth | undefined;
   const loadScopedAuthStore = (profileId?: string) => {
@@ -412,6 +456,7 @@ async function prepareCliRunContextWithinReadFence(
   if (effectiveAuthProfileId) {
     authStore = await loadScopedAuthStore(effectiveAuthProfileId);
   } else if (
+    !subscriptionOnly &&
     backendResolved.autoSelectAuthProfile !== false &&
     (backendResolved.authEpochMode === "profile-only" || backendResolved.prepareExecution)
   ) {

@@ -185,9 +185,20 @@ export function projectSessionCreateSpawnModelSelection(params: {
 export function resolveSessionCreateModelInputError(
   params: Pick<
     CreateGatewaySessionParams,
-    "agentRuntime" | "model" | "catalogTarget" | "personalModelSelection"
+    "agentRuntime" | "model" | "catalogTarget" | "personalModelSelection" | "subscriptionOnly"
   >,
 ): ErrorShape | undefined {
+  if (
+    params.subscriptionOnly &&
+    (params.agentRuntime !== "claude-cli" ||
+      !params.model?.startsWith("anthropic/") ||
+      params.model.includes("@"))
+  ) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "subscriptionOnly requires an anthropic model and claude-cli runtime",
+    );
+  }
   if (params.agentRuntime !== undefined && (!params.model || params.catalogTarget)) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,

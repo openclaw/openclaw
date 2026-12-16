@@ -201,8 +201,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     model: string,
     sessionRuntimeOverride: string | undefined,
     configuredAuthProfileId: string | undefined,
-  ) =>
-    resolveRunEntryCandidateRoute({
+  ) => {
+    const route = resolveRunEntryCandidateRoute({
       config: params.selection.cfg,
       provider,
       model,
@@ -213,6 +213,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       sessionRuntimeOverride,
       pinnedHarnessId: params.selection.pinnedHarnessId,
     });
+    if (
+      params.selection.sessionEntry?.subscriptionOnly &&
+      (route.kind !== "cli" || route.backend !== "claude-cli")
+    ) {
+      throw new Error(
+        "This chat requires Claude Code. Reconnect Claude Code or choose a different model.",
+      );
+    }
+    return route;
+  };
   const planCandidate = createRunEntryCandidatePlanner({
     cfg: params.selection.cfg,
     requested: params.selection,

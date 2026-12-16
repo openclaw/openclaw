@@ -25,11 +25,9 @@ import {
   scopeLegacySessionKeyToAgent,
 } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import {
-  AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE,
-  resolveAgentHarnessSessionContextError,
-} from "../../sessions/agent-harness-session-key.js";
+import { resolveAgentHarnessSessionContextError } from "../../sessions/agent-harness-session-key.js";
 import { isInterSessionInputProvenance } from "../../sessions/input-provenance.js";
+import { resolveOneShotModelRunError } from "../../sessions/model-overrides.js";
 import {
   assertAgentDatabaseAdmitted,
   evaluateAgentDatabaseAdmissions,
@@ -290,14 +288,13 @@ export async function prepareAgentCommandExecution(
       };
     }
     await assertAgentInitializationCompleteInWorker(cfg, sessionAgentId, assertPreparationCurrent);
-    const harnessSessionError = sessionKey
-      ? resolveAgentHarnessSessionContextError(sessionKey, sessionEntryRaw)
-      : undefined;
-    if (harnessSessionError) {
-      throw new Error(harnessSessionError);
-    }
-    if (isRawModelRun && sessionKey && sessionEntryRaw?.modelSelectionLocked === true) {
-      throw new Error(AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE);
+    if (sessionKey) {
+      const sessionError =
+        resolveAgentHarnessSessionContextError(sessionKey, sessionEntryRaw) ||
+        (isRawModelRun ? resolveOneShotModelRunError(sessionEntryRaw) : undefined);
+      if (sessionError) {
+        throw new Error(sessionError);
+      }
     }
     const sessionStore: Record<string, InternalSessionEntry> =
       sessionKey && sessionEntryRaw ? { [sessionKey]: sessionEntryRaw } : {};

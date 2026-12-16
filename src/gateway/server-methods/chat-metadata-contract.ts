@@ -12,6 +12,7 @@ export const chatMetadataSessionFields = [
   "agentHarnessId",
   "agentRuntimeOverride",
   "modelSelectionLocked",
+  "subscriptionOnly",
   "pluginOwnerId",
   "providerOverride",
   "modelOverride",
