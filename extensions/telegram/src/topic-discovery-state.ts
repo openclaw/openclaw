@@ -1,5 +1,8 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getTelegramRuntime } from "./runtime.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
+import { resolveTelegramToken } from "./token.js";
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
   return getTelegramRuntime().state.openKeyedStoreV2<true | { displayUntil: number }>(
@@ -11,18 +14,27 @@ export function openTelegramTopicProgress(assertCurrent?: () => void) {
   );
 }
 
-function deletionPrefix(accountId: string, chatId: string) {
-  return `deleted.${sha256Hex(JSON.stringify([accountId, chatId]))}.`;
+function deletionPrefix(accountId: string, chatId: string, botUserId?:number) {
+  const identity=chatId.startsWith("-")?[accountId,chatId]:[accountId,chatId,botUserId];
+  return `deleted.${sha256Hex(JSON.stringify(identity))}.`;
 }
 
-export function telegramTopicDeletionKey(accountId: string, chatId: string, threadId: number) {
-  return deletionPrefix(accountId, chatId) + String(threadId);
+export function telegramTopicDeletionKey(accountId: string, chatId: string, threadId: number,botUserId?:number) {
+  if(!chatId.startsWith("-") && !botUserId){
+    throw new Error("Check the configured bot account before deleting a private topic.");
+  }
+  return deletionPrefix(accountId, chatId,botUserId) + String(threadId);
 }
 
-export async function readDeletedTelegramTopics(accountId: string, chatId: string) {
-  const store = openTelegramTopicProgress();
-  const prefix = deletionPrefix(accountId, chatId);
+export async function readDeletedTelegramTopics(accountId: string, chatId: string,cfg:OpenClawConfig) {
   const ids = new Set<number>();
+  const direct=!chatId.startsWith("-");
+  const botUserId=direct?resolveTelegramBotUserIdFromToken(resolveTelegramToken(cfg,{accountId}).token):undefined;
+  if(direct && !botUserId){
+    return ids;
+  }
+  const store = openTelegramTopicProgress();
+  const prefix = deletionPrefix(accountId, chatId,botUserId);
   let cursor = prefix;
   const limit = 256;
   for (;;) {

@@ -215,10 +215,12 @@ export async function deleteForumTopicTelegram(
     if (!direct && threadId === TELEGRAM_GENERAL_TOPIC_ID) {
       throw new Error("Telegram does not support deleting General.");
     }
-    const key = telegramTopicDeletionKey(account.accountId, chatId, threadId);
+    const userId=resolveTelegramBotUserIdFromToken(opts.token || account.token);
+    const key = telegramTopicDeletionKey(account.accountId, chatId, threadId,userId);
     const progress = openTelegramTopicProgress();
     const alreadyDeleted = await progress.lookup(key);
     const warnings: string[] = [];
+    let recorded=Boolean(alreadyDeleted);
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
     } else {
@@ -232,7 +234,6 @@ export async function deleteForumTopicTelegram(
         throw new Error("Select a private bot topic or a topic in a Telegram forum supergroup.");
       }
       if (!direct) {
-        const userId = resolveTelegramBotUserIdFromToken(account.token);
         if (!userId) {
           throw new Error("Check the configured bot account before deleting a topic.");
         }
@@ -259,14 +260,15 @@ export async function deleteForumTopicTelegram(
       );
       try {
         await progress.register(key, true);
+        recorded=true;
       } catch {
-        warnings.push("Local discovery may still show the deleted topic.");
+        warnings.push("Telegram deleted the topic, but OpenClaw could not record the deletion. Do not repeat the delete command. Verify the topic in Telegram, check local storage and remove its stale configured address.");
       }
     }
     try {
       await forgetTelegramTopic(chatId, threadId, topicScope(context, chatId));
     } catch {
-      warnings.push("The topic name cache could not be cleared.");
+      warnings.push("The cached topic name could not be cleared. Check local storage.");
     }
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
@@ -279,6 +281,9 @@ export async function deleteForumTopicTelegram(
       );
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
+    }
+    if(recorded && warnings.length){
+      warnings.push("Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.");
     }
     return {
       ok: true,
