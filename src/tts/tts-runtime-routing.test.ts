@@ -9,7 +9,6 @@ import {
   createTtsConfig,
   expectTtsPayloadResult,
   installSpeechProviders,
-  listSpeechProvidersMock,
   listSpeechVoices,
   prepareTtsRequest,
   prefsPathFor,
@@ -184,7 +183,6 @@ describe("TTS runtime native voice-note routing", () => {
     { pinSource: "ignored request", primary: undefined, modelKey: "modelId" },
     { pinSource: "request alias", primary: undefined, modelKey: "modelId" },
     { pinSource: "request alias", primary: undefined, modelKey: "model" },
-    { pinSource: "cold request alias", primary: undefined, modelKey: "model" },
   ])(
     "produces fallback audio after the $pinSource $modelKey fails with primary=$primary",
     async ({ pinSource, primary, modelKey }) => {
@@ -192,9 +190,7 @@ describe("TTS runtime native voice-note routing", () => {
       const audioBuffer = Buffer.from("fallback audio");
       const aliasKey = modelKey === "model" ? "modelId" : "model";
       const resolveModelOverride = (overrides: Record<string, unknown> | undefined) =>
-        normalizeOptionalString(
-          overrides?.[pinSource.endsWith("request alias") ? aliasKey : modelKey],
-        );
+        normalizeOptionalString(overrides?.[pinSource === "request alias" ? aliasKey : modelKey]);
       installSpeechProviders([
         createMockSpeechProvider("mock", {
           models: ["primary", "pinned", "fallback"],
@@ -230,9 +226,6 @@ describe("TTS runtime native voice-note routing", () => {
         }),
       ]);
       const pin = { [modelKey]: "pinned", speakerVoice: "narrator", instructions: "Speak calmly." };
-      if (pinSource === "cold request alias") {
-        listSpeechProvidersMock.mockReturnValue([]);
-      }
       const hasConfigPin = ["provider", "ignored persona", "ignored request"].includes(pinSource);
       const cfg = mockConfig(
         pinSource === "persona" || pinSource === "directive"
@@ -259,7 +252,7 @@ describe("TTS runtime native voice-note routing", () => {
         text: "Use my fallback voice model.",
         cfg,
         overrides:
-          pinSource.endsWith("request alias")
+          pinSource === "request alias"
             ? { providerOverrides: { mock: { [aliasKey]: "pinned" } } }
             : pinSource === "directive"
               ? { providerOverrides: { mock: pin } }

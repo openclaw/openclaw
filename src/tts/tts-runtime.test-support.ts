@@ -239,5 +239,5 @@ export async function expectTtsPayloadResult(params: {
   );
 }
 
-export { listSpeechProvidersMock, prepareSynthesisMock, synthesizeMock, transcodeAudioBufferMock };
+export { prepareSynthesisMock, synthesizeMock, transcodeAudioBufferMock };
 export type { OpenClawConfig, SpeechListVoicesRequest, SpeechSynthesisRequest, TtsConfig };
