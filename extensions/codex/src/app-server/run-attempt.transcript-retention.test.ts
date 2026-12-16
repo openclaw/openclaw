@@ -168,3 +168,34 @@ it("releases completed Codex transcript histories while tool metadata is still r
     markers.clear();
   }
 }, 30_000);
+
+it.each(["before", "after"])(
+  "drains and releases a Codex hook relay disposed %s scheduling unregister",
+  async (disposeWhen) => {
+    const disposal = new AbortController();
+    let drainCalls = 0;
+    function scheduleRelay() {
+      const relay = {
+        childRouteSignal: disposal.signal,
+        unregister: () => disposal.abort(),
+        async drain() {
+          drainCalls++;
+        },
+      };
+      nativeHookRelayUnregisterQueue.schedule(relay, 60_000);
+      return new WeakRef(relay);
+    }
+
+    try {
+      if (disposeWhen === "before") {
+        disposal.abort();
+      }
+      const relay = scheduleRelay();
+      disposal.abort();
+      await expectCollected(relay);
+      expect(drainCalls).toBe(1);
+    } finally {
+      await nativeHookRelayUnregisterQueue.clear();
+    }
+  },
+);

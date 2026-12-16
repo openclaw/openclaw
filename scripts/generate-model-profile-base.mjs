@@ -375,7 +375,12 @@ const profileSources = /** @type {const} */ ([
   [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    {
+      provider: "zai",
+      canonicalModelId: "glm-5.2",
+      defaultThinkingLevels: ["off", "low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "BASETEN_DEEPSEEK_V41_FLASH",
@@ -431,6 +436,11 @@ const profileSources = /** @type {const} */ ([
       model: ["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"],
       scope: "catalog",
     },
+  ],
+  [
+    "MISTRAL_ZAI_GLM_53",
+    "extensions/mistral/model-profiles/zai-glm-5-3.yml",
+    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
   ],
   [
     "VOLCENGINE_SPEECH",

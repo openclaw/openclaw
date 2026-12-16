@@ -1710,6 +1710,7 @@ const nodeTestShards = targetNodeTestShards
           "test/scripts/pr-baseline-signing.test.ts",
           "test/scripts/pr-baseline-successor.test.ts",
           "test/scripts/pr-correction-continuation.test.ts",
+          "test/scripts/pr-orphan-refs.test.ts",
         ],
         (plan) =>
           ["agentic-agents-support", "agentic-agents-core-runtime"].includes(

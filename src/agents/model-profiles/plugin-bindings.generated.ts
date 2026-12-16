@@ -31,6 +31,7 @@ import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.j
 import { MISTRAL_LARGE_4_MODEL_PROFILE } from "./mistral-large-4.generated.js";
 import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated.js";
 import { MISTRAL_SMALL_4_MODEL_PROFILE } from "./mistral-small-4.generated.js";
+import { MISTRAL_ZAI_GLM_53_MODEL_PROFILE } from "./mistral-zai-glm-5-3.generated.js";
 import { MOONSHOT_KIMI_K2_7_CODE_MODEL_PROFILE } from "./moonshot-kimi-k2-7-code.generated.js";
 import { MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE } from "./moonshot-kimi-k3-1-pro.generated.js";
 import { MOONSHOT_KIMI_K3_MODEL_PROFILE } from "./moonshot-kimi-k3.generated.js";
@@ -108,6 +109,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-latest" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4-0" }],
+  [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3" }],
+  [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3-flash" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3-flash" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3-flashx" }],
