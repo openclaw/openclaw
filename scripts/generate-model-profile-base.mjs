@@ -87,6 +87,11 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
+    "MISTRAL_MEDIUM_3_5",
+    "extensions/mistral/model-profiles/medium-3-5.yml",
+    { provider: "mistral", model: "mistral-medium-3-5" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis" },

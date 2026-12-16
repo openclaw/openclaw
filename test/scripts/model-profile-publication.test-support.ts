@@ -41,6 +41,7 @@ type ProfileCatalog = {
   pluginDir: string;
   provider: string;
   modelId: string;
+  providerCatalogEntry?: string | null;
 };
 
 type ProfileRow = { id: string; compat?: { defaultThinkingLevel?: string } };
@@ -108,6 +109,16 @@ export async function expectPublishedProfileDefaults(
     };
     const checkPublicManifest = (value: Record<string, unknown>) => {
       expect(value.id).toBe(manifest.id);
+      if (params.providerCatalogEntry === null) {
+        expect(value).not.toHaveProperty("providerCatalogEntry");
+        expect(value).not.toHaveProperty("providerDiscoverySource");
+      } else if (value === raw) {
+        expect(value.providerCatalogEntry).toEqual(
+          params.providerCatalogEntry ?? expect.stringMatching(/\S/u),
+        );
+      } else {
+        expect(value.providerCatalogEntry).toMatch(/^\.\/dist\//u);
+      }
       expect(value.modelCatalog).toStrictEqual(rawBefore.modelCatalog);
       assert(isRecord(value.modelCatalog) && isRecord(value.modelCatalog.providers));
       const provider = value.modelCatalog.providers[params.provider];
@@ -194,6 +205,7 @@ function writeModule(root: string, entry: string, source: string) {
 async function expectInstalledProfileDefault({
   pluginDir,
   provider: providerId,
+  providerCatalogEntry,
   modelId,
   level,
   checkInstalledRows,
@@ -274,8 +286,6 @@ async function expectInstalledProfileDefault({
       const source = loadPluginManifest(sourcePackageDir);
       const published = loadPluginManifest(installedRoot);
       assert(source.ok && published.ok);
-      assert(typeof published.manifest.providerCatalogEntry === "string");
-      expect(published.manifest.providerCatalogEntry).toMatch(/^\.\/dist\//u);
       expect(published.manifest.modelCatalog).toEqual(source.manifest.modelCatalog);
 
       const discovery = discoverOpenClawPlugins({ env, installRecords });
@@ -285,9 +295,17 @@ async function expectInstalledProfileDefault({
       assert(installed);
       expect(installed).toMatchObject({ id: pluginId, origin: "global", rootDir: installedRoot });
       expect(installed.manifestModelDefaults).toBeUndefined();
-      expect(installed.providerDiscoverySource).toBe(
-        path.resolve(installedRoot, published.manifest.providerCatalogEntry),
-      );
+      if (providerCatalogEntry === null) {
+        expect(source.manifest.providerCatalogEntry).toBeUndefined();
+        expect(published.manifest.providerCatalogEntry).toBeUndefined();
+        expect(installed.providerDiscoverySource).toBeUndefined();
+      } else {
+        assert(typeof published.manifest.providerCatalogEntry === "string");
+        expect(published.manifest.providerCatalogEntry).toMatch(/^\.\/dist\//u);
+        expect(installed.providerDiscoverySource).toBe(
+          path.resolve(installedRoot, published.manifest.providerCatalogEntry),
+        );
+      }
 
       const { rows } = planEffectiveModelCatalogRows({
         registry,
