@@ -169,8 +169,8 @@ describe("TTS runtime native voice-note routing", () => {
     },
   );
 
-  it.each(
-    ["provider", "persona", "directive"].flatMap((pinSource) =>
+  it.each([
+    ...["provider", "persona", "directive"].flatMap((pinSource) =>
       [
         { primary: "mock/primary", modelKey: "modelId" },
         { primary: undefined, modelKey: "modelId" },
@@ -178,7 +178,9 @@ describe("TTS runtime native voice-note routing", () => {
         { primary: undefined, modelKey: "model" },
       ].map(({ primary, modelKey }) => ({ pinSource, primary, modelKey })),
     ),
-  )(
+    { pinSource: "ignored persona", primary: undefined, modelKey: "model" },
+    { pinSource: "ignored request", primary: undefined, modelKey: "modelId" },
+  ])(
     "produces fallback audio after the $pinSource $modelKey fails with primary=$primary",
     async ({ pinSource, primary, modelKey }) => {
       const requestedModels: unknown[] = [];
@@ -204,10 +206,15 @@ describe("TTS runtime native voice-note routing", () => {
         }),
       ]);
       const pin = { [modelKey]: "pinned", speakerVoice: "narrator", instructions: "Speak calmly." };
-      const cfg = mockConfig(pinSource === "provider" ? pin : {});
-      if (pinSource === "persona") {
+      const cfg = mockConfig(pinSource === "persona" || pinSource === "directive" ? {} : pin);
+      if (pinSource === "persona" || pinSource === "ignored persona") {
         cfg.tts!.persona = "narrator";
-        cfg.tts!.personas = { narrator: { provider: "mock", providers: { mock: pin } } };
+        cfg.tts!.personas = {
+          narrator: {
+            provider: pinSource === "persona" ? "mock" : undefined,
+            providers: { mock: pinSource === "persona" ? pin : { modelId: "fallback" } },
+          },
+        };
       }
       cfg.agents = {
         defaults: {
@@ -219,7 +226,12 @@ describe("TTS runtime native voice-note routing", () => {
       const result = await synthesizeSpeech({
         text: "Use my fallback voice model.",
         cfg,
-        overrides: pinSource === "directive" ? { providerOverrides: { mock: pin } } : undefined,
+        overrides:
+          pinSource === "directive"
+            ? { providerOverrides: { mock: pin } }
+            : pinSource === "ignored request"
+              ? { providerOverrides: { mock: { model: "fallback" } } }
+              : undefined,
       });
 
       expect(requestedModels).toEqual(["pinned", "fallback"]);
@@ -231,23 +243,17 @@ describe("TTS runtime native voice-note routing", () => {
 
   it("keeps displaced fallback models in order across explicitly selected providers", async () => {
     const requestedModels: string[] = [];
-    const audioBuffer = Buffer.from("fallback audio");
     installSpeechProviders(
       ["mock", "other", "third"].map((id) =>
         createMockSpeechProvider(id, {
           models: ["primary", "pinned", "fallback"],
-          synthesize: async ({ providerConfig }) => {
-            const selected = `${id}/${String(providerConfig.modelId)}`;
+          synthesize: async (request) => {
+            const selected = `${id}/${String(request.providerConfig.modelId)}`;
             requestedModels.push(selected);
             if (selected !== "mock/fallback") {
               throw new Error("Speech model unavailable");
             }
-            return {
-              audioBuffer,
-              fileExtension: ".mp3",
-              outputFormat: "mp3",
-              voiceCompatible: false,
-            };
+            return synthesizeMock(request);
           },
         }),
       ),
@@ -270,98 +276,30 @@ describe("TTS runtime native voice-note routing", () => {
       "mock/fallback",
     ]);
     expect(result.success).toBe(true);
-    expect(result.audioBuffer).toEqual(audioBuffer);
+    expect(result.audioBuffer).toEqual(Buffer.from("voice"));
   });
 
-  it.each(["persona", "ignored request"])(
-    "retains a fallback when the %s does not replace the provider model",
-    async (overlay) => {
-      const requestedModels: unknown[] = [];
-      const audioBuffer = Buffer.from("fallback audio");
-      installSpeechProviders([
-        createMockSpeechProvider("mock", {
-          models: ["pinned", "fallback"],
-          synthesize: async ({ providerConfig }) => {
-            const selected = providerConfig.model ?? providerConfig.modelId;
-            requestedModels.push(selected);
-            if (selected !== "fallback") {
-              throw new Error("Speech model unavailable");
-            }
-            return {
-              audioBuffer,
-              fileExtension: ".mp3",
-              outputFormat: "mp3",
-              voiceCompatible: false,
-            };
-          },
-        }),
-      ]);
-      const cfg = mockConfig(overlay === "persona" ? { model: "pinned" } : { modelId: "pinned" });
-      if (overlay === "persona") {
-        cfg.tts!.persona = "narrator";
-        cfg.tts!.personas = { narrator: { providers: { mock: { modelId: "fallback" } } } };
-      }
-      cfg.agents = { defaults: { voiceModel: { fallbacks: ["mock/fallback"] } } };
-
-      const result = await synthesizeSpeech({
-        text: "Use my fallback.",
-        cfg,
-        overrides:
-          overlay === "ignored request"
-            ? { providerOverrides: { mock: { model: "fallback" } } }
-            : undefined,
-      });
-
-      expect(requestedModels).toEqual(["pinned", "fallback"]);
-      expect(result.success).toBe(true);
-      expect(result.audioBuffer).toEqual(audioBuffer);
-    },
-  );
-
   it.each([
-    { model: "fallback", pin: undefined, expected: ["fallback"] },
-    { model: "alias", pin: undefined, expected: ["fallback"] },
-    { model: "fallback", pin: "alias", expected: ["fallback", "fallback"] },
-    { model: "fallback", pin: "pinned", disableFallback: true, expected: ["pinned"] },
-    { model: "fallback", pin: "pinned", override: "fallback", expected: ["fallback", "fallback"] },
-    {
-      model: "fallback",
-      pin: "pinned",
-      prepareModel: "fallback",
-      expected: ["fallback", "fallback"],
-    },
-    { model: "fallback", pin: undefined, prepareModel: "pinned", expected: ["pinned"] },
-    {
-      model: "fallback",
-      pin: undefined,
-      configKey: "model",
-      personaModelKey: "modelId",
-      expected: ["fallback"],
-    },
-    {
-      model: "fallback",
-      pin: undefined,
-      configKey: "modelId",
-      personaModelKey: "model",
-      expected: ["fallback"],
-    },
-    {
-      model: "fallback",
-      pin: undefined,
-      personaModelKey: "modelId",
-      personaModel: "",
-      expected: ["", "fallback"],
-    },
+    { pin: undefined, expected: ["fallback"] },
+    { pin: "alias", expected: ["fallback", "fallback"] },
+    { pin: "pinned", disableFallback: true, expected: ["pinned"] },
+    { pin: "pinned", configKey: "model", override: "fallback", expected: ["fallback", "fallback"] },
+    { pin: "pinned", prepareModel: "fallback", expected: ["fallback", "fallback"] },
+    { pin: undefined, configKey: "model", personaModelKey: "modelId", expected: ["fallback"] },
+    { pin: undefined, configKey: "modelId", personaModelKey: "model", expected: ["fallback"] },
+    { pin: undefined, configKey: "model", ignoredRequestKey: "modelId", expected: ["fallback"] },
+    { pin: undefined, configKey: "modelId", ignoredRequestKey: "model", expected: ["fallback"] },
+    { pin: undefined, personaModelKey: "modelId", personaModel: "", expected: ["", "fallback"] },
   ])(
-    "preserves sources with model=$model, pin=$pin, override=$override, prepared=$prepareModel, personaKey=$personaModelKey, personaModel=$personaModel and disableFallback=$disableFallback",
+    "preserves sources with pin=$pin, override=$override, prepared=$prepareModel, personaKey=$personaModelKey, personaModel=$personaModel, ignoredRequestKey=$ignoredRequestKey and disableFallback=$disableFallback",
     async ({
-      model,
       pin,
       override,
       prepareModel,
       configKey = "modelId",
       personaModelKey,
       personaModel = "pinned",
+      ignoredRequestKey,
       disableFallback,
       expected,
     }) => {
@@ -374,15 +312,10 @@ describe("TTS runtime native voice-note routing", () => {
             const providerConfig = requireRecord(providers.mock, "mock provider");
             return { [configKey]: providerConfig.modelId ?? providerConfig.model };
           },
-          parseDirectiveToken: ({ value }) => ({
-            handled: true,
-            overrides: { modelId: value === "alias" ? "fallback" : value },
-          }),
           prepareSynthesis: () =>
             prepareModel ? { providerOverrides: { modelId: prepareModel } } : undefined,
           synthesize: async ({ providerConfig, providerOverrides }) => {
-            const selected =
-              providerOverrides?.model ?? providerOverrides?.modelId ?? providerConfig[configKey];
+            const selected = providerOverrides?.[configKey] ?? providerConfig[configKey];
             requestedModels.push(selected === "alias" ? "fallback" : selected);
             throw new Error("Speech model unavailable");
           },
@@ -395,17 +328,50 @@ describe("TTS runtime native voice-note routing", () => {
           narrator: { providers: { mock: { [personaModelKey]: personaModel } } },
         };
       }
-      cfg.agents = { defaults: { voiceModel: { fallbacks: [`mock/${model}`] } } };
+      cfg.agents = { defaults: { voiceModel: { fallbacks: ["mock/fallback"] } } };
 
       const result = await synthesizeSpeech({
         text: "Only one attempt.",
         cfg,
         disableFallback,
-        overrides: override ? { providerOverrides: { mock: { model: override } } } : undefined,
+        overrides: ignoredRequestKey
+          ? { providerOverrides: { mock: { [ignoredRequestKey]: "pinned" } } }
+          : override
+            ? { providerOverrides: { mock: { model: override } } }
+            : undefined,
       });
 
       expect(requestedModels).toEqual(expected);
       expect(result.success).toBe(false);
+    },
+  );
+
+  it.each([undefined, "pinned"])(
+    "does not repeat a failed model configuration with pin=%s",
+    async (pin) => {
+      const configuredModels: unknown[] = [];
+      installSpeechProviders([
+        createMockSpeechProvider("mock", {
+          models: ["pinned", "fallback"],
+          resolveConfig: ({ rawConfig }) => {
+            const providers = requireRecord(rawConfig.providers, "providers");
+            const providerConfig = requireRecord(providers.mock, "mock provider");
+            configuredModels.push(providerConfig.modelId);
+            if (!pin || providerConfig.modelId === pin) {
+              throw new Error("Speech model config unavailable");
+            }
+            return providerConfig;
+          },
+        }),
+      ]);
+      const cfg = mockConfig(pin ? { modelId: pin } : {});
+      cfg.agents = { defaults: { voiceModel: { fallbacks: ["mock/fallback"] } } };
+
+      const result = await synthesizeSpeech({ text: "Use a valid model configuration.", cfg });
+
+      expect(configuredModels).toEqual(pin ? ["pinned", "fallback"] : ["fallback"]);
+      expect(result.success).toBe(Boolean(pin));
+      expect(result.attempts).toHaveLength(pin ? 2 : 1);
     },
   );
 

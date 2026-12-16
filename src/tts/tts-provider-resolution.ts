@@ -232,6 +232,7 @@ function resolveLazyProviderConfig(
   provider?: SpeechProviderPlugin,
   registry: TtsProviderRegistry = defaultProviderRegistry,
   isModelFallback = false,
+  onConfigError?: (voiceModelApplied: boolean) => void,
 ): { providerConfig: SpeechProviderConfig; voiceModelApplied: boolean } {
   const canonical =
     normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
@@ -315,16 +316,22 @@ function resolveLazyProviderConfig(
       : rawProviders,
     ...(shouldInjectCanonicalProviderConfig ? { [canonical]: compatRawProviderConfig } : {}),
   };
-  const next =
-    effectiveCfg && resolvedProvider?.resolveConfig
-      ? withSpeakerSelectionCompat(
-          resolvedProvider.resolveConfig({
-            cfg: effectiveCfg,
-            rawConfig: rawConfigForProvider,
-            timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
-          }),
-        )
-      : applyVoiceModelToProviderConfig(rawConfig);
+  let next: SpeechProviderConfig;
+  try {
+    next =
+      effectiveCfg && resolvedProvider?.resolveConfig
+        ? withSpeakerSelectionCompat(
+            resolvedProvider.resolveConfig({
+              cfg: effectiveCfg,
+              rawConfig: rawConfigForProvider,
+              timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
+            }),
+          )
+        : applyVoiceModelToProviderConfig(rawConfig);
+  } catch (error) {
+    onConfigError?.(voiceModelApplied);
+    throw error;
+  }
   if (!voiceModel) {
     config.providerConfigs[canonical] = next;
   }
@@ -353,6 +360,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   voiceModel?: VoiceModelRef;
   isModelFallback?: boolean;
   registry?: TtsProviderRegistry;
+  onConfigError?: (voiceModelApplied: boolean) => void;
 }): ReturnType<typeof resolveLazyProviderConfig> {
   const registry = params.registry ?? defaultProviderRegistry;
   return resolveLazyProviderConfig(
@@ -363,6 +371,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
     params.provider,
     registry,
     params.isModelFallback,
+    params.onConfigError,
   );
 }
 

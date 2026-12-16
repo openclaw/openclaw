@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
@@ -293,7 +294,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
     }`,
   );
 
-  for (const { provider, voiceModel } of providers) {
+  for (const [attemptIndex, { provider, voiceModel }] of providers.entries()) {
     if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
       continue;
     }
@@ -319,6 +320,11 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           voiceModel,
           isModelFallback,
           registry: providerRegistry,
+          onConfigError: (applied) => {
+            if (voiceModel && applied) {
+              attemptedVoiceModels.add(voiceModel);
+            }
+          },
         });
         const merged = mergeProviderConfigWithPersona({
           providerConfig,
@@ -329,10 +335,12 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         const modelIsOverridden =
           merged.modelOverridden ||
           (!isModelFallback &&
-            readTrimmedStringAlias(params.providerOverrides?.[candidateProvider.id] ?? {}, [
-              "model",
-              "modelId",
-            ]) !== undefined);
+            ["model", "modelId"].some(
+              (key) =>
+                normalizeOptionalString(providerConfig[key]) !== undefined &&
+                normalizeOptionalString(params.providerOverrides?.[candidateProvider.id]?.[key]) !==
+                  undefined,
+            ));
         if (voiceModel && voiceModelApplied && !modelIsOverridden) {
           attemptedVoiceModels.add(voiceModel);
         }
@@ -485,14 +493,12 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
               : "none",
         error: errorMsg,
       });
-      if (provider === primaryProvider) {
-        const hasFallbacks = providers.length > 1;
-        logVerbose(
-          `${params.logLabel}: primary provider ${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers configured."}`,
-        );
-      } else {
-        logVerbose(`${params.logLabel}: ${provider} failed (${reasonCode}); trying next provider.`);
-      }
+      const hasFallbacks = providers
+        .slice(attemptIndex + 1)
+        .some((entry) => !entry.voiceModel || !attemptedVoiceModels.has(entry.voiceModel));
+      logVerbose(
+        `${params.logLabel}: ${provider === primaryProvider ? "primary provider " : ""}${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers remain."}`,
+      );
     }
   }
 
