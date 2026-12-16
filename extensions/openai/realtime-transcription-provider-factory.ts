@@ -405,6 +405,10 @@ function buildTranscriptionProvider(
         return flushCompletedTranscripts(transport);
       };
 
+      const appendAudio = (audio: Buffer, transport: RealtimeTranscriptionWebSocketTransport) =>
+        audio.length === 0 ||
+        transport.sendJson({ type: "input_audio_buffer.append", audio: audio.toString("base64") });
+
       return runtime.createRealtimeTranscriptionWebSocketSession<RealtimeEvent>({
         providerId: provider.id,
         callbacks: config,
@@ -460,11 +464,8 @@ function buildTranscriptionProvider(
           ? "Dictation interrupted. Please start a new recording."
           : "OpenAI realtime transcription reconnect limit reached",
         sendAudio: (audio, transport) => {
-          const sent = transport.sendJson({
-            type: "input_audio_buffer.append",
-            audio: (resampler ? resampler.process(mulawToPcm(audio)) : audio).toString("base64"),
-          });
-          if (sent) {
+          const frame = resampler ? resampler.process(mulawToPcm(audio)) : audio;
+          if (appendAudio(frame, transport)) {
             appendedAudioBytes += audio.byteLength;
           }
         },
@@ -473,7 +474,10 @@ function buildTranscriptionProvider(
           const appendedMs = realtimeVoiceAudioDurationMs(inputAudio, appendedAudioBytes);
           const ownedMs = Math.max(committedAudioMs, lastVadBoundary?.audioEndMs ?? 0);
           if (appendedMs - ownedMs >= OPENAI_REALTIME_TRANSCRIPTION_MIN_COMMIT_DURATION_MS) {
-            if (!transport.sendJson({ type: "input_audio_buffer.commit" })) {
+            if (
+              (resampler && !appendAudio(resampler.flush(), transport)) ||
+              !transport.sendJson({ type: "input_audio_buffer.commit" })
+            ) {
               failTerminal(
                 new Error(
                   "OpenAI realtime transcription could not send its final audio commit; check the provider connection",

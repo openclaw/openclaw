@@ -58,7 +58,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
 }));
 
 type FakeWebSocketInstance = InstanceType<typeof FakeWebSocket>;
-type SentRealtimeEvent = { type: string };
+type SentRealtimeEvent = { type: string; audio?: string };
 
 function parseSent(socket: FakeWebSocketInstance): SentRealtimeEvent[] {
   return socket.sent.map((payload) => JSON.parse(payload) as SentRealtimeEvent);
@@ -171,16 +171,17 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
       },
     });
     session.sendAudio(Buffer.alloc(1600, 0xff));
-    const frame = socket.sent[1];
-    if (!frame) {
-      throw new Error("Missing audio frame");
-    }
-    const audio = JSON.parse(frame).audio;
-    expect(Buffer.from(audio, "base64").length).toBeGreaterThan(9500);
+    expect(parseSent(socket)[1]?.type).toBe("input_audio_buffer.append");
     emitDelta(socket, "one", "Test");
     expect(onPartial).toHaveBeenCalledWith("Test");
     session.close();
-    expect(parseSent(socket).at(-1)).toEqual({ type: "input_audio_buffer.commit" });
+    const sent = parseSent(socket);
+    expect(sent.at(-1)).toEqual({ type: "input_audio_buffer.commit" });
+    const bytes = sent.reduce(
+      (sum, event) => sum + Buffer.byteLength(event.audio ?? "", "base64"),
+      0,
+    );
+    expect(bytes).toBe(9600);
     emitCommitted(socket, "one", null);
     emitCompleted(socket, "one", "Testing.");
     expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Testing.");
