@@ -224,7 +224,6 @@ async function runPostCorePluginConvergenceWithLease(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
   let config = recovered.config;
-  const configChanges = [...recovered.changes];
   const migrateSettings = async (installOwners: string[]) => {
     const { snapshot } = await readConfigFileSnapshotForWrite({
       skipPluginValidation: true,
@@ -240,8 +239,8 @@ async function runPostCorePluginConvergenceWithLease(
     return migration.config;
   };
   const warnMigrationFailure = (pluginId: string, error: unknown) => {
-    const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw plugins update ${pluginId}\` to retry. If it fails again, run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
-    warnings.push({ ...convergenceNotice(message, []), kind: "repair", pluginId });
+    const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw doctor --fix\` to retry. If it fails again, run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
+    warnings.push({ ...convergenceNotice(message, []), kind: "load", pluginId });
   };
   const updatedPluginIds = recordsBeforeRepair
     ? Object.keys(records).filter((id) => !isDeepStrictEqual(records[id], recordsBeforeRepair[id]))
@@ -273,11 +272,12 @@ async function runPostCorePluginConvergenceWithLease(
       }
     }
   }
+  // A new install whose required settings are absent stays off, as with
+  // `openclaw plugins install`; otherwise the next start refuses the saved config.
+  const configChanges = [...recovered.changes];
   if (config !== recovered.config) {
     configChanges.push("Updated plugin settings for the new plugin versions.");
   }
-  // A new install whose required settings are absent stays off, as with
-  // `openclaw plugins install`; otherwise the next start refuses the saved config.
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );

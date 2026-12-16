@@ -471,10 +471,10 @@ it.for([
         fails
           ? [
               expect.objectContaining({
-                kind: "repair",
+                kind: "load",
                 pluginId: "broken",
                 message: expect.stringMatching(
-                  /fixture migration refused.*openclaw plugins update broken.*openclaw config validate/,
+                  /fixture migration refused.*openclaw doctor --fix.*openclaw config validate/,
                 ),
               }),
             ]
