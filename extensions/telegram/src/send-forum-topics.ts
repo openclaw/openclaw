@@ -149,7 +149,8 @@ export async function controlForumTopicTelegram(
       logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);
       return {
         ...result,
-        warning: "Telegram applied the change. Local topic state could not be saved.",
+        warning:
+          "Telegram applied the change. The local topic record may be stale. Check the topic in Telegram before retrying.",
       };
     }
   });

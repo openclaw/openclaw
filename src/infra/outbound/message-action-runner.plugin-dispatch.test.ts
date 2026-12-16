@@ -114,6 +114,39 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it("keeps the current thread for edits and requires the selected target for creation and controls", async () => {
+    const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
+    const actions = ["topic-edit", "thread-close", "topic-create", "thread-create"] as const;
+    const channel = "threadchat";
+    setTestPlugin(
+      createActionPlugin(channel, {
+        actions: [...actions],
+        gatewayActions: [],
+        messaging: { targetResolver: { looksLikeId: () => true } },
+        threading: { resolveAutoThreadId: ({ toolContext }) => toolContext?.currentThreadTs },
+        handleAction,
+      }),
+      channel,
+    );
+    for (const action of actions) {
+      await runDelegated(
+        channel,
+        action,
+        { target: "room", name: "Builds" },
+        {
+          toolContext: {
+            currentChannelId: "room",
+            currentChannelProvider: channel,
+            currentThreadTs: "77",
+            currentChatType: "group",
+          },
+        },
+      );
+      const dispatched = handleAction.mock.lastCall?.[0];
+      expect(dispatched?.action).toBe(action);
+      expect(dispatched?.params.threadId).toBe(action === "topic-edit" ? "77" : undefined);
+    }
+  });
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const accountError = "requires the exact current conversation and account";
