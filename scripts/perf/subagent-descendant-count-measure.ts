@@ -1,16 +1,9 @@
-/**
- * Descendant-count owner probe: 10k retained runs, 2k requesters, 5% unended groups.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-descendant-count-measure.ts timing
- * Repeat with allocation for collected-object sampling; fixture/warmup are excluded.
- * Each run makes 3,000 fresh query windows, 6 million count calls. Compare frozen
- * base/candidate in alternating order. Accept lower sampled bytes/query and no
- * consistent CPU regression; this is owner evidence, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { buildSubagentRunReadIndexFromRuns } from "../../src/agents/subagents/registry/subagent-registry-queries.ts";
 import type { SubagentRunReadRecord } from "../../src/agents/subagents/registry/subagent-registry-read.types.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 const now = Date.UTC(2026, 9, 26);
 const roots = Array.from({ length: 2000 }, (_, i) => `agent:main:parent-${i}`);
 const runs = new Map<string, SubagentRunReadRecord>();
@@ -50,12 +43,7 @@ const inspector = new Session();
 assert(global.gc);
 global.gc();
 if (mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const load = loadavg();
 const cpuBefore = process.threadCpuUsage();

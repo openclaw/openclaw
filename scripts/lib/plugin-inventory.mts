@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-// Inventory export runs before dependency installation, including in sparse checkouts.
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { stableStringify } from "../../packages/normalization-core/src/stable-stringify.ts";
 import type { PluginManifest as RuntimePluginManifest } from "../../src/plugins/manifest-types.js";
@@ -44,7 +43,6 @@ function collectSourceEntries(source: MetadataSource): PluginSourceEntry[] {
     const id = typeof manifest.id === "string" && manifest.id ? manifest.id : dirName;
     entries.push({ dirName, id, manifest, packageJson });
   }
-  // Both readers enumerate manifests directly; reuse the inventory's duplicate-ID guard.
   assertPluginInventoryCoverage(entries, entries);
   return entries;
 }
@@ -80,8 +78,6 @@ function readCommittedMetadata(root: string, requestedCommit?: string) {
   if (requestedCommit !== undefined && !/^[0-9a-f]{40}$/u.test(requestedCommit)) {
     throw new Error("--commit requires a full lowercase commit SHA");
   }
-  // Read the selected object database only; ambient Git routing, replacement
-  // refs or lazy fetching must not silently change a frozen inventory.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
   );

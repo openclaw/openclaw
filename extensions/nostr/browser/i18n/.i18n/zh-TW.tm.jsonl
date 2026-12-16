@@ -1,2 +1,12 @@
-{"cache_key":"3d0b26b2248593fa14be744de55e03308226072e7c3c6a12b36fa1bc85aa15e4","segment_id":"channels.nostr.setupProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"Set up Nostr to add or edit a profile.","text_hash":"2ad4257d0f7e42fb3bc080b515d8fb5b32d259764508a62104d49b9397c8b434","tgt_lang":"zh-TW","translated":"設定 Nostr 以新增或編輯個人檔案。","updated_at":"2026-11-15T22:09:22.184Z"}
-{"cache_key":"4a1daefe092e64f5f7476c7a383c927e70bd21bf79b994abf88df28bfd9cc743","segment_id":"channels.nostr.readOnlyProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"You need administrator access to edit this profile.","text_hash":"11979d8ec9bfda11739f7a82380309ebef3dc5b5865a8d17403e759f2494ba19","tgt_lang":"zh-TW","translated":"您需要管理員權限才能編輯此個人檔案。","updated_at":"2026-11-15T22:09:22.184Z"}
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"zh-TW"}
+["channels.nostr.hideAdvanced","Hide advanced","隱藏進階選項","2026-11-29T02:56:29.210Z"]
+["channels.nostr.importFromRelays","Import from relays","從中繼伺服器匯入","2026-11-29T02:56:29.210Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T02:56:29.210Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","無法確認 OpenClaw 是否已匯入個人檔案。","2026-11-29T02:56:29.210Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","個人檔案更新次數過多。請稍候一分鐘再試。","2026-11-29T02:56:29.210Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","無法確認 OpenClaw 是否已儲存個人檔案。","2026-11-29T02:56:29.210Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","無法儲存個人檔案。請檢查個人檔案欄位。","2026-11-29T02:56:29.210Z"]
+["channels.nostr.publicKey","Public key","公開金鑰","2026-11-29T02:56:29.210Z"]
+["channels.nostr.saveAndPublish","Save and publish","儲存並發布","2026-11-29T02:56:29.210Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","設定 Nostr 以新增或編輯個人檔案。","2026-11-15T22:09:22.184Z"]
+["channels.nostr.showAdvanced","Show advanced","顯示進階選項","2026-11-29T02:56:29.210Z"]

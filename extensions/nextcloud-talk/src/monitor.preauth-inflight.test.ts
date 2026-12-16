@@ -91,7 +91,6 @@ it.each(["Gateway", "legacy"] as const)(
       `POST ${WEBHOOK_PATH} HTTP/1.1\r\nHost: ${host}:${port}\r\n${Object.entries(requestHeaders)
         .map(([key, value]) => `${key}: ${value}`)
         .join("\r\n")}\r\nContent-Length: ${size}\r\nConnection: ${connection}\r\n\r\n${payload}`;
-    // Promise a full body but send one byte, holding admission before signature verification.
     const incompleteHeaders = {
       ...headers,
       "x-nextcloud-talk-signature": "invalid-but-present",

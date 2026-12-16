@@ -56,7 +56,7 @@ enum ConfigStore {
     fileprivate final class Origin {
         let gateway: GatewayConnection
         let selection: Selection
-        var allowsLocalFallback: Bool
+        let allowsLocalFallback: Bool
         var lease: GatewayConnection.ServerLease?
 
         init(gateway: GatewayConnection) {
@@ -75,7 +75,6 @@ enum ConfigStore {
     }
 
     struct Overrides {
-        var isRemoteMode: (@Sendable () async -> Bool)?
         var loadLocal: (@MainActor @Sendable () -> [String: Any])?
         var saveLocal: (@MainActor @Sendable ([String: Any]) -> Void)?
         var loadRemote: (@MainActor @Sendable () async -> [String: Any])?
@@ -87,14 +86,21 @@ enum ConfigStore {
         #endif
     }
 
-    @MainActor private static var overrides = Overrides()
+    #if DEBUG
+    @TaskLocal static var scopedOverrides: Overrides?
+    /// Only the standalone health-render process needs fixtures for detached view tasks.
+    @MainActor static var processOverrides = Overrides()
+    @MainActor private static var overrides: Overrides {
+        self.scopedOverrides ?? self.processOverrides
+    }
+    #else
+    private static let overrides = Overrides()
+    #endif
+
     @MainActor
     static func load(gateway: GatewayConnection = .shared) async -> Document {
         let origin = Origin(gateway: gateway)
         let overrides = self.overrides
-        if let isRemoteMode = overrides.isRemoteMode {
-            origin.allowsLocalFallback = await !isRemoteMode()
-        }
         let remote = !origin.allowsLocalFallback
         guard origin.selectionIsCurrent else {
             return Document(root: [:], origin: origin, hash: nil, readError: self.sourceChanged())
@@ -217,17 +223,6 @@ enum ConfigStore {
             timeoutMs: 10000,
             ifCurrentRoute: lease.route)
     }
-
-    #if DEBUG
-    @MainActor static func _testSetOverrides(_ overrides: Overrides) async {
-        self.overrides = overrides
-    }
-
-    @MainActor static func _testClearOverrides() async {
-        self.overrides = .init()
-    }
-
-    #endif
 }
 
 extension Notification.Name {

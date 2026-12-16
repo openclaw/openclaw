@@ -115,7 +115,6 @@ it.each(["success", "cleanup failure", "encoding failure"] as const)(
           );
         } else {
           expect(initial.payload.items[0].details).toEqual({ value: 42 });
-          // A service's cwd is incidental; the pre-import archive goes to the home folder.
           expect(path.dirname(initial.payload.backupPath)).toBe(process.env.HOME);
         }
         expectConnections(fixture, [false, 1], [false, 1]);
@@ -156,7 +155,6 @@ it("joins fresh planning before releasing its database when a raw active provide
       });
     try {
       await Promise.race([fresh.state.planning.promise, completion]);
-      // Let already-issued promise reactions run without unblocking the native plan.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

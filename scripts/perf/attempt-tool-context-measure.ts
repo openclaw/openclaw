@@ -1,14 +1,3 @@
-/**
- * Tool-context preparation CPU/allocation proof; synthetic, no Gateway or credentials.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-tool-context-measure.ts
- *   --arm base|candidate --mode cpu|allocation|major --iterations 10000
- * Run five counterbalanced pairs per mode. Base reproduces the old caller's spread;
- * both arms invoke the real context builder with identical facts and overrides.
- * Width 205 models an attempt's unrelated fields; width 12 is a sensitivity control.
- * Acceptance: identical output and lower CPU/allocation with no new retained state.
- * Major sampling excludes minor-collected objects, not an exact promotion counter.
- * This bounded owner probe does not establish whole-Gateway latency or throughput.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";

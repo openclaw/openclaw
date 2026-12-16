@@ -35,7 +35,6 @@ export function createLogbookDatabase(dbPath: string, input?: DatabaseEngineInpu
   let selected: EngineConnection | undefined;
   let maintenance: ReturnType<typeof configureSqliteConnectionPragmas> | undefined;
   try {
-    // WAL/SHM sidecars inherit the main DB file's permissions.
     chmodSync(dbPath, 0o600);
     selected = withEngineStoreAdmission(() =>
       openEngineStore({

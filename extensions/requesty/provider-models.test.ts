@@ -69,7 +69,7 @@ afterEach(() => {
 
 it("returns fresh static rows on every call", () => {
   getStaticRequestyModelCatalog()[0]!.input.push("image");
-  expect(getStaticRequestyModelCatalog()[0]?.input).toEqual(["text", "image"]);
+  expect(getStaticRequestyModelCatalog()[0]?.input).toEqual(["text"]);
 });
 
 it("projects per-token prices to per-million and maps capability flags", () => {
@@ -115,11 +115,11 @@ it("skips non-chat, malformed, and duplicate rows without dropping later rows", 
 });
 
 it.each([
-  [REQUESTY_DEFAULT_MODEL_ID, -1, 64_000.5],
-  ["custom-policy", Number.POSITIVE_INFINITY, 0],
+  [REQUESTY_DEFAULT_MODEL_ID, -1, 64_000.5, 1_048_576, 65_536],
+  ["custom-policy", Number.POSITIVE_INFINITY, 0, 1_000_000, 128_000],
 ] as const)(
   "falls back from malformed token limits and prices for %s",
-  (id, context, maxTokens) => {
+  (id, context, maxTokens, fallbackContext, fallbackMaxTokens) => {
     expect(
       projectRow({
         id,
@@ -129,8 +129,8 @@ it.each([
         output_price: "abc",
       }),
     ).toMatchObject({
-      contextWindow: 1_000_000,
-      maxTokens: 128_000,
+      contextWindow: fallbackContext,
+      maxTokens: fallbackMaxTokens,
       cost: { input: 0, output: 0 },
     });
   },

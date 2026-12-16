@@ -134,6 +134,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("rejects direct actions on a disabled channel before asking the adapter", async () => {
+  register();
+  await expect(dispatch({ cfg: { channels: { discord: { enabled: false } } } })).rejects.toThrow(
+    "Channel discord is disabled",
+  );
+  expect(supportsAction).not.toHaveBeenCalled();
+  expect(handleAction).not.toHaveBeenCalled();
+});
+
 it.each([undefined, "trusted-user"])("gates moderation sender: %s", async (sender) => {
   register({
     actions: {
@@ -376,7 +385,9 @@ it.each(["caller", "registration"] as const)("rechecks %s after alias proof", as
       }
     },
   });
-  const expected = expect(pending).rejects.toThrow("no longer active");
+  const expected = expect(pending).rejects.toThrow(
+    revoked === "caller" ? "caller is no longer active" : "was reloaded during alias resolution",
+  );
   if (revoked === "caller") {
     callerCurrent = false;
   } else {
@@ -456,8 +467,8 @@ function discoveryPlugin(
   };
 }
 
-function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>, id = "demo") {
-  activate(discoveryPlugin(id, () => description));
+function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>) {
+  activate(discoveryPlugin("demo", () => description));
 }
 
 function activateCapabilities() {
@@ -540,7 +551,6 @@ it("makes required and serialized properties optional", async () => {
     schema: {
       properties: {
         components: Type.Array(Type.String()),
-        // Serialization loses TypeBox's non-enumerable optional marker.
         chatRef: structuredClone(Type.Optional(Type.String())),
         media: Type.Optional(Type.String()),
       },

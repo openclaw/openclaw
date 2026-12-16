@@ -1,14 +1,12 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, it, vi } from "vitest";
 import { createNativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
+import { restoreMocksAndGlobals } from "../../test-helpers/mock-cleanup.ts";
 import { createNativeDeviceSettingsSnapshot } from "../../test-helpers/native-device-settings.ts";
 import { projectNativeDeviceSettings } from "./application-native.ts";
 import { verifyApplicationProjection } from "./application-test-support.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 describe("native application projections", () => {
   it("projects native settings replies after the owner validates them", async () => {

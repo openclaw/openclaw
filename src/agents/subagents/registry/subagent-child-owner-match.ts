@@ -103,8 +103,6 @@ export function resolveSubagentChildAuthority(
   };
 }
 
-// Leaf module: registry memory, queries, and generation helpers import this, so it
-// must not depend on config or agent-scope (that closes an import cycle).
 export function matchesSubagentChildSessionOwner(
   entry: { childSessionKey?: string; childAgentId?: string },
   childSessionKey: string,

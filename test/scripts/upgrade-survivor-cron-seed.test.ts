@@ -35,8 +35,6 @@ it.each([
         exports: { "./plugin-sdk/cron-store-runtime": "./cron-store-runtime.mjs" },
       }),
     );
-    // The package operation is substituted, but the real phase sequence must resolve
-    // its installed SDK and seed SQLite before the historical no-restart update.
     writeFileSync(
       path.join(packageRoot, "cron-store-runtime.mjs"),
       `
@@ -190,7 +188,7 @@ if (args[0] === "config") {
   assert.equal(fs.existsSync(boot), process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth");
   const sessions = read(path.join(state, "agents", "main", "sessions", "sessions.json"));
   assert.deepEqual(Object.values(sessions).map((entry) => entry.sessionId),
-    ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session"]);
+    ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session", "upgrade-policy-child"]);
   for (const entry of Object.values(sessions)) assert.equal(read(entry.sessionFile).id, entry.sessionId);
   assert.equal(read(path.join(state, "agents", "main", "sessions", "legacy-session.json")).id, "legacy-session");
   assert.equal(fs.existsSync(path.join(process.env.OPENCLAW_TEST_WORKSPACE_DIR, "IDENTITY.md")), true);
@@ -203,7 +201,15 @@ if (args[0] === "config") {
     let jobs;
     try { jobs = db.prepare("SELECT job_json FROM cron_jobs ORDER BY rowid").all().map(row => JSON.parse(row.job_json)); }
     finally { db.close(); }
-    assert.deepEqual(jobs.map((job) => job.id), ["cron-pre-cap", "cron-ownerless-cap", "cron-owner-session", "cron-encoded-account", "cron-agent-mismatch"]);
+    assert.deepEqual(jobs.map((job) => job.id), ["cron-pre-cap", "cron-ownerless-cap", "cron-owner-session", "cron-encoded-account", "cron-agent-mismatch", "cron-paused-one-shot"]);
+    assert.equal(process.env.OPENCLAW_SKIP_CRON, "1");
+    for (const job of jobs.slice(0, 5)) {
+      assert.equal(job.enabled, true);
+      assert.equal(job.state.nextRunAtMs, job.schedule.anchorMs + 86_400_000);
+      assert.ok(job.state.nextRunAtMs > Date.now());
+    }
+    assert.equal(jobs[5].enabled, false);
+    assert.deepEqual(jobs[5].schedule, { kind: "at", at: "2026-07-02T10:00:00.000Z" });
     assert.equal(jobs.every((job) => job.scheduledToolPolicy === undefined), true);
     assert.equal(fs.existsSync(path.join(state, "cron", "jobs.json")), false);
     if (process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION === "2026.6.34") {
@@ -227,7 +233,6 @@ if (args[0] === "config") {
     const phaseStart = source.indexOf("phase storage-preflight");
     const updatePhase = "phase update-candidate update_candidate";
     const phaseEnd = source.indexOf(updatePhase, phaseStart) + updatePhase.length;
-    // Run the actual phase sequence; substitute external model, package, and service operations.
     writeFileSync(
       runnerPath,
       `${source.slice(0, phaseStart)}
@@ -277,6 +282,7 @@ repair_fixture_plugin_consent
         OPENCLAW_TEST_STATE_FUNCTION_B64: stateFunction.toString("base64"),
         OPENCLAW_UPGRADE_SURVIVOR_BASELINE: `openclaw@${baselineVersion}`,
         OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: scenario,
+        OPENCLAW_SKIP_CRON: "0",
         OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: mode,
         OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: path.join(root, "runtime"),
         OPENCLAW_UPGRADE_SURVIVOR_STATE_HOME_ROOT: accountHome,
@@ -311,7 +317,7 @@ const baselineJobs = [
   { id: "job-ops", name: "survivor-ops-owner", agentId: "ops" },
 ];
 
-type Owner = { agentId?: string; effectiveAgentId?: string };
+type Owner = { agentId?: string; effectiveAgentId?: string | null };
 function migratedJobs(main: Owner = {}, ops: Owner = {}) {
   return baselineJobs.map((job, index) => ({
     ...job,
@@ -330,6 +336,59 @@ it.each<[string, ReturnType<typeof migratedJobs>]>([
   expect(() => assertLegacyOperatorCronOwners({ jobs }, { jobs: baselineJobs })).not.toThrow();
 });
 const ownerError = "cron owner unresolved or changed: survivor-default-owner";
+
+type StoredCronJob = {
+  agent_id: string | null;
+  job_json: string;
+  grant_definition_revision: string;
+};
+const defaultCronJob: StoredCronJob = {
+  agent_id: null,
+  job_json: JSON.stringify(baselineJobs[0]),
+  grant_definition_revision: "baseline-definition",
+};
+const unresolvedBaseline = { jobs: baselineJobs, defaultCronOwner: null, defaultCronJob };
+it.each([null, "ops"])("preserves the stored owner with system agent %s", (systemAgentId) => {
+  const config = {
+    agents: {
+      defaults: systemAgentId === null ? {} : { systemAgent: { agentId: systemAgentId } },
+    },
+  };
+  expect(() =>
+    assertLegacyOperatorCronOwners(
+      { jobs: migratedJobs({ effectiveAgentId: systemAgentId }) },
+      unresolvedBaseline,
+      { config, defaultCronJob },
+    ),
+  ).not.toThrow();
+  expect(() =>
+    assertLegacyOperatorCronOwners({ jobs: migratedJobs() }, unresolvedBaseline, {
+      config,
+      defaultCronJob,
+    }),
+  ).toThrow(ownerError);
+});
+it.each<[string, StoredCronJob, string]>([
+  ["owner", { ...defaultCronJob, agent_id: "main" }, "stored cron owner changed"],
+  [
+    "definition",
+    { ...defaultCronJob, job_json: JSON.stringify({ ...baselineJobs[0], agentId: "main" }) },
+    "stored cron definition or revision changed",
+  ],
+  [
+    "revision",
+    { ...defaultCronJob, grant_definition_revision: "changed" },
+    "stored cron definition or revision changed",
+  ],
+])("rejects a changed stored cron %s", (_, observed, error) => {
+  expect(() =>
+    assertLegacyOperatorCronOwners(
+      { jobs: migratedJobs({ effectiveAgentId: null }) },
+      unresolvedBaseline,
+      { defaultCronJob: observed },
+    ),
+  ).toThrow(error);
+});
 it.each<[string, ReturnType<typeof migratedJobs>, string]>([
   [
     "duplicate",

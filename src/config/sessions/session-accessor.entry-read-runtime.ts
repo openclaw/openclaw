@@ -38,7 +38,6 @@ export function selectCanonicalSessionEntryMatch(
   return selected;
 }
 
-/** Read descriptive entry data with the logical accessor's existing candidate selection. */
 export async function readResolvedSessionEntryInWorker(
   scope: LogicalSessionAccessScope,
 ): Promise<SessionEntry | undefined> {
@@ -47,7 +46,6 @@ export async function readResolvedSessionEntryInWorker(
   ).get(scope.sessionKey)?.entry;
 }
 
-/** One selected metadata read per store, shared by every requested logical owner. */
 export async function readResolvedSessionEntriesInWorker(
   input: Omit<LogicalSessionAccessScope, "sessionKey"> & { sessionKeys: readonly string[] },
   projection: "exact" | "worktree" | "list" = "exact",
@@ -86,7 +84,6 @@ export async function readResolvedSessionStoreTargetsInWorker(
     const { agentId, canonicalKey, requestedKey } = request;
     const actorScope = {
       ...scope,
-      // Omitted environments belong to the captured actor's root, not process.env.
       env: actorEnv,
       sessionKey: canonicalKey,
     };
@@ -109,7 +106,6 @@ export async function readResolvedSessionStoreTargetsInWorker(
   }
   const agents = new Set(requests.map(({ agentId }) => agentId));
   const read = async (targets: readonly SessionStoreTarget[], assertCurrent: () => void) => {
-    // Each agent's requests share their captured default path and recovery inventory.
     const stores = [
       ...new Map(
         [...requests, ...targets.filter(({ agentId }) => agents.has(agentId))].map((target) => [

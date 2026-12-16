@@ -1,6 +1,7 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { QWEN_TOKEN_PLAN_CN_BASE_URL, QWEN_TOKEN_PLAN_GLOBAL_BASE_URL } from "./models.js";
 import { createQwenThinkingWrapper, wrapQwenProviderStream } from "./stream.js";
 
 type ThinkingLevel = Parameters<typeof wrapQwenProviderStream>[0]["thinkingLevel"];
@@ -24,10 +25,15 @@ function tokenPlanModel(id: string, overrides: Partial<Model> = {}): Model {
   return createModel(id, { provider: "qwen-token-plan", ...overrides });
 }
 
-function wrap(model: Model, streamFn?: StreamFn, thinkingLevel?: ThinkingLevel) {
+function wrap(
+  model: Model,
+  streamFn?: StreamFn,
+  thinkingLevel?: ThinkingLevel,
+  modelId = model.id,
+) {
   return wrapQwenProviderStream({
     provider: model.provider,
-    modelId: model.id,
+    modelId,
     model,
     streamFn,
     thinkingLevel,
@@ -50,6 +56,7 @@ function captureProviderPayload(
   thinkingLevel: ThinkingLevel,
   payload: Record<string, unknown> = {},
   options: NonNullable<Parameters<StreamFn>[2]> & { reasoningEffort?: ThinkingLevel } = {},
+  modelId = model.id,
 ): Record<string, unknown> {
   let captured: Record<string, unknown> | undefined;
   const streamFn: StreamFn = (_model, _context, streamOptions) => {
@@ -57,7 +64,7 @@ function captureProviderPayload(
     captured = payload;
     return {} as ReturnType<StreamFn>;
   };
-  const wrapped = wrap(model, streamFn, thinkingLevel);
+  const wrapped = wrap(model, streamFn, thinkingLevel, modelId);
   void wrapped?.(model, { messages: [] }, options);
   if (!captured) {
     throw new Error("Qwen wrapper did not invoke the underlying stream");
@@ -69,6 +76,7 @@ function createAsyncPayloadCapture(
   model: Model,
   thinkingLevel: ThinkingLevel,
   createPayload: () => Record<string, unknown>,
+  modelId = model.id,
 ) {
   let captured: Record<string, unknown> = {};
   const streamFn: StreamFn = async (_model, _context, options) => {
@@ -80,7 +88,7 @@ function createAsyncPayloadCapture(
         : payload;
     return {} as Awaited<ReturnType<StreamFn>>;
   };
-  const wrapped = wrap(model, streamFn, thinkingLevel);
+  const wrapped = wrap(model, streamFn, thinkingLevel, modelId);
   return async (onPayload: NonNullable<Parameters<StreamFn>[2]>["onPayload"]) => {
     await wrapped?.(model, { messages: [] }, { onPayload });
     return captured;
@@ -96,6 +104,87 @@ function readToolMessage(id = "call_1", reasoningContent?: string) {
 }
 
 describe("Qwen streams", () => {
+  it("preserves Qwen4-Max effort tiers through both payload passes", () => {
+    const model = tokenPlanModel("qwen4-max");
+    for (const [level, effort] of [
+      ["off", undefined],
+      ["minimal", "low"],
+      ["low", "low"],
+      ["medium", "high"],
+      ["high", "high"],
+      ["xhigh", "xhigh"],
+      ["max", "xhigh"],
+      [undefined, "high"],
+    ] as const) {
+      expect(captureProviderPayload(model, level, { messages: [] })).toStrictEqual({
+        messages: [],
+        enable_thinking: level !== "off",
+        ...(effort ? { reasoning_effort: effort } : {}),
+      });
+    }
+  });
+
+  it.each(
+    ["qwen", "qwen-token-plan"].flatMap((provider) =>
+      ["qwen3.8-flash", "qwen3.8-max", "qwen4-max"].map((modelId) => [provider, modelId] as const),
+    ),
+  )("keeps selected Low for %s/%s with an opaque physical alias", (provider, modelId) => {
+    const model = createModel("proxy/selected-model", { provider });
+    expect(captureProviderPayload(model, "low", { messages: [] }, {}, modelId)).toStrictEqual({
+      messages: [],
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    expect(captureProviderPayload(model, "off", { messages: [] }, {}, modelId)).toStrictEqual({
+      messages: [],
+      enable_thinking: false,
+    });
+  });
+
+  it.each([
+    ["qwen", "qwen3.8-flash", "qwen4-max", "medium", "medium"],
+    ["qwen", "qwen3.8-max", "qwen4-max", "medium", "medium"],
+    ["qwen", "qwen4-max", "qwen3.8-flash", "medium", "high"],
+    ["qwen-token-plan", "glm-5.2", "qwen3.8-max", "max", "max"],
+  ] as const)(
+    "uses the prepared %s/%s contract before and after caller hooks over physical %s",
+    (provider, modelId, wireId, level, effort) => {
+      const expected = { messages: [], enable_thinking: true, reasoning_effort: effort };
+      expect(
+        captureProviderPayload(
+          createModel(wireId, { provider }),
+          level,
+          { messages: [] },
+          {
+            onPayload: (payload) => {
+              expect(payload).toStrictEqual(expected);
+            },
+          },
+          modelId,
+        ),
+      ).toStrictEqual(expected);
+    },
+  );
+
+  it.each([
+    ["qwen3.8-flash", "medium"],
+    ["qwen3.8-max", "medium"],
+    ["qwen4-max", "high"],
+  ] as const)("keeps the standalone helper's physical %s contract", (modelId, effort) => {
+    const model = createModel(modelId);
+    const payload = { messages: [] };
+    const streamFn: StreamFn = (wireModel, _context, options) => {
+      options?.onPayload?.(payload, wireModel);
+      return {} as ReturnType<StreamFn>;
+    };
+    void createQwenThinkingWrapper(streamFn, "medium")(model, { messages: [] });
+    expect(payload).toStrictEqual({
+      messages: [],
+      enable_thinking: true,
+      reasoning_effort: effort,
+    });
+  });
+
   it.each([
     "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
@@ -148,6 +237,33 @@ describe("Qwen streams", () => {
       chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
     });
   });
+  it.each([QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, QWEN_TOKEN_PLAN_CN_BASE_URL])(
+    "keeps Token Plan Flash budgets and pinned tool choices authoritative on %s",
+    (baseUrl) => {
+      const model = tokenPlanModel("proxy/selected-flash", { baseUrl });
+      const modelId = "qwen3.8-flash";
+      const capture = (options: NonNullable<Parameters<StreamFn>[2]> = {}) =>
+        captureProviderPayload(model, "xhigh", {}, options, modelId);
+      const ordinary = { enable_thinking: true, reasoning_effort: "xhigh" };
+      expect(capture()).toStrictEqual(ordinary);
+      expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual(ordinary);
+      expect(capture({ reasoning: "low" })).toStrictEqual({
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      expect(capture({ reasoning: "off" })).toStrictEqual({ enable_thinking: false });
+      expect(capture(overridePayload({ thinking_budget: 512 }))).toStrictEqual({
+        enable_thinking: true,
+        thinking_budget: 512,
+      });
+      const tool = { type: "function", function: { name: "read" } };
+      expect(capture(overridePayload({ tool_choice: tool }))).toStrictEqual({
+        enable_thinking: false,
+        tool_choice: tool,
+      });
+    },
+  );
+
   it("maps qwen-token-plan/qwen3.8-flash medium without changing reasoning replay", () => {
     const messages = [
       { role: "assistant", content: "done", reasoning_content: "original reasoning" },
@@ -160,40 +276,48 @@ describe("Qwen streams", () => {
     expect(messages[0]?.reasoning_content).toBe("original reasoning");
   });
 
-  it.each(["in-place mutation", "sync replacement", "async replacement"] as const)(
-    "honors caller budgets and reasoning overrides after %s",
-    async (mode) => {
-      const capture = createAsyncPayloadCapture(createModel("qwen3.8-max"), "high", () => ({
-        messages: [],
-      }));
-      for (const [replacement, expected] of [
-        [{ thinking_budget: 512 }, { thinking_budget: 512, enable_thinking: true }],
-        [{ reasoning_effort: "low" }, { reasoning_effort: "low", enable_thinking: true }],
-        [{ reasoning_effort: "none" }, { enable_thinking: false }],
-      ]) {
-        const captured = await capture((payload) => {
-          expect(payload).toEqual({
-            messages: [],
-            enable_thinking: true,
-            reasoning_effort: "xhigh",
-          });
-          if (mode === "in-place mutation") {
-            if (!payload || typeof payload !== "object") {
-              throw new Error("Expected a Qwen request payload");
-            }
-            Object.assign(payload, replacement);
-            return undefined;
+  it.each(
+    ["qwen3.8-max", "qwen3.8-flash", "qwen4-max"].flatMap((id) =>
+      (["canonical", "alias"] as const).flatMap((wire) =>
+        (["in-place mutation", "sync replacement", "async replacement"] as const).map(
+          (mode) => [id, wire, mode] as const,
+        ),
+      ),
+    ),
+  )("honors %s caller budgets and reasoning overrides with %s after %s", async (id, wire, mode) => {
+    const capture = createAsyncPayloadCapture(
+      createModel(wire === "canonical" ? id : "proxy/selected-model"),
+      id === "qwen3.8-max" ? "high" : "xhigh",
+      () => ({ messages: [] }),
+      id,
+    );
+    for (const [replacement, expected] of [
+      [{ thinking_budget: 512 }, { thinking_budget: 512, enable_thinking: true }],
+      [{ reasoning_effort: "low" }, { reasoning_effort: "low", enable_thinking: true }],
+      [{ reasoning_effort: "none" }, { enable_thinking: false }],
+    ]) {
+      const captured = await capture((payload) => {
+        expect(payload).toEqual({
+          messages: [],
+          enable_thinking: true,
+          reasoning_effort: "xhigh",
+        });
+        if (mode === "in-place mutation") {
+          if (!payload || typeof payload !== "object") {
+            throw new Error("Expected a Qwen request payload");
           }
-          const next = { ...replacement };
-          return mode === "async replacement" ? Promise.resolve(next) : next;
-        });
-        expect(captured).toEqual({
-          ...(mode === "in-place mutation" ? { messages: [] } : {}),
-          ...expected,
-        });
-      }
-    },
-  );
+          Object.assign(payload, replacement);
+          return undefined;
+        }
+        const next = { ...replacement };
+        return mode === "async replacement" ? Promise.resolve(next) : next;
+      });
+      expect(captured).toEqual({
+        ...(mode === "in-place mutation" ? { messages: [] } : {}),
+        ...expected,
+      });
+    }
+  });
 
   it("only registers for Qwen-family OpenAI-compatible providers", () => {
     expect(wrap(createModel(undefined, { provider: "qwencloud" }))).toBeTypeOf("function");
@@ -301,6 +425,42 @@ describe("Qwen streams", () => {
       baseStreamFn,
     );
   });
+
+  it.each([
+    ["glm-5", QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, "xhigh"],
+    ["glm-5", QWEN_TOKEN_PLAN_CN_BASE_URL, "xhigh"],
+    ["glm-5.2", QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, "max"],
+    ["glm-5.2", QWEN_TOKEN_PLAN_CN_BASE_URL, "max"],
+  ] as const)("preserves %s wire controls with a physical alias on %s", (modelId, baseUrl, max) => {
+    const model = tokenPlanModel("proxy/selected-glm", { baseUrl });
+    expect(captureProviderPayload(model, "max", {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: max,
+    });
+    expect(captureProviderPayload(model, "high", {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "high",
+    });
+    const low = captureProviderPayload(model, "high", {}, { reasoning: "low" }, modelId);
+    expect(low).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    const off = captureProviderPayload(model, "high", {}, { reasoning: "off" }, modelId);
+    expect(off).toStrictEqual({ enable_thinking: false });
+    expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+    });
+  });
+
+  it.each(["glm-5", "glm-5.2"])(
+    "leaves %s routes without compatible reasoning controls alone",
+    (modelId) => {
+      expect(wrap(tokenPlanModel(modelId, { api: "anthropic-messages" }))).toBeUndefined();
+      const disabled = tokenPlanModel(modelId, { reasoning: false });
+      expect(captureProviderPayload(disabled, "high")).toStrictEqual({});
+    },
+  );
 
   it("forces GLM tool streaming after caller hooks", () => {
     const tools = [{ type: "function", function: { name: "read", parameters: {} } }];

@@ -1,6 +1,10 @@
 import { webkit, type Browser, type BrowserContext } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  chatThreadDistanceFromBottom,
+  waitForTranscriptScrollIdle,
+} from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 let webkitBrowser: Browser;
@@ -15,7 +19,6 @@ const suite = createControlUiE2eSuite({
     },
   },
 });
-// Virtual-core defers its scroll corrections during iOS scrolling by user agent.
 const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 const topics = [
@@ -32,10 +35,6 @@ const prose = [
   "The output shows three independent stages: loading the configuration, preparing the workspace, and running the selected action.",
 ];
 
-/**
- * A long agent session: prose, tables and code between runs of settled tool calls, whose rows
- * are estimated far taller than they render.
- */
 function history() {
   const messages: Record<string, unknown>[] = [];
   const add = (role: string, content: unknown[], extra: Record<string, unknown> = {}) =>
@@ -102,10 +101,101 @@ function history() {
 type Sample = { top: number; blocks: Record<string, number> };
 
 suite.define(() => {
+  it.each([
+    { edge: "before the reply", side: "top", inset: 2 },
+    { edge: "inside the reply", side: "bottom", inset: 2 },
+    { edge: "after the footer", side: "bottom", inset: -2 },
+  ] as const)(
+    "returns to the same reading position $edge after toggling tool calls",
+    async ({ edge, side, inset }) => {
+      await suite.withPage(
+        { viewport: { width: 1000, height: 600 }, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const notes = Array.from({ length: 20 }, (_, index) => ({
+            role: "user",
+            content: `Notebook entry ${index + 1}.`,
+          }));
+          const reply = "The notebook is ready.";
+          const run = { __openclaw: { runId: "notebook" } };
+          await installMockGateway(page, {
+            historyMessages: [
+              ...notes.slice(0, 10),
+              {
+                ...run,
+                role: "assistant",
+                content: [{ type: "toolCall", id: "read", name: "read" }],
+              },
+              {
+                ...run,
+                role: "toolResult",
+                toolCallId: "read",
+                toolName: "read",
+                content: "Ready.",
+              },
+              { ...run, role: "assistant", content: reply },
+              ...notes.slice(10),
+            ],
+          });
+          await page.goto(suite.server.baseUrl + "chat");
+          const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+          await thread.getByText(notes.at(-1)!.content, { exact: true }).waitFor();
+          const text = thread.getByText(reply, { exact: true });
+          await thread.press("PageUp");
+          await waitForTranscriptScrollIdle(thread);
+          const boundary =
+            edge === "after the footer"
+              ? thread
+                  .locator(".chat-group.assistant", { hasText: reply })
+                  .locator(".chat-group-footer")
+              : edge === "before the reply"
+                ? thread.locator(".chat-bubble", { has: page.getByText(reply, { exact: true }) })
+                : text;
+          await boundary.evaluate(
+            (node, placement) => {
+              const scroller = node.closest<HTMLElement>(".chat-thread")!;
+              scroller.scrollTop +=
+                node.getBoundingClientRect()[placement.side] -
+                scroller.getBoundingClientRect().top -
+                placement.inset;
+            },
+            { side, inset },
+          );
+          await waitForTranscriptScrollIdle(thread);
+          expect(
+            Math.abs(
+              (await boundary.evaluate(
+                (node, edgeSide) => node.getBoundingClientRect()[edgeSide],
+                side,
+              )) -
+                (await thread.boundingBox())!.y -
+                inset,
+            ),
+          ).toBeLessThanOrEqual(1);
+          const reading =
+            edge === "before the reply"
+              ? text
+              : thread.getByText(notes[10]!.content, { exact: true });
+          const position = () => reading.evaluate((node) => node.getBoundingClientRect().top);
+          const before = await position();
+
+          const trigger = page.getByRole("button", { name: /^Actions for / });
+          for (const shown of [false, true]) {
+            await trigger.click();
+            await page.getByRole("menuitem", { name: "View", exact: true }).click();
+            await page.getByRole("menuitemcheckbox", { name: "Tool calls", exact: true }).click();
+            await trigger.click();
+            await expect.poll(() => thread.locator(".chat-tool-row").count()).toBe(Number(shown));
+            await waitForTranscriptScrollIdle(thread);
+            expect(Math.abs((await position()) - before)).toBeLessThanOrEqual(1);
+          }
+        },
+      );
+    },
+  );
+
   it.each(["chromium", "webkit"] as const)(
     "never moves visible text against an upward scroll (%s)",
     async (engine) => {
-      // WebKit runs at phone size with the momentum scrolling of a flick, one step per frame.
       const options = {
         viewport: engine === "webkit" ? { width: 390, height: 844 } : { width: 1280, height: 900 },
         hasTouch: engine === "webkit",
@@ -123,9 +213,11 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "chat");
         await page.getByText("Answer 280:", { exact: false }).waitFor();
         const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-        await page.waitForTimeout(1500);
-        // Record what each frame paints: every text block the reader can see, including the one
-        // the top edge cuts and rows painted at their slot outside the flow.
+        await thread.hover({ position: { x: engine === "webkit" ? 200 : 400, y: 250 } });
+        await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+        await waitForTranscriptScrollIdle(thread);
+        const start = await thread.evaluate((element) => element.scrollTop);
+        expect(start).toBeGreaterThan(5000);
         await thread.evaluate((element) => {
           const ids = new WeakMap<Element, string>();
           const state = { active: true, samples: [] as Sample[] };
@@ -167,11 +259,7 @@ suite.define(() => {
           channel.port1.start();
           requestAnimationFrame(() => channel.port2.postMessage(0));
         });
-        // Read slowly up from the end, then fast. Native scrolling clamps corrections at the
-        // transcript start, so the sweep stops well before it.
-        await thread.hover({ position: { x: engine === "webkit" ? 200 : 400, y: 250 } });
         if (engine === "webkit") {
-          // Repeated flicks: a dragged start, then decaying momentum, one step per frame.
           await thread.evaluate(async (element) => {
             const frame = () => new Promise(requestAnimationFrame);
             const end = Math.max(5000, element.scrollTop - 80_000);
@@ -187,12 +275,15 @@ suite.define(() => {
             }
           });
         } else {
-          for (const [delta, steps] of [
+          const wheelPhases = [
             [-180, 100],
             [-1100, 100],
-          ] as const) {
+          ] as const;
+          const travel = wheelPhases.reduce((total, [delta, steps]) => total - delta * steps, 0);
+          const end = Math.max(5000, start - travel);
+          for (const [delta, steps] of wheelPhases) {
             for (let step = 0; step < steps; step++) {
-              if ((await thread.evaluate((element) => element.scrollTop)) < 5000) {
+              if ((await thread.evaluate((element) => element.scrollTop)) <= end) {
                 break;
               }
               await page.mouse.wheel(0, delta);
@@ -211,7 +302,6 @@ suite.define(() => {
             const before = state.samples[index - 1]!.blocks;
             const after = state.samples[index]!.blocks;
             for (const key of Object.keys(before)) {
-              // Scrolling up moves content down; text moving up jumped against the scroll.
               if (key in after) {
                 against = Math.max(against, before[key]! - after[key]!);
               }
@@ -219,12 +309,18 @@ suite.define(() => {
           }
           return {
             against,
+            first: state.samples[0]?.top,
             frames: state.samples.length,
+            last: state.samples.at(-1)?.top,
             lowest: Math.min(...state.samples.map((sample) => sample.top)),
           };
         });
         expect(result.frames).toBeGreaterThan(60);
-        expect(result.lowest).toBeGreaterThan(0);
+        expect(
+          result.lowest,
+          `Scroll offsets before sampling, at the first frame, and at the last frame: ${start}, ${result.first}, ${result.last}`,
+        ).toBeGreaterThan(0);
+        expect(result.lowest).toBeLessThan(start - 5000);
         expect(result.against).toBeLessThan(2);
       } finally {
         await (engine === "chromium" ? suite.closeBrowserContext(context) : context.close());

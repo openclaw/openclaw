@@ -57,21 +57,18 @@ const owners: NonNullable<Awaited<ReturnType<typeof readDesktopProofPhase>>["own
 function recordPhase(value: DesktopProofPhase) {
   if (fixturePath && diagnosticDirectory) {
     const file = path.join(diagnosticDirectory, "desktop-phase.json");
-    // Commit before the next await; interruption during writing retains the prior record.
     writeFileSync(`${file}.next`, JSON.stringify({ lastObservedPhase: value, owners }), {
       mode: 0o600,
     });
     renameSync(`${file}.next`, file);
   }
 }
-// Static imports precede this marker; absence does not identify which startup step failed.
 recordPhase("file-loaded");
 let gatewayPort: number;
 const suite = createControlUiE2eSuite({
   name: "Desktop resize real Gateway",
   browserLaunchOptions: { args: ["--window-size=1440,1000"] },
   startServerBeforeBrowser: true,
-  // The suite owns the authenticated proxy; the scenario owns its real Gateway.
   startServer: async () => {
     const proxy = await createDesktopResizeProxy();
     gatewayPort = proxy.gatewayPort;
@@ -131,7 +128,6 @@ async function resizeWindow(page: Page, width: number, height: number) {
 }
 
 async function captureDesktopSockets(page: Page) {
-  // Observe native sockets without changing the noVNC channel prototype.
   await page.addInitScript(() => {
     localStorage.setItem(
       "openclaw:control-ui:community-invite:v2",
@@ -157,7 +153,6 @@ suite.define(() => {
     async (context) => {
       let lastPhase: DesktopProofPhase = "fixture";
       const phase = (value: DesktopProofPhase) => {
-        // A timed-out callback can continue while the suite joins its cleanup.
         if (!context.signal.aborted) {
           recordPhase(value);
           lastPhase = value;
@@ -229,7 +224,6 @@ suite.define(() => {
             },
             gateway: {
               auth: { mode: "trusted-proxy", password: gatewayToken, trustedProxy },
-              // The Gateway approves the local device and its initial command surface.
               nodes: { pairing: { autoApproveLocal: true } },
               controlUi: {
                 enabled: true,
@@ -244,20 +238,15 @@ suite.define(() => {
             node = await prepareSkillLibraryNodeProcess(gateway);
             nodeDeviceId = node.nodeId;
           }
-          // The child hydrates its inventory at startup; test-process writes cannot publish to it.
           await seedDesktopResizeSources(tappedFixture, nodeDeviceId);
-          // The hosted owner verified these exact build stamps before invoking the test.
           expect(await gateway.entrypoint()).toEqual(["dist/index.js"]);
           context.signal.throwIfAborted();
           owners.gateway = "owned";
           recordPhase(lastPhase);
           phase("gateway-start");
-          // /readyz waits for the full worker/plugin sidecars. The unrelated
-          // subagent-restoration tail is not a desktop readiness requirement.
           try {
             await gateway.startGateway();
           } finally {
-            // Keep the probe's outcome even when startup rollback also fails.
             context.task.meta.desktopGatewayReadiness = [...gateway.readiness];
           }
           context.signal.throwIfAborted();
@@ -366,8 +355,6 @@ suite.define(() => {
           await resizeWindow(page, 1200, 850);
           await expect.poll(() => framebuffer(canvas)).toEqual(initial);
           expect(await guest.geometry()).toEqual(initial);
-          // Let a base UI without Match reach the geometry assertion: the regression
-          // must be an unchanged guest framebuffer, not merely a missing selector.
           const matchOffered = (await menu.locator('option[value="match"]').count()) === 1;
           if (matchOffered) {
             await menu.selectOption("match");
@@ -459,9 +446,6 @@ suite.define(() => {
           await observerPanel.getByRole("button", { name: "Take control", exact: true }).click();
           await expect.poll(() => observerPanel.locator('option[value="match"]').count()).toBe(1);
           await expect.poll(() => panel.locator('option[value="match"]').count()).toBe(0);
-          // Losing control starts a new read-only connection; the flag alone is not readiness.
-          // Wait for pixels from that replacement before the sequential resize matrix:
-          // TigerVNC can close a peer resized before its encodings have been negotiated.
           await expect
             .poll(() => formerControllerCanvas.evaluate((element) => element.isConnected))
             .toBe(false);
@@ -472,8 +456,6 @@ suite.define(() => {
             ["05-portrait", 390, 900],
             ["06-landscape", 900, 500],
           ] as const) {
-            // Chromium clamps native windows below 500px. Only the outer UI
-            // viewport is emulated; guest geometry and framebuffer remain real.
             await observer.setViewportSize({ width, height });
             await verifyMatch(stage, observerCanvas);
           }
@@ -618,7 +600,6 @@ suite.define(() => {
           }
         },
         release: async () => {
-          // The suite joins browser and fixture closes before releasing shared state.
           await gateway.cleanup();
           owners.gateway = "closed";
           recordPhase(lastPhase);

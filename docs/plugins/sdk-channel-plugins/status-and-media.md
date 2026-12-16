@@ -66,6 +66,9 @@ provider-specific avatar, attachment, or cover-image params.
 Prefer an action-keyed map such as `{ "set-profile": ["avatarUrl", "avatarPath"] }`
 so unrelated actions do not inherit another action's media args. A flat array
 still works for params intentionally shared across every exposed action.
+Use dotted paths for nested sources, such as `channelData.example.previewUrl`.
+Nested sources are auxiliary media: they do not replace the primary attachment
+or inline buffer, and caller-owned files are staged before Gateway dispatch.
 
 Channels that must expose a temporary public URL for a platform-side media
 fetch can use `createHostedOutboundMediaStore(...)` from
@@ -163,6 +166,16 @@ The adapter keeps rendering, throttling, and deletion. `retire()` revokes the ca
 at once: reject any edit still waiting for platform admission before network I/O.
 Never serialize the capability, expose it in action arguments, or reuse the old
 turn's callbacks.
+
+A queued follow-up's final is routed without the reply dispatcher, so it never
+reaches `info.adoptProgressDraft`. To keep the card for a yielding request that
+ran as a queued follow-up, pass the optional reply option
+`adoptQueuedFollowupProgressDraft(payload, adopt)`. Core calls it before routing a
+queued final that carries a progress continuation, once the route is the origin
+and no source policy suppresses the reply. Apply the same checks as for
+`info.adoptProgressDraft` and pass `adopt` your draft. Return `true` only when
+`adopt` accepted it; core then does not send the waiting reply. Return `false` to
+keep ordinary delivery.
 
 The receipt-based `info.adoptProgressContinuation(receipt)` from 2026.9.8 stays
 source-compatible but deprecated. The host no longer offers it, so adapters that

@@ -1,53 +1,3 @@
-/**
- * Session event owner microbenchmark: 65 recipients, staggered histories, row deltas,
- * field references and legacy envelopes. Synthetic prepared rows replace only the
- * presentation boundary; the actual event projector and delivery planner run unchanged.
- * Access revision is fixed; retention accounting and broadcast diagnostics still run.
- * This measures owner CPU/allocation, not authorization or whole-Gateway latency.
- *
- * node --expose-gc --experimental-test-module-mocks --import ./scripts/tsx.mjs \
- *   scripts/perf/session-event-envelope-measure.ts --events 3000
- * Add --owner .local/base-projection.ts for a saved projection source, --delivery-owner
- * .local/delivery-baseline.ts to compare delta preparation, and --allocations
- * for a separate sampled-allocation pass. Alternate baseline/candidate timing and
- * allocation runs. Acceptance: identical payload digest, lower allocation and CPU;
- * report absolute costs and spread, and do not infer whole-Gateway tail changes.
- * --audiences selects distinct prepared row identities (default 2); use 8 with 65
- * clients to measure reuse within interleaved audiences rather than across all clients.
- * --distinct-viewers keeps each recipient's authorization key distinct while sharing
- * those prepared row identities, measuring equivalent views across viewer profiles.
- * --fresh-fields replaces every nested field per event to measure misses separately.
- * --profile <path> saves the sampled profile when used with --allocations.
- * Add --no-turbo-inlining to Node for callee attribution. Compare --clients 1/10/60
- * with --audiences 1/8/8 to distinguish single-recipient and audience fanout costs.
- * --sessions 64 rotates changing rows through the connection-owned delivery histories.
- * --reuse-envelope certifies the fixture's producer-owned envelope for both revisions.
- * --encode-envelopes includes payload encoding once per distinct projected payload.
- * The actual broadcaster and frame assembly run with inert socket sinks; use
- * --broadcast-owner <saved-source.ts> alongside --owner for baseline comparisons.
- * Histories follow 40/20/10 sidebar/dashboard/chat cohorts with staggered omissions.
- * --session-kib 128 --clients 70 --audiences 8 --distinct-viewers --source-revisions
- * exercises large changing session rows. UTF-8 counts and exact complete-frame
- * digests run in a separate replay, outside CPU/allocation.
- * --compression --port 41872 uses real negotiated Control UI WebSockets, with receivers
- * in a subprocess. Every publication reaches every peer; broadcastCpuMs and tails
- * cover synchronous broadcaster/transport work only, excluding receiver inflation.
- * --fragmented-histories preserves distinct history tokens while clearing baselines;
- * --cpu-profile <file> attributes a separate sender-only measured pass.
- * --start-at <epoch-ms> synchronizes warmed paired senders on separate --port values;
- * a sender that misses the start fails rather than reporting an unmatched timing arm.
- * --fields-owner <saved-source.ts> replaces the field/delta owner alongside --delivery-owner.
- * patchEncoding counts JSON serializations and distinct patch sets in the digest replay.
- * --source-revisions replaces materialized rows for each transcript publication;
- * omit it to measure clock/runtime changes over unchanged materialized facts.
- * --yield-events gives each publication its own job, allowing weak samples to expire.
- * Both saved and current projection owners use the same native TypeScript loader.
- * With --expose-gc, memoryAfterGc reports retained memory after the measured pass
- * and a job boundary for weak samples. Collection precedes digest replay and is
- * outside CPU/allocation measurement.
- * Reports synchronous publication p99/max with sample counts; these are owner
- * stalls, not whole-Gateway event-loop or sessions.list latency.
- */
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -75,12 +25,14 @@ import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import type { SessionRowProjection } from "../../src/gateway/session-row-projection.js";
 import type { GatewaySessionRow } from "../../src/gateway/session-utils.types.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
 const { values } = parseArgs({
   options: {
     compression: { type: "boolean", default: false },
     "fragmented-histories": { type: "boolean", default: false },
+    "mixed-events": { type: "boolean", default: false },
     port: { type: "string", default: "41872" },
     "cpu-profile": { type: "string" },
     "start-at": { type: "string" },
@@ -129,6 +81,25 @@ const fieldsHook = registerHooks({
 let key = "agent:main:stream-envelope";
 let row: GatewaySessionRow;
 let audienceRows: GatewaySessionRow[];
+let includeAncestors = false;
+const presentationCounts = { presenters: 0, rows: 0, ancestors: 0 };
+const ancestors = ["root", "parent"].map((name) => {
+  const ancestorKey = `agent:main:stream-envelope-${name}`;
+  return {
+    key: ancestorKey,
+    agentId: "main",
+    storeTarget: { storePath: "synthetic" },
+    row: freezeTrustedJsonSnapshot({
+      key: ancestorKey,
+      agentId: "main",
+      kind: "direct",
+      label: `Synthetic ${name}`,
+      sessionId: name,
+      updatedAt: 1,
+      snapshotAt: 1,
+    }),
+  };
+});
 function audienceFor(client: GatewayClient): number {
   assert(client.connId);
   return Number(client.connId.slice("synthetic-".length)) % audiences;
@@ -138,10 +109,22 @@ mock.module(new URL("../../src/gateway/session-row-presentation.ts", import.meta
     prepareSessionRowPublication: () => (client: GatewayClient) => ({
       getAudienceKey: () =>
         values["distinct-viewers"] ? client.connId : String(audienceFor(client)),
-      getPresentation: () => ({
-        present: () => audienceRows[audienceFor(client)],
-        sharing: {},
-      }),
+      getPresentation: () => {
+        if (activeDigest) {
+          presentationCounts.presenters++;
+        }
+        return {
+          present: (captured: unknown) => {
+            const ancestor = ancestors.find((record) => record === captured);
+            if (activeDigest) {
+              presentationCounts[ancestor ? "ancestors" : "rows"]++;
+            }
+            return ancestor?.row ?? audienceRows[audienceFor(client)];
+          },
+          target: (query: { key: string }) => query,
+          sharing: { canReadTarget: () => true },
+        };
+      },
     }),
   },
 });
@@ -178,13 +161,16 @@ const ownerHook = registerHooks({
         shortCircuit: true,
       };
     }
-    return url === loadedOwnerUrl
-      ? {
-          format: "module-typescript",
-          source: readFileSync(owner, "utf8"),
-          shortCircuit: true,
-        }
-      : nextLoad(url, context);
+    if (url !== loadedOwnerUrl) {
+      return nextLoad(url, context);
+    }
+    let source = readFileSync(owner, "utf8");
+    if (values["mixed-events"]) {
+      const revision = "const ancestorRevision = randomUUID();";
+      assert(source.includes(revision));
+      source = `let fixtureRevision = 0;\n${source.replace(revision, "const ancestorRevision = String(++fixtureRevision);")}`;
+    }
+    return { format: "module-typescript", source, shortCircuit: true };
   },
 });
 const {
@@ -217,7 +203,6 @@ const fields = Object.fromEntries(
     .split(/\s+/)
     .map((name) => [name, null]),
 );
-// Optional row fields are absent while the event envelope carries null tombstones.
 const rowFields = freezeTrustedJsonSnapshot({
   createdActor: { type: "human", id: "synthetic-profile" },
   participantCount: 0,
@@ -295,12 +280,11 @@ const record = {
   entry: { sessionId: "synthetic-session", lifecycleRevision: "1" },
   materialized: { row: materializedRows[0]!, publicationIdentity: materializedRows[0]! },
 };
-// The fixture implements exactly the owner-facing read operations; presentation is mocked above.
 const projection = {
   state: { revision: {} },
   describe: () => record,
   isCurrent: () => true,
-  ancestorRows: () => [],
+  ancestorRows: () => (includeAncestors ? ancestors : []),
 } as unknown as SessionRowProjection;
 const transports = new Map<number, ReturnType<typeof createGatewayWebSocketTransport>>();
 let receiver: ChildProcess | undefined;
@@ -323,6 +307,13 @@ const peers = Array.from({ length: clients }, (_, index) => ({
         done?: (error?: Error) => void,
       ) {
         deliveries++;
+        if (activeDigest) {
+          const text =
+            typeof frame === "string"
+              ? frame
+              : (Buffer.isBuffer(frame) ? frame : Buffer.concat(frame.segments)).toString();
+          activeDigest.update(JSON.stringify(JSON.parse(text).payload));
+        }
         if (activeWireDigest) {
           if (typeof frame === "string" || Buffer.isBuffer(frame)) {
             activeWireDigest.update(frame);
@@ -370,11 +361,18 @@ const context: Parameters<ReturnType<typeof prepareSessionEventProjection>>[3] =
   references: (client) => references.get(client)!,
   createRunProjector: () => () => ({ active: false }),
 };
+const reuseEnvelope = values["reuse-envelope"] || undefined;
 const prepare = prepareSessionEventProjection(
   projection,
   undefined,
-  values["reuse-envelope"]
-    ? { ancestors: [], reuseEnvelope: true, encodeMessage: true }
+  values["mixed-events"] || reuseEnvelope
+    ? {
+        reuseEnvelope,
+        encodeMessage: true,
+        ...(values["mixed-events"]
+          ? { omitMessage: (client: GatewayClient) => audienceFor(client) === 1 }
+          : { ancestors: [] }),
+      }
     : undefined,
 );
 
@@ -396,12 +394,12 @@ const broadcaster = createGatewayBroadcaster({
       ((client) => {
         const result = project(client);
         assert(result);
-        activeDigest?.update(JSON.stringify(result.payload));
         if (sessionEncodeCounts) {
           currentSessionEncoder = result.serializeSession;
         }
-        if (!encodedPayloads.has(result.payload)) {
-          encodedPayloads.add(result.payload);
+        const payloadIdentity = result.payload ?? result.serializePayload;
+        if (!encodedPayloads.has(payloadIdentity)) {
+          encodedPayloads.add(payloadIdentity);
           envelopeEncodings++;
         }
         return result;
@@ -414,9 +412,11 @@ async function publish(
   digest?: ReturnType<typeof createHash>,
   wireDigest?: ReturnType<typeof createHash>,
 ) {
-  key = `agent:main:stream-envelope-${index % sessions}`;
-  record.entry.sessionId = `synthetic-session-${index % sessions}`;
-  const source = materializedRows[index % sessions]!;
+  const mixed = values["mixed-events"];
+  const rowIndex = mixed && index % 5 !== 0 ? index % Math.min(12, sessions) : index % sessions;
+  key = `agent:main:stream-envelope-${rowIndex}`;
+  record.entry.sessionId = `synthetic-session-${rowIndex}`;
+  const source = materializedRows[rowIndex]!;
   record.materialized.publicationIdentity = source;
   record.materialized.row = values["source-revisions"]
     ? freezeTrustedJsonSnapshot({
@@ -456,7 +456,22 @@ async function publish(
   audienceRows = Array.from({ length: audiences }, (_, audience) =>
     freezeTrustedJsonSnapshot({ ...row, sharingRole: audience === 0 ? "owner" : "viewer" }),
   );
-  const payload = { ...fields, ...row, sessionKey: key, session: row, reason: "send" };
+  const event = mixed && index % 10 < 6 ? "session.message" : "sessions.changed";
+  includeAncestors = mixed && index % 3 === 0;
+  const payload = {
+    ...fields,
+    ...row,
+    sessionKey: key,
+    session: row,
+    ...(event === "session.message"
+      ? {
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Synthetic tool result" }],
+          },
+        }
+      : { reason: mixed && index % 10 === 9 ? "activity-summary" : "send" }),
+  };
   if (values["encode-envelopes"] || wireDigest) {
     activeDigest = digest;
     activeWireDigest = wireDigest;
@@ -470,7 +485,7 @@ async function publish(
     const cpuBefore = process.threadCpuUsage();
     const started = performance.now();
     broadcaster.broadcastToConnIds(
-      "sessions.changed",
+      event,
       payload,
       new Set(
         peers.flatMap((peer, position) =>
@@ -502,12 +517,7 @@ async function publish(
     activeDigest = undefined;
     activeWireDigest = undefined;
   } else {
-    const project = prepare(
-      "sessions.changed",
-      payload,
-      { sessionKeys: [key], agentId: "main" },
-      context,
-    );
+    const project = prepare(event, payload, { sessionKeys: [key], agentId: "main" }, context);
     assert(project);
     for (const [position, peer] of peers.entries()) {
       if (index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)) {
@@ -585,12 +595,7 @@ try {
   global.gc?.();
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   if (values["cpu-profile"] && !values.allocations) {
     inspector.connect();
@@ -650,7 +655,6 @@ try {
     global.gc();
     memoryAfterGc = process.memoryUsage();
   }
-  // Hash in a separate replay so serialization and cryptography do not mask projection savings.
   for (const peer of peers) {
     peer.rows.clear();
     if (!values["fragmented-histories"]) {
@@ -768,9 +772,11 @@ try {
       publicationSamples: publicationMs.length,
       publicationP99Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.99)],
       publicationP50Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.5)],
+      publicationP95Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.95)],
       publicationsOver180Ms: sortedPublicationMs.filter((ms) => ms > 180).length,
       publicationMaxMs: sortedPublicationMs.at(-1),
       sampledBytes,
+      presentationCounts,
       payloadDigest: digest.digest("hex"),
       wireDigest: wireDigest.digest("hex"),
       hostLoadBefore,

@@ -1,15 +1,121 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
+import { allowOnly } from "../bootstrap/node-startup-env.test-support.js";
 import { runExec } from "../process/exec.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   createNodeWorkerContainer,
   type NodeWorkerContainerEngine,
 } from "./node-worker-container-engine.js";
+import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
 
 vi.mock("../process/exec.js", () => ({ runExec: vi.fn() }));
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.resetAllMocks();
+});
+
+it.each([
+  "/etc/ssl/certs/ca-certificates.crt",
+  "/etc/pki/tls/certs/ca-bundle.crt",
+  "/etc/ssl/ca-bundle.pem",
+])("mounts the auto-resolved Linux system CA bundle %s read-only", async (systemCa) => {
+  await withTempDir("node-worker-container-ca-", async (root) => {
+    const certificatePath = path.join(root, "host-system-ca.pem");
+    fs.writeFileSync(certificatePath, "synthetic system CA");
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const access = vi.spyOn(fs, "accessSync").mockImplementation(allowOnly(systemCa));
+    const startupEnv = resolveNodeStartupTlsEnvironment({
+      env: {},
+      execPath: "/home/test/.local/share/mise/installs/node/26.12.1/bin/node",
+    });
+    expect(startupEnv.NODE_EXTRA_CA_CERTS).toBe(systemCa);
+    access.mockRestore();
+    const env = snapshotNodeWorkerEnv({
+      ...startupEnv,
+      NODE_COMPILE_CACHE: path.join(root, "compile-cache"),
+    });
+    vi.spyOn(fs.realpathSync, "native").mockReturnValue(certificatePath);
+    vi.mocked(runExec)
+      .mockResolvedValueOnce({ stdout: "synthetic-daemon\n", stderr: "" })
+      .mockResolvedValueOnce({ stdout: `${"a".repeat(64)}\n`, stderr: "" });
+
+    await createNodeWorkerContainer(containerEngine("docker"), {
+      ...launch,
+      env,
+    });
+
+    const args = vi.mocked(runExec).mock.calls.at(-1)?.[1] ?? [];
+    expect(args.filter((arg) => arg.startsWith("type=bind,"))).toEqual([
+      "type=bind,source=/synthetic/bundles/current,target=/synthetic/bundles/current,readonly",
+      "type=bind,source=/synthetic/workspace,target=/synthetic/workspace",
+      `type=bind,source=${certificatePath},target=${certificatePath},readonly`,
+    ]);
+    expect(args).toContain(`NODE_EXTRA_CA_CERTS=${certificatePath}`);
+  });
+});
+
+it.each(["custom host file", "workspace symlink"])(
+  "rejects a CA outside the admitted mounts through a %s",
+  async (kind) => {
+    await withTempDir("node-worker-container-ca-", async (root) => {
+      const certificatePath = path.join(root, "host-ca.pem");
+      const workspaceDir = path.join(root, "workspace");
+      fs.mkdirSync(workspaceDir);
+      fs.writeFileSync(certificatePath, "synthetic custom CA");
+      const alias = path.join(workspaceDir, "ca.pem");
+      fs.symlinkSync(certificatePath, alias);
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+
+      await expect(
+        createNodeWorkerContainer(containerEngine("docker"), {
+          ...launch,
+          workspaceDir,
+          env: { NODE_EXTRA_CA_CERTS: kind === "workspace symlink" ? alias : certificatePath },
+        }),
+      ).rejects.toThrow("outside its admitted bundle or session workspace");
+      expect(runExec).not.toHaveBeenCalled();
+    });
+  },
+);
+
+it("preserves an explicit custom CA inside the session workspace", async () => {
+  await withTempDir("node-worker-container-ca-", async (workspaceDir) => {
+    const certificatePath = path.join(workspaceDir, "custom-ca.pem");
+    fs.writeFileSync(certificatePath, "synthetic custom CA");
+    const canonicalCertificate = fs.realpathSync.native(certificatePath);
+    vi.mocked(runExec)
+      .mockResolvedValueOnce({ stdout: "synthetic-daemon\n", stderr: "" })
+      .mockResolvedValueOnce({ stdout: `${"a".repeat(64)}\n`, stderr: "" });
+
+    await createNodeWorkerContainer(containerEngine("docker"), {
+      ...launch,
+      workspaceDir: fs.realpathSync.native(workspaceDir),
+      env: { NODE_EXTRA_CA_CERTS: certificatePath },
+    });
+
+    const args = vi.mocked(runExec).mock.calls.at(-1)?.[1] ?? [];
+    expect(args).toContain(`NODE_EXTRA_CA_CERTS=${canonicalCertificate}`);
+    expect(args.filter((arg) => arg.startsWith("type=bind,"))).toHaveLength(2);
+  });
+});
+
+it("does not mount a directory at a system CA bundle path", async () => {
+  await withTempDir("node-worker-container-ca-", async (directory) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    vi.spyOn(fs.realpathSync, "native").mockReturnValue(directory);
+    await expect(
+      createNodeWorkerContainer(containerEngine("docker"), {
+        ...launch,
+        env: { NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt" },
+      }),
+    ).rejects.toThrow("outside its admitted bundle or session workspace");
+    expect(runExec).not.toHaveBeenCalled();
+  });
 });
 
 const launch = {

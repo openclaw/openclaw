@@ -45,8 +45,6 @@ import {
 import * as processSnapshot from "./transport-process-snapshot.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-// The deliberately retired root cannot report reaping its detached descendants.
-// Observe those foreign PIDs only until the owning test is aborted.
 async function waitForTaskOwnedProcessExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isPidAlive(pid)) {
@@ -213,7 +211,6 @@ describe("Codex one-shot cleanup receipts", () => {
   it.each(["completed", "cancelled"] as const)(
     "preserves a %s one-shot outcome while native terminal cleanup remains uncertain",
     async (completion) => {
-      // Cold startup must not consume the unrelated attempt deadline in this cleanup fixture.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       let terminalTerminated = false;
       const results: Record<string, unknown> = responses();
@@ -407,13 +404,13 @@ process.stdin.on("end", () => ${
           await waitForTaskOwnedProcessExit(descendantPid, signal);
         }
         expect(isPidAlive(descendantPid)).toBe(retained);
-        // Confirmed termination is sufficient for host-tool-only turns. Native
-        // commands can have reparented descendants even after a clean root exit.
         if (shutdown === "forced") {
           expect(warning).toHaveBeenCalledWith(
             "Codex app-server required forced shutdown; process cleanup confirmed",
           );
-          expect(warning).not.toHaveBeenCalledWith(expect.stringMatching(/agent cleanup failed:/));
+          expect(warning).not.toHaveBeenCalledWith(
+            expect.stringMatching(/agent cleanup (?:failed|timed out):/),
+          );
         } else {
           expectReleaseWarning(warning);
         }

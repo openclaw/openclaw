@@ -29,13 +29,14 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
-function createSubmissionHarness(
+function openSubmissionMenu(
   submit: (setDraft: (next: string) => void) => void | Promise<boolean | void>,
+  menu = "slash",
 ) {
   let draft = "";
-  const onDraftChange = vi.fn((next: string) => {
+  const onDraftChange = (next: string) => {
     draft = next;
-  });
+  };
   const container = createComposerContainer();
   const render = () =>
     renderChatInto(container, {
@@ -49,72 +50,62 @@ function createSubmissionHarness(
     render();
   };
   render();
-  return { container, readDraft: () => draft };
+  const submittedDraft = menu === "skill" ? "Use $pro" : "/help";
+  const selector = `.${menu}-menu`;
+  inputDraftAtEnd(container, submittedDraft);
+  return {
+    container,
+    submittedDraft,
+    selector,
+    readDraft: () => draft,
+    ready: waitForSolid(() => expect(container.querySelector(selector)).not.toBeNull()),
+    send: () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click(),
+  };
 }
 
 it.each([
-  {
-    menu: "slash",
-    draft: "/help",
-    selector: ".slash-menu",
-    outcome: "accepted",
-    clears: true,
-  },
-  {
-    menu: "skill",
-    draft: "Use $pro",
-    selector: ".skill-menu",
-    outcome: "accepted",
-    clears: true,
-  },
-  {
-    menu: "slash",
-    draft: "/help",
-    selector: ".slash-menu",
-    outcome: "retained",
-    clears: false,
-  },
-])(
-  "$menu menu follows the $outcome draft without pointer dismissal",
-  async ({ menu, draft: submittedDraft, selector, clears }) => {
-    if (menu === "skill") {
-      replaceSkillCommands({ key: "prose", description: "Draft polished prose." });
-    }
-    const onSend = vi.fn((setDraft: (next: string) => void) => {
-      if (clears) {
-        setDraft("");
-      }
-    });
-    const { container, readDraft } = createSubmissionHarness(onSend);
-    inputDraftAtEnd(container, submittedDraft);
-    await waitForSolid(() => expect(container.querySelector(selector)).not.toBeNull());
-
-    container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
-    flush();
-
-    expect(onSend).toHaveBeenCalledOnce();
-    expect(readDraft()).toBe(clears ? "" : submittedDraft);
-    expect(getComposerTextarea(container).value).toBe(clears ? "" : submittedDraft);
+  { menu: "slash", outcome: "accepted" },
+  { menu: "skill", outcome: "accepted" },
+  { menu: "slash", outcome: "retained" },
+])("$menu menu follows the $outcome draft without pointer dismissal", async ({ menu, outcome }) => {
+  const clears = outcome === "accepted";
+  if (menu === "skill") {
+    replaceSkillCommands({ key: "prose", description: "Draft polished prose." });
+  }
+  const onSend = vi.fn((setDraft: (next: string) => void) => {
     if (clears) {
-      await waitForSolid(() => expect(container.querySelector(selector)).toBeNull());
-    } else {
-      expect(container.querySelector(selector)).not.toBeNull();
+      setDraft("");
     }
-  },
-);
+  });
+  const { container, readDraft, submittedDraft, selector, ready, send } = openSubmissionMenu(
+    onSend,
+    menu,
+  );
+  await ready;
+  send();
+  flush();
+
+  expect(onSend).toHaveBeenCalledOnce();
+  expect(readDraft()).toBe(clears ? "" : submittedDraft);
+  expect(getComposerTextarea(container).value).toBe(clears ? "" : submittedDraft);
+  if (clears) {
+    await waitForSolid(() => expect(container.querySelector(selector)).toBeNull());
+  } else {
+    expect(container.querySelector(selector)).not.toBeNull();
+  }
+});
 
 it("settles a command menu after an accepted asynchronous clear", async () => {
   const admitted = createDeferred();
   const completion = createDeferred();
-  const { container } = createSubmissionHarness(async (setDraft) => {
+  const { container, ready, send } = openSubmissionMenu(async (setDraft) => {
     admitted.resolve();
     await completion.promise;
     setDraft("");
   });
-  inputDraftAtEnd(container, "/help");
-  await waitForSolid(() => expect(container.querySelector(".slash-menu")).not.toBeNull());
-
-  container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+  await ready;
+  send();
   await admitted.promise;
   expect(getComposerTextarea(container).value).toBe("/help");
   completion.resolve();
@@ -127,16 +118,14 @@ it("settles a command menu after an accepted asynchronous clear", async () => {
 
 it("keeps a restored command menu after asynchronous submission failure", async () => {
   const failed = createDeferred();
-  const { container } = createSubmissionHarness(async (setDraft) => {
+  const { container, ready, send } = openSubmissionMenu(async (setDraft) => {
     setDraft("");
     await failed.promise;
     setDraft("/help");
     return false;
   });
-  inputDraftAtEnd(container, "/help");
-  await waitForSolid(() => expect(container.querySelector(".slash-menu")).not.toBeNull());
-
-  container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click();
+  await ready;
+  send();
   failed.resolve();
 
   await waitForSolid(() => {

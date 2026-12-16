@@ -50,7 +50,6 @@ const integrityCounterPreload = `
 `;
 const integrityCounterImport = `data:text/javascript,${encodeURIComponent(integrityCounterPreload)}`;
 
-/** Count native admission gates once, through the full check or the schema table. */
 export function withWorkerSqliteIntegrityCounter(
   options: WorkerOptions | undefined,
   counts: SharedArrayBuffer | undefined,
@@ -75,12 +74,10 @@ export function withWorkerSqliteIntegrityCounter(
     : options;
 }
 
-/** Arm after fixture preparation, including when the executor is already retained. */
 export function createWorkerSqliteIntegrityGate(databasePath = "") {
   const counts = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
   const release = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
   const firstCheck = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
-  // Retained workers must see the next case's target without another constructor/preload.
   const pathControl = new SharedArrayBuffer(4 + 4096);
   Atomics.store(new Int32Array(firstCheck), 0, 1);
   let entered = createDeferred();

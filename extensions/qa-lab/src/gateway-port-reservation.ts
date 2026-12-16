@@ -1,7 +1,6 @@
 import type { Server } from "node:net";
 
 export async function reserveQaGatewayPort(server: Server) {
-  // Reject probes so release cannot wait on accepted sockets.
   server.on("connection", (socket) => socket.destroy());
   const port = await new Promise<number>((resolve, reject) => {
     const handleError = (error: Error) => {

@@ -30,7 +30,6 @@ import type { CommandHandler } from "./commands-types.js";
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 import { routePreparedReply } from "./route-reply.js";
 
-/** Only display-projected conversation text may cross into the new native thread. */
 function forkPreview(messages: unknown[]): string {
   const excerpts = messages.flatMap((value) => {
     const message = asOptionalRecord(value);
@@ -101,9 +100,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       assertCommandAuthorized?.();
       params.commandInvocationSignal?.throwIfAborted();
       params.opts?.abortSignal?.throwIfAborted();
-      if (params.command.senderIsOwner) {
-        params.command.assertOwnerCurrent?.();
-      }
     });
     const assertHostCurrent = composeSessionSourceAssertion([
       createDynamicSessionSourceAssertion(
@@ -239,7 +235,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           storePath,
           expectedSessionId: parent.sessionId,
           expectedLifecycleRevision: parent.lifecycleRevision ?? null,
-          // Local recovery recording needs the source owner, not permission to send a recap.
           assertCurrent: assertRecordingCurrent,
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
           commandText: params.command.commandBodyNormalized,
@@ -259,7 +254,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         [parentKey, parent.sessionId],
         agentId,
       );
-      // Adoption prevents ingress redelivery from creating a second native destination.
       await params.opts?.turnAdoptionLifecycle?.onAdopted();
       assertCurrent();
       const created = await createGatewaySession({
@@ -284,8 +278,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         throw new Error(created.error.message);
       }
       childKey = created.key;
-      // Save the local commit before any native effect; a lost acknowledgment
-      // must not erase the copy or imply that a thread or recap was delivered.
       await recordOutcome(
         "Copied session " +
           childKey +
@@ -294,7 +286,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       );
       const { readChatHistoryPage } =
         await import("../../gateway/server-methods/chat-history-pages.js");
-      // Use the committed child snapshot, including a busy source's completed-prefix selection.
       const history = await readChatHistoryPage(
         {
           entry: created.entry,
@@ -329,7 +320,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       if (!delivery?.to) {
         throw new Error("The channel did not return a delivery target for the new thread");
       }
-      // Copied transcript text must never be interpreted as model-authored delivery instructions.
       const recapText = forkPreview(history.messages);
       const plan = createStructuredOutboundPayloadPlan([
         prepared.formatRecap?.(recapText) ?? { text: recapText },
@@ -348,8 +338,6 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         sessionKey: childKey,
         policyConversationType: "group",
         isGroup: true,
-        // Confirmed recap delivery is display-only bookkeeping, not a second
-        // model-visible copy of the inherited excerpts.
         mirror: true,
         replyKind: "final",
         assertCurrent,

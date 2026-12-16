@@ -205,8 +205,6 @@ describe("runDoctorSessionSqlite", () => {
             !injected &&
             (kind === "transcript" || !fs.existsSync(store.transcriptPath))
           ) {
-            // Replace the index after transcript publication, at its archival identity check.
-            // Earlier import validation may also read its identity.
             if (kind === "legacy-store") {
               const identity = readIdentity(file, ...args);
               fs.writeFileSync(file, replacement);
@@ -331,7 +329,6 @@ describe("runDoctorSessionSqlite", () => {
       await drainDatabases();
 
       if (restoreState === "interrupted linked restore") {
-        // Persist the two-name inode left by a crash before the restore receipt and unlink.
         for (const original of originals) {
           fs.linkSync(original.archivePath, original.sourcePath);
         }
@@ -364,7 +361,6 @@ describe("runDoctorSessionSqlite", () => {
       expect(stateFor(store)).toEqual(current);
       closeDatabases();
       if (restoreState === "external completed restore") {
-        // Explicit import admission does not grant cleanup ownership outside the state directory.
         return;
       }
       const result = await retireRecovery(store);
@@ -525,7 +521,6 @@ describe("runDoctorSessionSqlite", () => {
     const manifestPath = requireManifest(imported.migrationRun?.manifestPath);
     const manifest = readManifest(manifestPath);
     const archive = manifest.targets[0]!.completedMoves.find((move) => move.kind === "transcript")!;
-    // Real run creation owns retention. Later payload-free successes must not erase rollback maps.
     for (let index = 0; index < 52; index += 1) {
       const run = createSessionSqliteMigrationRun(store.env, [trustedMigrationTarget(store)]);
       run.manifest.completedAt = new Date(Date.now() + index + 1).toISOString();

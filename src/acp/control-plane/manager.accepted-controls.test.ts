@@ -1,4 +1,3 @@
-/** Accepted backend controls, not stale requests, own subsequent session replay. */
 import { describe, expect, it, vi } from "vitest";
 import { buildConfiguredAcpSessionKey } from "../persistent-bindings.types.js";
 import { createAcceptedFixture } from "./manager.ownership.test-support.js";

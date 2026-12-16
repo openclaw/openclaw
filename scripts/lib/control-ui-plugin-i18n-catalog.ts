@@ -6,17 +6,17 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { controlUiSource } from "../../src/plugins/package-manifest.ts";
 import { collectSourceCheckoutPluginBuildEntries } from "./bundled-plugin-build-entries.mjs";
 import {
-  materializeControlUiLocaleCatalog,
+  materializePreparedControlUiLocaleCatalog,
   mergeControlUiTranslationMaps,
+  type PreparedControlUiCatalogSource,
   setControlUiCatalogValue,
 } from "./control-ui-i18n-catalog-values.ts";
 import {
   flattenTranslations,
   type TranslationMap,
-  type TranslationMemoryEntry,
+  type TranslationMemoryRow,
 } from "./control-ui-i18n-sync-plan.ts";
 
-/** Authoring inputs stay separate from the core catalog consumed by Vite. */
 export async function loadControlUiPluginCatalogs(repoRoot: string) {
   const catalogs: Array<{
     id: string;
@@ -24,8 +24,6 @@ export async function loadControlUiPluginCatalogs(repoRoot: string) {
     source: unknown;
     translations: Record<string, unknown>;
   }> = [];
-  // Translation ownership covers source packages, including separately distributed plugins,
-  // regardless of the caller's selected Docker/build subset.
   const plugins = collectSourceCheckoutPluginBuildEntries({ cwd: repoRoot, env: {} });
   for (const plugin of plugins) {
     const entry = isRecord(plugin.packageJson) && controlUiSource(plugin.packageJson);
@@ -42,8 +40,6 @@ export async function loadControlUiPluginCatalogs(repoRoot: string) {
       continue;
     }
     const sourceFile = await resolveCatalogFile(pluginRoot, sourcePath);
-    // Sync now writes here. Qualify existing directory/file links under the same
-    // plugin boundary as read inputs before a locale worker can follow them.
     const assetsRoot = path.join(browserRoot, "i18n/.i18n");
     if (existsSync(assetsRoot)) {
       await resolveCatalogFile(pluginRoot, assetsRoot);
@@ -54,8 +50,6 @@ export async function loadControlUiPluginCatalogs(repoRoot: string) {
       }
     }
     const translationsPath = path.join(localesRoot, "translated.json");
-    // A dangling link is not an absent catalog: aggregate writes would follow
-    // it outside the plugin. Keep it subject to realpath validation below.
     const translations: unknown = lstatSync(translationsPath, { throwIfNoEntry: false })
       ? JSON.parse(await readFile(await resolveCatalogFile(pluginRoot, translationsPath), "utf8"))
       : {};
@@ -73,11 +67,10 @@ export async function loadControlUiPluginCatalogs(repoRoot: string) {
   return catalogs;
 }
 
-/** The aggregate writer fills absent keys only; locale workers own disjoint memory files. */
 export function materializeControlUiPluginTranslations(
-  sourceFlat: ReadonlyMap<string, string>,
+  source: PreparedControlUiCatalogSource,
   authored: Readonly<Record<string, TranslationMap>>,
-  memories: ReadonlyMap<string, ReadonlyMap<string, TranslationMemoryEntry>>,
+  memories: ReadonlyMap<string, ReadonlyMap<string, TranslationMemoryRow>>,
 ) {
   const translations = { ...authored };
   const missing: string[] = [];
@@ -85,8 +78,10 @@ export function materializeControlUiPluginTranslations(
   for (const [locale, memory] of memories) {
     const catalog = mergeControlUiTranslationMaps(authored[locale] ?? {});
     const authoredFlat = flattenTranslations(catalog);
-    const materialized = flattenTranslations(materializeControlUiLocaleCatalog(sourceFlat, memory));
-    for (const key of sourceFlat.keys()) {
+    const materialized = flattenTranslations(
+      materializePreparedControlUiLocaleCatalog(source, memory),
+    );
+    for (const key of source.textByKey.keys()) {
       if (authoredFlat.has(key)) {
         continue;
       }
@@ -95,7 +90,6 @@ export function materializeControlUiPluginTranslations(
         missing.push(`${locale}:${key}`);
         continue;
       }
-      // A historical string ancestor cannot become an object without losing authored copy.
       const parts = key.split(".");
       for (let length = 1; length < parts.length; length += 1) {
         if (authoredFlat.has(parts.slice(0, length).join("."))) {

@@ -51,7 +51,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
               createdAt: expect.any(Number),
               expiresAt: expect.any(Number),
             });
-            // Expired rows still occupy their keys and duplicate admission precedes expiry validation.
             transaction(() =>
               db
                 .prepare("UPDATE plugin_blob_entries SET expires_at = 1 WHERE namespace = ?")
@@ -117,7 +116,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
             db.prepare(
               "INSERT INTO plugin_blob_entries (plugin_id, namespace, entry_key, metadata_json, blob, created_at, expires_at) VALUES ('synthetic-quota', 'registration', 'held', '{}', ?, 1, NULL)",
             ).run(new Uint8Array());
-            // Six physical rows cross the public 512 MiB bound without a larger per-row allocation.
             const fill = db.prepare(
               "UPDATE plugin_blob_entries SET blob = ? WHERE plugin_id = 'synthetic-quota' AND entry_key = ?",
             );

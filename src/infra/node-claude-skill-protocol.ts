@@ -3,8 +3,6 @@ import { Value } from "typebox/value";
 import { SkillResourceDeliverySchema } from "../../packages/gateway-protocol/src/schema/skill-resources.js";
 
 export const NODE_CLAUDE_SKILLS_CAPABILITY = "claude-cli-skills-v1";
-// An 8 MiB bundle can expand sixfold as JSON control-character escapes. The
-// canonical resource verifier still enforces the decoded 8 MiB aggregate limit.
 export const NODE_CLAUDE_SKILLS_MESSAGE_BYTES = 64 * 1024 * 1024;
 export const NODE_CLAUDE_WORKSHOP_CALL_BYTES = NODE_CLAUDE_SKILLS_MESSAGE_BYTES;
 export const NODE_CLAUDE_WORKSHOP_RESULT_BYTES = 128 * 1024;

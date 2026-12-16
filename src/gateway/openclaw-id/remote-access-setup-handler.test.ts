@@ -1,5 +1,3 @@
-// Turn on remote access over a verified personal sign-in (OCF-511): which connections may run
-// the root ceremony, what the service sees, the profile link at commit and the audit record.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 
@@ -13,15 +11,20 @@ const OPENCLAW_ID = {
   loaderDomain: "claws.example.test",
 };
 
-// mock-isolation: profile storage has its own tests; this file proves which profile and
-// account the ceremony links, and that a refused caller never reaches it.
+// mock-isolation: profile storage has its own tests; this file proves which binding the
+
 const store = vi.hoisted(() => ({
   link: vi.fn(async (_input: unknown, _options: { assertCurrent: () => void }) => ({
     ok: true as const,
   })),
+  linkedProfile: vi.fn(
+    async (_accountId: string): Promise<{ profileId: string; updatedAt: number } | null> => ({
+      profileId: "profile-josh",
+      updatedAt: 0,
+    }),
+  ),
+  linksOf: vi.fn(async (_profileId: string) => [] as Array<{ accountId: string; email: null }>),
 }));
-// The personal-profile authority owner has its own tests; here it grants what the socket
-// holds unless the person's current role was lowered (`roleLowered`).
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
   preparePersonalProfileAction: vi.fn(
@@ -52,6 +55,8 @@ vi.mock("../server-methods/personal-profile-authorization.js", async (importOrig
 vi.mock("../../state/user-profile-openclaw-id.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/user-profile-openclaw-id.js")>()),
   linkCanonicalOpenClawIdUserProfile: store.link,
+  readOpenClawIdLinkedProfile: store.linkedProfile,
+  readOpenClawIdLinksOfProfile: store.linksOf,
 }));
 const security = vi.hoisted(() => vi.fn());
 vi.mock("../../infra/diagnostic-events.js", async (importOriginal) => ({
@@ -95,6 +100,7 @@ const loopback = (): Client => ({
 });
 
 let handlers: typeof import("../server-methods/openclaw-id.js").openclawIdHandlers;
+let tokenClaims: Record<string, unknown> = {};
 
 beforeAll(async () => {
   vi.stubGlobal(
@@ -128,6 +134,7 @@ beforeAll(async () => {
           sub: "acct-josh",
           exp: Math.floor(Date.now() / 1000) + 3600,
           email: "josh@id.test",
+          ...tokenClaims,
         }),
       });
     }),
@@ -213,7 +220,6 @@ const commitParams = {
   enrollmentCode: "synthetic-link-code",
 };
 
-// Signs this client in with a device code; returns the ID token the Gateway redeemed.
 async function deviceSignIn(client: Client): Promise<string> {
   const started = await call("openclawId.account", client, { action: "device_begin" });
   await new Promise((resolve) => {
@@ -233,7 +239,7 @@ beforeEach(() => {
 });
 
 describe("Turn on remote access over a personal sign-in", () => {
-  it("runs the ceremony for an admin and links their OpenClaw ID to their profile", async () => {
+  it("runs the ceremony for an admin and recognizes their approved profile link", async () => {
     const josh = admin();
     const token = await deviceSignIn(josh);
     expect(
@@ -247,7 +253,6 @@ describe("Turn on remote access over a personal sign-in", () => {
       ok: true,
       payload: { linked: true, profileLink: "linked", publication: { state: "published" } },
     });
-    // The protocol's ceremony channel, for these actions only.
     expect(service.checkClawName).toHaveBeenCalledWith("local_operator", expect.anything());
     expect(service.prepareLink).toHaveBeenCalledWith("local_operator", expect.anything());
     expect(service.commitLink).toHaveBeenCalledWith(
@@ -259,11 +264,8 @@ describe("Turn on remote access over a personal sign-in", () => {
     expect(service.recordVerifiedAccount).toHaveBeenCalledWith(
       expect.objectContaining({ sub: "acct-josh", email: "josh@id.test" }),
     );
-    expect(store.link).toHaveBeenCalledExactlyOnceWith(
-      { profileId: "profile-josh", accountId: "acct-josh", email: "josh@id.test" },
-      { assertCurrent: expect.any(Function) },
-    );
-    // Who ran it and over which identity.
+    expect(store.linkedProfile).toHaveBeenCalledExactlyOnceWith("acct-josh");
+    expect(store.link).not.toHaveBeenCalled();
     expect(logGateway.info).toHaveBeenCalledWith(
       "openclaw-id: remote access commit success route=personal_admin via=tailscale profile=profile-josh user=josh@tailnet.example",
     );
@@ -309,26 +311,45 @@ describe("Turn on remote access over a personal sign-in", () => {
 
   it("keeps the claw linked but reports why the profile was not linked", async () => {
     const josh = admin();
-    // No token, or a token this Gateway never redeemed for this profile.
     for (const presented of [undefined, idToken({ iss: ISSUER, aud: "control-ui", sub: "x" })]) {
       expect(await authority(josh, { ...commitParams, idToken: presented })).toMatchObject({
         ok: true,
         payload: { linked: true, profileLink: "sign_in_not_held" },
       });
     }
-    // A token another profile signed in with is not this admin's.
     const graham = { ...member(), connect: admin().connect };
     const grahamToken = await deviceSignIn(graham);
     expect(await authority(josh, { ...commitParams, idToken: grahamToken })).toMatchObject({
       payload: { profileLink: "sign_in_not_held" },
     });
-    store.link.mockResolvedValueOnce({ ok: false, code: "already_linked" } as never);
+    store.linkedProfile.mockResolvedValueOnce(null);
     const token = await deviceSignIn(josh);
     expect(await authority(josh, { ...commitParams, idToken: token })).toMatchObject({
-      payload: { linked: true, profileLink: "already_linked" },
+      payload: { linked: true, profileLink: "link_approval_required" },
     });
     expect(logGateway.warn).toHaveBeenCalledWith(
-      expect.stringContaining("remote access link_profile failure code=already_linked"),
+      expect.stringContaining("remote access link_profile failure code=link_approval_required"),
+    );
+    expect(store.link).not.toHaveBeenCalled();
+  });
+
+  it("links the admin's first account at commit only for their own verified email", async () => {
+    const josh = admin();
+    for (const email_verified of [false, true]) {
+      tokenClaims = { email: "JOSH@tailnet.example", email_verified };
+      store.linkedProfile.mockResolvedValueOnce(null);
+      const token = await deviceSignIn(josh);
+      expect(await authority(josh, { ...commitParams, idToken: token })).toMatchObject({
+        payload: {
+          linked: true,
+          profileLink: email_verified ? "linked" : "link_approval_required",
+        },
+      });
+    }
+    tokenClaims = {};
+    expect(store.link).toHaveBeenCalledExactlyOnceWith(
+      { profileId: "profile-josh", accountId: "acct-josh", email: "JOSH@tailnet.example" },
+      { assertCurrent: expect.any(Function) },
     );
   });
 
@@ -418,7 +439,6 @@ describe("Turn on remote access over a personal sign-in", () => {
       ok: false,
       code: "not_direct",
     });
-    // Membership writes keep the client channel, which a personal connection does not have.
     expect(service.submitStatement).toHaveBeenCalledWith(undefined, {});
   });
 

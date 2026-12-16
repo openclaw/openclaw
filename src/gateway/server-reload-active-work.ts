@@ -40,15 +40,21 @@ export function createGatewayActiveWorkTracker(options: {
       [counts.acpRuns, "ACP turn(s)"],
       [counts.mediaRuns, "media generation(s)"],
       [counts.cronRuns, "cron run(s)"],
+      [counts.sessionAdmissions, "admitted session turn(s)"],
+      [counts.sessionMutations, "session lifecycle mutation(s)"],
+      [counts.chatRuns, "chat run(s)"],
+      [counts.queuedTurns, "queued chat turn(s)"],
+      [counts.terminalPersistence, "terminal session write(s)"],
+      [counts.terminalSessions, "open terminal session(s)"],
+      [counts.lifecycleWrites, "backup or migration write(s)"],
     ] as const;
     return details.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
   };
   const formatDeferredWorkStatus = (status: "active" | "still active") => {
     try {
       const details = formatActiveDetails(getActiveCounts()).join(", ");
-      return `${details} ${status}`;
+      return details ? `${details} ${status}` : "no active work";
     } catch (err) {
-      // Diagnostics must not prevent the existing timeout from forcing a restart.
       return `pending work unknown (${String(err)})`;
     }
   };
@@ -57,8 +63,6 @@ export function createGatewayActiveWorkTracker(options: {
     isTransactionCurrent: () => boolean,
     publicationPending: boolean,
   ): Promise<boolean> => {
-    // Returns true when the wait was cancelled (restart or config supersession),
-    // false when active work drained or timed out and channel reload may proceed.
     if (!isTransactionCurrent()) {
       return true;
     }
@@ -69,8 +73,6 @@ export function createGatewayActiveWorkTracker(options: {
     const channelIds = [...new Set(channels)];
     const channelNames = channelIds.join(", ");
     const shouldProceedForLeaseDemand = (counts: ReturnType<typeof getActiveCounts>) => {
-      // Watcher, plugin application, and managed secrets hold the process lease here;
-      // work queued behind that lease cannot finish until this reload returns.
       if (!hasPluginLifecycleLeaseDemand()) {
         return false;
       }
@@ -132,7 +134,6 @@ export function createGatewayActiveWorkTracker(options: {
         }
       }
     } finally {
-      // A cancelled wait must not clear a newer transaction's diagnostic lease.
       if (deferredChannelReload === deferred) {
         deferredChannelReload = undefined;
       }

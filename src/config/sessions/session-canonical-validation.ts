@@ -49,7 +49,6 @@ export function hasPendingCanonicalSessionValidation(database: ValidationDatabas
   );
 }
 
-/** First physical admission must validate all rows, even when an imported projection is clean. */
 export function seedCanonicalSessionValidation(database: ValidationDatabase): number {
   if (!database.db.isTransaction) {
     throw new Error("Canonical validation seeding requires write admission");
@@ -63,14 +62,12 @@ export function seedCanonicalSessionValidation(database: ValidationDatabase): nu
     db
       .insertInto("session_canonical_validation_pending")
       .columns(["session_key"])
-      // SQLite needs WHERE to disambiguate ON CONFLICT from a SELECT join clause.
       .expression(db.selectFrom("session_nodes").select("session_key").where(sql.lit(true)))
       .onConflict((conflict) => conflict.column("session_key").doNothing()),
   );
   return Number(result.numAffectedRows ?? 0n);
 }
 
-/** Capture bounded source bytes and policy in one committed snapshot before write admission. */
 export function readPendingCanonicalSessionValidationBatch(
   database: ValidationDatabase,
   options: { maxRows: number; maxBytes: number },
@@ -141,7 +138,6 @@ export function readPendingCanonicalSessionValidationBatch(
   });
 }
 
-/** Keep the exact validated flat fields private and immutable across awaited write admission. */
 export function validateCanonicalSessionValidationBatch(
   batch: CanonicalSessionValidationBatch,
 ): ValidatedCanonicalSessionValidationBatch {
@@ -175,7 +171,6 @@ function sameCanonicalRow(
   );
 }
 
-/** Settle only exact validated inputs; changed rows stay pending for the next owner admission. */
 export function compareAndCertifyCanonicalSessionValidationBatch(
   database: ValidationDatabase,
   batch: ValidatedCanonicalSessionValidationBatch,

@@ -1,5 +1,5 @@
 ---
-summary: "Windows Hub (recommended), Tauri desktop backup, native CLI and Gateway, WSL2, and troubleshooting"
+summary: "Windows Hub (recommended), Tauri download availability, native CLI and Gateway, WSL2, and troubleshooting"
 read_when:
   - Installing OpenClaw on Windows
   - Choosing between Windows Hub, the Tauri desktop app, native Windows, and WSL2
@@ -11,9 +11,8 @@ The native **Windows Hub** is the recommended Windows desktop app. It includes
 setup, tray status, chat, Command Center diagnostics, and Windows node
 capabilities. Its setup installs a local Gateway that runs natively on Windows
 when the PC supports it, or in an app-owned WSL distro otherwise. The cross-platform
-**Tauri desktop app** is the backup option, with local Gateways on Windows through
-bundled Bun or connections to remote Gateways. Terminal users can use the
-PowerShell installer or WSL2.
+**Tauri desktop app** has Windows source support, but its stable Windows downloads
+are paused. Terminal users can use the PowerShell installer or WSL2.
 
 <a id="alternative-windows-hub" />
 
@@ -156,15 +155,25 @@ Mode matrix:
 | on        | on         | Gateway node plus local MCP server |
 
 <a id="recommended-desktop-app-openclaw" />
+<a id="backup-tauri-desktop-app" />
 
-## Backup: Tauri desktop app
+## Tauri desktop app: Windows downloads paused
 
-The Tauri app supports **Windows and Linux** and hosts the Gateway's Control UI.
-It ships as a regular OpenClaw release asset. Download the **Windows x64 NSIS installer** named
-`OpenClaw-<version>-windows-x86_64.exe` from the
-[OpenClaw releases page](https://github.com/openclaw/openclaw/releases).
-Run it, then launch **OpenClaw** from the Start menu. Windows uses WebView2 to
-show the Control UI; the installer provisions WebView2 when necessary.
+The Tauri app hosts the Gateway's Control UI, but **regular OpenClaw releases do
+not currently publish a Windows Tauri installer**. Windows publication is
+[paused in the release workflow](https://github.com/openclaw/openclaw/blob/main/.github/workflows/linux-app-release.yml).
+Do not look for `OpenClaw-<version>-windows-x86_64.exe` or a `windows-stable`
+update channel in current stable releases. The `OpenClaw-<version>-x86_64.zip`
+asset is the Intel macOS app, not a Windows download.
+
+For a Windows install today, use the separate [Windows Hub](#recommended-windows-hub),
+the [PowerShell CLI installer](#native-windows-cli-and-gateway), or [WSL2](#wsl2-gateway).
+Windows Hub is a different app, not a repackaged Tauri installer. Opt-in Tauri
+desktop-test bundles are a development path, not the stable Windows download.
+
+The following Tauri setup notes apply only if you already have a Windows Tauri
+build. Windows uses WebView2 to show the Control UI; the installer provisions
+WebView2 when necessary.
 
 ### First launch and local Gateway
 
@@ -190,9 +199,10 @@ installer.
 
 ### Desktop app troubleshooting
 
-- **Signed runtime unavailable:** update the desktop app after a Windows-enabled
-  runtime release, or use a remote Gateway. Linux, macOS, and unsigned test
-  binaries are never substituted for a Windows release runtime.
+- **Signed runtime unavailable:** use a build with a signed Windows runtime,
+  or connect to a remote Gateway. Stable Windows Tauri downloads remain paused.
+  Linux, macOS, and unsigned test binaries are never substituted for a Windows
+  release runtime.
 - **Download or installation failed:** check your internet connection and proxy,
   then retry local setup. The error panel retains the installer diagnostics.
 - **Gateway will not start:** use the tray's Gateway controls and inspect
@@ -237,6 +247,10 @@ may need `core.longpaths=true` in their own configuration, for example with
 Managed Gateway startup uses a Scheduled Task with the current user's S4U
 principal, boot and logon triggers, and a direct `cmd.exe` action for the readable
 `gateway.cmd` script. It can run before login without storing a password.
+The task runs at normal priority (Task Scheduler priority 4), so the Gateway and
+the updates it stages get the same CPU, I/O and memory priority as a terminal
+launch. `openclaw doctor --fix` refreshes tasks registered at the earlier
+below-normal priority 7.
 S4U does not provide Windows network credentials or access to encrypted files;
 installations that need those capabilities can retain an operator-configured
 Password task. Reinstall refreshes its launcher files without replacing its
@@ -253,6 +267,9 @@ interactive tasks for desktop access. If the account cannot be identified or
 task creation is denied, the desktop task or Startup-folder fallback requires
 interactive logon; it cannot provide unattended boot startup. Run installation
 from an elevated terminal as the intended service user to register boot tasks.
+When a non-elevated reinstall, update or `openclaw doctor --fix` cannot replace an
+existing task, the task is left unchanged, still starts the refreshed `gateway.cmd`,
+and the command names the settings it could not apply.
 `openclaw doctor --fix` migrates recognized older Gateway definitions from
 interactive logon to unattended startup, backing up the definition and launcher
 before repair. Custom definitions remain operator-owned.
@@ -281,6 +298,11 @@ before publishing and starting the replacement. This also applies when both
 installations use Node or only the service arguments change. Status verifies
 the running process against the registered command; an older process with the
 same task name and port does not prove the replacement is running.
+
+If Task Scheduler still denies registration, reinstalling a Startup-folder
+Gateway replaces its running process and keeps the login item. For example,
+after `openclaw gateway install --force --port 28790`, the Gateway uses the new
+port without waiting for the next login.
 
 Installation preserves the existing service lock and runtime-pin checks. A
 changed task or launcher blocks replacement. Ordinary installation failures use
@@ -356,7 +378,7 @@ produced no output.
 
 During previous-Gateway readiness verification, each Scheduled Task runtime check allows at most five seconds, or the shorter remaining budget. Other service inspections retain their caller's budget, including the longer allowance for verifying that a runtime rebuild is safe.
 
-During update preflight, Scheduled Task inspection uses the update's `--timeout` budget. A registration or runtime timeout retries the complete strict inspection once. If inspection remains unavailable, the update reports the enforced budget and check detail, preserves the recorded service definition, and skips automatic service restart. Inspect the service with `openclaw gateway status --deep`, then restart it manually after the update. Losing verified ownership after admission blocks the service mutation.
+During update preflight, Scheduled Task inspection uses the update's `--timeout` budget. A registration or runtime timeout retries the complete strict inspection once. If inspection remains unavailable, the update reports the enforced budget and check detail, preserves the recorded service definition, and skips automatic service restart. Inspect the service with `openclaw gateway status --deep`, then restart it manually after the update. Losing verified ownership after admission blocks the service mutation. When Doctor already holds offline maintenance for the same state, its own lock does not count as a running Gateway. An unverified process or another owner still prevents a stopped verdict.
 
 Gateway startup creates private SQLite staging directories through Windows APIs,
 without compiling C# or launching PowerShell for their permissions. The owner,

@@ -58,7 +58,6 @@ suite.define(() => {
         await gateway.waitForRequest("connect");
         await gateway.resolveDeferred("connect");
         await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
-        // Retain the real settled roster snapshot without an active writer replacing it.
         await page.goto(suite.server.baseUrl + "seed");
         await page.evaluate((key) => {
           const settings = JSON.parse(localStorage.getItem(key) ?? "{}");

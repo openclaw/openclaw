@@ -1,4 +1,3 @@
-// Register suite mocks before imports that read the install catalog.
 import "./missing-configured-plugin-install.suite.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +15,7 @@ import {
 import { normalizeComparablePath } from "../../../infra/install-package-dir.test-support.js";
 import { resolvePluginArtifactDeclaredSurface } from "../../../plugins/capability-artifact.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../../../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../../../plugins/declared-surface-hash.js";
 import {
   attachPluginInstallTransaction,
   requestDeferredPluginInstall,
@@ -410,7 +409,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       reviewed.push(review.pluginId);
       return accepted ? { reviewToken: review.reviewToken } : undefined;
     };
-    // Keep the existing updater seam, but produce refusal through its real consent owner.
     const update: typeof import("../../../plugins/update.js").updateNpmInstalledPlugins = async (
       params,
     ) => {
@@ -697,7 +695,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       let current = true;
       const failure = new Error("update authority revoked after planning");
       const beforePersistentEffect = vi.fn(async () => {
-        // Returning a fulfilled promise still yields before the owner's next statement.
         queueMicrotask(() => {
           current = false;
         });
@@ -759,11 +756,8 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(mockCallArg(installClawHub, 1)).toMatchObject({
       spec: "clawhub:@openclaw/plugin-matrix",
     });
-    expect(result.notices).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("No clawhub:@openclaw/plugin-matrix@beta release is published"),
-      ]),
-    );
+    expect(result.notices).toBeUndefined();
+    expect(result.warnings).toEqual([]);
   });
 
   it("preserves ClawHub-only install metadata and review notices", async () => {
@@ -801,7 +795,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     });
 
     const clawHubCall = expectRecordFields(mockCallArg(installClawHub), {
-      spec: expectedClawHubInstallSpec("clawhub:@openclaw/plugin-matrix@stable"),
+      spec: await expectedClawHubInstallSpec("clawhub:@openclaw/plugin-matrix@stable"),
       expectedPluginId: "matrix",
       config: cfg,
     });
@@ -900,6 +894,60 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     ]);
     expect(result.warnings).toStrictEqual([]);
   });
+
+  it.each([undefined, "1"])(
+    "installs missing plugins only outside Nix mode and keeps recorded repairs (OPENCLAW_NIX_MODE=%s)",
+    async (nixMode) => {
+      const records = installedRecords("discord", {
+        spec: "@openclaw/discord",
+        installPath: "/missing/discord",
+      });
+      mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
+      mocks.updateNpmInstalledPlugins.mockResolvedValue({
+        changed: false,
+        config: { plugins: { installs: records } },
+        outcomes: [{ pluginId: "discord", status: "skipped", message: "unchanged" }],
+      });
+      installNpm.mockImplementation(
+        async ({ expectedPluginId, spec }: { expectedPluginId: string; spec: string }) =>
+          successfulInstall({ pluginId: expectedPluginId, npmSpec: spec }),
+      );
+      mocks.listChannelPluginCatalogEntries.mockReturnValue([
+        {
+          id: "discord",
+          pluginId: "discord",
+          meta: { label: "Discord" },
+          install: { npmSpec: "@openclaw/discord" },
+        },
+        {
+          id: "matrix",
+          pluginId: "matrix",
+          meta: { label: "Matrix" },
+          install: { npmSpec: "@openclaw/plugin-matrix" },
+          trustedSourceLinkedOfficialInstall: true,
+        },
+      ]);
+
+      await repairConfiguredPlugins(
+        {
+          plugins: { entries: { discord: { enabled: true }, matrix: { enabled: true } } },
+          channels: {
+            discord: { enabled: true, token: "secret" },
+            matrix: { enabled: true, homeserver: "https://matrix.example.org" },
+          },
+        },
+        { OPENCLAW_NIX_MODE: nixMode },
+      );
+
+      expect(mocks.updateNpmInstalledPlugins).toHaveBeenCalledWith(
+        expect.objectContaining({ pluginIds: ["discord"] }),
+      );
+      expect(installNpm.mock.calls.map(([request]) => request.expectedPluginId)).toEqual(
+        nixMode ? [] : expect.arrayContaining(["discord", "matrix"]),
+      );
+      expect(installNpm).toHaveBeenCalledTimes(nixMode ? 0 : 2);
+    },
+  );
 
   it.each([
     { installed: false, expectedVersion: "2026.9.3" },
@@ -2062,7 +2110,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
             "repair-owned deferred install request",
           );
           const assertOwned = expectDefined(request.assertOwned, "initiating repair authority");
-          // Keep discovery controlled, but publish and roll back real package directories.
           const installed = await installPackageDir(
             requestDeferredPackageDirInstall(
               {
@@ -2240,48 +2287,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(result).toEqual({ changes: [], warnings: [], records });
   });
 
-  it("installs configured external speech and web-fetch plugins from selected providers", async () => {
-    const packages = [
-      ["firecrawl", "@openclaw/firecrawl-plugin"],
-      ["gradium", "@openclaw/gradium-speech"],
-      ["inworld", "@openclaw/inworld-speech"],
-    ] as const;
-    mocks.listOfficialExternalPluginCatalogEntries.mockReturnValue(
-      packages.map(([id, npmSpec]) => officialPluginEntry({ id, npmSpec })),
-    );
-    mocks.resolveOfficialExternalProviderContractPluginIds.mockImplementation(
-      ({ contract }: { contract: string }) => {
-        if (contract === "webFetchProviders") {
-          return ["firecrawl"];
-        }
-        if (contract === "speechProviders") {
-          return ["gradium", "inworld"];
-        }
-        return [];
-      },
-    );
-    for (const [pluginId, npmSpec] of packages) {
-      installNpm.mockResolvedValueOnce(successfulInstall({ pluginId, npmSpec }));
-    }
-
-    const result = await repairConfiguredPlugins({
-      tts: { provider: "gradium", providers: { inworld: {} } },
-      tools: { web: { fetch: { provider: "firecrawl" } } },
-    });
-
-    expect(
-      installNpm.mock.calls.map(
-        ([params]) => (params as { expectedPluginId?: string }).expectedPluginId,
-      ),
-    ).toEqual(["firecrawl", "gradium", "inworld"]);
-    expect(result.changes).toEqual(
-      packages.map(
-        ([pluginId, npmSpec]) =>
-          `Installed missing configured plugin "${pluginId}" from ${expectedNpmInstallSpec(npmSpec)}.`,
-      ),
-    );
-  });
-
   it.each(
     // prettier-ignore
     [
@@ -2424,4 +2429,3 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

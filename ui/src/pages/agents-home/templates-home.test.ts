@@ -1,11 +1,11 @@
 /* @vitest-environment jsdom */
 
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import "../../lib/toast-host.tsx";
-// Register the toast renderer’s document-scoped avatar listener before per-test leak tracking.
 import "../../lib/toast-view.tsx";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -21,7 +21,12 @@ import { createDetail } from "./templates-catalog.test-helpers.ts";
 beforeEach(setupAgentsHomePageTest);
 afterEach(cleanupAgentsHomePageTest);
 
-/** jsdom has no image decoding; tests decide when catalog artwork becomes ready. */
+function waitForTemplateCount(page: ParentNode, count: number) {
+  return waitForSolid(() =>
+    expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(count),
+  );
+}
+
 function stubImageDecode(decode: () => Promise<void>) {
   const stub = vi.fn(decode);
   HTMLImageElement.prototype.decode = stub;
@@ -31,94 +36,85 @@ function stubImageDecode(decode: () => Promise<void>) {
   return stub;
 }
 
-describe("Templates discovery", () => {
-  it.each([
-    {
-      names: ["AGENTS.md", "SOUL.md", "USER.md", "notes/context.md"],
-      ordered: ["SOUL.md", "AGENTS.md", "USER.md", "View all"],
-    },
-    { names: ["USER.md", "notes/context.md"], ordered: ["USER.md", "View all"] },
-    { names: ["templates/AGENTS.md", "fixtures/request.json"], ordered: ["View all"] },
-    { names: ["IDENTITY.md"], ordered: ["IDENTITY.md"] },
-  ])(
-    "lists only root agent documents and a View all row for $names",
-    async ({ names, ordered }) => {
-      const { detail } = createDetail({ templatesEnabled: true, workspaceFileNames: names });
-      await vi.waitFor(() => expect(detail.querySelector(".plugin-capabilities")).not.toBeNull());
-      const section = detail.querySelector(".plugin-capabilities")!;
-      const titles = [...section.querySelectorAll(".settings-row__title")].map(
-        (node) => node.textContent,
-      );
-      expect(titles).toEqual(ordered);
-      expect(section.querySelectorAll(".templates-workspace-file__info")).toHaveLength(
-        ordered.filter((name) => name !== "View all").length,
-      );
-    },
+function mockDetailReads(request: ReturnType<typeof createDetail>["request"]) {
+  const original = request.getMockImplementation()!;
+  const read = vi.fn(original);
+  request.mockImplementation((method, params, options) =>
+    method === "templates.catalog.detail"
+      ? read(method, params, options)
+      : original(method, params, options),
   );
+  return { read, original };
+}
 
-  it("opens named files and View all in the shared complete-file preview without navigating from help", async () => {
-    const names = [
-      "AGENTS.md",
-      "SOUL.md",
-      "USER.md",
-      "BOOTSTRAP.md",
-      "templates/AGENTS.md",
-      "fixtures/request.json",
-      "schemas/report.json",
-      "avatars/agent.svg",
-    ];
-    const { detail, request } = createDetail({ templatesEnabled: true, workspaceFileNames: names });
-    await vi.waitFor(() =>
-      expect(detail.querySelector(".templates-workspace-file__info")).not.toBeNull(),
+async function prepareDetailRefresh() {
+  const { request, setPhase, find } = createDetail({ templatesEnabled: true });
+  await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
+  const { read, original } = mockDetailReads(request);
+  const stale = createDeferredCore<unknown>();
+  read.mockReturnValueOnce(stale.promise);
+  setPhase("reconnecting");
+  flush();
+  return { request, setPhase, find, read, original, stale };
+}
+
+function openCertifiedShelf() {
+  const fixture = createPage({ templatesEnabled: false });
+  const cards = Array.from({ length: 6 }, (_, index) => ({
+    ...workflowOperator,
+    packageName: `@openclaw/card-${index + 1}`,
+    displayName: `Card ${index + 1}`,
+    iconUrl: `https://clawhub.ai/api/v1/skill-icons/${String(index + 1).repeat(64)}`,
+  }));
+  const original = fixture.request.getMockImplementation()!;
+  fixture.request.mockImplementation((method, params, options) =>
+    method === "templates.catalog.search" &&
+    params &&
+    typeof params === "object" &&
+    "overview" in params
+      ? {
+          entries: [],
+          overview: {
+            featured: [],
+            sections: [
+              {
+                category: "productivity",
+                entries: cards.slice(0, 4),
+                additionalEntries: [...cards.slice(4), { ...workflowOperator, channel: "private" }],
+              },
+            ],
+          },
+        }
+      : original(method, params, options),
+  );
+  fixture.setTemplatesEnabled(true);
+  return fixture;
+}
+
+describe("Templates discovery", () => {
+  it("shows SOUL.md as a label without opening the workspace files", async () => {
+    const { detail, request } = createDetail({
+      templatesEnabled: true,
+      workspaceFileNames: ["SOUL.md", "AGENTS.md", "fixtures/request.json"],
+    });
+    const label = await within(detail).findByText("SOUL.md", { exact: true });
+    expect(within(detail).queryByRole("button", { name: "SOUL.md" })).toBeNull();
+    expect(label.tabIndex).toBe(-1);
+    label.click();
+    flush();
+    expect(detail.querySelector("openclaw-file-preview-modal")).toBeNull();
+    expect(request.mock.calls.some(([method]) => method === "templates.catalog.preview")).toBe(
+      false,
     );
-    const section = detail.querySelector(".plugin-capabilities")!;
-    section.querySelector<HTMLButtonElement>(".templates-workspace-file__info")!.click();
-    expect(
-      request.mock.calls.filter(([method]) => method === "templates.catalog.preview"),
-    ).toHaveLength(0);
-    section.querySelector<HTMLButtonElement>(".templates-workspace-file__open")!.click();
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith(
-        "templates.catalog.preview",
-        expect.objectContaining({ name: "SOUL.md" }),
-      ),
-    );
-    const preview = detail.querySelector("openclaw-file-preview-modal")!;
-    expect(preview.files.map((file) => file.path)).toEqual(names);
-    expect(section.querySelectorAll(".templates-workspace-file__open")).toHaveLength(5);
-    preview.dispatchEvent(new CustomEvent("file-preview-close", { bubbles: true }));
-    await waitForSolid(() =>
-      expect(detail.querySelector("openclaw-file-preview-modal")).toBeNull(),
-    );
-    [...section.querySelectorAll<HTMLButtonElement>("button")]
-      .find((button) => button.textContent === "View all")!
-      .click();
-    await waitForSolid(() =>
-      expect(detail.querySelector("openclaw-file-preview-modal")).not.toBeNull(),
-    );
-    const allFilesPreview = detail.querySelector("openclaw-file-preview-modal")!;
-    expect(allFilesPreview.files.map((file) => file.path)).toEqual(names);
-    for (const name of names) {
-      allFilesPreview.dispatchEvent(
-        new CustomEvent("file-preview-select", { detail: name, bubbles: true }),
-      );
-      await vi.waitFor(() =>
-        expect(request).toHaveBeenCalledWith(
-          "templates.catalog.preview",
-          expect.objectContaining({ name }),
-        ),
-      );
-    }
+    expect(within(detail).getByText("Keep the owner informed.")).toBeTruthy();
   });
 
-  it("releases a closed preview before transport settles and isolates its replacement", async () => {
+  it("releases a closed skill preview before transport settles and isolates its replacement", async () => {
     const { detail, request } = createDetail({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(detail.querySelector(".templates-workspace-file__open")).not.toBeNull(),
-    );
+    const skill = await within(detail).findByRole("button", { name: "@openclaw/research" });
     const retired = createDeferredCore<unknown>();
     request.mockReturnValueOnce(retired.promise);
-    detail.querySelector<HTMLButtonElement>(".templates-workspace-file__open")!.click();
+    skill.click();
     await waitForSolid(() =>
       expect(detail.querySelector("openclaw-file-preview-modal")).not.toBeNull(),
     );
@@ -133,20 +129,20 @@ describe("Templates discovery", () => {
 
     const replacement = createDeferredCore<unknown>();
     request.mockReturnValueOnce(replacement.promise);
-    detail.querySelector<HTMLButtonElement>(".templates-workspace-file__open")!.click();
+    skill.click();
     await waitForSolid(() =>
       expect(
         detail.querySelector("openclaw-file-preview-modal .body")?.getAttribute("aria-busy"),
       ).toBe("true"),
     );
-    retired.resolve({ preview: { kind: "instruction", name: "SOUL.md", content: "Retired" } });
+    retired.resolve({ preview: { kind: "skill", name: "@openclaw/research", content: "Retired" } });
     await nextTurn();
     expect(detail.textContent).not.toContain("Retired");
     replacement.resolve({
-      preview: { kind: "instruction", name: "SOUL.md", content: "Current preview" },
+      preview: { kind: "skill", name: "@openclaw/research", content: "\tCurrent preview" },
     });
     await waitForSolid(() =>
-      expect(detail.querySelector(".detail-body")?.textContent).toContain("Current preview"),
+      expect(detail.querySelector(".detail-body pre code")?.textContent).toBe("Current preview\n"),
     );
   });
 
@@ -154,7 +150,7 @@ describe("Templates discovery", () => {
     "/templates",
     "/templates/workflow-operator",
     "/templates/packages/%40openclaw%2Fworkflow-operator",
-  ])("rejects direct visits to %s while Labs is disabled", async (pathname) => {
+  ])("rejects direct visits to %s while Templates is explicitly disabled", async (pathname) => {
     const { context, page, request, ensureConfigLoaded } = createPage({ pathname });
     const location = { pathname, search: "", hash: "" };
     const result = await templatesRoute.loader!(
@@ -169,7 +165,7 @@ describe("Templates discovery", () => {
     expect(request.mock.calls.some(([method]) => method.startsWith("templates."))).toBe(false);
   });
 
-  it("removes discovery when the Labs toggle is disabled during a visit", async () => {
+  it("removes discovery when Templates is disabled during a visit", async () => {
     const { page, setTemplatesEnabled } = createPage({ templatesEnabled: true });
     await vi.waitFor(() => expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1));
     setTemplatesEnabled(false);
@@ -181,6 +177,11 @@ describe("Templates discovery", () => {
     const { page, navigate, request } = createPage({ templatesEnabled: true });
     await vi.waitFor(() => expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1));
     expect(page.querySelector(".hub-page-header h1.page-title")?.textContent).toBe("Templates");
+    const subtitle = page.querySelector(".hub-page-header .page-subtitle");
+    expect(subtitle?.textContent).toBe("Ready-made Claws that get the job done Learn more");
+    expect(subtitle?.querySelector("a")?.getAttribute("href")).toBe(
+      "https://docs.openclaw.ai/concepts/agents-and-templates",
+    );
     expect(page.querySelector(".settings-page [data-templates-search]")).not.toBeNull();
     expect(page.querySelector(".settings-page .hub-page-header")).toBeNull();
     expect(page.querySelector(".agents-home__card")).toBeNull();
@@ -194,8 +195,122 @@ describe("Templates discovery", () => {
     });
     expect(request).toHaveBeenCalledWith("templates.catalog.search", {
       overview: true,
-      limit: 8,
+      includeCategoryEntries: true,
+      limit: 4,
     });
+  });
+
+  it("shows the full category without preloading decorative artwork a second time", async () => {
+    const decode = stubImageDecode(async () => {});
+    const { page, request } = createPage({
+      templatesEnabled: true,
+      templateIconUrl: `https://clawhub.ai/api/v1/skill-icons/${"e".repeat(64)}`,
+    });
+    const shelf = '[data-catalog-section="productivity"]';
+    await waitForSolid(() => expect(page.querySelector(shelf)).not.toBeNull());
+    expect(decode).toHaveBeenCalledOnce();
+    page.querySelector<HTMLButtonElement>(shelf + " .plugin-catalog-section__view-all")!.click();
+    await waitForSolid(() =>
+      expect(page.querySelector(shelf + " [data-templates-results] img")).not.toBeNull(),
+    );
+    expect(request).toHaveBeenCalledWith("templates.catalog.search", { category: "productivity" });
+    expect(decode).toHaveBeenCalledOnce();
+  });
+
+  it("expands the four visible cards to the complete public shelf without another request or artwork wait", async () => {
+    const decode = stubImageDecode(async () => {});
+    const { page, request } = openCertifiedShelf();
+    const names = () =>
+      [...page.querySelectorAll("[data-templates-entry] h3")].map((node) => node.textContent);
+    await waitForSolid(() => expect(names()).toEqual(["Card 1", "Card 2", "Card 3", "Card 4"]));
+    expect(
+      request.mock.calls.filter(([method]) => method === "templates.catalog.search"),
+    ).toHaveLength(1);
+    expect(decode).toHaveBeenCalledTimes(4);
+    request.mockClear();
+    page.querySelector<HTMLButtonElement>(".plugin-catalog-section__view-all")!.click();
+    flush();
+    expect(page.querySelector("[data-templates-placeholder]")).toBeNull();
+    expect(names()).toEqual(["Card 1", "Card 2", "Card 3", "Card 4", "Card 5", "Card 6"]);
+    expect(page.querySelector("[data-templates-results]")).not.toBeNull();
+    expect(request).not.toHaveBeenCalled();
+    expect(decode).toHaveBeenCalledTimes(4);
+    expect(page.querySelector('.plugin-catalog-chip[aria-pressed="true"]')?.textContent).toBe(
+      "Productivity",
+    );
+
+    const search = page.querySelector<HTMLInputElement>("[data-templates-search]")!;
+    search.value = "workflow";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForSolid(() => expect(names()).toEqual(["Workflow Operator"]));
+    expect(request).toHaveBeenCalledWith("templates.catalog.search", {
+      query: "workflow",
+      category: "productivity",
+    });
+  });
+
+  it.each(["expired shelf", "retired connection", "superseded shelf", "category chip"])(
+    "reads the selected category from the Gateway: %s",
+    async (selection) => {
+      stubImageDecode(async () => {});
+      const { page, request, setPhase } = openCertifiedShelf();
+      await waitForTemplateCount(page, 4);
+      const viewAll = page.querySelector<HTMLButtonElement>(".plugin-catalog-section__view-all")!;
+      const clickChip = (label: string) =>
+        [...page.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")]
+          .find((chip) => chip.textContent === label)!
+          .click();
+      if (selection === "expired shelf") {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 60_000);
+      } else if (selection === "retired connection") {
+        setPhase("reconnecting");
+        setPhase("connected");
+      } else if (selection === "superseded shelf") {
+        clickChip("Health");
+      }
+      if (selection === "category chip") {
+        clickChip("Productivity");
+      } else {
+        viewAll.click();
+      }
+      await waitForSolid(() =>
+        expect(page.querySelector("[data-templates-results] h3")?.textContent).toBe(
+          "Workflow Operator",
+        ),
+      );
+      expect(request).toHaveBeenCalledWith("templates.catalog.search", {
+        category: "productivity",
+      });
+      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1);
+    },
+  );
+
+  it("lists the category chips in catalog order and filters by the selected slug", async () => {
+    const { page, request } = createPage({ templatesEnabled: true });
+    await vi.waitFor(() => expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1));
+
+    const chips = [...page.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")];
+    expect(chips.map((chip) => chip.textContent)).toEqual([
+      "All",
+      "Engineering",
+      "Operations",
+      "Household",
+      "Entertainment",
+      "Travel",
+      "Productivity",
+      "Research",
+      "Health",
+      "Sales",
+      "Product",
+      "Other",
+    ]);
+    expect(chips.every((chip) => chip.querySelector("svg"))).toBe(true);
+
+    chips.find((chip) => chip.textContent === "Household")?.click();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("templates.catalog.search", { category: "household" }),
+    );
   });
 
   it("updates Explore results when the search changes", async () => {
@@ -216,20 +331,77 @@ describe("Templates discovery", () => {
     await vi.waitFor(() => expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1));
   });
 
+  it.each([false, true])(
+    "returns from Template details with the correct filters (Gateway identity changed: %s)",
+    async (identityChanged) => {
+      const { detail, find, request, showExplore, setPackageName, setRecoveryScope } = createDetail(
+        {
+          templatesEnabled: true,
+        },
+      );
+      const chip = (name: string) =>
+        [...detail.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")].find(
+          (button) => button.textContent?.trim() === name,
+        );
+      const searches = () =>
+        request.mock.calls.filter(([method]) => method === "templates.catalog.search");
+      await vi.waitFor(() => expect(find(".plugin-capabilities")).not.toBeNull());
+
+      showExplore();
+      await vi.waitFor(() =>
+        expect(detail.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
+      );
+      expect(chip("All")?.getAttribute("aria-pressed")).toBe("true");
+      chip("Productivity")!.click();
+      await vi.waitFor(() => expect(find("[data-templates-results]")).not.toBeNull());
+      const search = find("[data-templates-search]") as HTMLInputElement;
+      search.value = "workflow";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith("templates.catalog.search", {
+          query: "workflow",
+          category: "productivity",
+        }),
+      );
+      await vi.waitFor(() => expect(find("[data-templates-results]")).not.toBeNull());
+
+      setPackageName(workflowOperator.packageName);
+      await vi.waitFor(() => expect(find(".plugin-capabilities")).not.toBeNull());
+      expect(find("[data-templates-explore]")).toBeNull();
+      if (identityChanged) {
+        setRecoveryScope("another-gateway-identity");
+        flush();
+      }
+      const before = searches().length;
+
+      showExplore();
+      if (identityChanged) {
+        await vi.waitFor(() => expect(find("[data-templates-entry]")).not.toBeNull());
+        expect(chip("All")?.getAttribute("aria-pressed")).toBe("true");
+        expect((find("[data-templates-search]") as HTMLInputElement).value).toBe("");
+        expect(searches().slice(before)).toEqual([
+          ["templates.catalog.search", { overview: true, limit: 4, includeCategoryEntries: true }],
+        ]);
+        return;
+      }
+      await vi.waitFor(() => expect(find("[data-templates-results]")).not.toBeNull());
+      expect(chip("Productivity")?.getAttribute("aria-pressed")).toBe("true");
+      expect(chip("All")?.getAttribute("aria-pressed")).toBe("false");
+      expect((find("[data-templates-search]") as HTMLInputElement).value).toBe("workflow");
+      expect(searches().slice(before)).toEqual([
+        ["templates.catalog.search", { query: "workflow", category: "productivity" }],
+      ]);
+    },
+  );
+
   it("retries the selected package's detail read while retaining its route", async () => {
     const { request, setTemplatesEnabled, find } = createDetail({ templatesEnabled: false });
-    const original = request.getMockImplementation()!;
+    const { read, original } = mockDetailReads(request);
     const pending = createDeferredCore<unknown>();
     const recovered = createDeferredCore<unknown>();
-    let attempts = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail") {
-        return ++attempts === 1 ? pending.promise : recovered.promise;
-      }
-      return original(method, params, options);
-    });
+    read.mockReturnValueOnce(pending.promise).mockReturnValue(recovered.promise);
     setTemplatesEnabled(true);
-    await waitForSolid(() => expect(attempts).toBe(1));
+    await waitForSolid(() => expect(read).toHaveBeenCalledTimes(1));
     const back = find(".plugin-catalog-detail__back");
     expect(back?.getAttribute("href")).toBe("/templates");
     expect(find(".plugin-catalog-detail--loading")).not.toBeNull();
@@ -239,7 +411,7 @@ describe("Templates discovery", () => {
       expect(find("[role=alert]")?.textContent).toContain("Catalog temporarily unavailable"),
     );
     find("[role=alert] button")!.click();
-    await waitForSolid(() => expect(attempts).toBe(2));
+    await waitForSolid(() => expect(read).toHaveBeenCalledTimes(2));
     expect(find("[role=alert]")).toBeNull();
     expect(find(".plugin-catalog-detail__back")).toBe(back);
     expect(find("[data-templates-confirm]")).toBeNull();
@@ -289,21 +461,9 @@ describe("Templates discovery", () => {
   });
 
   it("refreshes a selected Template after reconnect and ignores the retired detail reply", async () => {
-    const { request, setPhase, find } = createDetail({ templatesEnabled: true });
-    await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
-    const original = request.getMockImplementation()!;
-    const stale = createDeferredCore<unknown>();
-    let searches = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail" && ++searches === 1) {
-        return stale.promise;
-      }
-      return original(method, params, options);
-    });
-    setPhase("reconnecting");
-    flush();
+    const { request, setPhase, find, read, original, stale } = await prepareDetailRefresh();
     setPhase("connected");
-    await waitForSolid(() => expect(searches).toBe(1));
+    await waitForSolid(() => expect(read).toHaveBeenCalledTimes(1));
     setPhase("reconnecting");
     flush();
     setPhase("connected");
@@ -370,21 +530,16 @@ describe("Templates discovery", () => {
     const { request, setPhase, find } = createDetail({ templatesEnabled: true });
     await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
     const addButton = find("[data-templates-confirm] button");
-    const original = request.getMockImplementation()!;
+    const { read, original } = mockDetailReads(request);
     const retry = createDeferredCore<unknown>();
-    let attempts = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail") {
-        if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Detail temporarily unavailable",
-          });
-        }
-        return retry.promise;
-      }
-      return original(method, params, options);
-    });
+    read
+      .mockImplementationOnce(() => {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Detail temporarily unavailable",
+        });
+      })
+      .mockReturnValue(retry.promise);
     setPhase("reconnecting");
     flush();
     setPhase("connected");
@@ -401,25 +556,13 @@ describe("Templates discovery", () => {
     expect(addButton).toHaveProperty("disabled", true);
     retry.resolve(await original("templates.catalog.detail", {}));
     await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
-    expect(attempts).toBe(2);
+    expect(read).toHaveBeenCalledTimes(2);
     expect(find("[data-templates-confirm] button")).toBe(addButton);
     expect(addButton).toHaveProperty("disabled", false);
   });
 
   it("retires pending detail loading immediately on disconnect and ignores its late failure", async () => {
-    const { request, setPhase, find } = createDetail({ templatesEnabled: true });
-    await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
-    const original = request.getMockImplementation()!;
-    const stale = createDeferredCore<unknown>();
-    let reads = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail" && ++reads === 1) {
-        return stale.promise;
-      }
-      return original(method, params, options);
-    });
-    setPhase("reconnecting");
-    flush();
+    const { setPhase, find, read, stale } = await prepareDetailRefresh();
     expect(find(".plugin-capabilities")).not.toBeNull();
     setPhase("connected");
     await waitForSolid(() => expect(find(".templates-content-skeleton")).not.toBeNull());
@@ -433,7 +576,7 @@ describe("Templates discovery", () => {
     stale.reject(new Error("Retired detail failed"));
     await stale.promise.catch(() => {});
     flush();
-    expect(reads).toBe(2);
+    expect(read).toHaveBeenCalledTimes(2);
     expect(find("[role=alert]")).toBeNull();
     expect(find(".plugin-capabilities")).not.toBeNull();
     expect(find("[data-templates-confirm] button")).toHaveProperty("disabled", false);
@@ -441,9 +584,7 @@ describe("Templates discovery", () => {
 
   it("falls back to legacy shelves only for an unsupported overview and retires pending probes", async () => {
     const { page, request, setPhase } = createPage({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     const original = request.getMockImplementation()!;
     const retired = createDeferredCore<unknown>();
     let overviewReads = 0;
@@ -464,12 +605,10 @@ describe("Templates discovery", () => {
     await waitForSolid(() =>
       expect(request).toHaveBeenCalledWith("templates.catalog.search", {
         category: "productivity",
-        limit: 8,
+        limit: 4,
       }),
     );
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     setPhase("reconnecting");
     flush();
     setPhase("connected");
@@ -488,9 +627,7 @@ describe("Templates discovery", () => {
 
   it("cancels superseded Explore debounce and ignores an older search result", async () => {
     const { page, request } = createPage({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     const original = request.getMockImplementation()!;
     const stale = createDeferredCore<{ entries: (typeof workflowOperator)[] }>();
     request.mockImplementation((method, params, options) => {
@@ -546,9 +683,7 @@ describe("Templates discovery", () => {
 
   it("retries the current Explore query after a failed search", async () => {
     const { page, request } = createPage({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     const original = request.getMockImplementation()!;
     let attempts = 0;
     request.mockImplementation((method, params, options) => {
@@ -594,11 +729,14 @@ it.each(["card", "detail"])(
     };
     const selector =
       surface === "card" ? ".agents-home__template-art" : ".plugin-catalog-detail__icon";
-    // Only the Blobster fallback has two filled eyes; its stroke takes the container's color.
-    const blobsterEyes = `${selector} svg[stroke="currentColor"] circle[fill="currentColor"]`;
+    const blobster = `${selector} svg[stroke="currentColor"]`;
+    const blobsterEyes = `${blobster} circle[fill="currentColor"]`;
     const withoutArtwork = create();
     await waitForSolid(() => expect(withoutArtwork.querySelectorAll(blobsterEyes)).toHaveLength(2));
     expect(withoutArtwork.querySelector(`${selector} img`)).toBeNull();
+    const fallback = withoutArtwork.querySelector<SVGSVGElement>(blobster)!;
+    expect(fallback.style.strokeWidth).toBe("1.55px");
+    expect(fallback.style.color).toBe("rgb(156, 111, 62)");
 
     const container = create(templateIconUrl);
     await waitForSolid(() =>
@@ -607,9 +745,13 @@ it.each(["card", "detail"])(
     const image = container.querySelector(`${selector} img`)!;
     expect(image.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(image.getAttribute("crossorigin")).toBe("anonymous");
+    expect(container.querySelector(blobster)).toBeNull();
     image.dispatchEvent(new Event("error"));
     await waitForSolid(() => expect(container.querySelector(`${selector} img`)).toBeNull());
     expect(container.querySelectorAll(blobsterEyes)).toHaveLength(2);
+    const failedFallback = container.querySelector<SVGSVGElement>(blobster)!;
+    expect(failedFallback.style.strokeWidth).toBe(fallback.style.strokeWidth);
+    expect(failedFallback.style.color).toBe(fallback.style.color);
   },
 );
 
@@ -622,7 +764,6 @@ it.each(["decoded", "failed"] as const)(
     const { page } = createPage({ templateIconUrl, templatesEnabled: true });
     await waitForSolid(() => expect(decode).toHaveBeenCalledOnce());
     const preloaded = decode.mock.contexts[0] as HTMLImageElement;
-    // The preload must share the card image's request mode to reuse its response.
     expect(preloaded.src).toBe(templateIconUrl);
     expect(preloaded.crossOrigin).toBe("anonymous");
     expect(preloaded.referrerPolicy).toBe("no-referrer");

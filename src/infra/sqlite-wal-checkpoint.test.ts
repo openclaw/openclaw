@@ -342,7 +342,6 @@ it("reports a first blocked checkpoint when the retained WAL exceeds its ceiling
     const databaseBytes = fs.statSync(databasePath).size;
     expect(walBytes).toBeGreaterThan(Math.max(2 * databaseBytes, 1024));
 
-    // Oversized retained WAL is a real operator signal on the very first blocked pass.
     expect(owner.checkpoint("TRUNCATE")).toBe(false);
     expect(owner.health).toMatchObject({
       state: "blocked",

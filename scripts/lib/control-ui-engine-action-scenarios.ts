@@ -219,7 +219,6 @@ declare global {
   }
 }
 
-/** Fixed work spans WebKit's coarse CPU samples; probes also count hot-path operations. */
 export function createEngineActionScenarios(): readonly EngineScenario[] {
   const cron = interactionScenarios.find(({ id }) => id === "cron-search-typing-pending");
   const cronSearch = interactionScenarios.find(({ id }) => id === "cron-search");
@@ -500,15 +499,16 @@ export function createEngineActionScenarios(): readonly EngineScenario[] {
       explicitOnly: true,
       expected: "Sixteen Updated sorts reverse the visible session order each time.",
       run: async (page) => {
-        const first = page.locator(".sessions-table tbody .session-data-row").first();
+        const first = page.locator(".session-list .session-row").first();
+        await page.getByRole("button", { name: "Filters", exact: true }).click();
+        const direction = page.locator(
+          ".sessions-filter-popover:popover-open .sessions-filter-popover__direction",
+        );
         for (let cycle = 0; cycle < 16; cycle++) {
           const previous = await first.textContent();
-          await page
-            .locator(".sessions-table")
-            .getByRole("button", { name: "Updated", exact: true })
-            .click();
+          await direction.click();
           await page.waitForFunction((before) => {
-            const row = document.querySelector(".sessions-table tbody .session-data-row");
+            const row = document.querySelector(".session-list .session-row");
             return row !== null && row.textContent !== before;
           }, previous);
         }

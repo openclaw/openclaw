@@ -5,10 +5,8 @@ import type {
   SubagentAdmissionRejection,
   SubagentSessionEffects,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
-import { resolveAgentMainSessionKey } from "../../config/sessions.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import {
   parseRawSessionConversationRef,
@@ -51,7 +49,6 @@ function resolveTrustedGroupMetadata(params: {
   inherited?: TrustedGroupMetadata;
 }): TrustedGroupMetadata {
   return {
-    // Group trust can be inherited from the parent run or recovered from conversation-shaped keys.
     groupId:
       params.stored.groupId ??
       params.inherited?.groupId ??
@@ -104,7 +101,6 @@ function requestGroupMatchesTrusted(params: {
 }): boolean {
   const requestGroupId = params.requestGroupId?.trim();
   if (!requestGroupId) {
-    // Missing group metadata is accepted so non-group channels keep the same send path.
     return true;
   }
   return Boolean(params.trustedGroupId && requestGroupId === params.trustedGroupId);
@@ -123,7 +119,6 @@ async function capturePluginSubagentSessionEffects(params: {
   assertCurrent: () => void;
 }): Promise<SubagentSessionEffects> {
   const { sessionId: admittedSessionId, storePath } = params.admitted;
-  // Admission may rotate the id after persistence; only its matching snapshot owns a revision.
   const expected =
     params.admitted.entry?.sessionId === admittedSessionId
       ? { lifecycleRevision: params.admitted.entry.lifecycleRevision }
@@ -196,7 +191,6 @@ async function capturePluginSubagentSessionEffects(params: {
 }
 
 export async function registerPluginSubagentRunFromGateway(params: {
-  cfg: OpenClawConfig;
   runId: string;
   childSessionKey: string;
   childAgentId: string;
@@ -211,11 +205,8 @@ export async function registerPluginSubagentRunFromGateway(params: {
   admittedSession?: AdmittedPluginSession;
 }): Promise<void> {
   const { childSessionKey } = params;
-  const ownerSessionKey = resolveAgentMainSessionKey({
-    cfg: params.cfg,
-    agentId: params.childAgentId,
-  });
-  const requesterSessionKey = params.requester?.sessionKey ?? ownerSessionKey;
+  const independentWake = params.requester === undefined;
+  const requesterSessionKey = params.requester?.sessionKey ?? childSessionKey;
   const {
     adoptPausedSubagentRunForFollowUp,
     adoptPausedSubagentRunIntoSuccessor,
@@ -235,13 +226,12 @@ export async function registerPluginSubagentRunFromGateway(params: {
     });
     params.assertCurrent();
   }
-  // Resume a yielded run with its original audience unless the follow-up names
-  // a requester and therefore owns a separate delivery. Recheck after sibling
-  // registration in case the pause publishes while admission is in flight.
   if (
     !params.requester &&
     (await adoptPausedSubagentRunForFollowUp({
       childSessionKey,
+      startedByPluginId: params.pluginId,
+      sessionEntry,
       childAgentId: params.childAgentId,
       runId: params.runId,
       task: params.task,
@@ -259,13 +249,13 @@ export async function registerPluginSubagentRunFromGateway(params: {
       childSessionKey,
       childAgentId: params.childAgentId,
       sessionEntry,
-      controllerSessionKey: ownerSessionKey,
+      controllerSessionKey: requesterSessionKey,
       requesterSessionKey,
+      ...(independentWake ? { requesterAgentId: params.childAgentId } : {}),
       requesterOrigin: params.requester?.origin,
-      requesterDisplayKey: params.requester ? requesterSessionKey : "main",
+      requesterDisplayKey: requesterSessionKey,
       task: params.task,
       cleanup: "keep",
-      // Completion must use the admitted runtime's directory scope, including session workspaces.
       agentDir: params.agentDir,
       workspaceDir:
         resolveIngressWorkspaceOverrideForSessionRun({
@@ -273,6 +263,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
           workspaceDir: sessionEntry?.spawnedWorkspaceDir,
           cwd: sessionEntry?.spawnedCwd,
         }) ?? params.workspaceDir,
+      startedByPluginId: params.pluginId,
       ...(params.pluginId ? { label: `plugin:${params.pluginId}` } : {}),
       expectsCompletionMessage: params.requester !== undefined,
       spawnMode: "run",

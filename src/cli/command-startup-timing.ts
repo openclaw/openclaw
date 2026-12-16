@@ -5,7 +5,6 @@ type DiagnosticsTimelineModule = typeof import("../infra/diagnostics-timeline.js
 
 let diagnosticsTimelineModulePromise: Promise<DiagnosticsTimelineModule> | undefined;
 
-/** Measures command-specific work hidden inside Commander parse/action dispatch. */
 export async function measureCliCommandStartup<T>(
   stage: string,
   run: () => Promise<T> | T,

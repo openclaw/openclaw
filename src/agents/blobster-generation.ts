@@ -14,8 +14,6 @@ import {
 import { runIsolatedCompletion } from "./isolated-completion.js";
 import { prepareUtilityCompletionForAgent } from "./utility-completion.js";
 
-// Geometry from blobster-creator-v2 / OpenClaw, MIT © 2026 OpenClaw Foundation.
-// The complete upstream notice is retained with the reference fixtures.
 const LICENSE = `MIT License
 
 Copyright (c) 2026 OpenClaw Foundation
@@ -93,7 +91,6 @@ const ENUM_ATTRIBUTES: Record<string, readonly string[]> = {
 };
 
 function escapeXml(value: string) {
-  // Iteration keeps surrogate pairs together; single-unit surrogates are invalid XML.
   for (const character of value) {
     const code = character.charCodeAt(0);
     if (
@@ -122,7 +119,6 @@ function validAttribute(name: string, value: string) {
   if (Object.hasOwn(ENUM_ATTRIBUTES, name)) {
     return ENUM_ATTRIBUTES[name]?.includes(value) === true;
   }
-  // Bound all numeric operands, including those inside paths and transforms.
   const numbers = value.match(NUMBER) ?? [];
   if (
     numbers.some((number) => !Number.isFinite(Number(number)) || Math.abs(Number(number)) > 2_000)
@@ -179,7 +175,6 @@ function renderFragment(source: string): string {
         return ` ${name}="${escapeXml(value)}"`;
       })
       .join("");
-    // Never return model markup directly: reconstruct only validated shapes.
     return `<${node.tagName}${attrs}>${node.childNodes.map((child) => render(child, depth + 1)).join("")}</${node.tagName}>`;
   };
   return root.childNodes.map((node) => render(node, 0)).join("");
@@ -196,7 +191,6 @@ function readDesign(text: string): unknown {
   return JSON.parse(json);
 }
 
-/** Validates a Blobster design JSON document and renders a deterministic static SVG. */
 export function renderBlobsterSvgFromDesignText(text: string): {
   id: string;
   name: string;
@@ -206,7 +200,6 @@ export function renderBlobsterSvgFromDesignText(text: string): {
   const design = blobsterDesignSchema.parse(readDesign(text));
   const layers = Object.fromEntries(LAYERS.map((key) => [key, renderFragment(design.layers[key])]));
   const { shell, claw, glint } = design.palette;
-  // Fixed clipping keeps weak model output from turning the tiny avatar into a square.
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="-12 -18 144 144" role="img">
 <metadata>${escapeXml(LICENSE)}</metadata>
 <title>${escapeXml(design.name)}</title><desc>${escapeXml(design.description)}</desc>
@@ -223,7 +216,6 @@ export function renderBlobsterSvgFromDesignText(text: string): {
   return { id: design.id, name: design.name, description: design.description, svg };
 }
 
-/** The agent's configured text model designs shapes; only the renderer makes SVG. */
 export async function generateBlobsterForAgent(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -249,7 +241,6 @@ export async function generateBlobsterForAgent(params: {
   });
   params.assertCurrent();
   const runtime = route.cliOwner ?? route.selection.selectedHarnessId;
-  // This runtime's isolated completions may retain service-owned helpers.
   if (runtime === "agentsapi") {
     throw new BlobsterUnsupportedRuntimeError();
   }

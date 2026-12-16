@@ -30,13 +30,13 @@ export type BuildModelsListResultParams = {
   agentId?: string;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
-  /** Request authority does not imply a session/account-selection projection. */
   publicationScope?: Pick<
     ChatMetadataReadParams,
     "isCurrent" | "assertCurrent" | "withCurrent" | "beforeRequest"
   >;
   preparationAuthority?: CurrentReadAuthority;
   params: ModelsListParams;
+  waitForCatalogRefresh?: true;
   includeManualSelection?: boolean;
   preloadedCatalog?: {
     agentId: string;

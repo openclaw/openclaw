@@ -22,44 +22,24 @@ const mocks = vi.hoisted(() => ({
   admit: vi.fn<(write: () => void | Promise<void>) => Promise<void>>(),
   owned: vi.fn(),
   fence: vi.fn<() => SessionTranscriptWriterFence | undefined>(),
-  writer: vi.fn(),
   patch: vi.fn(),
   read: vi.fn(),
   cloneEnv: vi.fn(),
   restore: vi.fn(),
   restoreCommit: vi.fn(),
-  resolvePath: vi.fn(),
   warn: vi.fn(),
 }));
 
 vi.mock("../../config/config-env-vars.js", () => ({
   cloneEnvWithPlatformSemantics: () => mocks.cloneEnv(),
 }));
-vi.mock("../../config/sessions/paths.js", () => ({ resolveSessionStorePathCore: vi.fn() }));
-vi.mock("../../config/sessions/cli-history-boundary.js", () => ({
-  getCliHistoryWriter: () => ({ assertCurrent: mocks.writer }),
-}));
 // mock-isolation: Admission fixtures control transcript paths and patch settlement independently of storage.
 vi.mock("../../config/sessions/session-accessor.js", () => ({
   patchSessionEntryCore: mocks.patch,
-  resolveSessionTranscriptDatabasePath: mocks.resolvePath,
 }));
 // mock-isolation: The retained entry fixture controls writer replacement during admission.
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   withSessionEntryReadOnlyInWorker: mocks.read,
-}));
-vi.mock("../../config/sessions/session-store-owner.js", () => ({
-  resolvePersistedSessionStoreOwnerForTarget: () => ({ kind: "none" }),
-}));
-// mock-isolation: This durable admission fixture has no memory owner.
-vi.mock("../../config/sessions/session-actor-storage-acquisition.js", () => ({
-  acquireSessionActorStorage: async () => undefined,
-}));
-// mock-isolation: This durable admission fixture has no memory binding.
-vi.mock("../../config/sessions/session-actor-storage-binding.js", () => ({
-  captureSessionActorStorageOwner: () => undefined,
-  getSessionActorStorageBinding: () => undefined,
-  runWithSessionActorStorage: (_binding: unknown, consume: () => unknown) => consume(),
 }));
 vi.mock("../../config/sessions/transcript.js", () => ({
   appendExactAssistantMessageToSessionTranscript: vi.fn(),
@@ -83,19 +63,13 @@ vi.mock("../../config/sessions/transcript-write-context.js", () => ({
 vi.mock("../../config/sessions/session-cold-storage.js", () => ({
   restoreSessionColdTranscript: mocks.restore,
 }));
-vi.mock("../../config/state-dir.js", () => ({ resolveStateDir: () => "/synthetic/state" }));
-vi.mock("../../context-engine/host-compat.js", () => ({
-  buildGenericCliContextEngineHostSupport: vi.fn(),
+vi.mock(import("../../config/state-dir.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveStateDir: () => "/synthetic/state",
 }));
-vi.mock("../../infra/errors.js", () => ({ formatErrorMessage: String }));
 vi.mock("../../logging/subsystem.js", () => ({
   createSubsystemLogger: () => ({ warn: mocks.warn }),
 }));
-vi.mock("../../routing/session-key.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../routing/session-key.js")>()),
-  parseAgentSessionKey: () => ({ agentId: "logical" }),
-}));
-vi.mock("../agent-scope.js", () => ({ resolveSessionAgentId: () => "logical" }));
 // mock-isolation: Transcript admission controls persistence directly; unrelated agent-end effects stay inert.
 vi.mock("../harness/agent-end-side-effects.js", () => ({
   awaitAgentEndSideEffects: vi.fn(),
@@ -104,11 +78,6 @@ vi.mock("../harness/agent-end-side-effects.js", () => ({
 vi.mock("../harness/context-engine-lifecycle.js", () => ({
   finalizeHarnessContextEngineTurn: vi.fn(),
   runHarnessContextEngineMaintenance: vi.fn(),
-}));
-vi.mock("../harness/hook-helpers.js", () => ({ runAgentHarnessBeforeMessageWriteHook: vi.fn() }));
-vi.mock("../stream-message-shared.js", () => ({
-  buildAssistantMessage: vi.fn(),
-  buildUsageWithNoCost: vi.fn(),
 }));
 vi.mock("../sessions/session-manager.js", () => ({
   SessionManager: {
@@ -165,7 +134,6 @@ beforeEach(() => {
       return entry;
     },
   );
-  mocks.resolvePath.mockReturnValue(source.path);
 });
 
 function run(branch: "native" | "supplied") {
@@ -276,16 +244,14 @@ it.each([
 });
 
 it.each(["native", "supplied"] as const)(
-  "rechecks captured %s source and CLI writer after waiting",
+  "rechecks captured %s source after waiting",
   async (branch) => {
-    for (const authority of [mocks.owned, mocks.writer]) {
-      await during(branch, () => {
-        authority.mockImplementationOnce(() => {
-          throw new Error("Retired source");
-        });
+    await during(branch, () => {
+      mocks.owned.mockImplementationOnce(() => {
+        throw new Error("Retired source");
       });
-      expect(mocks.append).not.toHaveBeenCalled();
-    }
+    });
+    expect(mocks.append).not.toHaveBeenCalled();
   },
 );
 
@@ -295,7 +261,6 @@ it("keeps a supplied detached manager targetless", async () => {
   expect(mocks.admit).not.toHaveBeenCalled();
   expect(mocks.read).not.toHaveBeenCalled();
   expect(mocks.owned).not.toHaveBeenCalled();
-  expect(mocks.writer).not.toHaveBeenCalled();
   expect(mocks.append).toHaveBeenCalledOnce();
 });
 

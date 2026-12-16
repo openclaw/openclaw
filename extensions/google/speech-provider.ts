@@ -64,10 +64,6 @@ function readGoogleTtsSpeakers(value: unknown): GoogleTtsDialogueSpeaker[] | und
   return speakers;
 }
 
-// Only the two configured speaker names start a turn, with or without whitespace after the
-// colon ("Puck: Hello" and "Puck:Hello" both count). Every other line, including ordinary
-// colon-prefixed prose such as "Budget: 10 dollars" or an unconfigured "Alice: Hi", is spoken as
-// part of the current turn. Text before the first label is spoken by the first speaker.
 function splitGoogleTtsDialogue(
   text: string,
   speakers: readonly GoogleTtsDialogueSpeaker[],
@@ -85,7 +81,6 @@ function splitGoogleTtsDialogue(
     if (labeled && speaker && names.has(speaker)) {
       const spoken = labeled[2]?.trim();
       if (!spoken) {
-        // A bare "Puck:" line carries no words for this speaker.
         continue;
       }
       if (turns.length === 0 && lead.length > 0) {
@@ -112,9 +107,6 @@ function splitGoogleTtsDialogue(
   return turns;
 }
 
-// Google's 3.8 prompting guidance keeps `style` to delivery direction: speaker labels go in
-// the structured `speaker` field and voice identity comes from the selected voice, so
-// speaker and persona names are never folded into the style text.
 function composeGoogleInteractionsSpeechStyle(
   parts: Array<string | undefined>,
 ): string | undefined {
@@ -413,7 +405,6 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
         }
         interactionsBody = {
           model: params.model,
-          // Interactions stores requests by default (55 days paid / 1 day free); TTS is stateless.
           store: false,
           input: [{ type: "user_input", content }],
           response_format: {
@@ -432,9 +423,6 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
                 },
               }
             : {
-                // Single-voice requests keep the array form. Google only accepts a per-speaker voice
-                // map for two-speaker dialogue (live probe 2026-09-28: one entry is rejected with
-                // HTTP 400), so a lone speaker label travels in speech_metadata.speaker.
                 speech_config: [{ voice: params.voiceName }],
               },
         };
@@ -581,7 +569,6 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         : { model: normalizeGoogleTtsModel(params.modelId) }),
     }),
     listVoices: async () => GOOGLE_PREBUILT_VOICES.map((voice) => ({ id: voice, name: voice })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     prepareSynthesis: (ctx) => {
@@ -590,13 +577,9 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
       const model = normalizeGoogleTtsModel(overrides.model ?? config.model);
       assertSupportedGoogleTtsModel(model);
       if (isGoogleInteractionsTtsModel(model)) {
-        // Gemini 3.8 speaks the transcript verbatim; the persona label is not delivery style.
         if (!isOpenClawGoogleAudioProfilePrompt(ctx.text)) {
           return undefined;
         }
-        // The wrapper emits the delimiter as its own line after a blank line and the transcript is
-        // always the last section, so the first structural delimiter wins. A later "### TRANSCRIPT"
-        // inside the spoken text is content, not structure.
         const match = /\n\n### TRANSCRIPT(?:\n|$)/u.exec(ctx.text);
         if (!match) {
           return undefined;

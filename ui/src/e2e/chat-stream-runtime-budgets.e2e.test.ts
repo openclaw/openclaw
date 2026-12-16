@@ -25,37 +25,18 @@ const suite = createChatFlowE2eSuite();
 type ChatFlowSuite = ReturnType<typeof createChatFlowE2eSuite>;
 type ChatFlowPage = Parameters<Parameters<ChatFlowSuite["withPage"]>[1]>[0]["page"];
 
-// Each delta lands in its own message task. The owner publication queue must
-// coalesce them before the transcript changes.
 const BURST_DELTA_COUNT = 240;
-// The emitter crosses a frame halfway through, so both batches must reach DOM.
 const MIN_BURST_MUTATION_BATCHES = 2;
-// A direct DOM update per delta produces at least 240 batches. Measure the
-// visible transcript instead of the retired generic page invalidation path.
 const MAX_BURST_MUTATION_BATCHES = 180;
-// Unrelated page timers can contribute one host update after the probe resets;
-// ordinary characters must not invalidate the pane themselves.
 const MAX_STEADY_COMPOSER_INVALIDATIONS = 1;
 
-// Cross the former 50-call boundary without losing operations from the active turn.
 const TOOL_FLOOD_PAIR_COUNT = 60;
-// The lifecycle spans the 80ms projection throttle so start/update/input_delta
-// exercise its deferred flush before result forces the final projection.
 const TOOL_FLOOD_PHASE_INTERVAL_MS = 30;
-// Gateway activity fencing drops any event whose seq is at or below the
-// newest seq already accepted, so flood events seed above every sequence the
-// mocked startup handshake has already delivered.
 const TOOL_FLOOD_SEQ_SEED = 1_000_000;
 
 const LONG_TRANSCRIPT_MESSAGE_COUNT = 400;
-// Wall ceiling with multi-x headroom over the measured baseline
-// (.artifacts/control-ui-e2e/stream-runtime-budgets/metrics.jsonl); sized to
-// tolerate loaded shared runners while still failing quadratic transcript work.
 const LONG_TRANSCRIPT_LOAD_CEILING_MS = 30_000;
 const RICH_TURN_CHUNK_COUNT = 150;
-// Post-GC resident JS heap after loading the long transcript and streaming the
-// rich turn. Headroom over the measured baseline retains transient parser and
-// renderer allocations; a leak that keeps streamed deltas alive breaks it.
 const STREAM_SESSION_HEAP_CEILING_BYTES = 96 * 1024 * 1024;
 
 const IDLE_WINDOW_MS = 4_000;
@@ -86,9 +67,6 @@ type ScopedWindow = Window & {
   };
 };
 
-// Rendered transcripts strip markdown markers, so visibility polls match the
-// plain-text projection of the burst chunk emitted in-page
-// (`delta N with **boldN** and \`codeN\` tail`).
 function renderedChunkText(index: number): string {
   return `delta ${index} with bold${index} and code${index} tail`;
 }
@@ -102,7 +80,6 @@ async function settleInitialModelCatalog(
   await gateway.resolveDeferred("models.list", {
     models: [{ id: "gpt-5.5", name, provider: "openai" }],
   });
-  // A usable cached catalog can still be refreshing. Join this reply's rendered receipt.
   await waitForCommittedState(
     page,
     (modelName) =>
@@ -152,13 +129,11 @@ async function installRenderProbe(page: ChatFlowPage) {
         }
         return;
       }
-      // State admission happens in the runtime; its Solid consumer invalidates later.
       if (nativeCommit) {
         return;
       }
       probe.invalidations += 1;
     };
-    // Drain already queued frames before the measured interaction.
     await new Promise<void>((resolve) => {
       requestAnimationFrame(() => resolve());
     });
@@ -180,9 +155,6 @@ async function readRenderProbe(page: ChatFlowPage): Promise<StreamPerfProbe> {
   return page.evaluate(() => (window as ScopedWindow).ocStreamPerf!);
 }
 
-// Socket-like message tasks avoid nested timers' 4ms clamp, which can spread a
-// burst across enough frames to falsely exhaust the budget. Split at a real
-// frame so the sanity floor observes two streaming batches.
 async function emitDeltaBurstInPage(
   page: ChatFlowPage,
   runId: string,
@@ -245,9 +217,6 @@ async function openStreamingTurn(
   const sendRequest = await gateway.waitForRequest("chat.send");
   const params = requireRecord(sendRequest.params);
   const runId = requireString(params.idempotencyKey, "chat send idempotency key");
-  // One visible warm-up delta puts the transcript into the live streaming
-  // state the burst and flood events attach to; it lands before any probe
-  // counters reset, so measured windows stay clean.
   await gateway.emitGatewayEvent("chat", {
     deltaText: " warmup",
     message: {
@@ -300,7 +269,6 @@ async function probeDeferredToolProjection(page: ChatFlowPage, runId: string): P
         });
       const emitToolPhase = (phase: string, data: Record<string, unknown>) =>
         emitAgent("tool", { name: "edit", phase, toolCallId: "call-1", ...data });
-      // A terminal event publishes immediately and resets the owner's 80 ms clock.
       const warmupResult = { name: "edit", phase: "result", toolCallId: "call-0", isError: false };
       emitAgent("tool", { ...warmupResult, result: "warmup" }, seqSeed - 2);
       emitAgent("item", warmup, seqSeed - 1);
@@ -325,13 +293,9 @@ async function probeDeferredToolProjection(page: ChatFlowPage, runId: string): P
       emitToolPhase("start", { args: { path: "src/file-1.ts" } });
       setTimeout(() => emitToolPhase("update", { partialResult: "partial output 1" }), 10);
       setTimeout(() => emitToolPhase("input_delta", { diff: { added: 1, removed: 1 } }), 20);
-      // Sample before the 80ms owner timer. An eager non-terminal projection
-      // makes the card visible here and fails the absence contract.
       setTimeout(() => {
         probe.beforeThrottleCardCount = firstCards().length;
       }, 50);
-      // Leave result un-emitted. After the owner timer and two render frames,
-      // the running card must expose the latest update/input_delta projection.
       setTimeout(() => {
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
@@ -401,9 +365,6 @@ async function emitRemainingToolLifecycleFlood(
   runId: string,
   pairCount: number,
 ): Promise<void> {
-  // Gateway frames arrive as separate socket messages. Space each lifecycle
-  // phase across timer ticks so the live stream exercises deferred projection,
-  // not only the result path's forced flush.
   await page.evaluate(
     ({ runId: targetRunId, pairCount: targetPairCount, phaseIntervalMs, seqSeed, activities }) => {
       const scope = window as ScopedWindow;
@@ -513,7 +474,6 @@ function buildLongTranscriptFixture(messageCount: number): Array<Record<string, 
 suite.define(() => {
   it("commits a streamed delta burst in frame-bound transcript batches", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      // Missing Resource Timing entries must not prevent menu readiness.
       await page.addInitScript(() => performance.setResourceTimingBufferSize(0));
       const heldMenu = await holdModuleResponse(
         page,
@@ -528,8 +488,6 @@ suite.define(() => {
       await settleInitialModelCatalog(page, gateway);
       const runId = await openStreamingTurn(page, gateway, "burst coalescing probe");
 
-      // Keep every startup fact read parked until Send, then release them together
-      // so the latest observation publishes the running turn before measurement.
       await gateway.waitForRequest("sessions.describe");
       await gateway.resolveDeferred("sessions.describe");
       const applicationHandle = await getControlUiContextHandle(page);
@@ -547,8 +505,6 @@ suite.define(() => {
         await applicationHandle.dispose();
       }
 
-      // The delayed swarm child query publishes roster metadata after first paint.
-      // Observe its committed result before measuring stream-driven invalidations.
       const childList = await gateway.waitForRequest("sessions.list", {
         match: { spawnedBy: "agent:main:main" },
       });
@@ -565,8 +521,6 @@ suite.define(() => {
           ),
         )
         .toBe(true);
-      // Exercise the lazy menus and observe rendered readiness, independent of
-      // resource timing entries or whether their modules were already evaluated.
       const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
       await pane.locator(".chat-header-session-menu__trigger").click();
       await heldMenu.request;
@@ -598,8 +552,6 @@ suite.define(() => {
           ),
         )
         .toBe(true);
-      // Sample after the trailing animation frame drained so the batch count
-      // reflects the whole burst, not a mid-render snapshot.
       await expect
         .poll(async () => {
           const before = await readRenderProbe(page);
@@ -612,8 +564,6 @@ suite.define(() => {
         .not.toBeNull();
 
       const probe = await readRenderProbe(page);
-      // Text updates reach the transcript without re-preparing its page or pane.
-      // The visible tail and mutation batches above prove the stream rendered.
       expect(probe.commits).toBe(0);
       expect(probe.mutationBatches).toBeGreaterThanOrEqual(MIN_BURST_MUTATION_BATCHES);
       expect(probe.mutationBatches).toBeLessThanOrEqual(MAX_BURST_MUTATION_BATCHES);
@@ -627,7 +577,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.messages.subscribe");
       const runId = await openStreamingTurn(page, gateway, "tool flood probe");
 
-      // An earlier running call creates the activity group; expand it so the probe sees rows.
       const call0 = { name: "edit", phase: "start", toolCallId: "call-0" };
       for (const [stream, data, seq] of [
         ["item", toolFloodActivity(0, "start"), TOOL_FLOOD_SEQ_SEED - 4],
@@ -700,7 +649,6 @@ suite.define(() => {
       await page.locator(".chat-thread-inner").getByText("rich turn finalized").waitFor();
 
       const cdpSession = await context.newCDPSession(page);
-      // Metric collection requires the domain to be enabled first.
       await cdpSession.send("Performance.enable");
       await cdpSession.send("HeapProfiler.collectGarbage");
       await cdpSession.send("HeapProfiler.collectGarbage");
@@ -734,28 +682,21 @@ suite.define(() => {
       const scopeKey = "chat:v3:agent:main:main\u0000agent:main";
       await composer.fill("seed");
       await page.getByRole("button", { name: "Send message" }).waitFor();
-      // The first saved draft notifies presence subscribers. Drain that transition
-      // before measuring edits to an already-present draft.
       await waitForCommittedComposerDraft(page, scopeKey, "seed", 0);
       const scroll = scrollAwayAndBack
         ? await (async () => {
             const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
             await thread.hover();
-            // Move clear of the end before saving the reader's visible anchor.
             await page.mouse.wheel(0, -200);
             await waitForChatScrollIdle(page);
             const originalTop = await thread.evaluate((element) => element.scrollTop);
             const originalAnchor = await captureTopVisibleVirtualRow(thread);
-            // Real reader input retires end-follow; an 8 px offset is still at the end.
             await page.mouse.wheel(0, -100);
             await expect
               .poll(() => thread.evaluate((element) => element.scrollTop))
               .toBeLessThan(originalTop - 8);
-            // Virtualizer measurements can adjust the wheel's final offset.
             await waitForChatScrollIdle(page);
             const awayTop = await thread.evaluate((element) => element.scrollTop);
-            // Newly measured rows can change absolute offsets. Return the same
-            // visible row to its original position inside the viewport.
             const returnDelta = await thread.evaluate((element, anchor) => {
               const row = [...element.querySelectorAll<HTMLElement>(".chat-virtual-row")].find(
                 (candidate) => candidate.dataset.virtualRowKey === anchor.key,
@@ -779,7 +720,6 @@ suite.define(() => {
             };
           })()
         : null;
-      // Finish startup scrolling before measuring steady-state composer invalidations.
       await waitForChatScrollIdle(page);
       if (scroll) {
         expect(scroll.awayTop).toBeLessThan(scroll.originalTop);
@@ -801,7 +741,8 @@ suite.define(() => {
 
       const send = page.locator(".chat-send-btn--send");
       await composer.fill("");
-      await expect.poll(() => send.isDisabled()).toBe(true);
+      await page.getByRole("button", { name: "Tap to talk", exact: true }).waitFor();
+      expect(await send.count()).toBe(0);
 
       await composer.fill("new draft");
       await expect.poll(() => send.isDisabled()).toBe(false);

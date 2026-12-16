@@ -1,11 +1,11 @@
-// Process-local MCP loopback runtime state for owner/non-owner HTTP access.
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
+import { MCP_LOOPBACK_BEARER_HEADER } from "../shared/mcp-loopback-auth.js";
+
 type McpLoopbackRuntime = {
   port: number;
   ownerToken: string;
-  nonOwnerToken: string;
 };
 
 export type McpLoopbackToolCallTerminalOutcome =
@@ -72,7 +72,6 @@ function observeCapture<T>(observe: () => T): T | undefined {
   try {
     return observe();
   } catch {
-    // Delivery observation is diagnostic; it must not alter request or tool execution.
     return undefined;
   }
 }
@@ -96,7 +95,6 @@ function notifyMcpLoopbackToolCallCaptureActivity(capture: McpLoopbackToolCallCa
   capture.activityWaiters.clear();
 }
 
-/** Start loopback tool-call result capture for one serialized CLI invocation. */
 export function beginMcpLoopbackToolCallCapture({
   captureKey: rawCaptureKey,
   ...observers
@@ -114,28 +112,20 @@ export function beginMcpLoopbackToolCallCapture({
   });
 }
 
-/** Resolve yield state bound to the request's admitted CLI capture generation. */
 export function resolveMcpLoopbackYieldContext(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
-):
-  | {
-      cacheKey: string;
-      onYield: (message: string, acknowledgment?: string) => Promise<void>;
-    }
-  | undefined {
+): { onYield: (message: string, acknowledgment?: string) => Promise<void> } | undefined {
   const capture = captureHandle?.capture;
   if (!capture?.onYield) {
     return undefined;
   }
   return {
-    cacheKey: String(capture.generation),
     onYield: async (message: string, acknowledgment?: string) => {
       await capture.onYield?.(message, acknowledgment);
     },
   };
 }
 
-/** Bind an authenticated HTTP request to the active capture generation before reading its body. */
 export function markMcpLoopbackRequestStarted(
   captureKey: string | undefined,
 ): McpLoopbackRequestCaptureHandle | undefined {
@@ -153,7 +143,6 @@ export function markMcpLoopbackRequestStarted(
   return { capture, classified: false, finished: false };
 }
 
-/** Mark a request body as parsed so it no longer represents an unknown possible send. */
 export function markMcpLoopbackRequestClassified(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
 ): void {
@@ -164,7 +153,6 @@ export function markMcpLoopbackRequestClassified(
   observeCapture(() => captureHandle.capture.onRequestClassified?.());
 }
 
-/** Mark an authenticated request as settled and wake capture drains. */
 export function markMcpLoopbackRequestFinished(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
 ): void {
@@ -178,7 +166,6 @@ export function markMcpLoopbackRequestFinished(
   notifyMcpLoopbackToolCallCaptureActivity(capture);
 }
 
-/** Mark a captured loopback tool call as in flight. */
 export function markMcpLoopbackToolCallStarted(params: {
   captureKey?: string;
   requestCaptureHandle?: McpLoopbackRequestCaptureHandle;
@@ -203,7 +190,6 @@ export function markMcpLoopbackToolCallStarted(params: {
   return { capture, call, correlationId, prepared: false, finished: false };
 }
 
-/** Update an admitted call with the final arguments produced by gateway hooks. */
 export function updateMcpLoopbackToolCallCapture(
   captureHandle: McpLoopbackToolCallCaptureHandle | undefined,
   call: McpLoopbackToolCallStart,
@@ -219,7 +205,6 @@ export function updateMcpLoopbackToolCallCapture(
   });
 }
 
-/** Report a completed call without letting observer failures alter tool execution. */
 export function recordMcpLoopbackToolCallResult(
   params: {
     captureHandle: McpLoopbackToolCallCaptureHandle;
@@ -247,7 +232,6 @@ export function recordMcpLoopbackToolCallResult(
   });
 }
 
-/** Mark a captured loopback tool call as settled and wake idle drains. */
 export function markMcpLoopbackToolCallFinished(
   captureHandle: McpLoopbackToolCallCaptureHandle | undefined,
 ): void {
@@ -279,7 +263,6 @@ async function waitForMcpLoopbackToolCallCaptureActivity(
   }
 }
 
-/** Wait for admitted requests and tool calls to settle before closing their grant. */
 export async function waitForMcpLoopbackToolCallCaptureIdle(
   captureKey: string,
   options: {
@@ -306,22 +289,18 @@ export async function waitForMcpLoopbackToolCallCaptureIdle(
   return true;
 }
 
-/** Clear observers for this capture key. Grant admission is fenced separately. */
 export function clearMcpLoopbackToolCallCapture(captureKey: string): void {
   deleteMcpLoopbackToolCallCapture(captureKey.trim());
 }
 
-/** Return a copy of the active loopback runtime, if one has been installed. */
 export function getActiveMcpLoopbackRuntime(): McpLoopbackRuntime | undefined {
   return activeRuntime ? { ...activeRuntime } : undefined;
 }
 
-/** Install the active loopback runtime used by in-process MCP callers. */
 export function setActiveMcpLoopbackRuntime(runtime: McpLoopbackRuntime): void {
   activeRuntime = { ...runtime };
 }
 
-/** Clear loopback runtime only when the owning token matches the active runtime. */
 export function clearActiveMcpLoopbackRuntimeByOwnerToken(ownerToken: string): void {
   if (activeRuntime?.ownerToken === ownerToken) {
     activeRuntime = undefined;
@@ -329,7 +308,7 @@ export function clearActiveMcpLoopbackRuntimeByOwnerToken(ownerToken: string): v
 }
 
 const MCP_AUTH_HEADERS = {
-  Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}",
+  Authorization: MCP_LOOPBACK_BEARER_HEADER,
 } as const;
 
 const MCP_CAPTURE_HEADERS = {
@@ -349,7 +328,6 @@ function createMcpServerConfig(port: number, headers: Record<string, string>, al
   };
 }
 
-/** Build the MCP server config injected into agents for loopback tool access. */
 export function createMcpLoopbackServerConfig(port: number, options?: { deferTools?: boolean }) {
   return createMcpServerConfig(
     port,

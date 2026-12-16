@@ -1,11 +1,3 @@
-/**
- * Run on each revision with node --import ./scripts/tsx.mjs
- * scripts/perf/model-stream-scheduler-measure.ts --streams 8 --events 2000.
- * Add --allocations for a separate sampled-allocation pass; its GC/CPU is diagnostic.
- * Eight concurrent provider iterators exercise readiness and the shared event budget.
- * No model service is contacted. Use --events 20000 for the counterbalanced
- * timing and allocation comparisons.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -16,6 +8,7 @@ import {
   iterateModelStream,
   withProviderResponseHook,
 } from "../../packages/ai/src/transports/transport-stream-shared.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -64,12 +57,7 @@ const observer = new PerformanceObserver((list) => {
 observer.observe({ entryTypes: ["gc"] });
 const inspector = values.allocations ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const before = process.memoryUsage();
 const cpu = process.threadCpuUsage();

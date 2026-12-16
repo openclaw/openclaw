@@ -87,8 +87,6 @@ it("disables background memory indexing while keeping the OpenAI provider enable
   );
   expect(result.status, result.stderr).toBe(0);
   const config = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
-  // An allowlist alone does not disable the implicit memory slot. Its startup
-  // catch-up reads would restore the fixture before the chat recall boundary.
   expect(resolveSlotSelection("memory", config.plugins.slots?.memory)).toEqual({ kind: "off" });
   expect(config.plugins.enabled).toBe(true);
   expect(config.plugins.entries.openai.enabled).toBe(true);

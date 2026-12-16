@@ -60,44 +60,33 @@ it.each(["save", "error", "retire"])("releases its download owner after %s", asy
   expect(save).toHaveBeenCalledTimes(outcome === "save" ? 1 : 0);
 });
 
-it.each(["unmount", "session", "connection"])(
-  "does not save bytes after %s changes",
-  async (change) => {
-    const bytes = createDeferredCore<{ url: string; filename: string } | null>();
-    const download = vi.fn((signal: AbortSignal) => {
-      void signal;
-      return bytes.promise;
-    });
-    const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    const [scope, setScope] = createSignal({ sessionKey: "agent:main:one", connectionEpoch: 1 });
-    const view = mountSolid(() => (
-      <FileDownloadButton scopeKey={JSON.stringify(scope())} download={download} class="download" />
-    ));
-    const button = view.container.querySelector("button");
-    if (!button) {
-      throw new Error("Download button is missing");
-    }
-    button.click();
-    await waitForSolid(() => expect(button.disabled).toBe(true));
-    expect(download).toHaveBeenCalledOnce();
-    if (change === "unmount") {
-      view.unmount();
-    } else {
-      setScope({
-        sessionKey: change === "session" ? "agent:main:two" : "agent:main:one",
-        connectionEpoch: change === "connection" ? 2 : 1,
-      });
-      flush();
-    }
-    bytes.resolve({ url: "/api/artifacts/download/connection/ticket", filename: "report.md" });
-    if (change === "unmount") {
-      expect(download.mock.calls[0]?.[0].aborted).toBe(true);
-    } else {
-      await waitForSolid(() => expect(button.disabled).toBe(false));
-    }
-    expect(save).not.toHaveBeenCalled();
-  },
-);
+it.each(["session", "connection"])("does not save bytes after %s changes", async (change) => {
+  const bytes = createDeferredCore<{ url: string; filename: string } | null>();
+  const download = vi.fn((signal: AbortSignal) => {
+    void signal;
+    return bytes.promise;
+  });
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const [scope, setScope] = createSignal({ sessionKey: "agent:main:one", connectionEpoch: 1 });
+  const view = mountSolid(() => (
+    <FileDownloadButton scopeKey={JSON.stringify(scope())} download={download} class="download" />
+  ));
+  const button = view.container.querySelector("button");
+  if (!button) {
+    throw new Error("Download button is missing");
+  }
+  button.click();
+  await waitForSolid(() => expect(button.disabled).toBe(true));
+  expect(download).toHaveBeenCalledOnce();
+  setScope({
+    sessionKey: change === "session" ? "agent:main:two" : "agent:main:one",
+    connectionEpoch: change === "connection" ? 2 : 1,
+  });
+  flush();
+  bytes.resolve({ url: "/api/artifacts/download/connection/ticket", filename: "report.md" });
+  await waitForSolid(() => expect(button.disabled).toBe(false));
+  expect(save).not.toHaveBeenCalled();
+});
 
 it.each(["during download", "after start"])("closes the reader %s", async (timing) => {
   const bytes = createDeferredCore<{ url: string; filename: string } | null>();

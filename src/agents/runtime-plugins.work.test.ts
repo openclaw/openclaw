@@ -32,7 +32,6 @@ it.each(["settled", "retained"] as const)(
             new PluginRuntimeCloseRetainedError(new Error("host resource release is unfinished")),
           ])
         : new Error("host resources released with a cleanup warning");
-    // The missing inspection owner rejects after acquisition. The loader still owns cleanup.
     loader.acquire.mockResolvedValueOnce({
       registry,
       release: () => {
@@ -67,7 +66,6 @@ it.each(["settled", "retained"] as const)(
     } finally {
       cleanup.reject(cleanupError);
       await observed;
-      // This fixture has no prepared lifetime or physical resources; markers grant no custody.
       await instance.dispose();
     }
   },

@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, Page, Response } from "playwright-core";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { readCdpCurrentHistoryUrl } from "./cdp-page-session.js";
 import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import {
   appendCdpPath,
@@ -23,6 +24,10 @@ import {
   type BrowserNavigationPolicyOptions,
 } from "./navigation-guard.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
+import {
+  filterObservedBrowserState,
+  type BrowserObservationPolicy,
+} from "./pw-observation-policy.js";
 import {
   clearBlockedPageRef,
   clearBlockedPageRefsForCdpUrl,
@@ -62,29 +67,51 @@ import { guardHeadlessContexts } from "./pw-session-webauthn.js";
 import {
   BROWSER_REF_MARKER_ATTRIBUTE,
   readDocumentIdentitiesForPage,
+  withPageScopedCdpClient,
 } from "./pw-session.page-cdp.js";
 import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab-store.js";
 
-/** Opening navigation budget when the caller does not request one. */
 const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
 
-export async function getObservedBrowserStateViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
-}): Promise<BrowserObservedState> {
+export async function getObservedBrowserStateViaPlaywright(
+  opts: BrowserObservationPolicy & {
+    cdpUrl: string;
+    targetId?: string;
+    cdpPolicy: SsrFPolicy;
+  },
+): Promise<BrowserObservedState> {
   const page = await getPageForTargetId(opts);
-  return getObservedBrowserStateForPage(page);
+  return await filterObservedBrowserState(getObservedBrowserStateForPage(page), opts);
 }
 
-/** Resolve a page and read its committed document identities. */
 export async function getDocumentIdentitiesViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }) {
   const page = await getPageForTargetId(opts);
-  return await readDocumentIdentitiesForPage(page, opts.timeoutMs);
+  return await readDocumentIdentitiesForPage(page, opts.timeoutMs, opts.signal);
+}
+
+export async function getCurrentHistoryUrlViaPlaywright(opts: {
+  cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
+  targetId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}) {
+  opts.signal?.throwIfAborted();
+  const page = await getPageForTargetId(opts);
+  const url = await withPageScopedCdpClient({
+    page,
+    fn: readCdpCurrentHistoryUrl,
+    timeoutMs: opts.timeoutMs,
+    signal: opts.signal,
+  });
+  opts.signal?.throwIfAborted();
+  return url;
 }
 
 export function refLocator(page: Page, ref: string) {
@@ -111,8 +138,6 @@ export function refLocator(page: Page, ref: string) {
     if (info.domMarker) {
       return scope.locator(`[${BROWSER_REF_MARKER_ATTRIBUTE}="${normalized}"]`);
     }
-    // Playwright omits empty names and names over 900 UTF-16 units from ARIA text.
-    // Match that exact bucket before nth; raw AX names (including "") stay explicit.
     const locator = scope.getByRole(info.role as never, {
       name: info.name ?? /^$|^.{901,}$/s,
       exact: true,
@@ -123,7 +148,6 @@ export function refLocator(page: Page, ref: string) {
   return page.locator(`aria-ref=${normalized}`);
 }
 
-/** Close one or all cached Playwright browser connections. */
 export async function closePlaywrightBrowserConnection(opts?: { cdpUrl?: string }): Promise<void> {
   const normalized = opts?.cdpUrl ? normalizeCdpUrl(opts.cdpUrl) : null;
 
@@ -158,11 +182,11 @@ function cdpSocketNeedsAttach(wsUrl: string): boolean {
 async function tryTerminateExecutionViaCdp(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   isCurrent: () => boolean;
 }): Promise<void> {
-  await assertCdpEndpointAllowed(opts.cdpUrl, opts.ssrfPolicy);
-  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.ssrfPolicy);
+  await assertCdpEndpointAllowed(opts.cdpUrl, opts.cdpPolicy);
+  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.cdpPolicy);
   const cdpHttpBase = normalizeCdpHttpBaseForJsonEndpoints(opts.cdpUrl);
   const listUrl = appendCdpPath(cdpHttpBase, "/json/list");
 
@@ -207,7 +231,6 @@ async function tryTerminateExecutionViaCdp(opts: {
         await send("Runtime.terminateExecution", undefined, sessionId);
       }
       if (sessionId) {
-        // Best-effort cleanup; not required for termination to take effect.
         void send("Target.detachFromTarget", { sessionId }).catch(() => {});
       }
     },
@@ -215,14 +238,11 @@ async function tryTerminateExecutionViaCdp(opts: {
   );
 }
 
-// Closing Playwright's shared Connection would prevent later reconnects. Retire
-// only this browser adapter, and let the next action establish a fresh CDP socket.
-/** Force-disconnect a Playwright connection to unblock a stuck target operation. */
 export async function forceDisconnectPlaywrightForTarget(opts: {
   cdpUrl: string;
   page: Page;
   targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
 }): Promise<void> {
   const normalized = normalizeCdpUrl(opts.cdpUrl);
   const browser = opts.page.context().browser();
@@ -231,19 +251,16 @@ export async function forceDisconnectPlaywrightForTarget(opts: {
     return;
   }
 
-  // Best-effort: kill any stuck JS to unblock the target's execution context before we
-  // disconnect Playwright's CDP connection.
   const targetId = normalizeOptionalString(opts.targetId) ?? "";
   if (targetId) {
     await tryTerminateExecutionViaCdp({
       cdpUrl: normalized,
       targetId,
-      ssrfPolicy: opts.ssrfPolicy,
+      cdpPolicy: opts.cdpPolicy,
       isCurrent: () => cachedByCdpUrl.get(normalized) === cur,
     }).catch(() => {});
   }
 
-  // Fire-and-forget: don't await because browser.close() may hang on the stuck CDP pipe.
   evictStalePlaywrightBrowserConnection(normalized, browser);
 }
 
@@ -251,12 +268,12 @@ async function withPlaywrightSafeReadReconnect<T>(
   opts: {
     cdpUrl: string;
     engine?: BrowserEngineId;
-    ssrfPolicy?: SsrFPolicy;
+    cdpPolicy: SsrFPolicy;
     signal: AbortSignal;
   },
   run: (browser: Browser) => Promise<T>,
 ): Promise<T> {
-  const connected = await connectBrowser(opts.cdpUrl, opts.ssrfPolicy, undefined, opts.engine);
+  const connected = await connectBrowser(opts.cdpUrl, opts.cdpPolicy, undefined, opts.engine);
   try {
     return await run(connected.browser);
   } catch (err) {
@@ -271,16 +288,15 @@ async function withPlaywrightSafeReadReconnect<T>(
     if (opts.signal.aborted) {
       throw err;
     }
-    const retry = await connectBrowser(opts.cdpUrl, opts.ssrfPolicy, undefined, opts.engine);
+    const retry = await connectBrowser(opts.cdpUrl, opts.cdpPolicy, undefined, opts.engine);
     return await run(retry.browser);
   }
 }
 
-/** List pages through the persistent Playwright connection. */
 export async function listPagesViaPlaywright(opts: {
   cdpUrl: string;
   engine?: BrowserEngineId;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   timeoutMs?: number;
   requireCompleteTargetList?: boolean;
   signal?: AbortSignal;
@@ -312,7 +328,7 @@ export async function listPagesViaPlaywright(opts: {
   try {
     return await racePromiseWithAbortSignal(
       withPlaywrightSafeReadReconnect(
-        { cdpUrl: opts.cdpUrl, ssrfPolicy: opts.ssrfPolicy, signal, engine: opts.engine },
+        { cdpUrl: opts.cdpUrl, cdpPolicy: opts.cdpPolicy, signal, engine: opts.engine },
         async (browser) => {
           signal.throwIfAborted();
           const contexts = opts.requireCompleteTargetList ? browser.contexts() : [];
@@ -339,8 +355,6 @@ export async function listPagesViaPlaywright(opts: {
             disconnected = true;
             wake();
           };
-          // CDP discovery can finish before Playwright initializes and publishes each Page.
-          // Subscribe before discovery so publication during either read cannot be lost.
           for (const context of contexts) {
             context.on("page", onPage);
             for (const page of context.pages()) {
@@ -442,8 +456,6 @@ export async function listPagesViaPlaywright(opts: {
                 nativeTargetIds = await readNativeTargetIds();
               }
               const remainingTargetIds = nativeTargetIds ? new Set(nativeTargetIds) : undefined;
-              // Keep page order and native snapshot identities. A quarantined Page reference
-              // cannot identify a missing native target without exposing its metadata.
               const resolvedPages = pageResults.flatMap((result) =>
                 result.status === "available" &&
                 (!remainingTargetIds || remainingTargetIds.delete(result.page.targetId))
@@ -484,19 +496,15 @@ export async function listPagesViaPlaywright(opts: {
   }
 }
 
-/** Create a page and hand its exact cleanup operation to the adopting owner. */
 export async function createPageViaPlaywright(
   opts: {
     cdpUrl: string;
     engine?: BrowserEngineId;
     url: string;
-    cdpPolicy?: SsrFPolicy;
+    cdpPolicy: SsrFPolicy;
     signal?: AbortSignal;
-    /** Caller authority is checked at each effect boundary, independently of cancellation. */
     assertCurrent?: () => void;
-    /** Own an empty context; never reuse profile cookies for a session-scoped dashboard. */
     isolatedContext?: true;
-    /** Launch-owner fact for managed headless Chromium. */
     headless?: true;
     timeoutMs?: number;
   } & BrowserNavigationPolicyOptions,
@@ -522,13 +530,11 @@ export async function createPageViaPlaywright(
   assertCurrent();
   const { browser, engine, headless } = await connectBrowser(
     opts.cdpUrl,
-    opts.cdpPolicy ?? opts.ssrfPolicy,
+    opts.cdpPolicy,
     undefined,
     opts.engine,
   );
   assertCurrent();
-  // Refusing a second connection-scoped page must not close the existing one.
-  // Keep this check before allocation and outside the new-page cleanup owner.
   const adapter = resolveBrowserEngine(engine);
   if (
     adapter.maxPagesPerConnection !== undefined &&
@@ -554,7 +560,6 @@ export async function createPageViaPlaywright(
   };
   let abortCleanup: Promise<void> | undefined;
   const onAbort = () => {
-    // This owner may interrupt its new page, never the shared browser context.
     abortCleanup = close().catch(() => {});
   };
   let navigationClosedBlockedTarget = false;
@@ -567,7 +572,6 @@ export async function createPageViaPlaywright(
     }
     page = await context.newPage();
     opts.signal?.addEventListener("abort", onAbort, { once: true });
-    // Cancellation during allocation still owns the page that just arrived.
     assertCurrent();
     ensurePageState(page);
     clearBlockedPageRef(opts.cdpUrl, page);
@@ -590,10 +594,7 @@ export async function createPageViaPlaywright(
           assertPageCurrent: assertCurrent,
         });
       } catch (error) {
-        // Guarded navigation already owns close/quarantine for a policy denial.
         navigationClosedBlockedTarget = isPolicyDenyNavigationError(error);
-        // A committed page can be usable while subresources still delay load.
-        // Return it through normal adoption after the same safety checks.
         if (
           !(error instanceof getPlaywrightCore().errors.TimeoutError) ||
           page.isClosed() ||
@@ -640,21 +641,16 @@ export async function createPageViaPlaywright(
   }
 }
 
-/**
- * Close a page/tab by targetId using the persistent Playwright connection.
- * Used for remote profiles where HTTP-based /json/close is ephemeral.
- */
 export async function closePageByTargetIdViaPlaywright(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   signal?: AbortSignal;
 }): Promise<void> {
   const page = await getPageForTargetId(opts);
   await closeResolvedPageViaPlaywright(page, opts);
 }
 
-/** Close an already resolved page without bypassing dashboard or connection ownership. */
 export async function closeResolvedPageViaPlaywright(
   page: Page,
   opts: {
@@ -688,14 +684,10 @@ export async function closeResolvedPageViaPlaywright(
   );
 }
 
-/**
- * Focus a page/tab by targetId using the persistent Playwright connection.
- * Used for remote profiles where HTTP-based /json/activate can be ephemeral.
- */
 export async function focusPageByTargetIdViaPlaywright(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   signal?: AbortSignal;
   assertCurrent?: () => void | Promise<void>;
 }): Promise<void> {

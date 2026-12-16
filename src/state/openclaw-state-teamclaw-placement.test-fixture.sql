@@ -1,4 +1,3 @@
--- Historical TeamClaw v21 table contract, without user data.
 CREATE TABLE IF NOT EXISTS worker_session_placements (
   session_id TEXT NOT NULL PRIMARY KEY,
   agent_id TEXT NOT NULL,

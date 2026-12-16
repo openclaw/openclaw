@@ -53,7 +53,6 @@ type WorkerEvent = {
   [Method in keyof WorkerEvents]: { method: Method; params: WorkerEvents[Method] };
 }[keyof WorkerEvents];
 
-/** Page-target emulation does not reach fetches made by the production service worker. */
 export async function emulateNavigationWorkerNetwork(
   browser: Browser,
   conditions: NavigationNetworkConditions,
@@ -106,8 +105,6 @@ export async function emulateNavigationWorkerNetwork(
       event.message,
     );
     if (!("id" in message)) {
-      // Other enabled domains may notify without params. Only the Network
-      // events below carry the request identity this collector understands.
       if (
         ![
           "Network.requestWillBeSent",
@@ -203,8 +200,6 @@ export async function emulateNavigationWorkerNetwork(
       }
       attaching.add(targetId);
       void (async () => {
-        // Browser auto-attach requires flat sessions. A second public, non-flat
-        // attachment provides sendMessageToTarget without Playwright internals.
         const { sessionId }: { sessionId: string } = await cdp.send("Target.attachToTarget", {
           targetId,
           flatten: false,
@@ -216,8 +211,6 @@ export async function emulateNavigationWorkerNetwork(
           try {
             await send(sessionId, "Runtime.runIfWaitingForDebugger");
           } finally {
-            // The original flat session owns the worker startup throttle. Release
-            // that attachment only after its replacement has applied the profile.
             await cdp.send("Target.detachFromTarget", { sessionId: event.sessionId });
           }
         }
@@ -238,8 +231,6 @@ export async function emulateNavigationWorkerNetwork(
     snapshot() {
       return {
         requests: requests.map((request) => ({ ...request })),
-        // Finished totals include headers; incomplete/aborted transfers retain
-        // their observed body bytes instead of falsely appearing free.
         observedBytes: requests.reduce(
           (total, request) => total + Math.max(request.encodedBytes ?? 0, request.receivedBytes),
           0,

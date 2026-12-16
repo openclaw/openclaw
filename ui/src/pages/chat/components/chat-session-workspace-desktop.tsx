@@ -42,7 +42,7 @@ import {
   type SessionFileEntry,
 } from "./chat-session-workspace-session-files.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
-import { hasTranscriptAttachments } from "./chat-transcript-attachments.ts";
+import { hasTranscriptAttachments, representedArtifactIds } from "./chat-transcript-attachments.ts";
 import "../../../styles/session-panel-rail.css";
 import "./chat-session-workspace-desktop.css";
 import { FileDisclosure } from "./file-disclosure.tsx";
@@ -105,8 +105,7 @@ const sessionAttachment = (entry: SessionFileEntry) =>
 
 export function DesktopWorkspaceContents(props: { workspace: SessionWorkspaceProps }) {
   const presented = useContext(ContentPresentation);
-  // Catalog layout does not grant desktop reader/pinning behavior to an imported session.
-  const defaultCatalog = () => props.workspace.presentation === undefined;
+  const defaultCatalog = createMemo(() => props.workspace.presentation === undefined);
   const sessionDisplay = () =>
     defaultCatalog()
       ? SESSION_FILES_DISPLAY_DEFAULTS
@@ -118,53 +117,42 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
   const [treeScroll, setTreeScroll] = createSignal<HTMLDivElement>();
   const [treeContent, setTreeContent] = createSignal<HTMLElement>();
   const [sessionScroll, setSessionScroll] = createSignal<HTMLDivElement>();
-  // Directory records mutate in place; retain only the immutable browser inputs
-  // so navigation publications do not rebuild and re-sort the complete tree.
-  const catalogInputs = createMemo(
-    () => ({
-      list: props.workspace.list,
-      directories: Object.fromEntries(
-        Object.entries(props.workspace.directories ?? {}).map(([path, directory]) => [
-          path,
-          { browser: directory.browser },
-        ]),
-      ),
-    }),
+  const list = createMemo(() => props.workspace.list);
+  const directoryBrowsers = createMemo(
+    () =>
+      defaultCatalog()
+        ? []
+        : Object.values(props.workspace.directories ?? {})
+            .map((directory) => directory.browser)
+            .filter((browser) => browser !== undefined),
     {
-      equals: (previous, next) => {
-        const paths = Object.keys(next.directories);
-        return (
-          previous.list === next.list &&
-          Object.keys(previous.directories).length === paths.length &&
-          paths.every(
-            (path) => previous.directories[path]?.browser === next.directories[path]?.browser,
-          )
-        );
-      },
+      equals: (previous, next) =>
+        previous.length === next.length && previous.every((browser, i) => browser === next[i]),
     },
   );
   const catalog = createMemo(() =>
-    projectWorkspaceCatalog(
-      catalogInputs().list,
-      defaultCatalog() ? {} : catalogInputs().directories,
-      defaultCatalog() ? "session" : "project",
-    ),
+    projectWorkspaceCatalog(list(), directoryBrowsers(), defaultCatalog() ? "session" : "project"),
   );
   const navigation = () => props.workspace.navigation;
-  // Default Files leaves catalog visibility to its panel, not desktop navigation.
   const treeVisible = () => defaultCatalog() || navigation()?.treeVisible !== false;
   const searching = () =>
     defaultCatalog() ? Boolean(props.workspace.browserSearch.trim()) : navigation()?.searchOpen;
   const root = () => props.workspace.browserPath;
+  const searchArtifacts = createMemo(() =>
+    representedArtifactIds(
+      props.workspace.transcriptAttachments?.entries,
+      props.workspace.browserSearch,
+    ),
+  );
   const searchResults = createMemo(() =>
     workspaceCatalogSearch(
       props.workspace.list,
       props.workspace.browserSearch,
       defaultCatalog() ? "session" : "project",
+    ).filter(
+      (file) => defaultCatalog() || !file.artifactId || !searchArtifacts().has(file.artifactId),
     ),
   );
-  // Browser rows belong to the accepted native snapshot, not the requested query.
-  // Keep their owners until the next admitted reply; session rows filter immediately.
   const projectRows = createProjection(() => [...catalog().project.values()], [], { key: "key" });
   const projectByPath = createMemo(
     () => new Map(projectRows.map((row) => [row.workspacePath ?? row.path, row])),
@@ -252,7 +240,6 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
     directoryBrowser(root())?.parentPath ??
     (unavailableFolder() ? root().slice(0, Math.max(0, root().lastIndexOf("/"))) : null);
   let restoreSearchFocus = false;
-  // Focus after visibility commits, only when search changes state.
   createPendingFocus(() => Boolean(navigation()?.searchOpen), {
     requested: (open, previous) => open !== (previous ?? false),
     focus: (open) => {
@@ -264,8 +251,6 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
       }
     },
   });
-  // Restore on navigation/reveal, not every snapshot: native scroll events can
-  // reach the owner after a folder click has already published its snapshot.
   const savedScroll = createMemo(() => ({
     tree: navigation()?.treeScroll,
     session: navigation()?.sessionScroll,

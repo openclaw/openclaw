@@ -1,45 +1,3 @@
-/**
- * Measure real prepare_pr Git acquisition and reconciliation with synthetic GitHub I/O.
- *
- * node scripts/perf/github-publication-pause-measure.ts --seed <new-directory>
- * node scripts/perf/github-publication-pause-measure.ts --freeze-source <new-directory> --revision <base>
- * node scripts/perf/github-publication-pause-measure.ts --freeze-source <new-directory>
- * node scripts/perf/github-publication-pause-measure.ts --source-root <frozen-directory>
- *   --fixture <seed-directory> --output <new-result-directory>
- * Add --native-image <installed-image-id> for a real Docker guest and heartbeat;
- * use --temporary-root <short-existing-directory> to place fixtures off the OS disk.
- *
- * --retry-entries 4000 measures recovery after review-base preparation fails,
- * with that many imported files partially staged at their pre-refresh entries.
- * Reports native Git counts, lease-current read cost and longest async callback.
- * Run two baseline controls, then five interleaved A/B pairs. Allocation profiling
- * is a separate pass (--allocation), never mixed with unprofiled timing samples.
- * Reports existing worker-message counters before/after the action, including
- * unmeasured messages; known payload bytes are not complete wire-byte totals.
- * --traffic separately measures V8-serializable main-boundary envelopes (shared
- * memory and message ports counted as handles); exclude it from timing/allocation.
- * cgroupCpuMs includes subprocesses; use an isolated cgroup v2 mount rooted at the
- * benchmark's cgroup. Other cgroup layouts report null.
- * The unchanged tree has 62k files/1.1 GB. Its upstream adds 512 MiB of unique
- * historical objects then replaces them with small current files. This local Git
- * server declines filtering, so the real fetch downloads history while the final
- * working-tree delta remains below existing reconciliation limits. Empty 62k-file
- * imports exceed the 50k changed-path limit; 512 MiB incompressible current deltas
- * exceed the 256 MiB result-pack limit. Neither limit is changed by this fixture.
- *
- * Without --native-image container I/O is the simulated engine boundary: frozen
- * intervals are owner pause requests. Native Docker mounts the same projection,
- * executes guest shell calls, and measures heartbeat gaps. For native Linux/btrfs,
- * place source, fixture and temporary roots there and select --native-engine podman.
- * Nested Podman uses no guest resource limits; guest cgroup CPU is reported unavailable.
- * Git, agent action, authority, workspace storage, and reconciliation are real.
- * Uses synthetic state with no model or external GitHub calls.
- * An optional fixture/state/agents tree from team-shape-fixture is cloned before
- * fixture admission, outside timing. Reports exclusive owner phases by paused state.
- * Seed it with scripts/perf/team-shape-fixture.ts --state-dir <fixture>/state
- * --sessions 10000 --runs 0 --approvals 0 --cron 0 --projects 0 --transcript-mib 12288
- * using node --import ./scripts/tsx.mjs; wait for completion before any arm.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomFillSync } from "node:crypto";
@@ -63,6 +21,7 @@ const { values } = parseArgs({
     "file-bytes": { type: "string", default: "17742" },
     "history-mib": { type: "string", default: "512" },
     "retry-entries": { type: "string", default: "0" },
+    snapshot: { type: "boolean", default: false },
     allocation: { type: "boolean", default: false },
     traffic: { type: "boolean", default: false },
     "native-image": { type: "string" },
@@ -101,7 +60,6 @@ if (values.seed) {
     fs.writeFileSync(path.join(directory, String(index).padStart(6, "0") + ".txt"), bytes);
   }
   const hashes: Record<string, string> = {};
-  // Preserve identical random bytes across every arm; only this seed is random.
   for (let index = 0, remaining = historyMiB; remaining > 0; index++) {
     const bytes = randomFillSync(Buffer.alloc(Math.min(32, remaining) * 1024 ** 2));
     const name = "history-" + index + ".bin";
@@ -162,6 +120,7 @@ it("measures immutable object acquisition beside a live guest", async () => {
   if (nativeImage) {
     await docker(["run", "--detach", "--name", nativeName, "--network=none", "--cap-drop=ALL", ...(nativeEngine === "docker" ? ["--memory=256m", "--cpus=1"] : []), "--env", "GIT_AUTHOR_NAME=Fixture", "--env", "GIT_COMMITTER_NAME=Fixture", "--env", "GIT_AUTHOR_EMAIL=fixture@example.test", "--env", "GIT_COMMITTER_EMAIL=fixture@example.test", "--mount", "type=bind,src=" + f.projection + ",dst=" + f.projection, "--workdir", f.projection, nativeImage, "node", "-e", "const fs=require('fs');setInterval(()=>fs.appendFileSync('.git/pause-proof-heartbeat.jsonl',String(Date.now())+'\\n'),25)"]);
     onTestFinished(async () => { await docker(["rm", "--force", nativeName]); });
+    await docker(["exec", nativeName, "node", "-e", "require('fs').writeFileSync('.git/pause-proof-heartbeat.jsonl', String(Date.now()) + '\\n')"]);
     f.sandbox.backend!.runShellCommand = async ({ script, args, stdin }) => {
       const result = await docker(["exec", "--interactive", "--workdir", f.projection, nativeName, "sh", "-c", script, "sandbox-fixture", ...(args ?? [])], stdin, true);
       return { code: result.code, stdout: Buffer.from(result.stdout), stderr: Buffer.from(result.stderr) };
@@ -169,19 +128,37 @@ it("measures immutable object acquisition beside a live guest", async () => {
   }
   const runtime = await bindFixtureRuntime(f);
   using _projection = runtime.projection;
-  const upstream = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
-  await upstream("config", "gc.auto", "0");
-  await upstream("config", "uploadpack.allowFilter", "false");
-  await upstream("checkout", "topic/existing");
-  await fs.cp(path.join(fixtureRoot, "history"), path.join(f.upstream, "history"), { recursive: true });
-  await upstream("add", "history");
-  await upstream("-c", "pack.window=0", "commit", "-m", "Synthetic historical object population");
-  for (const name of Object.keys(seed.hashes)) {
-    await fs.writeFile(path.join(f.upstream, "history", name), "current synthetic contents\n");
+  const snapshotMode = process.env.OPENCLAW_PUBLICATION_PAUSE_SNAPSHOT === "1";
+  const { captureGitHubPublicationWorkspaceSnapshot } = await import("./github-publication-git-transport.js");
+  const snapshotFiles = Math.min(1000, seed.files);
+  const snapshotContents = "synthetic publication edit\n".padEnd(seed.fileBytes, "y");
+  if (snapshotMode) {
+    // Real PR preparation leaves the canonical index populated by read-tree,
+    // without the file-stat cache that a fixture's ordinary checkout supplies.
+    await f.invoke();
+    for (let index = 0; index < snapshotFiles; index++) {
+      await fs.writeFile(path.join(f.projection, "payload", String(Math.floor(index / 100)).padStart(4, "0"), String(index).padStart(6, "0") + ".txt"), snapshotContents);
+      await fs.writeFile(path.join(f.projection, "untracked-" + index + ".txt"), snapshotContents);
+    }
   }
-  await upstream("add", "history");
-  await upstream("commit", "-m", "Keep small current files");
-  let head = await f.advanceHead({ "pr.txt": "current PR contents\n" });
+  const sourceIndex = path.resolve(f.cwd, await f.git("rev-parse", "--git-path", "index"));
+  const sourceIndexBytes = await fs.readFile(sourceIndex);
+  const upstream = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+  let head = "";
+  if (!snapshotMode) {
+    await upstream("config", "gc.auto", "0");
+    await upstream("config", "uploadpack.allowFilter", "false");
+    await upstream("checkout", "topic/existing");
+    await fs.cp(path.join(fixtureRoot, "history"), path.join(f.upstream, "history"), { recursive: true });
+    await upstream("add", "history");
+    await upstream("-c", "pack.window=0", "commit", "-m", "Synthetic historical object population");
+    for (const name of Object.keys(seed.hashes)) {
+      await fs.writeFile(path.join(f.upstream, "history", name), "current synthetic contents\n");
+    }
+    await upstream("add", "history");
+    await upstream("commit", "-m", "Keep small current files");
+    head = await f.advanceHead({ "pr.txt": "current PR contents\n" });
+  }
   console.log("publication-pause: upstream history ready");
   const retryEntries = Number(process.env.OPENCLAW_PUBLICATION_PAUSE_RETRY_ENTRIES ?? 0);
   const retryFiles: Record<string, string> = {};
@@ -365,7 +342,9 @@ it("measures immutable object acquisition beside a live guest", async () => {
   let outcome: unknown;
   let failure: string | undefined;
   try {
-    outcome = await f.invoke();
+    outcome = snapshotMode
+      ? await captureGitHubPublicationWorkspaceSnapshot({ cwd: f.cwd })
+      : await f.invoke();
   } catch (error) {
     failure = String(error);
   }
@@ -405,7 +384,7 @@ it("measures immutable object acquisition beside a live guest", async () => {
     ? (await fs.readFile(path.join(f.projection, ".git/pause-proof-heartbeat.jsonl"), "utf8")).trim().split("\n").slice(Math.max(0, heartbeatStart - 1)).map(Number)
     : [];
   const report = {
-    fixture: seed, retryEntries, gitCommands, currentReads, longestTaskMs,
+    fixture: seed, snapshotMode, retryEntries, gitCommands, currentReads, longestTaskMs,
     qualification: nativeImage
       ? "Registered action with synthetic GitHub; native container, Git and workspace owners; filesystem type and synthetic database bytes reported separately"
       : "Registered action with synthetic GitHub and simulated container engine; real Git fetch and workspace owners; local filesystem, no native guest or btrfs claim",
@@ -431,6 +410,19 @@ it("measures immutable object acquisition beside a live guest", async () => {
       expect(counter.messages).toBeGreaterThan(0);
       expect(counter.unsupported).toBe(0);
     }
+  }
+  if (snapshotMode) {
+    const snapshot = outcome as { workspaceTree: string };
+    expect(await fs.readFile(sourceIndex)).toEqual(sourceIndexBytes);
+    const paths = (await f.git("ls-tree", "-r", "--name-only", snapshot.workspaceTree)).split("\n");
+    expect(paths.filter(name => name.startsWith("untracked-"))).toHaveLength(snapshotFiles);
+    for (const name of ["payload/0000/000000.txt", "untracked-0.txt"]) {
+      expect(await f.git("show", snapshot.workspaceTree + ":" + name)).toBe(snapshotContents);
+    }
+    expect(runtime.isPaused()).toBe(false);
+    report.verified = true;
+    await fs.writeFile(path.join(output, "report.json"), JSON.stringify(report, null, 2));
+    return;
   }
   expect(outcome).toMatchObject({ status: "prepared", headCommit: head });
   expect(runtime.isPaused()).toBe(false);
@@ -499,7 +491,6 @@ if (values["freeze-source"] || values["refresh-harness"]) {
       ].join("\n"),
     ),
   );
-  // Measurement only: large local fetches can exceed the small fixture transport deadline.
   fs.writeFileSync(
     support,
     fs.readFileSync(support, "utf8").replaceAll("timeoutMs: 10_000,", "timeoutMs: 180_000,"),
@@ -555,7 +546,7 @@ if (values["freeze-source"] || values["refresh-harness"]) {
     testSha256: createHash("sha256").update(fixtureTest).digest("hex"),
     ownerSha256: createHash("sha256")
       .update(
-        fs.readFileSync(path.join(destination, "src/gateway/github-publication-base-refresh.ts")),
+        fs.readFileSync(path.join(destination, "src/gateway/github-pr-workspace-preparation.ts")),
       )
       .digest("hex"),
     overlays: Object.fromEntries(
@@ -604,6 +595,7 @@ try {
         OPENCLAW_VITEST_RUNTIME: "node",
         OPENCLAW_PUBLICATION_PAUSE_FIXTURE: path.resolve(values.fixture),
         OPENCLAW_PUBLICATION_PAUSE_OUTPUT: output,
+        OPENCLAW_PUBLICATION_PAUSE_SNAPSHOT: values.snapshot ? "1" : "0",
         OPENCLAW_PUBLICATION_PAUSE_ALLOCATION: values.allocation ? "1" : "0",
         OPENCLAW_PUBLICATION_PAUSE_TRAFFIC: values.traffic ? "1" : "0",
         OPENCLAW_PUBLICATION_PAUSE_RETRY_ENTRIES: values["retry-entries"],

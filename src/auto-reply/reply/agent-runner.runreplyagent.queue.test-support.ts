@@ -12,7 +12,6 @@ import {
 } from "./queue/enqueue.js";
 import { clearFollowupQueue } from "./queue/state.js";
 
-/** Real source custody with observable scheduling, not simulated queue publication. */
 export function createReplyQueueFixture() {
   const sources = new Set<FollowupRun>();
   const fallback = vi.fn();
@@ -24,14 +23,13 @@ export function createReplyQueueFixture() {
       sources.add(source);
     },
     async settle() {
-      // Join real cleanup before deleting stores or resetting the next case.
       const mailboxes = new Set(
         [...sources].flatMap((source) =>
           source.controllerInput ? [source.controllerInput.mailbox] : [],
         ),
       );
       for (const mailbox of mailboxes) {
-        clearFollowupQueue(mailbox.key, mailbox);
+        clearFollowupQueue(mailbox.key, "reset", mailbox);
       }
       await Promise.allSettled(
         [...sources].flatMap((source) => {

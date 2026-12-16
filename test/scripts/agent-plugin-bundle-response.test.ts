@@ -13,24 +13,11 @@ type Round = { name: string; args: Record<string, unknown>; value: unknown };
 const parameters = { type: "object", properties: {}, additionalProperties: false };
 const described = (patch = {}) => ({ ...target, parameters: { ...parameters, ...patch } });
 
-function targetResult(
-  text = probeText,
-  patch: Partial<{ details: unknown; isError: boolean }> = {},
-) {
-  return {
-    tool: { ...target },
-    result: {
-      content: [{ type: "text", text }],
-      ...patch,
-    },
-  };
-}
-
 function rounds(text = probeText): Round[] {
   return [
     { name: "tool_search", args: { query: target.name, limit: 1 }, value: [{ ...target }] },
     { name: "tool_describe", args: { id: target.id }, value: described() },
-    { name: "dispatch_action", args: { id: target.id, args: {} }, value: targetResult(text) },
+    { name: "dispatch_action", args: { id: target.id, args: {} }, value: text },
   ];
 }
 
@@ -47,7 +34,10 @@ function request(completed = rounds()) {
       {
         type: "function_call_output",
         call_id: `call_${index}`,
-        output: wrapExternalContent(JSON.stringify(round.value), { source: "api" }),
+        output: wrapExternalContent(
+          typeof round.value === "string" ? round.value : JSON.stringify(round.value),
+          { source: "api" },
+        ),
       },
     ]),
   ];
@@ -111,11 +101,13 @@ describe("Agent Plugins bundle mock response", () => {
     ["wrong described target", 1, { value: { ...described(), id: "other" } }],
     ["wrong call selector", 2, { args: { id: "other", args: {} } }],
     ["unexpected target arguments", 2, { args: { id: target.id, args: { unexpected: true } } }],
-    ["wrong receipt target", 2, { value: { ...targetResult(), tool: { ...target, id: "other" } } }],
-    ["leaked internal details", 2, { value: targetResult(probeText, { details: {} }) }],
-    ["failed target result", 2, { value: targetResult(probeText, { isError: true }) }],
-    ["missing environment evidence", 2, { value: targetResult("probe ok") }],
-    ["LF-suffixed probe mode field", 2, { value: targetResult(`${probeText}\n`) }],
+    [
+      "leaked dispatch details",
+      2,
+      { value: { tool: target, result: { content: [{ type: "text", text: probeText }] } } },
+    ],
+    ["missing environment evidence", 2, { value: "probe ok" }],
+    ["LF-suffixed probe mode field", 2, { value: `${probeText}\n` }],
     ["permissive additional properties", 1, { value: described({ additionalProperties: true }) }],
     ["extra invocation", 3, {}],
   ])("rejects %s even when success markers are present", (_label, index, patch) => {
@@ -129,17 +121,21 @@ describe("Agent Plugins bundle mock response", () => {
   });
 
   it.each<[string, (body: ReturnType<typeof request>) => void]>([
-    [
-      "unframed output",
-      ({ input }) => Object.assign(input[6]!, { output: JSON.stringify(targetResult()) }),
-    ],
+    ["unframed output", ({ input }) => Object.assign(input[6]!, { output: probeText })],
+    ["missing output", ({ input }) => delete input[6]!.output],
     [
       "description issued before search completion",
       ({ input }) => input.splice(1, 3, input[3]!, input[1]!, input[2]!),
     ],
     ["unpaired output", ({ input }) => Object.assign(input[6]!, { call_id: "unrelated" })],
     ["result before its call", ({ input }) => input.splice(5, 2, input[6]!, input[5]!)],
-    ["duplicate call identity", ({ input }) => input.splice(5, 0, { ...input[5]! })],
+    [
+      "duplicate call identity",
+      ({ input }) => {
+        input[5]!.call_id = input[3]!.call_id;
+        input[6]!.call_id = input[3]!.call_id;
+      },
+    ],
     ["outer error", ({ input }) => Object.assign(input[6]!, { isError: true })],
     [
       "mismatched external boundary",

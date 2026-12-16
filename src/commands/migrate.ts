@@ -72,7 +72,6 @@ async function createInteractiveMigrationPlanWithAuthPrompt(
     migratePlanCommand(runtime, { ...opts, includeSecrets, suppressPlanLog: true }, provider);
   let plan = await scan(false);
   if (plan.items.some(isAuthCredentialItem)) {
-    // Rescan with secrets only after explicit consent.
     const includeSecrets = await confirm({
       message: stylePromptMessage("Do you want to migrate your auth credentials as well?"),
       initialValue: true,
@@ -232,7 +231,6 @@ function logNoCodexSelection(runtime: RuntimeEnv, plan: MigrationPlan): void {
   runtime.log("No Codex skills or native Codex plugins selected for migration.");
 }
 
-/** Lists available migration providers as JSON or terse terminal rows. */
 export async function migrateListCommand(runtime: RuntimeEnv, opts: { json?: boolean } = {}) {
   return await withPluginMigrationProviders({}, async (registered) => {
     const providers = registered.map((provider) => ({
@@ -262,7 +260,6 @@ export async function migrateListCommand(runtime: RuntimeEnv, opts: { json?: boo
   });
 }
 
-/** Creates and prints a migration plan without applying it. */
 export async function migratePlanCommand(
   runtime: RuntimeEnv,
   opts: MigrateCommonOptions,
@@ -307,13 +304,11 @@ export async function migratePlanCommand(
   return plan;
 }
 
-/** Applies a migration non-interactively when `yes` is true. */
 export async function migrateApplyCommand(
   runtime: RuntimeEnv,
   opts: MigrateApplyOptions & { yes: true },
   provider?: MigrationProviderPlugin,
 ): Promise<MigrationApplyResult>;
-/** Plans interactively when needed, prompts, then applies the selected migration. */
 export async function migrateApplyCommand(
   runtime: RuntimeEnv,
   opts: MigrateApplyOptions,
@@ -373,7 +368,6 @@ export async function migrateApplyCommand(
   });
 }
 
-/** Default migrate command: list providers, plan, dry-run, or apply based on flags. */
 export async function migrateDefaultCommand(
   runtime: RuntimeEnv,
   opts: MigrateDefaultOptions,

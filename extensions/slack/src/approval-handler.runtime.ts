@@ -1,5 +1,12 @@
 import type { App } from "@slack/bolt";
-import type { Block, KnownBlock, WebClient } from "@slack/web-api";
+import {
+  WebAPIHTTPError,
+  WebAPIPlatformError,
+  WebAPIRateLimitedError,
+  type Block,
+  type KnownBlock,
+  type WebClient,
+} from "@slack/web-api";
 import {
   createChannelApprovalNativeRuntimeAdapterAsync,
   type ChannelApprovalCapabilityHandlerContext,
@@ -8,10 +15,21 @@ import {
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
-import { buildApprovalPresentationFromActionDescriptors } from "openclaw/plugin-sdk/approval-reply-runtime";
+import {
+  buildApprovalPresentationFromActionDescriptors,
+  resolveExecApprovalReviewUrl,
+  truncateExecApprovalCommand,
+} from "openclaw/plugin-sdk/approval-reply-runtime";
 import { formatChannelApprovalResolvedLabel } from "openclaw/plugin-sdk/approval-runtime";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { inspectTlsCertificateError } from "openclaw/plugin-sdk/provider-http";
+import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
+import { asBoolean, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { SLACK_APPROVAL_HEADER_BLOCK_ID } from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
 import {
@@ -26,6 +44,29 @@ import { sendMessageSlack } from "./send.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { parseSlackTarget } from "./target-parsing.js";
 import { truncateSlackText, truncateSlackTextByUtf8Bytes } from "./truncate.js";
+
+function isDefinitelyRejectedApprovalSend(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, (entry) => [entry.cause, entry.original]).some(
+    (entry) => {
+      const code = extractErrorCode(entry);
+      return (
+        entry instanceof PlatformMessageNotDispatchedError ||
+        entry instanceof WebAPIRateLimitedError ||
+        (entry instanceof WebAPIPlatformError &&
+          asBoolean(entry.data.ok) === false &&
+          !["internal_error", "fatal_error"].includes(entry.data.error)) ||
+        (entry instanceof WebAPIHTTPError &&
+          entry.statusCode >= 400 &&
+          entry.statusCode < 500 &&
+          entry.statusCode !== 408) ||
+        classifyTransientNetworkErrorCode(code) === "pre-connect" ||
+        code === "EHOSTUNREACH" ||
+        code === "UND_ERR_DNS_RESOLVE_FAILED" ||
+        Boolean(inspectTlsCertificateError(entry)?.code)
+      );
+    },
+  );
+}
 
 type SlackBlock = Block | KnownBlock;
 type SlackPendingApproval = {
@@ -108,7 +149,12 @@ function buildSlackApprovalSection(text: string, blockId?: string): SlackBlock {
   };
 }
 
-function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendingDelivery {
+const APPROVAL_TEXT_LIMIT = 2600;
+
+function buildSlackApprovalPayload(
+  input: SlackApprovalRenderInput,
+  reviewUrl?: string,
+): SlackPendingDelivery {
   const { phase, view } = input;
   const isPlugin = view.approvalKind === "plugin";
   const isSystemAgent = view.approvalKind === "system-agent";
@@ -149,22 +195,27 @@ function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendin
 
   const headerDescription =
     isPlugin && phase === "pending"
-      ? truncateSlackText(description, 2600, "preserve")
+      ? truncateSlackText(description, APPROVAL_TEXT_LIMIT, "preserve")
       : description;
+  const bodyPreview =
+    phase === "pending" && view.approvalKind === "exec"
+      ? truncateExecApprovalCommand(bodyText, APPROVAL_TEXT_LIMIT)
+      : truncateSlackText(bodyText, APPROVAL_TEXT_LIMIT, "preserve");
   const blocks: SlackBlock[] = [
     buildSlackApprovalSection(
       `${heading}\n${headerDescription}`,
       phase === "pending" ? SLACK_APPROVAL_HEADER_BLOCK_ID : undefined,
     ),
-    buildSlackApprovalSection(
-      `${bodyLabel}\n${renderBody(truncateSlackText(bodyText, 2600, "preserve"))}`,
-    ),
+    buildSlackApprovalSection(`${bodyLabel}\n${renderBody(bodyPreview)}`),
   ];
   const metadataBlock = buildSlackMetadataContextBlock(metadataLines);
   if (metadataBlock) {
     blocks.push(metadataBlock);
   }
   if (phase === "pending") {
+    if (reviewUrl) {
+      blocks.push(buildSlackApprovalSection(`<${reviewUrl}|Review in OpenClaw>`));
+    }
     blocks.push(
       ...(resolveSlackReplyBlocks({
         text: "",
@@ -207,7 +258,13 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
     },
   },
   presentation: {
-    buildPendingPayload: ({ view }) => buildSlackApprovalPayload({ phase: "pending", view }),
+    buildPendingPayload: ({ cfg, view }) =>
+      buildSlackApprovalPayload(
+        { phase: "pending", view },
+        view.approvalKind === "exec" && view.commandText.length > APPROVAL_TEXT_LIMIT
+          ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
+          : undefined,
+      ),
     buildResolvedResult: ({ view }) => ({
       kind: "update",
       payload: buildSlackApprovalPayload({ phase: "resolved", view }),
@@ -237,7 +294,14 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
         },
       };
     },
-    deliverPending: async ({ cfg, accountId, context, preparedTarget, pendingPayload }) => {
+    deliverPending: async ({
+      cfg,
+      accountId,
+      context,
+      preparedTarget,
+      pendingPayload,
+      onDeliveryUncertain,
+    }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {
         return null;
@@ -255,13 +319,21 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
             }),
           }
         : undefined;
+      let dispatched = false;
       const message = await sendMessageSlack(to, pendingPayload.text, {
         cfg,
         accountId: resolved.accountId,
         threadTs: preparedTarget.threadTs,
         blocks: pendingPayload.blocks,
-        client,
         eventScope,
+        onPlatformSendDispatch: async () => {
+          dispatched = true;
+        },
+      }).catch((error: unknown) => {
+        if (dispatched && !isDefinitelyRejectedApprovalSend(error)) {
+          onDeliveryUncertain?.();
+        }
+        throw error;
       });
       await setSlackSessionStatus({
         client,

@@ -46,7 +46,6 @@ suite.define(() => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const { gateway, title, input, sidebarRow } = await openRename(page);
 
-        // Exercise the browser keyboard contract, not a native OS IME candidate window.
         const prevented = await input.evaluate(
           (element, args) =>
             !element.dispatchEvent(
@@ -65,7 +64,6 @@ suite.define(() => {
         expect(await input.inputValue()).toBe(draft);
         expect(await gateway.getRequests("sessions.patch")).toEqual([]);
 
-        // Keep the browser object: provenance follows its identity across cache invalidation.
         await using application = await getControlUiContextHandle(page);
         await using sampledSession = await application.evaluateHandle(
           async (context, sessionKey) =>
@@ -90,8 +88,6 @@ suite.define(() => {
           after: beforeRename,
           match: rosterMatch,
         });
-        // A real metadata event may retire the cache while this older sample is in flight.
-        // Its sampling clock must still keep the old title from winning by delivery order.
         if (invalidateMetadata) {
           await gateway.emitGatewayEvent("chat.metadata.changed", {});
         }

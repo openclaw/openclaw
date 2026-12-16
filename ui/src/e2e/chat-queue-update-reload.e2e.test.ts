@@ -36,7 +36,6 @@ async function installQueueGateway(page: Page, names = ["original", "second"]) {
 async function disconnectGateway(page: Page, gateway: Gateway) {
   await pauseVirtualClock(page);
   await gateway.setOnline(false);
-  // Start the first retry socket; narrow layouts can hide the status control.
   await page.clock.fastForward(2_000);
   await page.waitForFunction(
     () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
@@ -44,7 +43,6 @@ async function disconnectGateway(page: Page, gateway: Gateway) {
 }
 
 async function resumeGateway(page: Page, gateway: Gateway) {
-  // Disconnect advanced the retry; taking the mock online opens its waiting socket.
   await gateway.setOnline(true);
   await page.clock.resume();
 }
@@ -86,7 +84,7 @@ async function reviewStaleBuild(page: Page, gateway: Gateway, build: string) {
     details: { code: "PROTOCOL_MISMATCH", gatewayBuildId: build, reloadRequired: true },
     retryable: false,
   });
-  const refresh = page.getByRole("button", { name: /Server updated/u });
+  const refresh = page.getByRole("button", { name: /OpenClaw was updated/u });
   const dialog = page.locator('openclaw-modal-dialog[label="Unsent Incognito draft"]');
   const outcome = await Promise.race([
     automaticReload.then(() => "reloaded" as const),
@@ -143,7 +141,6 @@ suite.define(() => {
           .click();
       }
       await visitSession(page, "other");
-      // Reconnect can hide the edit before navigation replaces the active pane.
       await expectSession(page.locator(activePane), "agent:main:other");
       await expect
         .poll(() => page.locator(".chat-pane-cache__pane--active .chat-queue__edit-input").count())
@@ -166,14 +163,13 @@ suite.define(() => {
       await disconnectGateway(page, gateway);
       await gateway.setServerBuildId("e2e-next-queued-edit");
       await resumeGateway(page, gateway);
-      const refresh = page.getByRole("button", { name: /Server updated/u });
+      const refresh = page.getByRole("button", { name: /OpenClaw was updated/u });
       await refresh.waitFor();
       await refresh.press("Enter");
       await page
         .getByText("Save or cancel your queued message edit before reloading.", { exact: true })
         .waitFor();
       if (otherPage) {
-        // Sessions opens from a group heading, and this ungrouped roster has none.
         await page.evaluate(() => window.openclawControlUi?.navigate("sessions"));
         await page.waitForURL((url) => url.pathname.endsWith("/sessions"));
       }
@@ -410,7 +406,7 @@ suite.define(() => {
         await page.setViewportSize({ width: 520, height: 900 });
       }
       await exactButton(dialog, "Keep in this tab").click();
-      await page.getByRole("button", { name: /Server updated/u }).click();
+      await page.getByRole("button", { name: /OpenClaw was updated/u }).click();
       await exactButton(page, "Review private draft").click();
       const reloaded = page.waitForEvent("domcontentloaded");
       await exactButton(dialog, "Discard this draft and refresh").click();

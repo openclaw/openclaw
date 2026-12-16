@@ -19,7 +19,6 @@ import { OPENAI_UNKNOWN_MODEL_COST } from "./account-models.js";
 import {
   OPENAI_CODEX_RESPONSES_BASE_URL,
   resolveOpenAICodexModelsEndpoint,
-  type OpenAICodexModelsEndpointContext,
   resolveOpenAIDefaultBaseUrl,
 } from "./base-url.js";
 import {
@@ -69,8 +68,6 @@ export const OPENAI_CATALOG_AUGMENTATIONS = [
     contextWindow: 1_050_000,
     contextTokens: OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS,
   },
-  // Repair an already-authorized model before borrowing an older family template;
-  // remote discovery must not be needed to restore its native image capability.
   {
     id: OPENAI_GPT_54_MODEL_ID,
     templateIds: [OPENAI_GPT_54_MODEL_ID, OPENAI_GPT_55_MODEL_ID],
@@ -139,6 +136,7 @@ function buildOpenAICodexModelFromLiveRow(
     fallback?.contextWindow ??
     observedContextTokens ??
     DEFAULT_CONTEXT_TOKENS;
+  const activeWindow = contextTokens ?? fallback?.contextTokens;
   const maxTokens =
     readLiveModelCatalogPositiveSafeIntegerField(row, [
       "max_output_tokens",
@@ -152,6 +150,9 @@ function buildOpenAICodexModelFromLiveRow(
     reasoningLevels !== undefined
       ? {
           ...fallback?.compat,
+          ...(fallback?.compat?.thinkingLevels
+            ? { thinkingLevels: reasoningLevels.map((level) => (level === "none" ? "off" : level)) }
+            : {}),
           supportsReasoningEffort: true,
           supportedReasoningEfforts: [...reasoningLevels],
         }
@@ -175,9 +176,7 @@ function buildOpenAICodexModelFromLiveRow(
     cost: fallback?.cost ?? OPENAI_UNKNOWN_MODEL_COST,
     contextWindow,
     maxTokens,
-    ...((contextTokens ?? fallback?.contextTokens)
-      ? { contextTokens: contextTokens ?? fallback?.contextTokens }
-      : {}),
+    ...(activeWindow ? { contextTokens: Math.min(activeWindow, contextWindow) } : {}),
     ...(fallback?.mediaInput ? { mediaInput: fallback.mediaInput } : {}),
     ...(compat ? { compat } : {}),
     ...(Object.keys(thinkingLevelMap).length > 0 ? { thinkingLevelMap } : {}),
@@ -194,7 +193,6 @@ function buildOpenAICodexStaticProviderConfig(): ModelProviderConfig {
       if (isOpenAIPlatformOnlyRouteModelId(modelId)) {
         return [];
       }
-      // New model availability comes from successful account discovery.
       if (
         OPENAI_GPT_6_MODEL_IDS.some((id) => id === modelId) ||
         OPENAI_DAYBREAK_MODEL_IDS.some((id) => id === modelId) ||
@@ -210,12 +208,11 @@ function buildOpenAICodexStaticProviderConfig(): ModelProviderConfig {
 async function buildOpenAICodexLiveProviderConfig(params: {
   discoveryApiKey: string;
   accountId?: string;
-  catalogContext?: OpenAICodexModelsEndpointContext;
 }): Promise<OpenAILiveProviderCatalog> {
   const catalogRuntime = await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
   const { getCachedLiveCatalogValue } = await import("openclaw/plugin-sdk/provider-catalog-shared");
   const { fetchLiveProviderModelRows, LiveModelCatalogHttpError } = catalogRuntime;
-  const endpoint = await resolveOpenAICodexModelsEndpoint(params.catalogContext);
+  const endpoint = await resolveOpenAICodexModelsEndpoint();
   try {
     return await getCachedLiveCatalogValue({
       ttlMs: OPENAI_CODEX_MODELS_CACHE_TTL_MS,
@@ -240,7 +237,9 @@ async function buildOpenAICodexLiveProviderConfig(params: {
             ...(params.accountId ? { "ChatGPT-Account-ID": params.accountId } : {}),
           }),
         });
-        // The backend also sends prompt templates; retain only account catalog facts.
+        if (rows.length === 0) {
+          throw new Error("OpenAI Codex model discovery returned no models");
+        }
         return {
           provider: {
             baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
@@ -264,8 +263,6 @@ async function buildOpenAICodexLiveProviderConfig(params: {
         outcome: { provider: PROVIDER_ID, status: "auth-rejected" },
       };
     }
-    // Codex/ChatGPT discovery is advisory. Static OpenAI rows stay available
-    // when OAuth refresh or the remote model list is unavailable.
   }
   return {
     provider: buildOpenAICodexStaticProviderConfig(),
@@ -350,7 +347,6 @@ export function buildOpenAIProviderCatalog(): Pick<
             await buildOpenAICodexLiveProviderConfig({
               discoveryApiKey: runtimeAuth.apiKey,
               accountId: metadata.accountId,
-              catalogContext: ctx,
             }),
             runtimeAuth.profileId ?? auth.profileId,
           );
@@ -366,7 +362,7 @@ export function buildOpenAIProviderCatalog(): Pick<
             };
           }
           return projectOpenAICatalog(
-            await buildOpenAICodexLiveProviderConfig({ discoveryApiKey, catalogContext: ctx }),
+            await buildOpenAICodexLiveProviderConfig({ discoveryApiKey }),
           );
         }
         if (auth.profileId && isCodexCatalogAuthMode(auth.mode)) {
@@ -408,7 +404,6 @@ export function buildOpenAIProviderCatalog(): Pick<
               apiKey: auth.apiKey,
               baseUrl: resolveOpenAICatalogBaseUrl(ctx),
               discoveryApiKey,
-              catalogContext: ctx,
             }),
             auth.profileId,
           );

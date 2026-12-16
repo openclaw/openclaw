@@ -53,7 +53,6 @@ export function prepareWorkboardUpsert(
         ),
       ),
   );
-  // Native preparation must precede payload getters and JSON serialization.
   const statement = db.prepare(compiled.sql);
   return () => {
     statement.run(...bind());
@@ -76,7 +75,6 @@ function insertChildren<T>(
   if (!entries?.length) {
     return;
   }
-  // The widest child row has 12 columns; 64 rows stay below 999 parameters.
   for (let offset = 0; offset < entries.length; offset += 64) {
     const size = Math.min(64, entries.length - offset);
     const { compiled, bind } = compileSqliteQueryBindings<readonly T[]>((parameter) =>
@@ -94,7 +92,6 @@ function insertChildren<T>(
           })),
         ),
     );
-    // Defer payload getters until native preparation succeeds, as for the parent row.
     const statement = db.prepare(compiled.sql);
     statement.run(...bind(entries));
   }

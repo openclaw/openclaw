@@ -120,8 +120,6 @@ function configure(stateDir) {
   });
 }
 
-// These are historical persisted rows, not jobs created by candidate helpers.
-// The shipped schema and definition digest format make them otherwise current.
 function stableJson(value) {
   if (Array.isArray(value)) {
     return `[${value.map(stableJson).join(",")}]`;
@@ -172,7 +170,6 @@ function seed(stateDir, artifacts, baselineRoot, candidateTarball) {
   const phaseOnly = path.resolve(stateDir, "cron/phase-only.json");
   const baselineRows = inspectRows(databasePath);
   writeJson(path.join(artifacts, "dreaming-cron-baseline-rows.json"), baselineRows);
-  // Published Doctor materializes the default heartbeat even with cron execution disabled.
   assert.equal(baselineRows.length, 1, "Prepared baseline must contain only the main heartbeat");
   const heartbeat = baselineRows[0];
   assert.equal(heartbeat.store_key, active);
@@ -350,10 +347,11 @@ function assertMigratedHeartbeat(fixture, row, receipt) {
     grant_definition_revision: revision,
     grant_definition_generation: before.grant_definition_generation + 1,
   });
-  assert.deepEqual(receipt, {
+  assert.partialDeepStrictEqual(receipt, {
     jobId: before.job_id,
     provisionedAtMs: row.updated_at,
     phase: "complete",
+    heartbeatEnabled: original.enabled,
   });
 }
 
@@ -540,24 +538,37 @@ function assertUpdated(artifacts, observations, packageRoot, candidateTarball) {
   const current = snapshot(fixture);
   assert.deepEqual(current, doctor.after, "Cron changed after updater Doctor exited");
   const added = current.backups.filter(
-    (entry) => !fixture.before.backups.some((before) => before.name === entry.name),
+    (entry) => !doctor.before.backups.some((before) => before.name === entry.name),
   );
-  assert.equal(added.length, 1, "Repair must retain exactly one new cron backup");
-  const backupPath = path.join(path.dirname(fixture.databasePath), added[0].name);
-  readDatabase(backupPath, (backup) => {
+  const heartbeatId = fixture.baselineRows[0].job_id;
+  const migratedHeartbeat = current.rows.find((row) => row.job_id === heartbeatId);
+  const backups = added.map((entry) => {
+    const file = path.join(path.dirname(fixture.databasePath), entry.name);
+    readDatabase(file, (db) => {
+      assert.deepEqual(
+        db
+          .prepare("PRAGMA integrity_check")
+          .all()
+          .map((row) => row.integrity_check),
+        ["ok"],
+      );
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    });
+    const { contentVersion } = inspectSharedSchema(file);
+    const beforeCronRepair = contentVersion === sharedSchemaAfter.contentVersion;
     assert.deepEqual(
-      backup
-        .prepare("PRAGMA integrity_check")
-        .all()
-        .map((row) => row.integrity_check),
-      ["ok"],
+      inspectRows(file),
+      fixture.before.rows.map((row) =>
+        beforeCronRepair && row.job_id === heartbeatId ? migratedHeartbeat : row,
+      ),
+      `Backup ${entry.name} did not preserve the pre-repair jobs`,
     );
-    assert.deepEqual(backup.prepare("PRAGMA foreign_key_check").all(), []);
+    return { name: entry.name, sha256: entry.sha256, contentVersion };
   });
   assert.deepEqual(
-    inspectRows(backupPath),
-    fixture.before.rows,
-    "Verified backup did not preserve the pre-repair jobs",
+    backups.map((entry) => entry.contentVersion).toSorted((a, b) => a - b),
+    [fixture.sharedSchemaBefore.contentVersion, sharedSchemaAfter.contentVersion],
+    "Expected the pre-upgrade and pre-cron-repair snapshots",
   );
   writeJson(path.join(artifacts, "dreaming-cron-updated.json"), current);
   writeJson(path.join(artifacts, "dreaming-cron-proof.json"), {
@@ -577,8 +588,8 @@ function assertUpdated(artifacts, observations, packageRoot, candidateTarball) {
     updaterPid: updater.pid,
     doctorPid: doctor.pid,
     doctorTransport: doctor.transport,
-    backup: added[0],
-    baselineHeartbeatId: fixture.baselineRows[0].job_id,
+    backups,
+    baselineHeartbeatId: heartbeatId,
     survivors: current.rows.map((row) => ({
       id: row.job_id,
       storeKey: row.store_key,
@@ -597,18 +608,21 @@ async function prepareRuntime(artifacts, packageRoot) {
     readJson(path.join(artifacts, "dreaming-cron-candidate-package.json")),
   );
   const loadOwner = async (prefix, symbol) => {
-    const matches = Object.keys(identity.files).flatMap((relative) => {
+    const owners = new Set();
+    for (const relative of Object.keys(identity.files)) {
       if (!relative.startsWith(`dist/${prefix}-`) || !relative.endsWith(".mjs")) {
-        return [];
+        continue;
       }
       const file = path.join(packageRoot, relative);
       const exported = resolveWorkerCellExport(fs.readFileSync(file, "utf8"), symbol);
-      return exported ? [{ file, exported }] : [];
-    });
-    assert.equal(matches.length, 1, `Expected one installed ${symbol} owner`);
-    const owner = await import(pathToFileURL(matches[0].file).href);
-    assert.equal(typeof owner[matches[0].exported], "function");
-    return owner[matches[0].exported];
+      if (exported) {
+        owners.add((await import(pathToFileURL(file).href))[exported]);
+      }
+    }
+    assert.equal(owners.size, 1, `Expected one installed ${symbol} owner`);
+    const [owner] = owners;
+    assert.equal(typeof owner, "function");
+    return owner;
   };
   const [CronService, { GatewayScheduler }, closeOpenClawStateDatabaseAsync] = await Promise.all([
     loadOwner("service", "CronService"),
@@ -632,8 +646,6 @@ async function prepareRuntime(artifacts, packageRoot) {
     runIsolatedAgentJob: refuseExecution,
   });
   try {
-    // Doctor transferred this identity to an ordinary editable job. Disable it
-    // through Cron before starting any scheduler; no retired config writer remains.
     const disabled = await cron.update(fixture.baselineRows[0].job_id, { enabled: false });
     assert.equal(disabled.enabled, false);
     assert.equal(disabled.state.nextRunAtMs, undefined);
@@ -691,10 +703,7 @@ async function prepareRuntime(artifacts, packageRoot) {
   const scheduled = new Date(Date.now() + 7 * 24 * 60 * 60_000);
   scheduled.setUTCHours(12, 17, 0, 0);
   const frequency = `17 12 ${scheduled.getUTCDate()} ${scheduled.getUTCMonth() + 1} *`;
-  // Only this post-Doctor runtime fixture runs the scheduler. Keep model work dormant.
   config.cron.enabled = true;
-  // Newer candidates validate Workshop settings in the plugin config; older ones
-  // still read skills.workshop. The candidate's own manifest says which applies.
   const workshopManifest = path.join(
     packageRoot,
     "dist/extensions/skill-workshop/openclaw.plugin.json",
@@ -719,7 +728,6 @@ async function prepareRuntime(artifacts, packageRoot) {
     before,
     startedAtMs: Date.now(),
     frequency,
-    nextRunAtMs: scheduled.getTime(),
     storeKey: fixture.baselineRows[0].store_key,
     jobId: "dreaming-active-declared",
   });
@@ -735,10 +743,10 @@ function assertRuntimeCanonical(row, runtime) {
     assert.equal(row[field], before[field], `Runtime changed canonical ${field}`);
   }
   assert.equal(row.declaration_key, declarationKey);
-  assert.equal(row.enabled, 1);
+  assert.equal(row.enabled, 0);
   const definition = JSON.parse(row.job_json);
   assert.equal(definition.name, dreamingName);
-  assert.equal(definition.enabled, true);
+  assert.equal(definition.enabled, false);
   assert.equal(definition.schedule.kind, "cron");
   assert.equal(definition.schedule.expr, runtime.frequency);
   assert.equal(definition.schedule.tz, "UTC");
@@ -750,11 +758,7 @@ function assertRuntimeCanonical(row, runtime) {
   assert.equal(definition.delivery.mode, "none");
   const state = JSON.parse(row.state_json);
   assert.equal(state.lastRunAtMs, JSON.parse(before.state_json).lastRunAtMs);
-  assert.equal(state.nextRunAtMs, runtime.nextRunAtMs);
-  assert(
-    state.nextRunAtMs > Date.now() + 24 * 60 * 60_000,
-    "Dreaming must stay scheduled in the future",
-  );
+  assert.equal(state.nextRunAtMs, undefined, "Paused dreaming must have no scheduled run");
 }
 
 async function waitRuntime(artifacts) {
@@ -762,10 +766,9 @@ async function waitRuntime(artifacts) {
   const runtime = readJson(path.join(artifacts, "dreaming-cron-runtime.json"));
   const deadline =
     Date.now() + readPositiveIntEnv("OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS", 90) * 1000;
-  // Plugin services start after HTTP readiness; the committed cron row is the barrier.
   while (Date.now() < deadline) {
     const row = inspectRows(fixture.databasePath).find((entry) => entry.job_id === runtime.jobId);
-    if (row?.enabled === 1) {
+    if (row && JSON.parse(row.job_json).schedule.expr === runtime.frequency) {
       assertRuntimeCanonical(row, runtime);
       writeJson(path.join(artifacts, "dreaming-cron-runtime-converged.json"), row);
       return;
@@ -779,7 +782,6 @@ async function waitRuntime(artifacts) {
   assert.fail("Canonical dreaming did not converge while an authored tagged row was retained");
 }
 
-// Worker mutations preserve untouched rows and retain ordinals even when they rewrite a job.
 export function assertRuntimePersistence(runtime, rows) {
   assert.deepEqual(
     rows.map((row) => [row.store_key, row.job_id]),
@@ -801,7 +803,6 @@ export function assertRuntimePersistence(runtime, rows) {
         state.scheduleActivatedAtMs <= Date.now(),
       `Runtime did not record schedule activation for ${before.job_id}`,
     );
-    // Authored timestamps can be ahead of the wall clock; mutations must not regress them.
     const updatedAt = Math.max(before.runtime_updated_at_ms, state.scheduleActivatedAtMs);
     for (const field of ["updated_at", "runtime_updated_at_ms", "grant_definition_updated_at"]) {
       assert.equal(row[field], updatedAt, `Runtime wrote incorrect ${field} for ${before.job_id}`);
@@ -837,16 +838,12 @@ export function assertRuntimePersistence(runtime, rows) {
     assert.deepEqual(definition, {
       ...JSON.parse(before.job_json),
       description: row.description,
-      enabled: true,
       schedule: { kind: "cron", expr: runtime.frequency, tz: "UTC" },
       wakeMode: "now",
     });
     assert.deepEqual(state, {
       ...JSON.parse(before.state_json),
-      consecutiveErrors: 0,
-      scheduleErrorCount: 0,
       scheduleActivatedAtMs: state.scheduleActivatedAtMs,
-      nextRunAtMs: state.nextRunAtMs,
     });
   }
 }
@@ -860,8 +857,10 @@ function assertRuntime(artifacts, gatewayLog) {
   );
   const reload = JSON.parse(reloadText.slice(reloadText.indexOf("{")));
   assert.equal(reload.ok, true);
-  assert.equal(reload.restartRequired, false);
+  assert.equal(reload.restartRequired, true);
   assert.deepEqual(reload.pluginIds, ["memory-core"]);
+  assert.deepEqual(reload.runtime.pluginIds, reload.pluginIds);
+  assert(Number.isSafeInteger(reload.runtime.generation) && reload.runtime.generation > 0);
   const current = snapshot(fixture);
   writeJson(path.join(artifacts, "dreaming-cron-runtime-after.json"), current);
   process.stdout.write(
@@ -885,7 +884,6 @@ function assertRuntime(artifacts, gatewayLog) {
     readJson(path.join(artifacts, "dreaming-cron-runtime-converged.json")),
     "Settled plugin reload rewrote an already-converged dreaming job",
   );
-  // The weekly Workshop curator is retired; the Gateway must not recreate its rows.
   assert.equal(
     current.rows.filter((row) => row.declaration_key?.startsWith("skill-collection-review:"))
       .length,
@@ -918,6 +916,8 @@ function assertRuntime(artifacts, gatewayLog) {
     inactiveRowsUnchanged: true,
     doctorBackupUnchanged: true,
     settledPluginReloadNoop: true,
+    paused: managed[0].enabled === 0,
+    restartRequired: reload.restartRequired,
     pluginGeneration: reload.runtime.generation,
   };
   writeJson(path.join(artifacts, "dreaming-cron-runtime-proof.json"), proof);

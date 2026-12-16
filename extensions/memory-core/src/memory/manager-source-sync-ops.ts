@@ -1,4 +1,3 @@
-// Memory Core plugin module owns memory and session source indexing.
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   sessionPathForSessionIdentity,
@@ -44,8 +43,6 @@ function createSourceSyncYield(total: number): () => Promise<void> {
       completed < total &&
       performance.now() - workStartedAt >= SOURCE_SYNC_YIELD_INTERVAL_MS
     ) {
-      // Every worker joins the same pause so another worker cannot keep
-      // admitting synchronous work while the event loop is waiting to run.
       pendingYield = new Promise<void>((resolve) => {
         setImmediate(() => {
           workStartedAt = performance.now();
@@ -66,8 +63,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     source: MemorySource,
     expectedHash?: string | null,
   ): Promise<void> {
-    // Recall and forget also write this database under the workspace lock.
-    // Keep their synchronous writes outside the Worker's native transaction.
     await withMemoryWorkspaceLock(this.workspaceDir, async () => {
       const database = this.database;
       const assertCurrent = () => {
@@ -81,7 +76,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           throw new Error("Memory source owner changed before deletion");
         }
       };
-      // Null carries an observed absence; undefined requests a fresh lookup.
       const capturedHash =
         expectedHash === undefined
           ? await database.read(
@@ -122,7 +116,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     progress?: MemorySyncProgressState;
     deferIndex?: boolean;
   }): Promise<MemorySourceSyncPlan | undefined> {
-    // Consume this pass's dirtiness before awaits so later edits remain queued.
     this.clearMemoryRetryState();
 
     const fileEntries = await resolveMemorySourceFileEntries({
@@ -298,7 +291,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           ];
         })
         .filter((pathname) => !activeCorpusPaths.has(pathname));
-      // Resolve membership after indexing, in one snapshot regardless of target count.
       const existingSessionHashes = new Map(
         (
           await this.database.readSourceState({
@@ -327,8 +319,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         return null;
       }
       if (!isMemorySessionIndexable(entry)) {
-        // Archived runs may reveal their internal origin only while parsing.
-        // Fresh rebuilds have no earlier artifacts; published indexes may have orphan chunks.
         if (!this.database.isShadow || sourceRows.has(entry.path)) {
           await this.deleteIndexedFile(
             entry.path,
@@ -357,7 +347,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         existing !== undefined &&
         existingContentHash === entry.hash
       ) {
-        // Converge restored source fingerprints without replacing unchanged chunks.
         if (
           (existing.hash !== hash ||
             existing.mtime !== entry.mtimeMs ||
@@ -380,8 +369,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         this.advanceSyncProgress(params.progress);
         return null;
       }
-      // Keep the summary's non-enumerable reset boundary. Indexing streams the export again
-      // under this entry's state; a later change differs from this hash and reindexes.
       const corpusEntry = corpusEntryForPath(absPath);
       const options = this.buildSessionEntryOptions(corpusEntry);
       return Object.assign(entry, {
@@ -450,8 +437,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         return false;
       };
 
-      // Session entries stream their content while indexing; flush bounded groups so
-      // source-wide batching cannot retain the prepared chunks of the whole dirty corpus.
       const groupSize = this.syncIsBackground ? 8 : SOURCE_WIDE_SESSION_INDEX_FLUSH_FILES;
       for (let start = 0; start < files.length; start += groupSize) {
         if (this.shouldYieldSessionIndexing()) {

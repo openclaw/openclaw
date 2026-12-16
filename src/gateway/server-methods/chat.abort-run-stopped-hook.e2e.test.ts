@@ -56,7 +56,6 @@ it(
       ...Object.fromEntries(disabledServices.map((key) => [key, "1"])),
     };
     const envSnapshot = captureEnv(Object.keys(env));
-    // The provider holds every response open, so only a Stop or the run timeout ends a turn.
     const openResponses: ServerResponse[] = [];
     let providerServer: ReturnType<typeof createServer> | undefined;
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
@@ -154,7 +153,6 @@ it(
           event.sessions.some((session) => session.sessionKey === sessionKey),
         );
 
-      // Exact-run Stop from a Gateway client (Control UI and native apps send the runId).
       const exactKey = "agent:main:run-stopped-exact";
       const exactRun = await startHeldRun(exactKey);
       await expect(
@@ -170,7 +168,6 @@ it(
         },
       ]);
 
-      // Session Stop from a Gateway client.
       const sessionKey = "agent:main:run-stopped-session";
       const sessionRun = await startHeldRun(sessionKey);
       await expect(client.request("chat.abort", { sessionKey })).resolves.toMatchObject({
@@ -187,7 +184,6 @@ it(
         },
       ]);
 
-      // A typed "/stop" is a channel-user Stop.
       const commandKey = "agent:main:run-stopped-command";
       const commandRun = await startHeldRun(commandKey);
       await client.request("chat.send", {
@@ -206,7 +202,6 @@ it(
         },
       ]);
 
-      // A run timeout is not a user Stop.
       const timeoutKey = "agent:main:run-stopped-timeout";
       const timeoutRun = await startHeldRun(timeoutKey, { timeoutMs: 1_500 });
       expect((await waitForTerminal(timeoutRun)).status).not.toBe("ok");

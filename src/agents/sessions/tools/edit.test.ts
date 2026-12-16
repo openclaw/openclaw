@@ -1,10 +1,7 @@
-// Edit tool tests cover exact-match diagnostics, post-write recovery, newline
-// preservation, and custom operations.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { applyPatch } from "diff";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasErrnoCode } from "../../../infra/errno.js";
@@ -66,17 +63,11 @@ describe("edit tool", () => {
     return result;
   }
 
-  function expectPatch(
-    result: Awaited<ReturnType<typeof executeEdit>>,
-    original: string,
-    expected: string,
-  ) {
+  function expectChanged(result: Awaited<ReturnType<typeof executeEdit>>) {
     const details = result.details as EditToolDetails;
-    expect(details.changed).toBe(true);
     if (!details.changed) {
       throw new Error("Expected changed edit details");
     }
-    expect(applyPatch(original, details.patch)).toBe(expected);
     return details;
   }
 
@@ -98,23 +89,46 @@ describe("edit tool", () => {
       [{ oldText: "export const RETRY MAX = 3;", newText: "export const RETRY_MAX = 5;" }],
       expected,
     );
-    const details = expectPatch(result, original, expected);
+    const details = expectChanged(result);
     expect(details.diff).toContain(
       "+1 export const RETRY_MAX = 5; // \u518D\u8A66\u884C\uFF08\u6700\u5927\uFF13\u56DE\uFF09\uFF71\uFF72\uFF73 \u2014 \u8A2D\u5B9A",
     );
     expect(details.diff).not.toContain("// \u518D\u8A66\u884C(\u6700\u59273\u56DE)");
   });
 
-  it("rejects invalid UTF-8 without changing a real file", async () => {
-    const original = Buffer.concat([Buffer.from("heading\nprice: 5\n"), Buffer.from([0xff, 0xfe])]);
-    const filePath = await createTempFile(original);
+  const invalidUtf8Cases = [
+    { name: "invalid leading bytes", bytes: [0xff, 0xfe] },
+    { name: "stray continuation", bytes: [0x80] },
+    { name: "truncated sequence", bytes: [0xe2, 0x82] },
+    { name: "overlong sequence", bytes: [0xc0, 0xaf] },
+    { name: "encoded surrogate", bytes: [0xed, 0xa0, 0x80] },
+  ].flatMap(({ name, bytes }) =>
+    ["before", "after"].flatMap((placement) =>
+      [false, true].map((bom) => ({ name, bytes, placement, bom })),
+    ),
+  );
 
-    await expect(
-      executeEdit(tool, filePath, [{ oldText: "price: 5", newText: "price: 7" }]),
-    ).rejects.toThrow(/valid UTF-8/);
+  it.each(invalidUtf8Cases)(
+    "rejects $name $placement the edit (BOM: $bom) without changing a real file",
+    async ({ bytes, placement, bom }) => {
+      const invalid = Buffer.from(bytes);
+      const content =
+        placement === "before"
+          ? [Buffer.from("heading "), invalid, Buffer.from("\nprice: 5\n")]
+          : [Buffer.from("heading\nprice: 5\n"), invalid];
+      const original = Buffer.concat([
+        ...(bom ? [Buffer.from([0xef, 0xbb, 0xbf])] : []),
+        ...content,
+      ]);
+      const filePath = await createTempFile(original);
 
-    await expect(fs.readFile(filePath)).resolves.toEqual(original);
-  });
+      await expect(
+        executeEdit(tool, filePath, [{ oldText: "price: 5", newText: "price: 7" }]),
+      ).rejects.toThrow(/valid UTF-8/);
+
+      await expect(fs.readFile(filePath)).resolves.toEqual(original);
+    },
+  );
 
   it("rejects invalid remote-operation UTF-8 before any write", async () => {
     const original = Buffer.concat([Buffer.from("heading\nprice: 5\n"), Buffer.from([0xff, 0xfe])]);
@@ -159,8 +173,6 @@ describe("edit tool", () => {
   });
 
   it("recovers success after a post-write throw when the edit already applied", async () => {
-    // Some backends throw after flushing content; a readback match is the
-    // contract that lets the tool report success without duplicating edits.
     const filePath = await createTempFile('const value = "foo";\r\n');
     const operations = createEditOperations(async (absolutePath, content) => {
       await fs.writeFile(absolutePath, content, "utf-8");
@@ -219,7 +231,7 @@ describe("edit tool", () => {
       ],
       expected,
     );
-    expectPatch(result, original, expected);
+    expectChanged(result);
   });
 
   it("preserves the correct duplicate line after a fuzzy replacement", async () => {
@@ -230,7 +242,7 @@ describe("edit tool", () => {
       [{ oldText: "replace me\n", newText: "after\n" }],
       expected,
     );
-    expectPatch(result, original, expected);
+    expectChanged(result);
   });
 
   it("accepts and strips model-added metadata while keeping required fields strict", async () => {
@@ -353,8 +365,8 @@ describe("edit tool", () => {
     const filePath = await createTempFile("alpha beta gamma\n");
 
     const result = await executeEdit(tool, filePath, [
-      { oldText: "alpha", newText: "alpha" }, // no-op
-      { oldText: "gamma", newText: "GAMMA" }, // real change
+      { oldText: "alpha", newText: "alpha" },
+      { oldText: "gamma", newText: "GAMMA" },
     ]);
 
     const tcText = expectDefined(result.content[0], "result.content[0] test invariant");

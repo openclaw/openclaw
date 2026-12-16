@@ -1,15 +1,11 @@
 import { sanitizeResponsesImagePayload } from "@openclaw/ai/transports";
 import "../llm/ai-transport-host.js";
 import type { Context, Model } from "@openclaw/llm-core";
-// Verifies Responses image payloads are canonicalized or replaced before send.
 import { describe, expect, it, vi } from "vitest";
-import { createResponsesV2CompactionCollector } from "../../packages/ai/src/transports/openai-responses-compaction-v2.js";
-import { RESPONSES_RETAINED_USER } from "../../packages/ai/src/transports/openai-responses-contracts.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 
 const PNG_1X1 =
-  // Valid JPEG-labeled data is sniffed as PNG and normalized to the real MIME type.
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
 const HEIC_HEADER = Buffer.from([
   0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00, 0x00,
@@ -21,7 +17,6 @@ describe("Responses image payload sanitizer", () => {
       type: "message" as const,
       role: "user" as const,
       content: [{ type: "input_text" as const, text: "retained question" }],
-      [RESPONSES_RETAINED_USER]: true,
     });
     const mutable = {
       ...text,
@@ -42,22 +37,20 @@ describe("Responses image payload sanitizer", () => {
       stream: true as const,
       input: [text, mutable, image],
     };
-    const collector = createResponsesV2CompactionCollector();
-    const first = collector.sanitizeImages(request);
-    const second = collector.sanitizeImages(request);
+    const first = sanitizeResponsesImagePayload(request);
+    const second = sanitizeResponsesImagePayload(request);
     expect(first.input).not.toBe(request.input);
     expect(first.input?.[0]).toBe(text);
     expect(second.input?.[0]).toBe(text);
     expect(first.input?.[1]).not.toBe(mutable);
     expect(first.input?.[2]).not.toBe(image);
     expect(second.input?.[2]).not.toBe(first.input?.[2]);
-    expect(first.input?.[2]).toMatchObject({ [RESPONSES_RETAINED_USER]: true });
     expect(JSON.stringify(first.input?.[2])).toBe(
       '{"type":"message","role":"user","content":[{"type":"input_text","text":"[omitted image payload: invalid inline image data]"}]}',
     );
     mutable.content[0]!.text = "edited question";
     expect(JSON.stringify(first.input?.[1])).toContain("current question");
-    expect(JSON.stringify(collector.sanitizeImages(request).input?.[1])).toContain(
+    expect(JSON.stringify(sanitizeResponsesImagePayload(request).input?.[1])).toContain(
       "edited question",
     );
   });
@@ -169,7 +162,6 @@ it.each([
       PNG_1X1 +
       '"}]}]';
     expect(JSON.stringify(first.input)).toBe(expected);
-    // Another conversation must not evict the first image's prepared work.
     sanitizeResponsesImagePayload({
       input: convertResponsesMessages(
         model,
@@ -185,7 +177,6 @@ it.each([
     expect(JSON.stringify(sanitizeResponsesImagePayload(next).input)).toBe(expected);
     expect(decode).not.toHaveBeenCalled();
 
-    // A hook may rewrite an existing item; the unchanged source cannot bless that URL.
     const item = next.input[0];
     if (item?.type !== "message" || !Array.isArray(item.content)) {
       throw new Error("missing image");
@@ -198,7 +189,6 @@ it.each([
     expect(JSON.stringify(sanitizeResponsesImagePayload(next))).toContain("omitted image payload");
     expect(JSON.stringify(sanitizeResponsesImagePayload(build()).input)).toBe(expected);
 
-    // In-place transcript edits and replacements must be observed on the next request.
     image.data = HEIC_HEADER;
     expect(JSON.stringify(sanitizeResponsesImagePayload(build()))).toContain(
       "omitted image payload",
@@ -217,7 +207,6 @@ it.each([
       { role: "user", content: [{ ...image, mimeType: "image/png" }], timestamp: 0 },
     ];
     expect(JSON.stringify(sanitizeResponsesImagePayload(build()).input)).toBe(expected);
-    // Frozen image history keeps preparation reusable and hook input editable.
     context.messages.forEach(freezeJsonSnapshot);
     const hookInput = () => ({
       input: convertResponsesMessages(model, context, new Set(["openai"]), { mutableInput: true }),

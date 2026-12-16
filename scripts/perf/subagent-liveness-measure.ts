@@ -1,14 +1,3 @@
-/**
- * Subagent liveness per prepared broadcast/page: 10k rows, 100 live executors.
- * OPENCLAW_STATE_DIR=<isolated-dir> node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/subagent-liveness-measure.ts timing
- * Repeat with allocation for collected-object sampling. Run unchanged on base and
- * candidate in alternating order; setup/index construction stay outside measurement.
- * A broadcast reads all 10k rows; a 200-row page includes all 100 active children.
- * Each row evaluates liveness once, as projectGatewaySessionRunState does. This
- * isolates the owner cost, not RPC latency, transport fanout, or full presentation.
- * Accept fewer allocated bytes with identical answers and no consistent CPU rise.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -21,6 +10,7 @@ import {
   clearAgentRunContext,
   releaseAgentRunContext,
 } from "../../src/infra/agent-run-registry.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 assert(global.gc, "Run with --expose-gc");
 assert(process.env.OPENCLAW_STATE_DIR, "Use an isolated OPENCLAW_STATE_DIR");
@@ -58,9 +48,7 @@ for (let i = 0; i < 10_000; i++) {
   }
 }
 const index = buildSubagentSessionListReadIndex(now, undefined, subagentRuns);
-const rows = Array.from(subagentRuns.values(), (row) =>
-  index.getDisplaySubagentRun(row.childSessionKey),
-);
+const rows = Array.from(index.inputs.inMemoryRuns);
 const iterations = 2_000;
 const inspector = new Session();
 const sumBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
@@ -79,12 +67,7 @@ try {
     }
     global.gc();
     if (mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     }
     const hostLoad = loadavg();
     const before = process.threadCpuUsage();

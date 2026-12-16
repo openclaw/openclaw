@@ -14,7 +14,6 @@ export class ProjectCheckoutError extends Error {
   override name = "ProjectCheckoutError";
 }
 
-/** Immediate acquisition failed before the protected operation could start. */
 export class ProjectCheckoutBusyError extends OpenClawStateLeaseError {
   constructor(cause: OpenClawStateLeaseError) {
     super(cause.message, { code: cause.code, cause });
@@ -84,7 +83,6 @@ export async function resolveProjectCheckout(projectPath: string) {
   if (rootResult.code !== 0) {
     throw new ProjectCheckoutError(`project path is not a git checkout: ${projectPath}`);
   }
-  // Git appends one LF; other trailing whitespace can belong to the checkout path.
   const repoRoot = await fs.realpath(rootResult.stdout.replace(/\n$/, "")).catch(() => {
     throw new ProjectCheckoutError(`project checkout root is unavailable: ${projectPath}`);
   });

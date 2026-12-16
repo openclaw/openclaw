@@ -31,7 +31,6 @@ function toCodexImageInput(media: PluginHookMediaFact): CodexUserInput | undefin
     }
     try {
       const fileUrl = new URL(localPath);
-      // Validate encoding explicitly because fileURLToPath validation differs by runtime.
       decodeURIComponent(fileUrl.pathname);
       const normalized = fileURLToPath(fileUrl);
       return normalized ? { type: "localImage", path: normalized } : undefined;

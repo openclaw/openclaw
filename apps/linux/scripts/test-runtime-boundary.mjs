@@ -78,6 +78,16 @@ test("bundled runtime confirmation supports Linux, Windows, and macOS", () => {
   }
   assert.match(
     source("tray"),
-    /#\[cfg\(any\(target_os = "linux", target_os = "windows", target_os = "macos"\)\)\]\s*fn confirm_runtime_action\b/,
+    /#\[cfg\(any\(target_os = "linux", target_os = "windows", target_os = "macos"\)\)\]\s*pub\(crate\) fn confirm_runtime_action\b/,
   );
+});
+
+test("Manage Gateways offers the tray's confirmed runtime action without a tray icon", () => {
+  assert.match(
+    source("gateway_windows"),
+    /action == "use-bundled-runtime" \{\s*crate::tray::confirm_runtime_action\(app\);/,
+  );
+  const ui = (name) => readFileSync(new URL(`../ui/${name}`, import.meta.url), "utf8");
+  assert.match(ui("gateways.html"), /id="use-bundled-runtime"[^>]*>Use bundled runtime…</);
+  assert.match(ui("gateways.js"), /request\(\{ action: "use-bundled-runtime" \}\)/);
 });

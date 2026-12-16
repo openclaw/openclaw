@@ -53,12 +53,12 @@ it.for([false, true])(
         slots: [{ kind: "offloaded", factIndex: 0 }],
       });
       if (overflow) {
-        expect(rawDelivery?.prompt).toContain("[Queue overflow]");
-        expect(preparedDelivery?.prompt).toContain("[Queue overflow]");
+        expect(rawDelivery?.prompt).toBe("raw attachment");
+        expect(preparedDelivery?.prompt).toBe("materialized attachment");
         expect(q.calls[2]?.prompt).toBe("surviving text");
       }
     } finally {
-      clearFollowupQueue(q.key);
+      clearFollowupQueue(q.key, "reset");
     }
   },
 );

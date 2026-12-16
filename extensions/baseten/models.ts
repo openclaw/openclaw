@@ -22,7 +22,6 @@ export const BASETEN_DECISION_MODEL_IDS = new Set(
     .filter((model) => model.inference?.chat === false)
     .map((model) => model.id),
 );
-// Decision-only rows have no conversational token budget or chat transport.
 const BASETEN_MANIFEST_CATALOG = {
   ...declaredCatalog,
   models: declaredCatalog.models.filter((model) => model.inference?.chat !== false),
@@ -109,7 +108,6 @@ function projectLiveModel(
     asPositiveSafeInteger(Number(row.context_length)) ??
     fallback?.contextWindow ??
     DEFAULT_CONTEXT_WINDOW;
-  // These current DeepSeek rows omit feature flags documented by Baseten's serving API.
   const hasDocumentedSparseFeatures =
     ["deepseek-ai/DeepSeek-V4.1-Flash", "deepseek-ai/DeepSeek-V4-Pro-0813"].includes(id) &&
     ["tools", "reasoning", "json_mode", "structured_outputs"].every((feature) =>
@@ -154,7 +152,6 @@ function projectLiveModel(
   };
 }
 
-/** Projects Baseten's authenticated `/models` response into OpenClaw model rows. */
 export function projectBasetenLiveModels(rows: readonly unknown[]): ModelDefinitionConfig[] {
   const fallbacks = new Map(buildStaticBasetenModels().map((model) => [model.id, model]));
   const seen = new Set<string>();
@@ -174,7 +171,6 @@ export function projectBasetenLiveModels(rows: readonly unknown[]): ModelDefinit
   return models;
 }
 
-/** Resolves a forward-compatible Baseten model id not yet in the bundled catalog. */
 export function resolveBasetenDynamicModel(modelId: string) {
   const id = modelId.trim();
   if (

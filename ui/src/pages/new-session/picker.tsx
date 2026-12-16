@@ -16,16 +16,16 @@ import type { NewSessionPlaceControlsOptions } from "./target-controls.ts";
 export function SessionPicker(props: {
   kind: "where" | "project" | "checkout";
   label: string;
-  value: string;
+  value?: string;
   icon: JSX.Element;
   summary?: string;
-  triggerAttributes?: Pick<
-    JSX.HTMLAttributes<HTMLButtonElement>,
-    "title" | "aria-label" | "aria-description"
-  > & { [name: `data-${string}`]: string | undefined };
+  triggerAttributes?: Pick<JSX.HTMLAttributes<HTMLButtonElement>, "title" | "aria-description"> & {
+    [name: `data-${string}`]: string | undefined;
+  };
   params: NewSessionPlaceControlsOptions;
   children: JSX.Element;
   lazy?: boolean;
+  fallbackNotice?: JSX.Element;
   onBeforeShow?: (event: Event) => void;
   onAfterHide?: () => void;
   ref?: (handle: PopoverHandle) => void;
@@ -48,7 +48,7 @@ export function SessionPicker(props: {
         ]}
       >
         <button
-          aria-label={props.label}
+          aria-label={props.summary ? `${props.label}, ${props.summary}` : props.label}
           {...props.triggerAttributes}
           id={`new-session-${props.kind}-trigger`}
           ref={(node) => {
@@ -59,6 +59,7 @@ export function SessionPicker(props: {
           aria-haspopup="dialog"
           aria-controls={`new-session-${props.kind}-popover`}
           aria-expanded={props.params.place.browser.popoverOpen(props.kind) ? "true" : "false"}
+          aria-busy={props.value === undefined ? "true" : undefined}
           disabled={
             props.params.submitting ||
             props.params.pendingPlacement ||
@@ -131,14 +132,24 @@ export function SessionPicker(props: {
         <div class="new-session-page__picker-panel">
           <Errored
             fallback={(error, retry) => (
-              <PickerLoadError
-                error={error()}
-                retry={retry}
-                isOpen={() => props.params.place.browser.popoverOpen(props.kind)}
-              />
+              <>
+                <PickerLoadError
+                  error={error()}
+                  retry={retry}
+                  isOpen={() => props.params.place.browser.popoverOpen(props.kind)}
+                />
+                {props.fallbackNotice}
+              </>
             )}
           >
-            <Loading fallback={<PickerSkeleton />}>
+            <Loading
+              fallback={
+                <>
+                  <PickerSkeleton />
+                  {props.fallbackNotice}
+                </>
+              }
+            >
               <PickerNavigation value={navigation}>{props.children}</PickerNavigation>
             </Loading>
           </Errored>
@@ -184,7 +195,6 @@ export function createPickerScrollRef(presented: () => boolean, content: () => u
   );
 }
 
-/** Shared geometry for pending controls and pending panel rows. */
 export function PickerSkeleton(props: { tray?: boolean; checkout?: boolean; section?: string }) {
   return (
     <div

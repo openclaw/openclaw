@@ -303,7 +303,6 @@ describe("createCliJsonlStreamingParser framing", () => {
 
   it("normalizes a deeply nested record without exhausting the stack", () => {
     const parser = createClaudeParser();
-    // Built as text: JSON.stringify is itself recursive and cannot serialize this.
     const depth = 50_000;
     const nested = `${'{"nested":'.repeat(depth)}${JSON.stringify({
       type: "image",
@@ -314,13 +313,11 @@ describe("createCliJsonlStreamingParser framing", () => {
 
     expect(() => parser.push(`${toolResult}\n${assistant}\n`)).not.toThrow();
     expect(parser.getErrorText()).toBeNull();
-    // An assistant snapshot too deep to re-serialize keeps raw accounting.
     parser.push(`${assistant}\n`.repeat(16));
     expect(parser.getErrorText()).toContain("exceeded 8388608 characters");
   });
 
   it("keeps the reply of a turn with thousands of small tool calls", () => {
-    // Envelope metadata as Claude Code 2.1.322 emits it; ids are synthetic.
     const meta = { session_id: "s".repeat(36), uuid: "u".repeat(36), timestamp: "t".repeat(24) };
     const results: string[] = [];
     const parser = createClaudeParser({
@@ -364,7 +361,6 @@ describe("createCliJsonlStreamingParser framing", () => {
     expect(growingPartialLineParser.getErrorText()).toContain("JSONL line exceeded");
 
     const oversizedTextParser = createParser();
-    // Assistant snapshots are retained and still spend the turn budget.
     for (const messageId of ["first", "second"]) {
       oversizedTextParser.push(
         `${JSON.stringify({
@@ -375,7 +371,6 @@ describe("createCliJsonlStreamingParser framing", () => {
     }
     expect(oversizedTextParser.getErrorText()).toContain("JSONL output exceeded");
 
-    // Discarded tool-result payloads, metadata, and padding over 1 KiB count as frames.
     const discarded = "x".repeat(1_100);
     for (const line of [
       JSON.stringify(toolResultFrame("payload", [{ type: "text", text: discarded }])),

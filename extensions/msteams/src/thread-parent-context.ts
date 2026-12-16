@@ -15,7 +15,6 @@ type ParentCacheEntry = {
 
 const parentCache = new Map<string, ParentCacheEntry>();
 
-// Isolated thread sessions need their parent once, without repeating it on every reply.
 const INJECTED_MAX = 200;
 const injectedParents = new Map<string, string>();
 

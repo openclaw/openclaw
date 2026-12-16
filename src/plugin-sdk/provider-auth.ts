@@ -1,4 +1,3 @@
-// Provider auth helpers define auth methods, credential resolution, and setup status contracts.
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { applyProviderAuthConfigPatchWithNormalization } from "../plugins/provider-auth-choice-helpers.js";
@@ -17,10 +16,15 @@ export type {
   OAuthCredential,
 } from "../agents/auth-profiles/types.js";
 
+export {
+  ProviderAuthFailure,
+  providerAuthFailureFromOAuthError,
+  type ProviderAuthFailureReason,
+  type ProviderAuthRecovery,
+} from "../plugins/provider-auth-failure.js";
 export { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 export { normalizeGithubCopilotDomain, resolveAuthProfileOrder };
 
-/** Apply an auth result with the host's header-deletion and model-map merge semantics. */
 export function applyProviderAuthConfigPatch(
   config: OpenClawConfig,
   patch: ProviderAuthResult["configPatch"],
@@ -66,8 +70,8 @@ export {
   ensureApiKeyFromEnvOrPrompt,
   ensureApiKeyFromOptionEnvOrPrompt,
   promptSecretRefForSetup,
-  resolveSecretInputModeForEnvSelection,
 } from "../plugins/provider-auth-input.js";
+export { resolveSecretInputModeForEnvSelection } from "../plugins/provider-auth-mode.js";
 export { normalizeApiKeyConfig } from "../agents/models-config.providers.secret-helpers.js";
 export {
   buildTokenProfileId,

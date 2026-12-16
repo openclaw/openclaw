@@ -76,7 +76,6 @@ export function resolveSourceLayout(resolved: {
   ].toSorted();
 }
 
-/** Returns the stored `agent:<id>:` prefix when the key is owned by the legacy agent. */
 function legacyAgentKeyPrefix(key: string, legacyAgentId: string): string | null {
   const parsed = parseAgentSessionKey(key);
   if (!parsed || normalizeAgentId(parsed.agentId) !== legacyAgentId) {
@@ -91,7 +90,6 @@ function canonicalKeyFor(key: string, legacyAgentId: string, ownerAgentId: strin
   return prefix ? `agent:${ownerAgentId}:${key.slice(prefix.length)}` : null;
 }
 
-/** Doctor retains synchronous full custody claims for its cross-store transactions. */
 export function readClaimsFromStores(params: {
   legacyAgentId: string;
   ownerAgentId: string;
@@ -144,7 +142,6 @@ export function readClaimsFromStores(params: {
   }
   const canonical: SessionClaim[] = [];
   const legacy: SessionClaim[] = [];
-  // A legacy alias may target a canonical claim in a different physical store.
   for (const [store, keys] of candidates) {
     const targeted = keys.filter(({ canonicalKey }) => targets.has(canonicalKey));
     if (targeted.length === 0) {
@@ -163,7 +160,6 @@ export function readClaimsFromStores(params: {
   return { canonical, legacy };
 }
 
-/** Retain every selected store across discovery and comparison; neither phase may adopt a replacement. */
 export function prepareComparisonClaimsFromStores(params: {
   legacyAgentId: string;
   ownerAgentId: string;
@@ -289,7 +285,6 @@ export async function storesHaveLegacyAgentSessionKey(params: {
   });
 }
 
-/** Advisory fleet detection must not reserve healthy writes behind a pending inspection. */
 export function readDeferredLegacyMainSessionInspection(params: {
   env: NodeJS.ProcessEnv;
   legacyAgentId: string;
@@ -304,7 +299,6 @@ export function readDeferredLegacyMainSessionInspection(params: {
   if (pending.length === 0) {
     return undefined;
   }
-  // A later detection/Doctor pass must inspect the full inventory before it can be complete.
   return {
     legacyAgentId: params.legacyAgentId,
     mainKey: params.mainKey,
@@ -318,8 +312,6 @@ export function readDeferredLegacyMainSessionInspection(params: {
       detail: "Background agent database inspection is pending",
       paths: refusal.paths,
     })),
-    warnings: [
-      "session: legacy-main detection deferred while background agent database preparation is pending",
-    ],
+    warnings: [],
   };
 }

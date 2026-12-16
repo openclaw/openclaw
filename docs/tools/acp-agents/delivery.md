@@ -158,3 +158,4 @@ Current limitations:
 
 - If the requester session is sandboxed, ACP spawns are blocked for both `sessions_spawn({ runtime: "acp" })` and `/acp spawn`.
 - `sessions_spawn` with `runtime: "acp"` does not support `sandbox: "require"`.
+- Sessions with `read-only`, `guarded`, or `workspace` [permissions](/gateway/permission-modes) cannot spawn ACP agents. Use `runtime: "subagent"`, or choose **Full access** explicitly.

@@ -1,4 +1,3 @@
-// Memory Core tests cover generic embedding provider.integration plugin behavior.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -268,7 +267,6 @@ describe("memory-core generic embedding provider contract", () => {
   });
 });
 
-// Keep batching, splitting, retry classification, and timeout ownership real.
 function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration) {
   return Object.assign(Object.create(MemoryManagerEmbeddingOps.prototype), {
     provider: generation.provider,
@@ -277,7 +275,7 @@ function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration
     syncProviderGeneration: generation,
     cache: { enabled: false },
     settings: { sync: {} },
-    markLocalEmbeddingProviderDegraded: () => {},
+    markEmbeddingProviderFailure: () => {},
   }) as {
     settings: {
       sync: object;
@@ -325,8 +323,6 @@ async function createMemoryEmbeddingOwnerForServer(
   };
 }
 
-// Unique text lengths make each vector identify its own input, because the
-// fixture server answers with `[text.length, indexWithinRequest + 0.5, 3]`.
 function distinctCandidates(
   count: number,
 ): Array<MemoryIndexWorkItem & { chunk: IndexedMemoryChunk }> {
@@ -625,7 +621,6 @@ describe("memory-core embedding batch recovery over real transport", () => {
   });
 
   it("does not retry or split when the endpoint ignores requested dimensions", async () => {
-    // The fixture server always answers with three dimensions.
     const server = await startEmbeddingServer();
     const { owner, generation } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, {
       outputDimensionality: 2,

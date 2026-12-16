@@ -80,10 +80,11 @@ For raw tool progress, the label appears once the agent starts meaningful work
 and stays busy for the initial delay.
 It sits at the top of the rolling progress-line list, so it scrolls away once
 enough concrete work lines appear. The implicit label is hidden while a status
-headline is present unless you configure one explicitly. Plain text-only
-replies never show a progress draft; a line appears only for real work updates,
-for example `Bash: run tests`, `Web Search: for "discord edit message"`,
-or `Write: to /tmp/file`.
+headline is present unless you configure one explicitly. A straightforward text
+reply can finish without a progress draft. Drafts can show work such as
+`Bash: run tests`, `Web Search: for "discord edit message"`, or
+`Write: to /tmp/file`. When Codex retries a model request on a channel that
+shows model waits, the draft shows a retry status until the reply arrives.
 
 Final delivery depends on the channel and transport. OpenClaw either finalizes
 the draft or sends a separate answer and cleans up or stops updating the draft
@@ -193,9 +194,10 @@ a visual cue, not a unique identifier: routing, lifecycle keys, and verbose
 diagnostics retain the full identity. Native worker thread IDs are shortened
 independently; they are not inferred from task paths or mapped to session IDs.
 
-On Telegram, the quiet draft keeps one current-operation status and bounded
-delegated-task status rows. These use public operation names and
-task labels, never command text, arguments, child prose, or results. The
+On Telegram, omitting `toolProgress` keeps one current-operation status and bounded
+delegated-task status rows. Set `streaming.progress.toolProgress: false` explicitly
+to hide both kinds of rows while keeping the progress headline. When shown, the rows
+use operation names and task labels, never command text, arguments, child prose, or results. The
 operation row is the tool log's own row without its detail, such as
 `🛠️ Exec running`, and drops its status once the operation finishes. A late
 completion for an older operation cannot replace the currently displayed one.
@@ -320,6 +322,13 @@ progress-mode channels keep their existing status behavior. The headline is on
 by default and does not bypass the normal activity gate for short turns;
 enabling `streaming.progress.commentary` hands preambles to the interleaved
 commentary lane instead.
+
+Providers with explicit text phases (OpenAI Responses `commentary`, Harmony)
+mark their preambles. For other providers (Anthropic Messages, Chat
+Completions, Gemini, and similar), the preamble is the visible text an
+assistant message writes before its tool calls, sent once when its first tool
+starts. With block streaming on, that text is already a delivered block and is
+not sent again.
 
 On Telegram, `/verbose on` and `/verbose full` keep this temporary preamble
 headline while sending tool diagnostics separately. The preamble is not copied

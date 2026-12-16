@@ -99,7 +99,19 @@ export function SidebarBuildChip(props: {
                 handleNavigationClick(event, () => props.onNavigate?.("about"));
               }}
             >
-              <span class="sidebar-footer-build__text">{label()}</span>
+              <span class="sidebar-footer-build__text">
+                {props.variant === "settings"
+                  ? Array.from(new Intl.Segmenter().segment(label()), ({ segment }) =>
+                      segment.length === 1 && segment.charCodeAt(0) < 128 ? (
+                        segment
+                      ) : (
+                        <span class="sidebar-footer-build__symbol" data-symbol={segment}>
+                          <span>{segment}</span>
+                        </span>
+                      ),
+                    )
+                  : label()}
+              </span>
             </a>
             <div slot="content" class="sidebar-hover-card sidebar-build-hover-card">
               {renderSidebarServerDetails()}

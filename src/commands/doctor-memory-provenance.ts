@@ -13,8 +13,7 @@ import { shortenHomePath } from "../utils.js";
 const MEMORY_PROVENANCE_CHECK_ID = "core/doctor/memory-provenance";
 const DOCS_URL = "https://docs.openclaw.ai/concepts/memory-provenance";
 const FIX_HINT =
-  "Review the file content. Writes from non-owner or tainted turns, and tracked writes after a shell or external edit, record untrusted provenance. This check reports the exclusion only; it does not change provenance.";
-// Matches the opaque profile ids accepted for personal USER.md bootstrap files.
+  "Review the file. It stays excluded while its content is exactly what an untrusted write produced. Save any edit in the Control UI or an editor to restore it; saving identical content does not.";
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 
 async function isFile(filePath: string): Promise<boolean> {
@@ -24,7 +23,6 @@ async function isFile(filePath: string): Promise<boolean> {
   );
 }
 
-/** Root MEMORY.md/USER.md plus personal users/<profile>/USER.md files present in the workspace. */
 async function listCuratedMemoryFiles(workspaceDir: string): Promise<string[]> {
   const profileIds = await fs.readdir(path.join(workspaceDir, "users")).catch(() => []);
   const candidates = [
@@ -47,7 +45,6 @@ function finding(filePath: string, message: string): HealthFinding {
   return {
     checkId: MEMORY_PROVENANCE_CHECK_ID,
     severity: "warning",
-    // Normal Doctor output only lists fix-now warnings; this context is silently missing.
     category: "fix-now",
     docsUrl: DOCS_URL,
     message,
@@ -56,7 +53,6 @@ function finding(filePath: string, message: string): HealthFinding {
   };
 }
 
-/** Lists curated memory files that automatic context excludes by provenance. */
 export async function collectMemoryProvenanceExclusionFindings(
   cfg: OpenClawConfig,
 ): Promise<HealthFinding[]> {
@@ -75,7 +71,6 @@ export async function collectMemoryProvenanceExclusionFindings(
       if (relativePaths.length === 0) {
         continue;
       }
-      // Ask the same classifier as the bootstrap gate so Doctor reports only real exclusions.
       const result = await classifyActiveMemoryWorkspacePaths({
         cfg,
         agentId,

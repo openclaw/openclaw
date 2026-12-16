@@ -64,7 +64,6 @@ export class XAllowlistChangedError extends Error {
   }
 }
 
-// Only mutation lifetimes live here; SQLite remains the owner of allowlist entries.
 const mutations = resolveGlobalMap<
   string,
   {
@@ -164,7 +163,6 @@ export function openXAllowlist(runtime: {
           (previous.repo === snapshot.repo && previous.minPermission === snapshot.minPermission)) &&
         ids(previous?.entries ?? []) === ids(snapshot.entries)
       ) {
-        // Freshness, errors, and paid lookup checkpoints do not revoke unchanged access.
         await githubStore.register(accountId, snapshot, { assertCurrent });
         return;
       }

@@ -126,8 +126,6 @@ process.stdout.write("completion primary failure\\n");
         await vi.advanceTimersByTimeAsync(1);
       }
       expect(await closed.promise).toEqual(outcome);
-      // The real child is closed; only promise continuations remain.
-      // Node drains those before setImmediate's check phase, regardless of chain depth.
       await setImmediate();
       const primaryFailure = rejection(first);
       expect(primaryFailure).toMatchObject({ message: expect.stringContaining(message) });
@@ -152,7 +150,6 @@ process.stdout.write("completion primary failure\\n");
           child.kill("SIGKILL");
         }
       }
-      // Real close and EOF, rather than the runner's exit latch, prove fixture completion.
       await Promise.all(children);
       vi.useRealTimers();
       vi.restoreAllMocks();

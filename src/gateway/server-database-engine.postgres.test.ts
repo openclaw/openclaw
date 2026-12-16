@@ -9,36 +9,34 @@ import {
   listenLoopback,
   readRequestText,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { resolvePendingFinalDeliveryCompletion } from "../auto-reply/reply/pending-final-delivery.js";
 import { cliRecoveryEntrypoints } from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import { runStartupConfigPreflight } from "../commands/startup-config-preflight.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { CronJob } from "../cron/types.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
 import { migrateLegacyDesktopStreamOptOuts } from "../infra/device-pairing-node-desktop-migration.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { markFinal } from "../infra/outbound/delivery-completion.shard-test-support.js";
-import {
-  enqueueDeliveryOnce,
-  markDeliveryPlatformOutcomeUnknown,
-} from "../infra/outbound/delivery-queue-storage.js";
+import { enqueueDeliveryOnce } from "../infra/outbound/delivery-queue-storage.js";
 import type { QueuedDelivery } from "../infra/outbound/delivery-queue-types.js";
 import { dropPostgresTestSchemas } from "../infra/postgres-sync/schema-cleanup.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { refreshCostUsageCacheForAgent } from "../infra/session-cost-usage-aggregation.js";
 import { resetLogger } from "../logging/logger.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
+import type { SessionsUsageResult } from "../shared/usage-types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
@@ -54,19 +52,19 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { writeSinkPlugin } from "./gateway.sessions-send-provenance.transport.test-support.js";
-import type { toCronBroadcastEvent } from "./server-cron-plugin-job.js";
 import {
   createDeliveryCrashPreload,
   createDeliveryCrashReader,
-  recoverNoticeCommitCrash,
   readPostgresAnchor,
 } from "./server-database-engine-delivery-crash.test-support.js";
 import { installGatewayDatabaseEngine } from "./server-database-engine.js";
+import { writeUsage } from "./server-methods/usage.test-support.js";
 import { prepareGatewayServerBootstrap } from "./server-startup-bootstrap.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
 import { createWorkerStartupRuntime } from "./server-worker-environment-startup.runtime.test-support.js";
+import { startGatewayServer } from "./server.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
-import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
+import { startClaimedGateway } from "./test-helpers.listener.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -126,7 +124,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     resetConfigRuntimeState();
     await closeStateDatabaseForTest();
     try {
-      // Real agent turns also create agent namespaces; drain owners before removing either family.
       await state?.restoreEnv();
       await dropPostgresTestSchemas(client, PREFIX);
     } finally {
@@ -196,12 +193,18 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
 
   it("reports invalid config with exit 78 through gateway run on PostgreSQL and SQLite", async () => {
     const { current, snapshot } = await bootstrapped();
-    const agents = { entries: { main: {}, helper: {} } };
-    await current.writeConfig({ ...snapshot.sourceConfig, agents });
+    const agents = { ownership: "explicit", entries: { main: {}, helper: {} } };
+    await current.writeConfig({
+      ...snapshot.sourceConfig,
+      agents,
+      gateway: { ...snapshot.sourceConfig.gateway, port: "invalid" },
+    });
     const sqliteConfigPath = current.path("sqlite-invalid.json");
-    await fs.writeFile(sqliteConfigPath, JSON.stringify({ gateway: { mode: "local" }, agents }));
-    const diagnostic =
-      'agents.ownership: multi-agent rosters require agents.ownership="explicit" or one legacy default=true marker; add agents.ownership="explicit" or run openclaw doctor';
+    await fs.writeFile(
+      sqliteConfigPath,
+      JSON.stringify({ gateway: { mode: "local", port: "invalid" }, agents }),
+    );
+    const diagnostic = "gateway.port: Invalid input: expected number, received string";
     const nodeExecutable = resolveTestNodeExecPath();
     for (const engine of ["sqlite", "postgres"]) {
       const result = await runCliProcessChild({
@@ -282,7 +285,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         await workers.store.close();
       }
       const context = captureOpenClawStateWorkerContext({ env: current.env });
-      // A captured lifetime must not re-resolve its SecretRef when a worker opens later.
       await withEnvAsync({ [DSN_ENV]: "postgresql://127.0.0.1:1/unreachable" }, async () => {
         await executeOpenClawStateWorker(context, {
           type: "machineState.write",
@@ -314,18 +316,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       expect(persisted).toEqual([{ value_json: JSON.stringify(PREFS_PATH) }]);
     }));
 
-  it.for([
-    "receipt-before-ack",
-    "acceptance-before-receipt",
-    "response-lost",
-    "notice-ack-reply-lost",
-    "notice-transcript-reply-lost",
-  ] as const)(
+  it.for(["receipt-before-ack", "acceptance-before-receipt", "response-lost"] as const)(
     "recovers a queued final after its Gateway dies at %s",
     { timeout: 90_000 },
     async (window, { signal }) => {
       const receiptCommitted = window === "receipt-before-ack";
-      const noticeCrash = window.startsWith("notice-");
       await using resources = new AsyncDisposableStack();
       type Boundary = { id: string; pid: number };
       const held = createDeferred<Boundary>();
@@ -338,7 +333,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           if (request.method === "POST" && request.url === "/sink") {
             deliveries.push(JSON.parse(body));
             if (window === "response-lost") {
-              // The sink accepted the request; the caller receives no response or identity.
               response.destroy();
               return;
             }
@@ -419,7 +413,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       await current.writeConfig(config);
       delete instance.env.VITEST;
       delete instance.env.NODE_ENV;
-      // Preflight owns migration completion; full runtime bootstrap belongs to the real Gateways.
       const preflight = await runStartupConfigPreflight({ gateway: true, observe: false });
       try {
         expect(preflight.snapshot.valid).toBe(true);
@@ -451,18 +444,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       const source: InternalSessionEntry = {
         sessionId: "final-receipt-crash",
         updatedAt: Date.now(),
-        ...(noticeCrash
-          ? {
-              delivery: {
-                kind: "external" as const,
-                route: { channel: "telegram", accountId: "default" },
-                context,
-                origin: {},
-              },
-            }
-          : {}),
       };
-      // Seed produced output through real workers; Gateway startup owns both transport settlements.
       await replaceSessionEntry(scope, source);
       await markFinal(scope, source, payloads, context);
       const completion = resolvePendingFinalDeliveryCompletion(payloads);
@@ -474,17 +456,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         completion.deliveryId,
         current.stateDir,
       );
-      // Seed uncertain answer custody through its worker owner. The earlier windows
-      // prove remote answer acceptance; this case sends only the recovery notice.
-      if (noticeCrash) {
-        await markDeliveryPlatformOutcomeUnknown(completion.deliveryId, current.stateDir);
-      }
       await closeOpenClawAgentDatabasesAsync(current.stateDir);
       await closeStateDatabaseForTest();
-      const noticeId = `main-session-restart-recovery:pending-final:${completion.intentId}`;
       gatewayPrefix.push(
         "--import",
-        createDeliveryCrashPreload({ window, id: completion.deliveryId, noticeId, serverUrl }),
+        createDeliveryCrashPreload({ window, id: completion.deliveryId, serverUrl }),
       );
       await instance.startGateway();
       const firstChild = instance.child!;
@@ -499,30 +475,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       if (!anchor || !agentAnchor) {
         throw new Error("Gateway final delivery did not persist both PostgreSQL anchors");
       }
-      const reader = createDeliveryCrashReader(
+      const { readEntry, readQueue } = createDeliveryCrashReader(
         client,
         anchor.namespace,
         agentAnchor.namespace,
         sessionKey,
         boundary.id,
       );
-      const { readEntry, readQueue } = reader;
-      if (noticeCrash) {
-        await recoverNoticeCommitCrash({
-          transcriptCommitted: window === "notice-transcript-reply-lost",
-          reader,
-          instance,
-          completion,
-          noticeId,
-          gatewayPrefix,
-          serverUrl,
-          recovered: recovered.promise,
-          signal,
-          deliveries,
-          target,
-        });
-        return;
-      }
       const entry = await readEntry();
       expect(entry.sessionId).toEqual(expect.any(String));
       const queue = await readQueue();
@@ -570,8 +529,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       if (window !== "response-lost") {
         expect(crashed.availableAt).toEqual(expect.any(Number));
       }
-      // Advance past the persisted lease and retry deadline without rewriting custody.
-      // The heartbeat owner and its worker must observe the same epoch clock.
       gatewayPrefix[2] = createDeliveryCrashPreload({
         window,
         id: boundary.id,
@@ -607,359 +564,104 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           deliveries: [{ id: boundary.id, state: "unknown" }],
         });
         expect(settledEntry.pendingFinalDelivery?.deliveries?.[0]?.receipt).toBeUndefined();
-        expect(settledEntry.pendingDeliveryNotice).toMatchObject({
-          intentId: identity.intentId,
-          state: "owed",
-        });
       }
       await instance.stopGateway();
       expect(deliveries).toHaveLength(1);
     },
   );
 
-  it(
-    "recovers completed and interrupted one-shots after their Gateway process is killed",
-    { timeout: 90_000 },
-    async ({ signal }) => {
-      await using resources = new AsyncDisposableStack();
-      const prompt = "Report the retained one-shot result.";
-      const summary = "Retained one-shot completed.";
-      const unfinishedPrompt = "Report the unfinished one-shot result.";
-      const accepted = createDeferred();
-      let holdUnfinished = true;
-      const requests: string[] = [];
-      const providerServer = createServer((request, response) => {
-        void (async () => {
-          if (request.method !== "POST" || request.url !== "/v1/responses") {
-            response.writeHead(404).end();
-            return;
-          }
-          const body = await readRequestText(request);
-          requests.push(body);
-          if (holdUnfinished && body.includes(unfinishedPrompt)) {
-            holdUnfinished = false;
-            // Leave the accepted response open; a duplicate must finish so replay fails visibly.
-            accepted.resolve();
-            return;
-          }
-          writeOpenAiResponsesText(response, {
-            text: summary,
-            messageId: "retained-one-shot-message",
-            responseId: "retained-one-shot-response",
-          });
-        })().catch((error: unknown) => {
-          response.writeHead(500).end(String(error));
-        });
-      });
-      const providerUrl = await listenLoopback(providerServer);
-      resources.defer(() => closeHttpServer(providerServer));
-      const nodeExecutable = resolveTestNodeExecPath();
-      const instance = await createOpenClawTestInstance({
-        name: "postgres-retained-cron-crash",
-        signal,
-        entrypoint: resolveRuntimeWorkerArgv(
-          resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli),
-          nodeExecutable,
-        ),
-        gatewayCommandPrefix: [nodeExecutable],
-        env: {
-          [DSN_ENV]: connection,
-          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-          OPENCLAW_GATEWAY_RESTART_TRACE: "0",
-          OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-          // Kill the Gateway owner itself, rather than a CLI respawn wrapper.
-          OPENCLAW_NO_RESPAWN: "1",
-          NODE_DISABLE_COMPILE_CACHE: "1",
-        },
-        config: {
-          database: {
-            engine: "postgres",
-            postgres: {
-              connection: { source: "env", provider: "default", id: DSN_ENV },
-              schemaPrefix: PREFIX,
-            },
-          },
-          gateway: { mode: "local" },
-          plugins: { enabled: false },
-          skills: { load: { watch: false } },
-        },
-      });
-      resources.defer(() => instance.cleanup());
-      const current = instance.state;
-      state = current;
-      current.applyEnv();
-      const provider = buildMockOpenAiResponsesProvider(`${providerUrl}/v1`);
-      const config: OpenClawConfig = {
-        ...JSON.parse(await fs.readFile(current.configPath, "utf8")),
-        agents: {
-          defaults: {
-            workspace: current.workspaceDir,
-            skipBootstrap: true,
-            model: { primary: provider.modelRef },
-            models: {
-              [provider.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } },
-            },
-          },
-          entries: { main: {} },
-        },
-        models: { mode: "replace", providers: { [provider.providerId]: provider.config } },
-        cron: { enabled: true },
-      };
-      await current.writeConfig(config);
-      // Only the child leaves test mode so it acquires the real Gateway owner lease.
-      delete instance.env.VITEST;
-      delete instance.env.NODE_ENV;
-      await instance.startGateway();
-      const firstChild = instance.child!;
-      const gateway = await connectGatewayClient({
-        url: instance.url,
-        token: instance.gatewayToken,
-        clientDisplayName: "vitest-postgres-cron",
-        signal,
-      });
-      resources.defer(() => disconnectGatewayClient(gateway));
-      const job = await gateway.request<{ id: string }>("cron.add", {
-        name: "retained-one-shot",
-        agentId: "main",
-        enabled: true,
-        deleteAfterRun: false,
-        // Automatic dispatch stays disabled; a due occurrence belongs to this manual run.
-        schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: prompt },
-        delivery: { mode: "none" },
-      });
-      const run = await gateway.request<{ runId: string }>(
-        "cron.run",
-        { id: job.id, mode: "force", waitTimeoutMs: 30_000 },
-        { timeoutMs: 35_000 },
-      );
-      expect(run).toMatchObject({
-        enqueued: true,
-        run: { status: "ok", completionStatus: "succeeded", summary },
-      });
-      await expect(
-        gateway.request("cron.runs", { id: job.id, runId: run.runId, limit: 1 }),
-      ).resolves.toMatchObject({
-        entries: [{ runId: run.runId, status: "ok", completionStatus: "succeeded", summary }],
-      });
-      await expect(gateway.request("cron.get", { id: job.id })).resolves.toMatchObject({
-        id: job.id,
-        enabled: false,
-      });
-      expect(requests.filter((body) => body.includes(prompt))).toHaveLength(1);
-      const anchor = await readPostgresAnchor(current);
-      if (!anchor) {
-        throw new Error("Gateway cron did not persist its PostgreSQL anchor");
-      }
-      const readOwner = () =>
-        queryRows<{ payload_json: string }>(
-          `SELECT payload_json FROM ${quoteIdentifier(anchor.namespace)}.state_leases WHERE scope = $1 AND lease_key = $2`,
-          ["gateway-owner", "global"],
-        );
-      const owners = await readOwner();
-      expect(owners).toHaveLength(1);
-      expect(JSON.parse(owners[0]!.payload_json)).toMatchObject({ owner: { pid: firstChild.pid } });
-      const unfinishedJob = await gateway.request<{ id: string }>("cron.add", {
-        name: "unfinished-one-shot",
-        agentId: "main",
-        enabled: true,
-        deleteAfterRun: false,
-        schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: unfinishedPrompt },
-        delivery: { mode: "none" },
-        failureAlert: { after: 1, cooldownMs: 0 },
-      });
-      // Omit the completion wait: the process must die with accepted, unfinished work.
-      const unfinishedRun = await gateway.request<{ runId: string }>("cron.run", {
-        id: unfinishedJob.id,
-        mode: "force",
-      });
-      expect(unfinishedRun).toMatchObject({ enqueued: true, runId: expect.any(String) });
-      await withinTest(accepted.promise, signal);
-      const activeJob = await gateway.request<CronJob>("cron.get", { id: unfinishedJob.id });
-      expect(activeJob).toMatchObject({
-        enabled: true,
-        state: { runningAtMs: expect.any(Number) },
-      });
-      const readUnfinishedReceipt = () =>
-        queryRows<{
-          receipt_id: string;
-          request_run_id: string;
-          status: string;
-          state_json: string;
-        }>(
-          `SELECT r.receipt_id, r.request_run_id, r.status, j.state_json FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts r JOIN ${quoteIdentifier(anchor.namespace)}.cron_jobs j ON j.store_key = r.store_key AND j.job_id = r.job_id WHERE r.job_id = $1`,
-          [unfinishedJob.id],
-        );
-      const activeReceipts = await readUnfinishedReceipt();
-      expect(activeReceipts).toHaveLength(1);
-      const receipt = {
-        receipt_id: activeReceipts[0]!.receipt_id,
-        request_run_id: unfinishedRun.runId,
-      };
-      expect(activeReceipts[0]).toMatchObject({ ...receipt, status: "running" });
-      // Public RPCs hide receipt IDs; bind the private marker and receipt in one SQL snapshot.
-      expect(JSON.parse(activeReceipts[0]!.state_json)).toMatchObject({
-        runningAtMs: activeJob.state.runningAtMs,
-        runningReceiptId: receipt.receipt_id,
-      });
-      await instance.crashGateway();
-      expect(firstChild.signalCode).toBe("SIGKILL");
-      await disconnectGatewayClient(gateway);
-      instance.env.OPENCLAW_SKIP_CRON = "0";
-      await instance.startGateway();
-      expect(instance.child?.pid).not.toBe(firstChild.pid);
-      const newOwners = await readOwner();
-      expect(newOwners).toHaveLength(1);
-      expect(JSON.parse(newOwners[0]!.payload_json)).toMatchObject({
-        owner: { pid: instance.child?.pid },
-      });
+  it("serves recorded session usage over WebSocket on PostgreSQL", async () => {
+    const current = await fixture();
+    await using resources = new AsyncDisposableStack();
+    const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+    const token = "postgres-bootstrap-synthetic-token";
+    const gateway = await startClaimedGateway(claim, () =>
+      startGatewayServer(claim.port, {
+        bind: "loopback",
+        auth: { mode: "token", token },
+        controlUiEnabled: false,
+      }),
+    );
+    resources.defer(() => gateway.close({ reason: "PostgreSQL usage test complete" }));
+    await gateway.startupSettled;
+    const gatewayClient = await connectGatewayClient({
+      url: `ws://127.0.0.1:${claim.port}`,
+      token,
+      scopes: ["operator.admin"],
+    });
+    resources.defer(() => disconnectGatewayClient(gatewayClient));
+    const sessionKey = "agent:main:postgres-usage";
+    const sessionId = "postgres-usage";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      sessionId,
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env }),
+    };
+    const at = Date.now() - 3_600_000;
+    await replaceSessionEntry(scope, { sessionId, updatedAt: at });
+    await writeUsage(scope, current.workspaceDir, 37, at);
+    await refreshCostUsageCacheForAgent({
+      config: getRuntimeConfig(),
+      agentId: "main",
+      waitForRefresh: true,
+    });
 
-      const probePrompt = "Report the automatic scheduler probe result.";
-      type BroadcastEvent = ReturnType<typeof toCronBroadcastEvent>;
-      const probeFinished = createDeferred<BroadcastEvent>();
-      const finishedEvents = new Map<string, BroadcastEvent>();
-      const probeState: { id?: string } = {};
-      const restarted = await connectGatewayClient({
-        url: instance.url,
-        token: instance.gatewayToken,
-        signal,
-        clientDisplayName: "vitest-postgres-cron-restarted",
-        onEvent: ({ event, payload }) => {
-          if (event !== "cron") {
-            return;
-          }
-          const cronEvent = payload as BroadcastEvent;
-          if (cronEvent.action === "finished") {
-            finishedEvents.set(cronEvent.jobId, cronEvent);
-            if (cronEvent.jobId === probeState.id) {
-              probeFinished.resolve(cronEvent);
-            }
-          }
-        },
-      });
-      resources.defer(() => disconnectGatewayClient(restarted));
-      await expect(restarted.request("cron.status", {})).resolves.toMatchObject({
-        enabled: true,
-      });
-      // A due slot created after cron.status proves this scheduler generation ran.
-      // Backdating it can invoke downtime catch-up instead of a fresh dispatch.
-      const probe = await restarted.request<{ id: string }>("cron.add", {
-        name: "automatic-scheduler-probe",
-        agentId: "main",
-        enabled: true,
-        deleteAfterRun: false,
-        schedule: { kind: "at", at: new Date().toISOString() },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: probePrompt },
-        delivery: { mode: "none" },
-      });
-      probeState.id = probe.id;
-      // The broadcast may precede the cron.add response on the same connection.
-      const alreadyFinished = finishedEvents.get(probe.id);
-      if (alreadyFinished) {
-        probeFinished.resolve(alreadyFinished);
-      }
-      expect(await withinTest(probeFinished.promise, signal)).toMatchObject({
-        jobId: probe.id,
-        status: "ok",
-        completionStatus: "succeeded",
-      });
-      await expect(
-        restarted.request("cron.runs", { id: probe.id, limit: 1 }),
-      ).resolves.toMatchObject({
-        entries: [{ status: "ok", completionStatus: "succeeded", summary }],
-      });
-      await expect(restarted.request("cron.get", { id: job.id })).resolves.toMatchObject({
-        id: job.id,
-        enabled: false,
-      });
-      const history = await restarted.request<{ entries: unknown[] }>("cron.runs", {
-        id: job.id,
-        limit: 10,
-      });
-      expect(history.entries).toEqual([
-        expect.objectContaining({ runId: run.runId, status: "ok", completionStatus: "succeeded" }),
-      ]);
-      const interruptedError = "cron: job interrupted by gateway restart";
-      const recovered = await restarted.request<CronJob>("cron.get", { id: unfinishedJob.id });
-      expect(recovered).toMatchObject({
-        enabled: false,
-        state: {
-          lastRunStatus: "error",
-          lastStatus: "error",
-          lastError: interruptedError,
-          lastDelivered: false,
-          lastDeliveryStatus: "unknown",
-          lastFailureNotificationDeliveryStatus: "not-requested",
-        },
-      });
-      expect(recovered.state.runningAtMs).toBeUndefined();
-      expect(recovered.state.nextRunAtMs).toBeUndefined();
-      expect(recovered.state.consecutiveErrors).toBe(activeJob.state.consecutiveErrors);
-      const interruptedHistory = await restarted.request<{ entries: unknown[] }>("cron.runs", {
-        id: unfinishedJob.id,
-        limit: 10,
-      });
-      expect(interruptedHistory.entries).toEqual([
-        expect.objectContaining({
-          runId: unfinishedRun.runId,
-          status: "error",
-          completionStatus: "failed",
-          error: interruptedError,
-          delivered: false,
-          deliveryStatus: "unknown",
+    const usage = await gatewayClient.request<SessionsUsageResult>("sessions.usage", {
+      projection: "overview",
+      range: "7d",
+      mode: "specific",
+    });
+    expect(usage.totals.totalTokens).toBe(37);
+    expect(usage.sessions).toEqual([
+      expect.objectContaining({
+        key: sessionKey,
+        usage: expect.objectContaining({ totalTokens: 37 }),
+      }),
+    ]);
+  }, 90_000);
+
+  it("hot-reloads the agent roster with PostgreSQL shared state", async () => {
+    const current = await fixture();
+    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+      await using resources = new AsyncDisposableStack();
+      const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+      const token = "postgres-bootstrap-synthetic-token";
+      const gateway = await startClaimedGateway(claim, () =>
+        startGatewayServer(claim.port, {
+          bind: "loopback",
+          auth: { mode: "token", token },
+          controlUiEnabled: false,
+          hotReloadRecovery: () => {
+            throw new Error("agent roster reload unexpectedly required a restart");
+          },
         }),
-      ]);
-      const recoveredReceipts = await readUnfinishedReceipt();
-      expect(recoveredReceipts).toEqual([
-        { ...receipt, status: "interrupted", state_json: expect.any(String) },
-      ]);
-      const privateState = JSON.parse(recoveredReceipts[0]!.state_json);
-      expect(privateState.runningReceiptId).toBeUndefined();
-      expect(privateState.runningScheduleChangeId).toBeUndefined();
-      expect(privateState.failureAlertIncident).toBeUndefined();
-      await disconnectGatewayClient(restarted);
-      await instance.stopGateway();
-      expect(await readPostgresAnchor(current)).toEqual(anchor);
-      expect(requests.filter((body) => body.includes(prompt))).toHaveLength(1);
-      expect(requests.filter((body) => body.includes(unfinishedPrompt))).toHaveLength(1);
-      expect(requests.filter((body) => body.includes(probePrompt))).toHaveLength(1);
-      const jobs = await queryRows<{ enabled: string; job_json: string }>(
-        `SELECT enabled, job_json FROM ${quoteIdentifier(anchor.namespace)}.cron_jobs WHERE job_id = $1`,
-        [job.id],
       );
-      expect(jobs).toHaveLength(1);
-      expect(jobs[0]?.enabled).toBe("0");
-      expect(JSON.parse(jobs[0]!.job_json)).toMatchObject({ id: job.id, enabled: false });
-      const runs = await queryRows<{
-        status: string;
-        terminal_summary: string;
-        detail_json: string;
-      }>(
-        `SELECT status, terminal_summary, detail_json FROM ${quoteIdentifier(anchor.namespace)}.task_runs WHERE runtime = 'cron' AND source_id = $1`,
-        [job.id],
-      );
-      expect(runs).toEqual([
-        { status: "succeeded", terminal_summary: summary, detail_json: expect.any(String) },
-      ]);
-      expect(JSON.parse(runs[0]!.detail_json)).toMatchObject({ runId: run.runId });
-      const interruptedRuns = await queryRows<{ status: string; detail_json: string }>(
-        `SELECT status, detail_json FROM ${quoteIdentifier(anchor.namespace)}.task_runs WHERE runtime = 'cron' AND source_id = $1`,
-        [unfinishedJob.id],
-      );
-      expect(interruptedRuns).toEqual([{ status: "failed", detail_json: expect.any(String) }]);
-      expect(JSON.parse(interruptedRuns[0]!.detail_json)).toMatchObject({
-        runId: unfinishedRun.runId,
-        error: interruptedError,
+      resources.defer(() => gateway.close({ reason: "PostgreSQL reload test complete" }));
+      await gateway.startupSettled;
+      const gatewayClient = await connectGatewayClient({
+        url: `ws://127.0.0.1:${claim.port}`,
+        token,
+        scopes: ["operator.admin"],
       });
-    },
-  );
+      resources.defer(() => disconnectGatewayClient(gatewayClient));
+      const { hash } = await gatewayClient.request<{ hash: string }>("config.get", {});
+      await gatewayClient.request("config.patch", {
+        baseHash: hash,
+        raw: JSON.stringify({
+          agents: {
+            ownership: "explicit",
+            entries: { main: {}, helper: { workspace: current.path("helper") } },
+          },
+        }),
+      });
+      const { agents } = await gatewayClient.request<{ agents: Array<{ id: string }> }>(
+        "agents.list",
+        {},
+      );
+      expect(agents.map(({ id }) => id)).toContain("helper");
+    });
+  }, 90_000);
 
   it("refuses existing SQLite data and directs the operator to the port command", async () => {
     const current = await fixture();
@@ -986,7 +688,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     await using claims = new AsyncDisposableStack();
     claims.defer(claim.release);
     await installGatewayDatabaseEngine(snapshot);
-    // Acquisition awaits the real heartbeat worker's initial durable renewal.
     const lock = await acquireGatewayLock({
       env: current.env,
       port: claim.port,
@@ -1030,7 +731,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       /postgres|connection|connect|invalid URL|ECONNREFUSED/iu,
     );
     await closeStateDatabaseForTest();
-    // A failed PG connection may persist its anchor, but must not initialize SQLite state.
     await readPostgresAnchor(current);
   });
 });

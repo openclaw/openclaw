@@ -564,7 +564,8 @@ function directoryNames(directory) {
     return [];
   }
   try {
-    return readdirSync(resolved).toSorted().slice(0, 256);
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort a fresh directory listing before Node admission.
+    return readdirSync(resolved).sort().slice(0, 256);
   } catch {
     return [];
   }
@@ -583,14 +584,16 @@ function resolveNvmDefault(root) {
             name === `v${prefix}` ||
             name.startsWith(`v${prefix}.`),
         )
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh candidates before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
       return version ? path.join(root, "versions", "node", version, "bin", "node") : null;
     }
     if (alias === "lts/*") {
       const versions = directoryNames(path.join(root, "alias", "lts"))
         .map((name) => readSmallFile(path.join(root, "alias", "lts", name))?.trim())
         .filter((value) => value && /^v?\d+\.\d+\.\d+$/.test(value))
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }));
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh aliases before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
       alias = versions[0];
     } else if (/^(?:lts\/)?[A-Za-z0-9_-]+$/.test(alias)) {
       alias = readSmallFile(path.join(root, "alias", alias))?.trim();

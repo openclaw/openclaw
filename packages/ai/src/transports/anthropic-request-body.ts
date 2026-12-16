@@ -1,13 +1,14 @@
 import { isProxy } from "node:util/types";
-import type { MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/messages.js";
+import type {
+  MessageCreateParams,
+  MessageCreateParamsStreaming,
+} from "@anthropic-ai/sdk/resources/messages.js";
 import type { Model } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
 import type { AnthropicOptions } from "../provider-options.js";
 import { markEncodedModelRequestBody } from "./model-request-body.js";
 import { awaitProviderLifecycleCallback } from "./transport-stream-shared.js";
 
-// Converted identities are owned by frozen history; neither this map nor its
-// immutable byte fragments extend the lifetime of that history.
 const fragments = new WeakMap<object, Uint8Array<ArrayBuffer>>();
 const encoder = new TextEncoder();
 
@@ -102,7 +103,6 @@ function samePlainData(left: unknown, right: unknown, seen = new Map<object, obj
   return true;
 }
 
-/** Hooks receive editable containers; envelope edits preserve unchanged history fragments. */
 export async function applyAnthropicPayloadHook(
   params: MessageCreateParamsStreaming,
   model: Model<"anthropic-messages">,
@@ -117,8 +117,6 @@ export async function applyAnthropicPayloadHook(
   const immutable = getAiTransportHost().immutableData;
   const plain = immutable?.isPlainData;
   const snapshot = plain?.(params) ? copyPlainData(params.messages, true) : undefined;
-  // Opaque caller values retain their original behavior. Converter-owned plain
-  // messages still need detaching when an unrelated envelope value is opaque.
   const editable = snapshot
     ? copyPlainData(params)
     : {
@@ -134,16 +132,12 @@ export async function applyAnthropicPayloadHook(
   let unchanged = false;
   if ((replacement === undefined || replacement === editable) && snapshot !== undefined) {
     const { messages, ...envelope } = Object.getOwnPropertyDescriptors(editable);
-    // Equality already checks every message descriptor. Admit only the remaining
-    // envelope, preserving accessors/prototypes without invoking hook-created getters.
     unchanged =
       messages !== undefined &&
       "value" in messages &&
       samePlainData(snapshot, messages.value) &&
       plain?.(Object.create(Object.getPrototypeOf(editable), envelope)) === true;
     if (unchanged && !("toJSON" in Object.prototype) && !("toJSON" in Array.prototype)) {
-      // Encode equal editable copies before yielding: hooks may retain and mutate them.
-      // Keep frozen keys, while avoiding the slow JSON path for their frozen arrays.
       for (let index = 0; index < snapshot.length; index++) {
         const source = snapshot[index];
         if (immutable?.isDeeplyFrozenPlainData(source)) {
@@ -159,17 +153,14 @@ export async function applyAnthropicPayloadHook(
   };
 }
 
-/** Assemble immutable history bytes while encoding the envelope and mutable tail each time. */
 export function serializeAnthropicRequestBody(
-  payload: MessageCreateParamsStreaming,
+  payload: MessageCreateParams,
   messageSources?: readonly unknown[] | null,
 ): string | Uint8Array<ArrayBuffer> {
   const immutable = getAiTransportHost().immutableData;
   if (
     messageSources === null ||
     !immutable?.isPlainData ||
-    // An unchanged hook already proved the entire plain graph; the request
-    // contract only adjusts owner-created envelope fields afterward.
     (messageSources === undefined && !immutable.isPlainData(payload)) ||
     "toJSON" in Object.prototype ||
     "toJSON" in Array.prototype ||
@@ -205,13 +196,12 @@ export function serializeAnthropicRequestBody(
     separator = ",";
   }
   parts.push(encoder.encode(`${envelope}}`));
-  // Fetch receives an owned contiguous body; cached fragments never escape this module.
   const body = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
   let offset = 0;
   for (const part of parts) {
     body.set(part, offset);
     offset += part.byteLength;
   }
-  markEncodedModelRequestBody(body, payload.stream);
+  markEncodedModelRequestBody(body, payload.stream === true);
   return body;
 }

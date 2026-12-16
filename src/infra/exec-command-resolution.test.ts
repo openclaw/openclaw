@@ -1,4 +1,3 @@
-// Covers exec command resolution and allowlist paths.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";

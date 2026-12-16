@@ -17,7 +17,6 @@ async function staged() {
   };
 }
 
-// The ServerBinding a prepare asks for, signed by `signer` (R unless told otherwise).
 async function signPrepared(prep: RebindPreparation, signer: Parameters<typeof signStatement>[2]) {
   const { current: _current, root_pub: _root, ...body } = prep;
   return signStatement("ServerBinding", { ...body, issued_at: nowSeconds() }, signer);
@@ -57,7 +56,6 @@ describe("re-bind at the authority", () => {
       k_srv: keys.kSrv,
       k_gw: keys.kGw,
     });
-    // Owner devices, members, invites, nodes and the membership seq stay.
     expect(record.authority).toEqual(people);
   });
 
@@ -98,7 +96,6 @@ describe("re-bind at the authority", () => {
     expect(await claw.authority.commitRebind(signed, "local_operator", keys)).toMatchObject({
       ok: true,
     });
-    // Now the staged keys are the bound ones, so this would not replace both keys.
     expect(await claw.authority.commitRebind(signed, "local_operator", keys)).toMatchObject({
       ok: false,
       code: "target_mismatch",
