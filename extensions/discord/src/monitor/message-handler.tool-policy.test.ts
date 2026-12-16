@@ -108,3 +108,86 @@ it.each([
     }
   });
 });
+
+it.each([
+  { name: "id", channelKey: "246", bindings: [] },
+  {
+    name: "resolved name",
+    channelKey: "general",
+    bindings: [{ guildKey: "145", channelKey: "general", channelId: "246" }],
+  },
+  { name: "thread entry", channelKey: "246", bindings: [], threadEntry: true },
+])("keeps the channel tool policy for a message that opens a thread ($name key)", async (row) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const channelEntry = {
+      autoThread: true,
+      tools: { deny: ["exec"] },
+      toolsBySender: { "id:111": { allow: ["read"] } },
+    };
+    const cfg: OpenClawConfig = {
+      session: { store: state.path("sessions.json") },
+      channels: {
+        discord: {
+          guilds: {
+            "145": {
+              requireMention: false,
+              channels: {
+                [row.channelKey]: channelEntry,
+                ...(row.threadEntry ? { "777": { tools: { allow: ["write"] } } } : {}),
+              },
+            },
+          },
+        },
+      },
+    };
+    setDiscordPolicyBindings("default", row.bindings);
+    const client = createGuildTextClient("246");
+    Object.assign(client, { rest: { post: vi.fn().mockResolvedValue({ id: "777" }) } });
+
+    for (const [senderId, expected] of [
+      ["222", { deny: ["exec"] }],
+      ["111", { allow: ["read"] }],
+    ] as const) {
+      const message = createDiscordMessage({
+        id: `100${senderId}`,
+        channelId: "246",
+        content: "Please run this.",
+        author: { id: senderId, username: "member", bot: false },
+      });
+      const preflight = await preflightDiscordMessage({
+        ...createDiscordPreflightArgs({
+          cfg,
+          discordConfig: cfg.channels?.discord,
+          client,
+          data: createGuildEvent({
+            channelId: "246",
+            guildId: "145",
+            author: message.author,
+            message,
+          }),
+        }),
+        guildEntries: {
+          "145": {
+            requireMention: false,
+            channels: {
+              [row.channelKey]: { autoThread: true },
+              ...(row.threadEntry ? { "777": {} } : {}),
+            },
+          },
+        },
+        groupPolicy: "allowlist",
+      });
+      expect(preflight).not.toBeNull();
+      const result = await buildDiscordMessageProcessContext({
+        ctx: preflight!,
+        text: preflight!.messageText,
+        mediaList: [],
+      });
+      expect(result?.ctxPayload.From).toBe("discord:channel:777");
+      // An explicit thread entry is left to the regular lookup by thread id.
+      expect(result?.ctxPayload.ConversationToolPolicy).toEqual(
+        row.threadEntry ? undefined : expected,
+      );
+    }
+  });
+});

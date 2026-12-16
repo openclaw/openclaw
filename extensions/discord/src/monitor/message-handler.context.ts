@@ -27,6 +27,7 @@ import {
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
+import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
 import { normalizeDiscordAllowList, normalizeDiscordSlug } from "./allow-list.js";
 import type { DiscordHistoryEditWindow } from "./history-edits.js";
@@ -387,6 +388,25 @@ export async function buildDiscordMessageProcessContext(params: {
     return null;
   }
   const { replyTarget, autoThreadContext } = replyPlan;
+  const groupSpace = isGuildMessage
+    ? (guildInfo?.id ?? data.guild?.id ?? data.guild_id ?? guildSlug) || undefined
+    : undefined;
+  // The thread moves this turn to its own id. Unless that thread has its own entry, carry
+  // the policy of the channel the message was posted in, as later thread messages do.
+  const conversationToolPolicy =
+    toolPolicy ??
+    (autoThreadContext && !guildInfo?.channels?.[autoThreadContext.createdThreadId]
+      ? resolveDiscordGroupToolPolicy({
+          cfg,
+          accountId,
+          groupId: messageChannelId,
+          groupChannel,
+          groupSpace,
+          senderId: sender.id,
+          senderName,
+          senderUsername,
+        })
+      : undefined);
   const conversationParentId = threadChannel
     ? threadParentId
     : autoThreadContext
@@ -473,9 +493,7 @@ export async function buildDiscordMessageProcessContext(params: {
       nativeChannelId: messageChannelId,
       avatar: ctx.conversationAvatar,
       label: fromLabel,
-      spaceId: isGuildMessage
-        ? (guildInfo?.id ?? data.guild?.id ?? data.guild_id ?? guildSlug) || undefined
-        : undefined,
+      spaceId: groupSpace,
       parentId: conversationParentId,
       threadId: threadChannel?.id ?? autoThreadContext?.createdThreadId ?? undefined,
     },
@@ -506,7 +524,7 @@ export async function buildDiscordMessageProcessContext(params: {
       historyKind: isGuildMessage ? "recent" : "pending",
     },
     access: {
-      toolPolicy,
+      toolPolicy: conversationToolPolicy,
       mentions: {
         canDetectMention: ctx.canDetectMention,
         wasMentioned: ctx.effectiveWasMentioned,
