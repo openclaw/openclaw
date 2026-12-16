@@ -41,7 +41,6 @@ public struct ClientCredentialReceipt: Codable, Sendable {
             return binding
         }
 
-        /// Absence is fresh only when no SQLite family member remains. Never opens the selected database.
         public static func inspectIfPresent(_ url: URL) throws -> Self? {
             var info = stat()
             if lstat(url.path, &info) != 0 {
@@ -75,7 +74,6 @@ public struct ClientCredentialReceipt: Codable, Sendable {
         self.sharedFile = sharedFile
     }
 
-    /// Doctor rebinds canonical receipts. An independent native source can span an APFS device renumbering.
     package func matchesSharedFile(_ current: SharedFile?) -> Bool {
         guard self.source?.kind == "independent" else { return self.sharedFile == current }
         return self.sharedFile?.path == current?.path && self.sharedFile?.ino == current?.ino
@@ -172,8 +170,6 @@ extension OpenClawClientCredentialStore {
         }
     }
 
-    /// Imports validated local file material and consumes its logical source in one commit.
-    /// The receipt remains after revocation, including when the source was absent.
     public func importLegacy(
         key: String,
         sha256: String?,
@@ -207,7 +203,6 @@ extension OpenClawClientCredentialStore {
 }
 
 extension OpenClawClientCredentialStore {
-    /// Rebuild only a proven independent copy; JSON consumption survives source restores.
     public func installIndependentSource(
         identities: [Identity],
         tokens: [Token],
@@ -253,7 +248,6 @@ extension OpenClawClientCredentialStore {
                     if next.legacyImports[identityKey] == nil {
                         next.legacyImports[identityKey] = .init(sha256: nil)
                     }
-                    // The old identity owner can run before auth ever moves out of JSON.
                     if authTablePresent, next.legacyImports[authKey] == nil {
                         next.legacyImports[authKey] = .init(sha256: nil)
                     }

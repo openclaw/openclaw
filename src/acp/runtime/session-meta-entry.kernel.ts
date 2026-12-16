@@ -15,7 +15,6 @@ export function captureAcpSessionEntryBinding({
   return { sessionId, lifecycleRevision, sessionStartedAt };
 }
 
-/** A fresh row may change metadata, but cannot replace the lifecycle or cleanup target. */
 export function assertAcpSessionMutationEntry(
   entry: SessionEntry | undefined,
   expected: AcpSessionEntryExpectation,

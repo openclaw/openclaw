@@ -94,7 +94,6 @@ it("updates the open popover after the Gateway deadline without per-run requests
     ).toContain("1%"),
   );
   expect(auth).toHaveBeenCalledTimes(1);
-  // Keep rendering setup on real timers; advance idle time only to detect polling.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   for (const [index, [elapsed, nextUsage, expectedUsage, calls]] of (
     [

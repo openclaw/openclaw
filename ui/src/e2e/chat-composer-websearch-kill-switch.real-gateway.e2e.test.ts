@@ -70,7 +70,6 @@ const suite = createControlUiE2eSuite({
       }).loadConfigAsync();
       setRuntimeConfigSnapshot(config);
       try {
-        // Bypass sessions.patch only to seed the legacy true value it now normalizes away.
         await upsertSessionEntryCore(
           { agentId: "main", sessionKey: key, env: owner.env },
           {
@@ -210,7 +209,6 @@ suite.define(() => {
         ]);
 
         const newUrl = new URL("new", suite.server.baseUrl);
-        // The first connection consumed the handoff; reload with the paired device credentials.
         expect((await page.goto(newUrl.toString()))?.status()).toBe(200);
         await waitForControlUiGatewayReady(page);
         const draftItem = await openMenu(page, ".new-session-page__composer");

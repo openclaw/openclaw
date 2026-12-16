@@ -41,7 +41,6 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
     maintenance.kind === "newer-schema" &&
     !(maintenance instanceof OpenClawDatabaseSchemaPreflightError)
   ) {
-    // Config reads can refuse shared state before bootstrap reaches schema preflight.
     try {
       const { preflightOpenClawDatabaseSchemas } =
         await import("../../state/openclaw-database-preflight.js");
@@ -49,9 +48,7 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
       if (schemas.incompatible.length > 0) {
         refusal = new OpenClawDatabaseSchemaPreflightError(schemas.incompatible);
       }
-    } catch {
-      // Diagnostic inspection must not prevent parking and exit for the original refusal.
-    }
+    } catch {}
   }
   const stop = `Stop the service with ${formatCliCommand("openclaw gateway stop")} (or its service owner), then`;
   const guidance =
@@ -61,8 +58,6 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
   const report = (message: string) => withoutFileLogging(() => defaultRuntime.error(message));
   let parked = false;
   try {
-    // launchd ignores exit 78 under KeepAlive. Park without opening the database,
-    // which may also be unavailable to the persisted crash-loop counter.
     const { parkCurrentLaunchAgentForMaintenance } = await import("../../daemon/launchd.js");
     parked = await parkCurrentLaunchAgentForMaintenance();
   } catch (parkError) {
@@ -73,7 +68,6 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
       ? formatErrorMessage(refusal)
       : `${formatErrorMessage(error)}. Gateway requires ${reason}. ${guidance}`;
   report(`Gateway failed to start: ${detail}${parked ? " Parked the managed LaunchAgent." : ""}`);
-  // systemd's RestartPreventExitStatus already treats EX_CONFIG as terminal.
   defaultRuntime.exit(78);
   return true;
 }
@@ -87,7 +81,6 @@ export async function handleGatewayLockFailure(
     err.databasePath &&
     collectNestedErrorCandidates(err)
       .map((cause) => {
-        // Generic errno is storage evidence only within state-database acquisition.
         if (
           hasErrnoCode(cause, "EACCES") ||
           hasErrnoCode(cause, "EPERM") ||
@@ -132,9 +125,7 @@ export async function handleGatewayLockFailure(
         defaultRuntime.error(line);
       }
     }
-  } catch {
-    // ignore diagnostics failures
-  }
+  } catch {}
   const { maybeExplainGatewayServiceStop } = await import("./shared.js");
   await maybeExplainGatewayServiceStop();
   defaultRuntime.exit(exitCode);

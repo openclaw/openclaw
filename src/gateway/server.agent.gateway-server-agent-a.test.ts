@@ -186,7 +186,6 @@ describe("gateway server agent", () => {
     async (kind) => {
       const runId = `agent-bound-identity-${kind}`;
       const sessionKey = `agent:main:bound-identity-${kind}`;
-      // Expired under the one-minute reset, but not old enough for archival.
       const expiredAt = Date.now() - 120_000;
       testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 1 } };
       const execution = await observeGatewayRunExecution({ method: "agent", runId });
@@ -353,8 +352,6 @@ describe("gateway server agent", () => {
     }
     await storeDeviceAuthToken({ deviceId: identity.deviceId, ...token });
     const provenance = stamped ? { kind: "external_user" } : undefined;
-    // Same read-only client storage and default scope selection as `gateway call agent`.
-    // Select a real fixture key; the CLI loads its token, not the server's shared secret.
     const request = withEnvAsync({ OPENCLAW_SHELL: undefined }, () =>
       callGatewayFromCliWithTransport(
         "agent",
@@ -537,7 +534,6 @@ describe("gateway server agent", () => {
               message: "system provenance fields require admin scope",
             },
           });
-          // The declared mode alone still admits ordinary turns.
           const visibleRunId = `remote-write-visible-${mode}`;
           const visible = await rpcReq(ws, "agent", {
             message: "an ordinary turn",

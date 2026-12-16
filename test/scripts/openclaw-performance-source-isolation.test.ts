@@ -27,7 +27,6 @@ it("isolates the source performance gateway from network and scheduled work", ()
   const fixtureRoot = tempDirs.make("openclaw-performance-isolation-");
   const binDir = join(fixtureRoot, "bin");
   mkdirSync(binDir);
-  // Keep the runner's standard utilities but not the optional ripgrep binary.
   for (const command of ["cat", "grep", "mkdir", "mktemp", "rm", "sleep"]) {
     const systemPath = ["/usr/bin", "/bin"].map((dir) => join(dir, command));
     symlinkSync(expectDefined(systemPath.find(existsSync), command), join(binDir, command));
@@ -78,7 +77,6 @@ if (command === "node" && args[0] === "-e") {
     writeFileSync(join(binDir, command), shim, { mode: 0o755 });
   }
 
-  // Older candidates lack catalogRefresh and still accept the retired heartbeat key.
   for (const [branch, expectsCatalogRefresh, expectsHeartbeat] of [
     ["older", false, true],
     ["current", true, false],

@@ -143,7 +143,7 @@ describe("Codex bounded assistant continuity", () => {
   });
 
   it("keeps pending measurements and represents repeated silent output once on a fresh thread", async () => {
-    const { params, manager } = await createHistory();
+    const { params, manager } = await createHistory("openai");
     const common = "routine output line\n".repeat(12).trimEnd();
     manager.appendMessage(
       userMessage("Collect A, B and C silently. Report them together later.", 0),
@@ -202,10 +202,34 @@ describe("Codex bounded assistant continuity", () => {
     expect(input).toContain(`(poll-1, code 0, 2s): same output as #${anchor?.[1]}`);
   });
 
+  it("seeds a fresh thread after a switch into Codex with the bounded switch view", async () => {
+    const { params, manager } = await createHistory("openai");
+    params.contextTokenBudget = 200_000;
+    const previous = (text: string, timestamp: number) => ({
+      ...assistantMessage(text, timestamp),
+      provider: "mock",
+      model: "previous",
+    });
+    manager.appendMessage(userMessage("ORIGINAL_GOAL", 1));
+    manager.appendMessage(previous("first answer", 2));
+    manager.appendMessage(userMessage("界".repeat(30_000), 3));
+    manager.appendMessage(previous("second answer", 4));
+    manager.appendMessage(userMessage("LATEST_REQUEST", 5));
+    manager.appendMessage(previous("LATEST_REPLY", 6));
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    const input = JSON.stringify(requestParams(harness, "turn/start").input);
+    expect(input).toContain("[OpenClaw context handoff]");
+    expect(input).toContain("ORIGINAL_GOAL");
+    expect(input).toContain("LATEST_REPLY");
+    expect(input).not.toContain("界");
+  });
+
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {
-    const { params, manager } = await createHistory();
-    // This user turn alone passes the shared 16 MiB history guard; tool-body omission cannot
-    // make it fit.
+    const { params, manager } = await createHistory("openai");
     manager.appendMessage(
       userMessage("Explain the synthetic migration plan." + "x".repeat(16 * 1024 * 1024), 1),
     );
@@ -240,7 +264,6 @@ describe("Codex bounded assistant continuity", () => {
         web_search: "disabled",
       }),
     });
-    // Continuity owns logical attempt time while real worker preparation completes.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const harness = createStartedThreadHarness();
     const run = runCodexAppServerAttempt(params);
@@ -292,8 +315,6 @@ describe("Codex bounded assistant continuity", () => {
     await run.waitForTurnAccepted();
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
-    // The first build fixes thread instructions; a new-thread continuity projection
-    // rebuilds only turn input after the actual startup lifecycle is known.
     expect(beforePromptBuild).toHaveBeenCalledTimes(2);
     const [hookInput, hookContext] = mockCall(beforePromptBuild, "before_prompt_build");
     const firstHookInput = requireRecord(hookInput, "hook input");
@@ -329,8 +350,6 @@ describe("Codex bounded assistant continuity", () => {
     const pluginSystemContexts = `${wrappedPluginSystemContext("pre system")}\n\n${wrappedPluginSystemContext("post system")}`;
     const developerInstructions = requestParams(harness, "thread/start").developerInstructions;
     assert(typeof developerInstructions === "string");
-    // Plugin system context rides after the immutable thread policy, which can carry more
-    // than the hook's system prompt; each part is applied once.
     expect(developerInstructions.split("custom codex system")).toHaveLength(2);
     expect(developerInstructions.split(pluginSystemContexts)).toHaveLength(2);
     expect(developerInstructions.indexOf("custom codex system")).toBeLessThan(

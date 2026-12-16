@@ -6,15 +6,12 @@ type PanelPasskeyWindow = Window & {
   __openclawDismissPasskey?: () => boolean;
 };
 
-// Chrome doesn't expose its native passkey dialog to CDP. Keep the native operation,
-// adding only a signal that an explicit panel gesture can abort, like host Cancel.
 function observePasskeys(dismissalMessage: string): void {
   const scope: PanelPasskeyWindow = window;
   const prototype = globalThis.CredentialsContainer?.prototype;
   if (scope["__openclawDismissPasskey"]) {
     return;
   }
-  // A new document replaces any pending request in this frame. History updates do not.
   void scope["__openclawPasskeyPending"]?.(false).catch(() => {});
   if (!prototype) {
     return;

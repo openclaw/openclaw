@@ -493,7 +493,6 @@ export function buildElevenLabsSpeechProvider({
         }
       }
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

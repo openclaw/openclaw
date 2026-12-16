@@ -13,7 +13,6 @@ export type MermaidTheme = {
   darkMode: boolean;
 };
 
-// Native hosts must not retain engine failures in their permanent failure cache.
 export class MermaidTransientError extends Error {}
 
 const MAX_SOURCE_LENGTH = 20_000;
@@ -133,7 +132,6 @@ function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
   if (source.length > MAX_SVG_LENGTH) {
     throw new Error("Mermaid diagram output is too large.");
   }
-  // This instance must not inherit the generic Markdown sanitizer's link hooks.
   const purifier = createDOMPurify(window);
   const fragment = purifier.sanitize(source, {
     ALLOWED_TAGS: SVG_TAGS,
@@ -166,15 +164,12 @@ function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
       if (!value || value === "none" || LOCAL_REFERENCE.test(value)) {
         continue;
       }
-      // Canvas accepts CSS colors, never paint URLs or unresolved CSS variables.
       colorParser.fillStyle = "#000000";
       colorParser.fillStyle = value;
       element.setAttribute(attribute, colorParser.fillStyle);
     }
   }
   svg.setAttribute("xmlns", SVG_NAMESPACE);
-  // The image also opens over the lightbox backdrop. Paint its own theme
-  // background so labels and edges stay readable outside the chat card.
   const background = document.createElementNS(SVG_NAMESPACE, "rect");
   const bounds = svg.viewBox.baseVal;
   background.setAttribute("x", String(bounds.x));
@@ -287,8 +282,6 @@ function createMermaidFrame(): MermaidFrame {
       return;
     }
     loaded = true;
-    // The frame has an opaque origin. Only this exact window receives the port;
-    // all subsequent diagram data travels on that private channel.
     frame.contentWindow?.postMessage(
       { type: "openclaw:mermaid-init", presentationAttributes: SVG_PRESENTATION_ATTRIBUTES },
       "*",
@@ -360,8 +353,6 @@ export function renderMermaidSvg(source: string, theme: MermaidTheme): Promise<s
       new Error(`Mermaid diagrams must contain 1–${MAX_SOURCE_LENGTH} characters.`),
     );
   }
-  // Web and native hosts share one serialized sandbox, including after a failed
-  // render or theme change. The native adapter also serializes image decoding.
   const result = renderQueue.then(async () => {
     if (renderer && !renderer.frame.isConnected) {
       renderer.dispose(new MermaidTransientError("Mermaid renderer was removed."));

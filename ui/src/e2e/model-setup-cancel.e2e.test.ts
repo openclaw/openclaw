@@ -1,4 +1,3 @@
-// Real routing and browser storage; Gateway/provider sign-in is mocked.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";

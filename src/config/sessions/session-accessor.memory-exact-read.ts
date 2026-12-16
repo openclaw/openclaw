@@ -14,7 +14,6 @@ import {
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
 
-/** An exact reader borrows the selected owner; absence never opens or acquires a backend. */
 export function captureMemoryExactSessionReader(
   scope: {
     agentId?: string;

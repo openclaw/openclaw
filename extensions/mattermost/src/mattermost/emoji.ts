@@ -1,5 +1,3 @@
-// Mattermost rejects raw reaction glyphs; preserve unknown names while mapping
-// common model-supplied emoji to the short names its API accepts.
 const MATTERMOST_EMOJI_SHORTNAME_BY_GLYPH: Record<string, string> = {
   "✅": "white_check_mark",
   "❌": "x",
@@ -27,9 +25,6 @@ const MATTERMOST_EMOJI_SHORTNAME_BY_GLYPH: Record<string, string> = {
   "🙌": "raised_hands",
 };
 
-// Mattermost names toned system emoji `<base>_<suffix>`; these five bases are
-// the only Unicode emoji-modifier bases in the map above, so composing outside
-// this set would emit a name the server does not have.
 const MATTERMOST_EMOJI_TONE_CAPABLE_NAMES = new Set([
   "thumbsup",
   "thumbsdown",
@@ -46,7 +41,6 @@ const MATTERMOST_EMOJI_TONE_SUFFIX_BY_MODIFIER = new Map<string, string>([
   ["\u{1F3FF}", "dark_skin_tone"],
 ]);
 
-// Skin tones and variation selectors must not prevent their base glyph lookup.
 const EMOJI_SKIN_TONE_MODIFIER_RE = /[\u{1F3FB}-\u{1F3FF}]/gu;
 const EMOJI_VARIATION_SELECTOR_RE = /[\u{FE00}-\u{FE0F}]/gu;
 

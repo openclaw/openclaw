@@ -65,8 +65,6 @@ export async function loadMemoryWikiVaultIdentity(
         const normalizedSourceGeneration = normalizeOptionalString(
           details?.compiledCacheSourceGeneration,
         );
-        // A commit must reference both the prior publication and a reservation
-        // already present in the log; it cannot recreate either after rollback.
         if (
           normalizedParent === identity.compiledCachePublicationId &&
           normalizedReservationId === identity.compiledCacheReservationId &&
@@ -78,16 +76,12 @@ export async function loadMemoryWikiVaultIdentity(
       } else if (normalizedReservationId) {
         identity.compiledCacheReservationId = normalizedReservationId;
       }
-    } catch {
-      // Audit logs may contain a partial final line after an interrupted append.
-    }
+    } catch {}
   };
   try {
     const handle = await fs.open(path.join(vaultRoot, ".openclaw-wiki", "log.jsonl"), "r");
     try {
       const stat = await handle.stat();
-      // Read one finite prefix of the opened journal, not a live tail. Later
-      // publication checks still replay independently to detect concurrent writers.
       let remaining = stat.isFile() && stat.size > 0 ? stat.size : Infinity;
       const buffer = Buffer.allocUnsafe(64 * 1024);
       const decoder = new StringDecoder("utf8");
@@ -200,7 +194,5 @@ export async function ensureMemoryWikiVaultGeneration(vaultRoot: string): Promis
     timestamp: new Date().toISOString(),
     details: { vaultGeneration: candidate },
   });
-  // Concurrent initialization can append two candidates. The first durable
-  // audit entry owns the vault generation, so every caller converges on it.
   return (await loadMemoryWikiVaultIdentity(vaultRoot)).vaultGeneration ?? candidate;
 }

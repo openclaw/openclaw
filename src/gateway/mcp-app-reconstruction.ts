@@ -168,7 +168,6 @@ export async function restoreMcpAppView(params: {
       return reconstructMcpAppView({
         ...params,
         lookup: { viewId: params.viewId },
-        // Restored previews need a fresh run grant before they can call tools.
         allowedAppToolNames: new Set(),
         readOnly: true,
       });

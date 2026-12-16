@@ -1,38 +1,3 @@
-/**
- * Owner-level cold restore memory proof; synthetic state only, no Gateway or live state.
- * Prepare in a separate process so compression/fixture allocation cannot pollute VmHWM:
- *   node --import ./scripts/tsx.mjs scripts/perf/session-cold-restore-memory.ts \
- *     --prepare --state-dir "$PWD/.local/cold-fixture" --sessions 4 --chunks 2 --chunk-mib 60
- * Copy that closed fixture to a fresh directory before EACH measured process, then run:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-cold-restore-memory.ts \
- *     --state-dir "$PWD/.local/cold-run" --requests 4 [--allocation] [--owner-module <path>]
- * --prepare --sessions 1 --events 20000 (also 100000/300000) prepares bounded 8 MiB chunks of mixed
- * user/assistant/tool history, one event per minute from 2024-01-01, instead of
- * filling --chunks. --profile measures native
- * SQL executions/preparations by table separately from untraced timing runs.
- * transactionTimings measures successful BEGIN IMMEDIATE through COMMIT/ROLLBACK;
- * PRAGMAs report configured page/cache/temp policy, not native cache hit counters.
- * Restored transcript and metadata hashes plus unchanged generation/window/node
- * snapshots are asserted after measurement. Fixture generation keeps one <=8 MiB
- * encoded chunk live in --events mode; compressed chunks are ordinary archive files.
- * --owner-module selects a frozen pre-batched baseline worker module; all its changed dependencies
- * must also be frozen. Omit it for current source. Use >=5 alternating base/candidate
- * processes for timing/memory, and separate --allocation processes. --requests 1 is
- * one restore; larger values enqueue concurrent requests through the REAL process-wide
- * archive queue (which serializes them). This is an owner-kernel benchmark, not proof
- * of Gateway transport, whole-Gateway latency, or the native reclamation-worker pool.
- * One forced GC after imports/open is outside measurement; GC during restores is natural.
- * Main thread samples process RSS every 5ms while a worker executes real preparation
- * and the bounded write transactions. Per-isolate heap/external are sampled at each
- * admission (every 128 records for frozen baselines) and at phase boundaries;
- * they are sampled lower bounds, not precise peaks.
- * Native proxy = RSS minus worker heapUsed and external; includes other isolates,
- * heap slack, SQLite and allocator retention. It is not native allocator accounting.
- * resourceUsage maxRSS includes module load; sampled RSS is bounded to the restore burst.
- * JSON output includes exact restored event-byte digest verification, counts, CPU,
- * natural GC time/count/max, heap/external, host load and allocation sampling separately.
- * CPU reports both the restore thread and the whole process (including GC helper threads).
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -213,7 +178,6 @@ async function prepare() {
           expected.update(`${JSON.stringify([seq, event, createdAt])}\n`);
           seq++;
         } while (envelopeBytes < targetBytes && seq < (eventLimit ?? Infinity));
-        // Match the cold archive producer: records are grouped by kind, not interleaved.
         if (eventLimit ? seq === eventLimit : chunk === chunkCount - 1) {
           const row = {
             indexed_seq: seq - 1,
@@ -441,7 +405,6 @@ async function measureWorker() {
     await import("../../src/config/sessions/session-accessor.sqlite-archive.js");
   type RestorePlan = Extract<SessionColdMutationPlan, { kind: "cold-restore" }>;
   type LegacyRecords = (database: OpenClawAgentDatabase) => Iterable<SessionColdRecord>;
-  // Frozen baseline modules keep the interface measured in their original revision.
   const legacyOwner:
     | {
         prepareSessionColdRestoreInWorker(plan: RestorePlan): Promise<LegacyRecords>;
@@ -592,7 +555,6 @@ async function measureWorker() {
   await new Promise<void>((resolve) => {
     parentPort!.once("message", () => resolve());
   });
-  // GC observer delivery is deferred until synchronous restore work yields.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 25);
   });

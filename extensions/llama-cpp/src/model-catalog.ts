@@ -80,9 +80,6 @@ function modelRecipe(params: {
   };
 }
 
-// Ordered by recommendation tier, not a benchmark score. These text-only recipes use
-// native tool templates and 64K context; no unverified vision projector is enabled.
-// Budgets include weights, KV cache, compute buffers, and the concurrent embedding model.
 export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
   modelRecipe({
     id: "qwen3.8-27b-ud-q4_k_m",
@@ -256,8 +253,6 @@ export function resolveLlamaCppMemoryBudget(
   hardware: LlamaCppHardware,
   backend: "cpu" | "metal" | "cuda",
 ): number {
-  // Leave host headroom even on an idle machine. Available memory also limits upgrades
-  // on busy hosts; unified memory must not be added to system RAM a second time.
   const systemBudget = Math.min(
     hardware.availableMemoryBytes,
     hardware.totalMemoryBytes - Math.max(2 * GIB, hardware.totalMemoryBytes * 0.25),
@@ -274,8 +269,6 @@ export function resolveLlamaCppMemoryBudget(
           ),
         )
       : 0;
-  // Require one device to hold the model; summing cards would assume a topology and
-  // tensor-split configuration that setup has not measured or configured.
   return Math.max(0, backend === "cuda" ? Math.min(systemBudget, gpuBudget) : systemBudget);
 }
 
@@ -310,8 +303,6 @@ export function resolveLlamaCppDiskBudget(
         "Cannot measure free space in the model cache or runtime directory. Check their permissions and retry setup.",
     };
   }
-  // A custom model cache may be on another volume. Charge each destination only
-  // for its own artifacts; shared volumes must fit both allocations together.
   const runtimeDiskBytes = runtimeCached ? 0 : (backend === "cuda" ? 3 : 2) * GIB;
   if (!hardware.sharedDisk && hardware.availableRuntimeDiskBytes < runtimeDiskBytes) {
     return {
@@ -326,7 +317,6 @@ export function resolveLlamaCppDiskBudget(
   return { kind: "available", modelDiskBudget, runtimeDiskBytes };
 }
 
-// Keep measured values readable without rounding a refusal up to a whole-GiB threshold.
 function formatMeasuredMemory(bytes: number): string {
   const gib = bytes / GIB;
   const rounded = Number(gib.toFixed(2));
@@ -351,7 +341,6 @@ export function recommendLlamaCppModel(
     backend,
   );
   for (const recipe of candidates) {
-    // The archive, extracted runtime and interrupted downloads need working space too.
     const modelDiskBytes =
       (cached.modelIds?.has(recipe.model.id) ? 0 : recipe.sizeBytes) +
       (cached.embedding ? 0 : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES);

@@ -1,4 +1,3 @@
-// Prepare lazy SDK imports during collection, before any request deadline starts.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/media-generation-runtime";
 import "openclaw/plugin-sdk/provider-http";

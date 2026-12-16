@@ -1,6 +1,3 @@
-// The owner Inbox's OpenClaw ID rows as the Gateway sees them, raised once each as a
-// notification when it first appears. Rows already present when this Gateway loaded its
-// record are not raised again: an earlier run raised them, or they predate notifications.
 import type { StoredClaw } from "./claw-store.js";
 import { isPendingExpired } from "./invite-expiry.js";
 import type { PublishOutcome } from "./publisher.js";
@@ -9,14 +6,12 @@ import type { BoundKeyRefusal } from "./tunnel-child/keyfile.js";
 
 type MemberDisplay = { displayName: string | null; email: string | null };
 
-/** One owner Inbox row; `id` is stable for the row's whole life. */
 export type OwnerAttention =
   | {
       kind: "browser-request";
       id: string;
       accountId: string;
       browser: string;
-      /** Filled from the member's current profile right before alerting. */
       name?: string | null;
       email?: string | null;
     }
@@ -32,7 +27,6 @@ export type OwnerAttention =
     }
   | { kind: "keys"; id: string; reason: BoundKeyRefusal | "binding_superseded" };
 
-/** The request and recovery rows of a linked claw's record as of `now` (unix seconds). */
 function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
   const state = record?.authority;
   if (!record || !state) {
@@ -85,11 +79,6 @@ function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerA
 
 type OwnerAttentionAlert = (item: OwnerAttention, isCurrent: () => boolean) => void;
 
-/**
- * Raises each owner Inbox row once per Gateway lifetime. Request and recovery rows are
- * listed from the loaded record; key rows are raised as status and publication find them.
- * `isCurrent` turns false once OpenClaw ID is off or the row is no longer listed.
- */
 export function createOwnerAttentionAlerts(params: {
   onAttention: OwnerAttentionAlert | undefined;
   enabled: () => boolean;
@@ -114,7 +103,6 @@ export function createOwnerAttentionAlerts(params: {
       notify?.(item, isCurrent);
       return;
     }
-    // The member's current profile names the request; the mailbox sender's claim does not.
     void params.memberProfiles([item.accountId]).then(
       (profiles) => {
         const profile = profiles[item.accountId];
@@ -133,14 +121,12 @@ export function createOwnerAttentionAlerts(params: {
     }
   };
   return {
-    /** Records the rows present when the record first loads, without raising them. */
     baseline(): void {
       if (!baselined) {
         baselined = true;
         listOwnerAttention(params.record(), now()).forEach((item) => raised.add(item.id));
       }
     },
-    /** Raises rows that appeared since the last look. An unloaded record changes nothing. */
     observe(): void {
       if (baselined) {
         listOwnerAttention(params.record(), now()).forEach(raise);

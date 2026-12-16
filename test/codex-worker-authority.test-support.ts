@@ -20,7 +20,6 @@ import { createPluginRecord } from "../src/plugins/status.test-helpers.js";
 import type { OpenClawPluginNodeWorkspaceLease } from "../src/plugins/types.node-host.js";
 import type { OpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
-/** Only the wire is local: node admission, exec policy, workspace leases and Codex are production. */
 export async function createWorkerProof(
   state: OpenClawTestState,
   context: Pick<TestContext, "onTestFinished">,
@@ -151,7 +150,6 @@ export async function createWorkerProof(
         sendNodeEvent: async () => undefined,
         acquireManagedWorkspaceAsync: async (request) => {
           lease = await workspaces.acquireManagedWorkspaceAsync(request);
-          // Pause after real acquisition, before the production command rechecks authority.
           admitted.resolve();
           await proceed.promise;
           return lease;

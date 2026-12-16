@@ -3,7 +3,6 @@ import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
 import type { SessionLifecyclePatchEffects } from "./session-run-lifecycle-projection.js";
 
-/** One synchronous operation owns these working copies until atomic installation. */
 export type SessionActorMemoryStorageContext = {
   state: SessionActorMemoryState;
   archivedWorktree?: boolean;
@@ -13,7 +12,6 @@ export type SessionActorMemoryStorageContext = {
   agentId: string;
   path: string;
   get(sessionKey: string): SessionActorMemoryState | undefined;
-  /** Borrowed inventory for internal selection; get() authorizes a selected record before disclosure. */
   entries(): IterableIterator<[string, SessionActorMemoryState]>;
   edit(sessionKey: string): SessionActorMemoryState;
   remove(sessionKey: string): void;

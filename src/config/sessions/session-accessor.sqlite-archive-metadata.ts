@@ -19,11 +19,6 @@ export function listTranscriptArchivesFromDatabase(
   return readTranscriptArchiveRows(database, logicalAgentId, selectors, archiveNames, true);
 }
 
-/**
- * Archive identities without creation order. Each row stores archive_blob before
- * created_at, so reading or ordering by created_at walks the blob's overflow
- * pages (782 MB for 2.9k archives on one Gateway); identity columns precede it.
- */
 export function listTranscriptArchiveIdentitiesFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "agentId">,
   archiveNames: readonly string[],
@@ -33,7 +28,6 @@ export function listTranscriptArchiveIdentitiesFromDatabase(
   );
 }
 
-// One query owner keeps this native read path's SQL surface unchanged.
 function readTranscriptArchiveRows(
   { db, agentId }: Pick<OpenClawAgentDatabase, "db" | "agentId">,
   logicalAgentId: string | undefined,
@@ -41,7 +35,6 @@ function readTranscriptArchiveRows(
   archiveNames: readonly string[],
   ordered: boolean,
 ) {
-  // Archive metadata is optional until the first archive write.
   if (!tableExists(db, "session_transcript_archives")) {
     return [];
   }

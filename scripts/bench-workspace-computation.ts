@@ -1,7 +1,3 @@
-// Synthetic owner-boundary benchmark; each source runs in an isolated Node process.
-// Reconcile additions: --scenarios reconcile --sizes 3000 --changed-files 2000
-// --added-files 2000 --runs 5 --warmup 1. Repeat with --sampling-interval 32768
-// for allocation evidence; keep timing and sampled-allocation runs separate.
 import assert from "node:assert/strict";
 import { createHook, executionAsyncId } from "node:async_hooks";
 import { execFile, fork } from "node:child_process";
@@ -145,8 +141,6 @@ function startMainCallbackMeasurement() {
     after: (id) => finish(id, performance.now()),
   });
   hook.enable();
-  // The already-running continuation has no matching before event. Its direct
-  // work ends when the caller constructs its pending operation, before awaiting.
   const initialStart = performance.now();
   return {
     finishInitialSlice: () => {
@@ -467,8 +461,6 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
   const fixture = JSON.parse(await fs.readFile(fixturePath, "utf8")) as Fixture;
   const baselineBuild = fixture.scenario === "baseline-build";
   const startup = fixture.scenario === "startup";
-  // Checkpoint GC runs must also work without allocation sampling, whose
-  // start/stop cycle forces collections between measured operations.
   const traceGc =
     fixture.scenario === "checkpoint" || startup || baselineBuild || fixture.samplingInterval > 0;
   const inspector = traceGc ? new Session() : undefined;
@@ -540,8 +532,6 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
           typeof import("../src/gateway/worker-environments/workspace-manifest.js")
         >(fixture.source, "src/gateway/worker-environments/workspace-manifest.ts")
       : undefined;
-  // Uploads already retain raw manifests and decoded facts. Keep their parsing
-  // outside the measured comparison, with independent facts for each caller.
   const comparisons = parser
     ? Array.from({ length: fixture.concurrency }, () => {
         const base = parser.parseWorkerWorkspaceManifest(baseRaw, fixture.baseRef);
@@ -1028,7 +1018,6 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
         inspector && fixture.samplingInterval > 0
           ? summarizeAllocation((await inspector.post("HeapProfiler.stopSampling")).profile)
           : undefined;
-      // Give the histogram's already-due sample a turn before reading it.
       await delay(15);
       histogram.disable();
       const intervalDelayMs = summarize(stopIntervalDelay());
@@ -1053,7 +1042,6 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
         diagnostics: collectedDiagnostics,
       };
       process.send?.({ type: "measured", value });
-      // Keep validation outside both the timed operation and the external probes.
       assert.equal(await nextCommand(), "verify");
       const evidence = await Promise.all(results.map((verify) => verify()));
       process.send?.({ type: "verified", evidence });
@@ -1081,7 +1069,6 @@ async function nextCommand(): Promise<unknown> {
 }
 
 async function externalRss(pid: number): Promise<number | null> {
-  // Keep platform sampling outside the measured process and off the HTTP probe loop.
   if (process.platform === "win32") {
     return null;
   }
@@ -1097,8 +1084,6 @@ async function runSource(
 ): Promise<SourceResult> {
   const baselineBuild = fixture.scenario === "baseline-build";
   if (["checkpoint", "startup", "baseline-build"].includes(fixture.scenario) && !reopening) {
-    // Each child owns a fresh synthetic database/projection; source files persist
-    // to avoid bulk fixture generation inside the measurement window.
     await fs.rm(path.join(fixture.root, "state"), { recursive: true, force: true });
   }
   const fixturePath = path.join(fixture.root, "fixture.json");
@@ -1220,7 +1205,6 @@ async function runSource(
         child.send("run");
         measured = await receive();
       } catch (error) {
-        // Close a failed owner before joining probes that may still await its response.
         await stopChild(child);
         throw error;
       } finally {

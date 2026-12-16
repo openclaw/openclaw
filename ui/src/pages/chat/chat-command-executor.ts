@@ -50,18 +50,18 @@ import { requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { normalizeChatSendAckStatus } from "./chat-send-ack.ts";
-import { patchChatCommandSessionSettings, selectedGlobalScope } from "./chat-settings-patches.ts";
+import {
+  formatChatSettingError,
+  patchChatCommandSessionSettings,
+  selectedGlobalScope,
+} from "./chat-settings-patches.ts";
 
 registerChatCommandResultsEnglish();
 
 type SlashCommandResult = {
-  /** Markdown-formatted result to display in chat. */
   content?: string;
-  /** Side-effect action the caller should perform after displaying the result. */
   action?: "refresh";
-  /** When set, the caller should track this as the active run (enables Abort, blocks concurrent sends). */
   trackRunId?: string;
-  /** The command did not complete and a durable queued invocation may be retried. */
   failed?: boolean;
 };
 
@@ -118,7 +118,7 @@ async function patchSession(
     await patchChatCommandSessionSettings(context, sessionKey, patch, options);
     return { ...success(), action: "refresh" };
   } catch (err) {
-    return commandFailure(failureKey, err);
+    return { content: formatChatSettingError(failureKey, err), failed: true };
   }
 }
 
@@ -559,10 +559,6 @@ async function executeUsageCost(
     assertCurrentSlashCommand(context);
     const agentId = resolveSelectedAgentId(sessionKey, context);
     const agentQuery = agentId ? { agentId } : {};
-    // The whole-history read carries the session's lifetime cost; the 30-day window
-    // provides the same Today/Last-30d aggregates the gateway-side /usage cost reports.
-    // The window read only consumes aggregates, so it asks for the overview projection:
-    // detail reports reject ranges over 20,000 session instances regardless of row limit.
     const [lifetime, window] = await Promise.all([
       requestSessionUsage(
         client,
@@ -585,7 +581,6 @@ async function executeUsageCost(
     const usage = row?.usage ?? null;
     const lines = [`**${t("chat.commandResults.usage.costTitle")}**`];
     if (usage) {
-      // Mirror the channel-side formatter: a stale lifetime total outranks the partial caveat.
       const sessionStale = usage.staleSince !== undefined;
       const sessionPartial =
         !sessionStale &&
@@ -692,7 +687,6 @@ async function loadCurrentSessionState(
   if (session || (selectedAgentId && selectedAgentId !== defaultAgentId)) {
     return { session: session ?? undefined, defaults: undefined };
   }
-  // Before the default agent's first session exists, commands still expose its defaults.
   const listed = await context.sessions.list({ agentId: selectedAgentId, limit: 1 });
   assertCurrentSlashCommand(context);
   if (!listed) {
@@ -720,7 +714,6 @@ async function loadModelCommandState(
   };
 }
 
-/** Steer keeps the current run; redirect interrupts it and tracks the replacement. */
 async function executeRunCommand(
   client: GatewayBrowserClient,
   sessionKey: string,

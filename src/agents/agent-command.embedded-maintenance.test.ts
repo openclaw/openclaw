@@ -1,4 +1,3 @@
-/** Tests proactive embedded maintenance and final-reply lifecycle safety. */
 import { describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
@@ -24,7 +23,6 @@ const {
   rotateAgentEventLifecycleGeneration,
 } = compactionTestRuntime;
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
 
 describe("agentCommand embedded maintenance", () => {

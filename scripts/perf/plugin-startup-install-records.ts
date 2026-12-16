@@ -1,10 +1,3 @@
-// Startup loader context: 40 installed plugins with prepared metadata + install records.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-startup-install-records.ts timing 5000
-// Repeat with allocation, alternating base/candidate in separate processes; --owner-module
-// may select a saved owner module with its relative imports resolved to the same checkout.
-// Warm 100 calls; accept identical records/metadata, fewer extraction calls, lower CPU and
-// allocated bytes. Separate sampled allocation includes collected objects. This measures
-// context preparation, not the whole plugin runtime load or Gateway readiness latency.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

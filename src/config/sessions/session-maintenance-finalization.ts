@@ -71,7 +71,6 @@ export async function refreshSessionMaintenanceStatisticsInWorker(
   );
 }
 
-/** Keep cleanup admission and participant settlement on the caller's original executor. */
 export function finalizeSessionMaintenanceInWorker(
   plan: SessionMaintenanceFinalizationPlan,
   execution: OpenClawAgentDatabaseExecution,

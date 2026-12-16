@@ -95,7 +95,6 @@ it("skips the pre-migration image and continues when the owner measures a shortf
   const env = await captureEnvironment(path.join(base, "state"));
   const directory = path.join(base, "runtime.backup.databases");
   vi.spyOn(databaseBackup, "createUpdateDatabaseBackup").mockImplementation(async () => {
-    // The owner created its directory exclusively, then measured before any copy.
     await fs.mkdir(directory);
     throw new Error(`Capture failed. Database backup files retained at ${directory}.`, {
       cause: shortfall(),
@@ -115,7 +114,6 @@ it("skips the pre-migration image and continues when the owner measures a shortf
 it.each([
   { cause: "an integrity failure", error: () => new Error("synthetic integrity failure") },
   {
-    // A copy that ran out of room has started; its owner did not measure and settle it.
     cause: "a disk that filled mid-copy",
     error: () =>
       Object.assign(new Error("write copy stage: No space left on device"), { code: "ENOSPC" }),
@@ -156,9 +154,7 @@ it.each([
     const source = path.join(stateDir, "state/openclaw.sqlite");
     const env = await captureEnvironment(stateDir);
     let snapshotPath = "";
-    // Snapshot generation has its own tests; retain both real transaction lifecycles here.
     vi.spyOn(databaseBackup, "createUpdateDatabaseBackup").mockImplementation(async (input) => {
-      // Server captures are opt-in; this config leaves them portable.
       expect(input.postgresSchemaCaptures).toBe(false);
       const directory = `${input.backupRoot}.databases`;
       snapshotPath = path.join(directory, "snapshot.sqlite");
@@ -239,10 +235,8 @@ it.each([
       () => {},
     );
     const retired = restorable && !lateRefusal && outcome === "success";
-    // Server-side captures are dropped only where their snapshots retire, and first.
     expect(discard).toHaveBeenCalledTimes(retired ? 1 : 0);
     if (retired && discardFails) {
-      // A failed drop keeps the manifests and reports the pending cleanup.
       expect(JSON.stringify(finalResult.steps.at(-1))).toContain(
         "PostgreSQL capture cleanup remains pending",
       );

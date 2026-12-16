@@ -1,4 +1,3 @@
-// Exercises ordered provider faults through the embedded runner failover boundary.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, assert, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -33,9 +32,7 @@ type ProviderFault =
   | { status: 402 }
   | { status: 413; history: EmbeddedRunAttemptResult["messagesSnapshot"] }
   | { status: 429; window: "short" | "long" }
-  // Anthropic's header-only session-window shape.
   | { status: 429; window: "header-floor"; retryAfterSeconds: number; maxRetryDelayMs: number }
-  // A rate limit that rotates at once, so only the prompt or assistant failure writer records it.
   | { status: 429; window: "rotate"; stage: "prompt" | "assistant"; message: string }
   | { status: 500 }
   | { status: "context_overflow" };
@@ -181,7 +178,6 @@ function makeAttemptForFault(
     });
   }
   if (fault.status === 429 && fault.window === "header-floor") {
-    // Keep usage/quota keywords out: only the header reveals the retry floor.
     return makeEmbeddedRunnerAttempt({
       providerRetryMaxRetries: 3,
       providerRetryMaxDelayMs: fault.maxRetryDelayMs,
@@ -204,7 +200,6 @@ function makeAttemptForFault(
   }
   if (fault.status === 500) {
     return makeEmbeddedRunnerAttempt({
-      // Model fallback scenarios exercise exhaustion of a provider-reported cap.
       providerRetryMaxRetries: 3,
       terminal: {
         kind: "failed",
@@ -224,9 +219,7 @@ function makeAttemptForFault(
       : fault.status === 402
         ? "402 Payment Required: insufficient credits"
         : fault.status === 413
-          ? // Groq's verbatim refusal for a single request larger than the whole per-minute
-            // token limit: a size ceiling wearing rate-limit clothes.
-            "413 Request too large for model `mock-1` in organization `org_x` service tier " +
+          ? "413 Request too large for model `mock-1` in organization `org_x` service tier " +
             "`on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, please reduce " +
             "your message size and try again."
           : fault.status === 429
@@ -274,7 +267,6 @@ async function runScenario(params: {
     sessionKey: `agent:test:${params.runId}`,
     storePath: path.join(params.agentDir, "openclaw-agent.sqlite"),
   };
-  // Every fallback candidate belongs to the same outer admitted run.
   const preparedRunAdmission = createModelRoutingTestAdmission({
     cfg: params.config,
     runId: params.runId,
@@ -283,8 +275,6 @@ async function runScenario(params: {
   });
   const maintenance = createOpenClawDatabaseMaintenanceScope();
   try {
-    // The synthetic attempt skips transcript creation; seed the real row so the
-    // runner claims its writer normally before entering compaction recovery.
     await replaceSessionEntry(sessionTarget, {
       sessionId: sessionTarget.sessionId,
       updatedAt: Date.now(),
@@ -316,8 +306,6 @@ async function runScenario(params: {
             authProfileIdSource: "auto",
             allowTransientCooldownProbe: options?.allowTransientCooldownProbe,
             isFinalFallbackAttempt: options?.isFinalFallbackAttempt,
-            // Fault ordering must not race the host CPU. Auth deadline enforcement
-            // has fake-clock coverage in run/auth-controller.test.ts; 0 is unlimited.
             timeoutMs: 0,
             runId: params.runId,
             enqueue: async (task) => await task(),
@@ -332,7 +320,6 @@ async function runScenario(params: {
     return { kind: "error" as const, error };
   } finally {
     try {
-      // Profile failure bookkeeping can outlive the completed reply.
       await maintenance.close();
     } finally {
       preparedRunAdmission.close();
@@ -412,7 +399,6 @@ async function expectPreparationInvalidationToDropRoutingWork(
     const transcriptPreparation =
       await import("./embedded-agent-runner/run/attempt-transcript-helpers.js");
     const resolveTarget = transcriptPreparation.resolveAttemptDispatchSessionTarget;
-    // Hold real preparation before routing publication and backend dispatch.
     const preparationSpy = vi
       .spyOn(transcriptPreparation, "resolveAttemptDispatchSessionTarget")
       .mockImplementationOnce(async (params) => {
@@ -434,7 +420,6 @@ async function expectPreparationInvalidationToDropRoutingWork(
           prompt: "hello",
           provider: "openai",
           model: "mock-1",
-          // The preparation barrier, not elapsed time, drives admission invalidation.
           timeoutMs: 0,
           runId,
           enqueue: async (task) => await task(),
@@ -467,7 +452,6 @@ async function expectPreparationInvalidationToDropRoutingWork(
       releasePreparation.resolve();
       replacementAdmission?.close();
       preparedAdmission.close();
-      // The rejection is observed above; join all run work before restoring its checkpoint.
       await Promise.allSettled(run ? [run] : []);
       preparationSpy.mockRestore();
     }
@@ -519,7 +503,6 @@ it.each([false, true])("walks the mixed fault chain (exhausted=%s)", async (exha
         ["groq", "mock-3", "groq:p1"],
       ]);
       expect(retryDelays()).toEqual([1_000, 2_000, 4_000]);
-      // The usage-limit 429 carried no provider timing: rotate now, without a cooldown.
       expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
       expect(usageStats["openai:p1"]?.lastRateLimitAt).toEqual(expect.any(Number));
       expect(usageStats["openai:p2"]?.cooldownReason).toMatch(/^auth/);
@@ -690,7 +673,6 @@ it.each(["context-overflow", "fresh-chat", "unanswered-chat", "established-chat"
             : expect.stringContaining("Context overflow: prompt too large for the model"),
         });
         if (ceiling) {
-          // Compaction cannot admit the request; the eligible fallback stays unspent.
           expect(outcome.result.meta.livenessState).toBe("blocked");
           expect(outcome.attempts).toEqual([]);
         } else {
@@ -888,7 +870,6 @@ it.each([
         ),
         ...(approval ? { details: approval } : {}),
       };
-      // The shared provider gate rejects the next request before it streams anything.
       const limited = buildEmbeddedRunnerAssistant({
         stopReason: "error",
         errorMessage:
@@ -1082,7 +1063,6 @@ it.each([
       expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
       expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
       if (tool !== "settled") {
-        // A tool-free retry cannot turn unproven settlement into permission to fall back.
         expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
         return;
       }

@@ -53,7 +53,6 @@ export type ChromeMcpTargetOperation = ChromeMcpOperationOptions & {
   profileName: string;
   profile?: ChromeMcpProfileOptions;
   targetId: string;
-  /** Current-document policy, applied while this operation owns the session permit. */
   assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -114,7 +113,6 @@ export type ChromeMcpSessionLease = {
   release: () => Promise<void>;
 };
 
-/** One OS snapshot row: ancestry and immutable birth identity from the same read. */
 export type ChromeMcpProcessSnapshot = {
   pid: number;
   ppid: number;

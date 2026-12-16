@@ -190,7 +190,6 @@ describe("workspace upload byte stream", () => {
   it("uploads and applies a result larger than the former total byte limit", async () => {
     const local = temporary.make("workspace-large-upload-local-");
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
-    // Exercise the upload size limit without generating a 540 MiB Git text patch.
     chunk[0] = 0;
     const chunks = Array.from({ length: 60 }, () => chunk);
     const fileBytes = chunks.length * chunk.length;
@@ -257,7 +256,6 @@ describe("workspace upload byte stream", () => {
               outcome === "decode outage" ? "overloaded" : "unavailable",
             );
       vi.spyOn(manifestWorker, "parseWorkspaceManifestPair").mockImplementationOnce(async () => {
-        // The failure is already settled when the reader observes the later abort.
         if (outcome !== "decode outage") {
           queueMicrotask(() => controller.abort(reason));
         }

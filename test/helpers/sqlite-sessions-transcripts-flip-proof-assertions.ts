@@ -132,7 +132,6 @@ export function assertSqliteFlipProofCore(report: SqliteFlipProofReport): void {
   )?.source;
   assert(typeof displaySource === "string" && displaySource.length > 0);
   const expectedHistory = structuredClone(before.selected.history.messages);
-  // Capturing the new user's prompt advances the display generation, not past message content.
   for (const message of expectedHistory) {
     const position = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.transcriptPosition);
     assert(position && typeof position.source === "string");

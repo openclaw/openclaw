@@ -1,4 +1,3 @@
-// Vitest extension config helpers keep extension shard defaults aligned.
 import type { ViteUserConfig } from "vitest/config";
 import { databaseWorkerExtensionTestFiles } from "./vitest.extension-database-workers-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";

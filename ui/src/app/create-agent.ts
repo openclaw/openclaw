@@ -16,7 +16,6 @@ import { patchSettings } from "./settings.ts";
 
 registerAgentCreationEnglish();
 
-/** Creation belongs to the application, so closing the selector cannot cancel it. */
 export async function createApplicationAgent(
   context: ApplicationContext,
   identity?: { name: string; avatar: string | null },
@@ -91,8 +90,6 @@ export async function createApplicationAgent(
     created = true;
     const { agentId, onboarding } = result;
     const sessionKey = onboarding.sessionKey;
-    // A user who navigated away keeps their foreground; the agent and its chat
-    // still exist and appear in the normal agent/session roster.
     creation.admitted = true;
     const foreground = ownsForeground();
     patchSettings(

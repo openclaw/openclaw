@@ -97,14 +97,12 @@ describe("persisted subagent capability lookups", () => {
       return refs;
     }
     const retired = await readRun();
-    // The cached scope must release both lazy error stacks and its observation callback.
     await expectCollected(...retired);
     await withPreparedRead(
       () => {
         expect(store.get(key)?.spawnDepth).toBe(2);
         return (async () => {
           await withPreparedRead(() => store.get(key), { retain: true });
-          // The nested scope copies its entries; releasing it must preserve the live parent.
           expect(store.get(key)?.spawnDepth).toBe(2);
         })();
       },
@@ -183,7 +181,6 @@ describe("persisted subagent capability lookups", () => {
               await seed(created, "created-child", { updatedAt: 2, spawnDepth: 4 });
               expect(readCreated().map((entry) => entry?.spawnDepth)).toEqual([4, 4]);
 
-              // Rebinding a context updates its copies; rebinding a copy creates a separate owner.
               bindSessionRowProjection(context, () => undefined);
               expect(getSessionRowProjection(copied)).toBeUndefined();
               bindSessionRowProjection(copied, () => projection);
@@ -315,7 +312,6 @@ describe("persisted subagent capability lookups", () => {
         try {
           expect(prepared.read()).toEqual(["exec", "tool-1"]);
           writeEntries(storePath, { [key]: { ...entry, inheritedToolDeny: ["exec", "write"] } });
-          // A new preparation may read new policy, but cannot renew this retained guard.
           await expect(withPreparedRead(() => prepared.read())).rejects.toThrow(
             "Session capability metadata changed",
           );

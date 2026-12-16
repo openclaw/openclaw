@@ -100,7 +100,6 @@ it("never restores a bearer after a prepared auth override replaces it", async (
 });
 
 it("applies per-request headers without treating their values as credentials", async () => {
-  // Configured on the model and on the prepared request; the body-specific value wins.
   const model = attachModelProviderRequestTransport(
     { ...context().model, headers: { "X-Opt-In": "false", "X-Stale": "1" } },
     { headers: { "X-Opt-In": "false" } },
@@ -144,7 +143,6 @@ it("releases a capture tee when an error body is cancelled", async () => {
     { cancel: nativeCancel },
     { highWaterMark: 0 },
   ).tee();
-  // Debug capture keeps a second branch open; only release ends it.
   mocks.release.mockImplementationOnce(() => capture.cancel());
   mocks.fetch.mockResolvedValue(new Response(consumer, { status: 401 }));
   await expect(evaluate()).resolves.toEqual({ status: "unavailable", reason: "authentication" });

@@ -183,7 +183,6 @@ function pruneTerminalRows(params: {
   return Number(result.numAffectedRows ?? 0n);
 }
 
-/** Read the authoritative physical owner within an already-open journal transaction. */
 export function readNodeWorkerLaunchReceipt(
   database: EngineConnection,
   launchId: string,
@@ -297,11 +296,9 @@ function finishOwnedRow(
     database,
     update.returning(["state", "result_json", "error_text", "completed_at_ms", "updated_at_ms"]),
   );
-  // Settlement changes only these launch fields; companion metadata shares this transaction.
   return updated ? { ...current, ...updated } : undefined;
 }
 
-/** Connection-bound launch journal; every operation retains its original write transaction. */
 export class NodeWorkerLaunchKernel {
   constructor(
     private readonly databaseOptions: OpenClawStateDatabaseOptions & {

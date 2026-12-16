@@ -20,7 +20,6 @@ function identityKey(identity: OpenClawStateLeaseIdentity): string {
   return JSON.stringify([identity.scope, identity.key, identity.owner]);
 }
 
-/** One deadline and one conditional write serve the physical database's due leases. */
 export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnection) {
   const pending = new Map<StateLeaseRenewal, number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -106,8 +105,6 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
           ]),
         );
       });
-      // Completion can close a registration's admission port. Leave the first
-      // registration's database exchange before notifying any sibling.
       for (const entry of due) {
         entry.complete({ expiresAt: expiries.get(identityKey(entry.identity)) });
       }
@@ -124,7 +121,6 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
   return {
     schedule(entry: StateLeaseRenewal, expiresAt: number) {
       let deadline = Math.min(expiresAt, expiresAt - entry.leaseMs + entry.intervalMs);
-      // Joining an existing cadence can renew once early, never late.
       for (const [sibling, siblingDeadline] of pending) {
         if (sibling.intervalMs === entry.intervalMs) {
           deadline = Math.min(deadline, siblingDeadline);

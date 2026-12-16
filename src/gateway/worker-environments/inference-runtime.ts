@@ -172,7 +172,6 @@ export const executePreparedWorkerInference = async (
   }
   return await withPluginRuntimeGenerationScope(approved.runtimeSnapshot, async () => {
     const prepared = approved.prepared;
-    // Keep logical identity separate from transport endpoint encoding.
     const modelIdentity: WorkerInferenceModelIdentity = {
       api: prepared.model.api,
       provider: approved.provider,
@@ -233,7 +232,6 @@ export const executePreparedWorkerInference = async (
       runContext?.lifecycleStartedAt ??
       runContext?.registeredAt ??
       Date.now();
-    // Hosted search follows the turn's allowance, not whether web_search is listed.
     const toolSurface = getWorkerTurnToolSurface(identity);
     await toolSurface?.getSurface(identity);
     const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
@@ -264,8 +262,6 @@ export const executePreparedWorkerInference = async (
           : undefined,
       );
     }
-    // Capability preparation only catches the synchronous policy read.
-    // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
     await withPreparedSessionCapabilityRead(() =>
       applyExtraParamsToAgent(
         streamAgent,
@@ -343,7 +339,6 @@ export const executePreparedWorkerInference = async (
       if (!hasObservedModelUsage(usage)) {
         return;
       }
-      // One call prices exactly in any tier; an all-zero transport cost is only a placeholder.
       const costUsd = hasRecordedUsageCost(usage.cost)
         ? usage.cost?.total
         : estimateUsageCost({ usage, cost: costConfig });
@@ -401,7 +396,6 @@ export const executePreparedWorkerInference = async (
       });
       for await (const event of events) {
         if (event.type !== "error") {
-          // Lean text deltas retain the provider's latest mutable checkpoint.
           currentMessage =
             event.type === "done" ? event.message : (event.partial ?? currentMessage);
           const executingModel = currentMessage?.responseModel ?? modelIdentity.model;

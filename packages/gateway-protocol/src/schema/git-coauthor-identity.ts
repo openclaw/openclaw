@@ -2,12 +2,10 @@ export const GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY = "git.coauthor.organizati
 
 export type GitCoauthorIdentity = { name: string; email: string };
 
-/** Keep public-GitHub credit presentation aligned with the verified account’s commit address. */
 export function publicGitHubCoauthorEmail(accountId: number, login: string): string {
   return `${accountId}+${login}@users.noreply.github.com`;
 }
 
-/** A complete credit pair forms exactly one Git trailer, never another header or identity. */
 export function normalizeGitCoauthorIdentity(value: unknown): GitCoauthorIdentity | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
@@ -36,7 +34,6 @@ export function normalizeGitCoauthorIdentity(value: unknown): GitCoauthorIdentit
 
 export type GitCoauthorOrganizationIdentity = GitCoauthorIdentity & { policy: string };
 
-/** Bind imported metadata to the proxy mapping that admitted it, not merely its presence. */
 export function gitCoauthorOrganizationPolicy(
   userHeader: string | undefined,
   mapping: { nameHeader: string; emailHeader: string; emailVerifiedHeader?: string },

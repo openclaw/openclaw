@@ -1,4 +1,3 @@
-// Synthetic owner workload. Run on alternating source roots with --expose-gc.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import path from "node:path";

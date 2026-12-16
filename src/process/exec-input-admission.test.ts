@@ -144,7 +144,6 @@ describe("child input admission", () => {
         },
       };
       if (kind === "async") {
-        // An untyped caller can violate the synchronous callback contract.
         Reflect.set(options, "beforeInput", async (childPid: number) => {
           pid = childPid;
           throw refusal;
@@ -188,7 +187,6 @@ describe("child input admission", () => {
         ],
         {
           timeoutMs: 3_000,
-          // Exceed the pipe buffer so early closure exercises the pending write.
           input: "x".repeat(8 * 1024 * 1024),
           ...(admitted ? { beforeInput } : {}),
         },
@@ -262,8 +260,6 @@ describe("child input admission", () => {
       const spawned = execSpawn.spawnCommandWithInvocation<{ buffer: false }>(argv, spawnOptions);
       let restoreSpawn: (() => void) | undefined;
       try {
-        // The real child must install its signal handler before admission rejects.
-        // Its synchronous read prevents SIGTERM handling until input reaches EOF.
         expect(await once(spawned.child.stdout!, "data", { signal })).toEqual([
           Buffer.from("ready"),
         ]);
@@ -336,7 +332,6 @@ describe("child input admission", () => {
           throw new Error("Expected a writable child control pipe");
         }
         const beforeInput = vi.fn(() => {
-          // Release the control pipe only after admission has published stdin.
           setImmediate(() => control.end("finish"));
         });
         const work = runCommandWithTimeout(argv, {

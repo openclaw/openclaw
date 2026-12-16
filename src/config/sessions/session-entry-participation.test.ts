@@ -20,7 +20,6 @@ const telegramPostingRestrictions = [
   { accountId: "foreign", conversations: { "-100": true, "-100:topic:2": false } },
 ];
 
-// Storage preserves constraints; live source membership remains a runtime admission decision.
 test("retains delegated source bindings through stale replacements, reset, and cold reopening", async ({
   store,
 }) => {
@@ -43,7 +42,6 @@ test("retains delegated source bindings through stale replacements, reset, and c
   ).toEqual(delegatedOperatorSource);
   expect(preserveSessionLineage(initial).delegatedOperatorSource).toEqual(delegatedOperatorSource);
 
-  // A full public row lacks private state, and a stale internal row can explicitly clear it.
   for (const next of [
     publicEntry,
     { ...publicEntry, delegatedOperatorSource: undefined, inheritedToolPolicySource: undefined },

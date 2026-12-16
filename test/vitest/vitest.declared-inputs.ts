@@ -1,7 +1,6 @@
 import path from "node:path";
 import type { Plugin } from "vitest/config";
 
-// The v24 agent input combines the v21 trigger definitions with the v26 layout.
 const agentV24Tests = [
   "src/commands/doctor-agent-deletion-journal-restore.test.ts",
   "src/commands/doctor-historical-imports.process.test.ts",
@@ -20,6 +19,14 @@ const agentV24Tests = [
 const stateCorpusTests = ["test/state-upgrade.e2e.test.ts"];
 
 const historicalFixtureInputs = [
+  [
+    "test/fixtures/sqlite/telegram-home-bindings-pre-218155.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
+  [
+    "test/fixtures/sqlite/telegram-home-bindings-v2026.12.7.sqlite.gz.base64",
+    ["src/sessions/confirmed-visible-message.integration.test.ts"],
+  ],
   [
     "test/fixtures/sqlite/openclaw-agent-schema-v21.sql",
     [
@@ -74,7 +81,6 @@ const historicalFixtureInputs = [
   ["test/fixtures/state-corpus-populated/2026.10.10/manifest.json", stateCorpusTests],
 ] as const;
 
-/** Shared by CI routing and native Vitest dependency recording. */
 export const vitestDeclaredInputs = [
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
@@ -223,7 +229,6 @@ export const vitestDeclaredInputs = [
   ].map((input) => ["src/entry.memory-json.test.ts", input] as const),
 ] as const;
 
-/** File reads that cannot be expressed as module imports belong to their test. */
 export function createVitestDeclaredInputsPlugin(root: string): Plugin {
   const inputs = new Map<string, string[]>();
   for (const [test, input] of vitestDeclaredInputs) {

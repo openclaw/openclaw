@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -19,7 +20,6 @@ export type AcpDispatchDeliveryMeta = {
   toolCallId?: string;
   allowEdit?: boolean;
   skipTts?: boolean;
-  /** Transport-only finals retain their runtime source instead of adding final text. */
   transcriptSource?: { kind: "blocks" } | { kind: "final"; text: string };
 };
 
@@ -37,7 +37,6 @@ export type AcpBlockText = {
   transcriptText?: string;
   source?: BlockReplySource;
   needsFinalDelivery: boolean;
-  // A terminal-only surface can confirm a block yet still need final delivery.
   delivered?: "block" | "final";
 };
 
@@ -111,4 +110,5 @@ export type AcpDispatchAttemptParams = Omit<
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   recordProcessed: InboundMessageAuditTerminalRecorder["note"];
   markIdle: (reason: string) => void;
+  chatOperatorAuthority?: AdmittedRunOperatorAuthority;
 };

@@ -22,8 +22,6 @@ export function compareChannelPlugins(
 ): number {
   const indexA = CHAT_CHANNEL_ORDER.indexOf(a.id);
   const indexB = CHAT_CHANNEL_ORDER.indexOf(b.id);
-  // Explicit plugin order wins; known built-ins keep their product order;
-  // unknown extension channels sort after them by id for deterministic lists.
   const orderA = a.meta.order ?? (indexA === -1 ? 999 : indexA);
   const orderB = b.meta.order ?? (indexB === -1 ? 999 : indexB);
   return orderA !== orderB ? orderA - orderB : a.id.localeCompare(b.id);
@@ -43,7 +41,6 @@ function resolveChannelPlugins(registry?: ActivePluginChannelRegistry): ChannelP
     sorted,
   };
   if (lookup.currentRegistry) {
-    // Runtime snapshots invalidate the single process-root registry view.
     cachedChannelPluginView = view;
   }
   return view;
@@ -53,7 +50,6 @@ export function listLoadedChannelPlugins(): ActiveChannelPluginRuntimeShape[] {
   return resolveChannelPlugins().sorted.slice();
 }
 
-/** Lists one exact registry without substituting a pinned or active registry. */
 export function listLoadedChannelPluginsForRegistry(
   registry: ActivePluginChannelRegistry,
 ): AnyChannelPlugin[] {
@@ -66,7 +62,6 @@ export function getLoadedChannelPluginById(
   return getLoadedChannelPluginEntryById(id)?.plugin;
 }
 
-/** Returns one loaded channel plugin without triggering bundled discovery. */
 export function getLoadedChannelPluginForRead(id: ChannelId): AnyChannelPlugin | undefined {
   return getLoadedChannelPluginById(id);
 }

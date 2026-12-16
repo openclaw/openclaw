@@ -81,12 +81,6 @@ import {
 import type { GatewayAgentRow, SessionListModelCatalog } from "./session-utils.types.js";
 import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placement-session-runtime.js";
 
-/**
- * Returns the owning agent id if the session key belongs to an agent that is no
- * longer present in config (deleted). Returns null for non-agent legacy/global
- * keys, confirmed ACP runtime session keys, or when the owning agent still
- * exists.
- */
 export function resolveDeletedAgentIdFromSessionKey(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -101,9 +95,6 @@ export function resolveDeletedAgentIdFromSessionKey(
     return null;
   }
   if (isAcpSessionKey(sessionKey) && !parsed.rest.startsWith("acp:binding:")) {
-    // Free ACP runtime keys use agent:<harnessId>:acp:<uuid>, but key shape is
-    // not proof: ACP bridge sessions can use ACP-shaped keys without SessionAcpMeta.
-    // Configured acp:binding keys stay owner-scoped even when ACP metadata exists.
     if (acpMeta) {
       return null;
     }
@@ -130,8 +121,6 @@ export function prepareDeletedAgentSessionCheck(params: {
     normalizeOptionalString(params.acpMetadataSessionKey) ?? params.sessionKey,
     params.sessionKey,
   ]);
-  // The reader captures physical shared-state identity before yielding and binds
-  // both canonical and legacy keys to the selected session lifecycle.
   params.assertCurrent?.();
   return readAcpSessionMetaForEntries({
     cfg: params.cfg,
@@ -207,7 +196,6 @@ export async function loadGatewaySessionEntryReadOnlyAsync(
   return loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: sessionKey, ...opts, readOnly: true });
 }
 
-/** Consume exact row facts synchronously while their physical worker owners remain retained. */
 export async function withGatewaySessionEntry<T>(
   sessionKey: string,
   opts:
@@ -272,7 +260,6 @@ export async function withQualifiedGatewaySessionEntry<T>(params: {
     },
     consume: (target, membership, assertSourceCurrent) => {
       const canonicalMatch = findCanonicalStoreMatch(target.store, target.storeKeys);
-      // Qualification retains the selected store key even before its row exists.
       const storeKey = canonicalMatch?.key ?? params.target.storeKey;
       const assertCurrent = () => {
         assertSourceCurrent();
@@ -346,8 +333,6 @@ function resolveGatewayAgentModel(
   agentId: string,
   resolvedModel: ReturnType<typeof resolveDefaultModelForAgent>,
 ): NonNullable<GatewayAgentRow["model"]> {
-  // Agent rows expose model identity to clients; credential-profile binding stays in
-  // canonical config and is consumed only by execution-time model selection.
   const primary = resolvedModel && `${resolvedModel.provider}/${resolvedModel.model}`;
   const utilityOnly =
     !resolveConfiguredPrimaryModelForAgent({ cfg, agentId }) &&
@@ -371,8 +356,6 @@ function resolvedPermissionLabel(
 ): GatewayAgentRow["defaultPermissionMode"] {
   const { mode } = policy;
   const canonical = resolveExecPolicyForMode(mode);
-  // Display resolved posture, never authorization. Allowlist has no matching
-  // session mode; lossy security/ask pairs must also remain unlabeled.
   return mode !== "allowlist" &&
     policy.security === canonical.security &&
     policy.ask === canonical.ask
@@ -429,17 +412,12 @@ function resolveAgentDefaultPermissionLabel(params: {
       provider: model.provider,
       modelId: model.model,
     });
-    // Plugin and CLI execution can replace Gateway tools with native behavior.
-    // Selection alone cannot prove their effective unrestricted command policy.
     if (!runtime.builtIn || runtime.selectedReason === "cli_runtime_passthrough_openclaw") {
       return undefined;
     }
   } catch {
-    // An unavailable or unsupported runtime cannot establish a default grant.
     return undefined;
   }
-  // Agent defaults have no session lineage. The runtime separately binds the
-  // actual callable surface and current authority for the requesting turn.
   const capabilityProfile = resolveConversationCapabilityProfile({
     config: cfg,
     agentId,
@@ -465,7 +443,6 @@ export async function listAgentsForGateway(
     modelCatalogByAgentId?: SessionListModelCatalog;
     includeSystem?: boolean;
     httpAvatarBasePath?: string;
-    /** Limit enrichment while retaining the Gateway's canonical routing metadata. */
     agentIds?: ReadonlySet<string>;
   },
 ): Promise<{
@@ -529,8 +506,6 @@ export async function listAgentsForGateway(
       const description = agentConfig?.description?.trim();
       const newSessionPermissionMode = agentConfig?.newSessionPermissionMode;
       const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
-      // This label must never overstate permissiveness. When sandbox policy can vary
-      // by session, the effective policy is unknowable at agent scope: omit the label.
       const defaultPermissionMode =
         resolvedModel &&
         resolveSandboxRuntimeSettings(cfg.agents?.defaults?.sandbox, agentConfig?.sandbox).mode ===
@@ -559,12 +534,9 @@ export async function listAgentsForGateway(
           : undefined;
       const sessionKey = resolveAgentMainSessionKey({ cfg, agentId: id });
       const hasAgentCatalog = options?.modelCatalogByAgentId?.has(id);
-      // Unconfigured system rows inherit the default catalog; keep its provider
-      // policy attached. A configured owner with no catalog must not inherit it.
       const preparedCatalog = options?.modelCatalogByAgentId?.get(
         hasAgentCatalog ? id : basic.defaultId,
       );
-      // Runtime and thinking describe the configured model; an agent without one has neither.
       const modelFacts = resolvedModel && {
         agentRuntime: projectWorkerPlacementAgentRuntime(
           resolveModelAgentRuntimeMetadata({
@@ -588,8 +560,6 @@ export async function listAgentsForGateway(
       };
       const thinkingProfile =
         modelFacts && resolveGatewayModelThinkingProfile(modelFacts.thinkingParams);
-      // With its own override, thinkingDefault is that override; editors also need the level
-      // clearing it would fall back to (per-model params, global default, model default).
       const thinkingInheritedDefault =
         modelFacts && agentConfig?.thinkingDefault
           ? resolveGatewayModelThinkingProfile({
@@ -598,8 +568,6 @@ export async function listAgentsForGateway(
             }).thinkingDefault
           : undefined;
       const workspace = resolveAgentWorkspaceDir(cfg, id);
-      // Must mirror the sessions.create worktree preflight: subdirectory workspaces inside a
-      // repo are worktree-capable, so the UI toggle and the create path cannot diverge.
       const workspaceGit = await hasWorkspaceGitCheckout(workspace);
       const agent = Object.assign(
         {
@@ -619,7 +587,6 @@ export async function listAgentsForGateway(
           ...(modelFacts && thinkingProfile
             ? {
                 agentRuntime: modelFacts.agentRuntime,
-                // Preserve the established serialized projection order for byte-stable responses.
                 thinkingLevels: thinkingProfile.thinkingLevels,
                 thinkingOptions: thinkingProfile.thinkingLevels.map((level) => level.label),
                 thinkingDefault: thinkingProfile.thinkingDefault,

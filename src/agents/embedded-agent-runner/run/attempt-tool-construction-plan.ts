@@ -1,9 +1,4 @@
-import {
-  type ToolGrant,
-  isExactToolGrant,
-  exactToolGrant,
-  toolGrantNames,
-} from "../../../shared/tool-grant.js";
+import { type ToolGrant, isExactToolGrant, toolGrantNames } from "../../../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
 import { mayMatchGlobWithPrefix } from "../../glob-pattern.js";
 import {
@@ -14,6 +9,7 @@ import {
 } from "../../tool-catalog.js";
 import { filterToolEntries } from "../../tool-operation-policy.js";
 import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
+import { copyToolGrant } from "../../tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   buildPluginToolGroups,
@@ -38,7 +34,6 @@ function createUniformCodingToolConstructionPlan(
 }
 
 function isBundleMcpAllowlistName(normalized: string): boolean {
-  // Bundle MCP tools use the synthetic bundle name or `bundle__tool` separator form.
   return normalized === "bundle-mcp" || normalized.includes(TOOL_NAME_SEPARATOR);
 }
 
@@ -46,18 +41,12 @@ function hasWildcardToolAllowlist(toolsAllow: readonly string[]): boolean {
   return toolsAllow.some((entry) => normalizeToolPolicyName(entry) === "*");
 }
 
-/**
- * Applies a runtime allowlist to a concrete tool list after expanding tool and
- * plugin groups. Undefined allowlists keep all tools; an explicit empty list
- * intentionally disables all runtime tools.
- */
 export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
   tools: T[],
   toolsAllow?: ToolGrant,
   options?: {
     toolMeta?: (tool: T) => { pluginId: string } | undefined;
     toolAliases?: (tool: T) => readonly string[];
-    /** Stable listings may retain a refused definition instead of removing it. */
     onDenied?: (tool: T) => T | undefined;
   },
 ): T[] {
@@ -83,7 +72,6 @@ export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
   );
 }
 
-/** Keep the narrowed executable paired with its catalog identity (names can collide). */
 export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
   entries: E[],
   toolsAllow: ToolGrant | undefined,
@@ -121,10 +109,6 @@ export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
 
 type ForcedToolOptions = { forceMessageTool?: boolean; forceToolNames?: readonly string[] };
 
-/**
- * Adds host-required tools to a narrowed runtime allowlist. Wildcard and
- * undefined allowlists already cover every required tool.
- */
 export function mergeForcedEmbeddedAttemptToolsAllow(
   toolsAllow: readonly string[] | undefined,
   params: ForcedToolOptions,
@@ -145,7 +129,7 @@ export function mergeForcedEmbeddedAttemptToolsAllow(
     ...(params.forceToolNames ?? []),
   ];
   if (isExactToolGrant(toolsAllow)) {
-    return exactToolGrant([...toolsAllow.allow]);
+    return copyToolGrant(toolsAllow);
   }
   const merge = (allow: readonly string[]) => {
     const normalized = new Set(allow.map(normalizeToolPolicyName));
@@ -183,21 +167,17 @@ function resolveCodingToolConstructionPlanForAllowlist(
   const normalized = isExactToolGrant(toolsAllow)
     ? toolsAllow.allow
     : normalizeToolList(expandToolGroups(expandShippedCoreToolPolicyNames(constructionEntries)));
-  // Construction must not select a shell factory only through write -> apply_patch.
   const constructionMatchers = (restrictions ?? [toolsAllow]).map((restriction) =>
     createRuntimeToolMatcher(
       isExactToolGrant(restriction) ? restriction : expandShippedCoreToolPolicyNames(restriction),
       false,
     ),
   );
-  // Construct every family containing a tool that the final runtime policy can retain.
-  // Otherwise a valid glob can survive filtering after its factory was never run.
   const coreFamilies = new Set<CoreToolFactoryFamily>(
     listCoreToolFactoryDescriptors()
       .filter(({ name }) => constructionMatchers.every((matches) => matches(name)))
       .map(({ family }) => family),
   );
-  // Only bundle-mcp is unambiguous; namespaced entries can belong to plugins.
   const includePluginTools = normalized.some(
     (name) => !resolveCoreToolFactoryFamily(name) && name !== "bundle-mcp",
   );
@@ -205,18 +185,12 @@ function resolveCodingToolConstructionPlanForAllowlist(
   return {
     includeBaseCodingTools: coreFamilies.has("base-coding"),
     includeShellTools: coreFamilies.has("shell"),
-    // Channel delivery tools are constructed through plugin-capable runtime setup.
     includeChannelTools: includePluginTools,
     includeOpenClawTools: coreFamilies.has("openclaw"),
     includePluginTools,
   };
 }
 
-/**
- * Decides which tool families need to be constructed for an embedded attempt.
- * This keeps allowlisted plugin/channel tools available without forcing every
- * local core tool factory to run for narrow plugin-only configurations.
- */
 type ConstructionOptions = {
   disableTools?: boolean;
   isRawModelRun?: boolean;
@@ -232,17 +206,17 @@ type ConstructionPlan<Grant extends ToolGrant> = {
   codingToolConstructionPlan: OpenClawCodingToolConstructionPlan;
 };
 
+export function resolveEmbeddedAttemptToolConstructionPlan<Options extends ConstructionOptions>(
+  params: Options,
+): ConstructionPlan<
+  Options extends ConstructionOptions & { toolsAllow?: string[] } ? string[] : ToolGrant
+>;
 export function resolveEmbeddedAttemptToolConstructionPlan(
   params: ConstructionOptions & { toolsAllow?: string[] },
 ): ConstructionPlan<string[]>;
 export function resolveEmbeddedAttemptToolConstructionPlan(
   params: ConstructionOptions,
-): ConstructionPlan<ToolGrant>;
-export function resolveEmbeddedAttemptToolConstructionPlan(
-  params: ConstructionOptions,
 ): ConstructionPlan<ToolGrant> {
-  // Model capability is authoritative: forced delivery cannot materialize a
-  // tool the selected model cannot call.
   if (
     params.disableTools === true ||
     params.isRawModelRun === true ||
@@ -302,11 +276,6 @@ function shouldCreateBundleRuntimeForAttempt(
   );
 }
 
-/**
- * Decides whether the bundled MCP runtime is needed for this attempt. Bundle
- * runtime creation follows explicit bundle/plugin names or globs that can reach
- * a configured server namespace. Final tool policy remains authoritative.
- */
 export function shouldCreateBundleMcpRuntimeForAttempt(
   params: BundleRuntimeParams & { resolveConfiguredMcpNamespaces?: () => string[] },
 ): boolean {
@@ -314,8 +283,6 @@ export function shouldCreateBundleMcpRuntimeForAttempt(
     if (names.some((name) => isBundleMcpAllowlistName(name) || name === "group:plugins")) {
       return true;
     }
-    // Discovery can start all enabled static servers, even if a later glob
-    // constraint matches no tool. Only final full-name policy grants tools.
     const globs = names.filter((name) => name.includes("*"));
     return (
       globs.length > 0 &&

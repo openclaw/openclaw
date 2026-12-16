@@ -57,7 +57,6 @@ type TranscriptArchiveMigrationDatabase = Pick<
 
 type ArchiveCursor = { generation: string; sessionId: string };
 
-/** Line transform for one archive row; the session id scopes recorded-fact lookups. */
 export type ArchiveSessionLineTransform = (
   line: string,
   owner: string,
@@ -81,7 +80,6 @@ type ArchiveMigrationOptions = {
 type ArchiveMigrationResult = {
   rewrittenArchives: number;
   warnings: string[];
-  /** Verification only: whether the writing pass would change a row, file or receipt, or warn. */
   pending?: boolean;
 };
 
@@ -129,7 +127,6 @@ function readArchiveEncoding(value: string, owner: string): "identity" | "zstd" 
 }
 
 function hasArchiveTable(database: EngineConnection): boolean {
-  // The archive table was added lazily at agent schema v17, so valid v17 databases may omit it.
   return tableExists(database, SESSION_TRANSCRIPT_ARCHIVES_TABLE);
 }
 
@@ -159,8 +156,6 @@ async function listArchiveBatch(
     .orderBy("generation", "asc")
     .limit(TRANSCRIPT_DIRECTIVE_MIGRATION_BATCH_SIZE);
   if (cursor) {
-    // Empty key parts still seek the composite key; only the first page has no cursor.
-    // Seek the composite key; OR branches rescan the visited prefix on every page.
     query = query.where((eb) =>
       eb(
         eb.refTuple("session_id", "generation"),
@@ -217,7 +212,6 @@ async function listArchiveBatch(
         throw error;
       }
       const detail = error instanceof Error ? error.message : String(error);
-      // Update diagnostics keep only the first 256 bytes of Doctor output; lead with the cause.
       throw new Error(
         `Failed migrating transcript archive (${owner}): ${detail} [${archivePath}]`,
         {
@@ -292,7 +286,6 @@ function finalizeArchiveCursor(params: {
   });
 }
 
-/** Repairs canonical blobs before their reconstructible files under maintenance authority. */
 export async function migrateCanonicalTranscriptArchives(
   params: ArchiveMigrationOptions & {
     onArchive?: (archivePath: string) => void;
@@ -354,7 +347,6 @@ export async function migrateCanonicalTranscriptArchives(
     );
   };
   const checkpoint = params.verifyOnly ? undefined : params.writeCursor;
-  // The writing pass first recovers a committed publication journal.
   let verifyPending =
     params.verifyOnly === true &&
     readTranscriptArchiveRecoveryJournal(params.database) !== undefined;
@@ -431,8 +423,6 @@ export async function migrateCanonicalTranscriptArchives(
         params.onArchive?.(transcriptArchivePathFor(archiveDirectory, planned.archiveName));
       }
       signal?.throwIfAborted();
-      // Persist the original publication timestamps with the rewritten blobs.
-      // Until file repair and cursor commit finish, changed rows remain pending.
       const needsRewrite = batch.some((planned) => planned.changed);
       if (!params.verifyOnly && needsRewrite) {
         await params.prepareRewrite?.();
@@ -485,12 +475,9 @@ export async function migrateCanonicalTranscriptArchives(
           }
         });
       }
-      // Published files never point at rolled-back blobs: rewritten rows are
-      // committed as pending before an atomic replacement can touch a file.
       const filesCurrent = batch.map((planned) => {
         current = planned;
         if (params.verifyOnly && planned.changed) {
-          // The writing pass rewrites this blob and its file.
           verifyPending = true;
           return false;
         }
@@ -513,7 +500,6 @@ export async function migrateCanonicalTranscriptArchives(
           });
         }
         if (!fileCurrent) {
-          // A differing copy is republished; a missing one is reported on every pass.
           verifyPending = true;
           missingCopies += 1;
           if (missingCopyExamples.length < MIGRATION_WARNING_EXAMPLE_LIMIT) {
@@ -526,8 +512,6 @@ export async function migrateCanonicalTranscriptArchives(
         }
         return fileCurrent;
       });
-      // Cursor progress and verified timestamp restoration are atomic with
-      // removal of only the settled receipts. Missing files keep their receipts.
       if (!params.verifyOnly && (needsRewrite || checkpoint)) {
         write("historical-transcript-archive-cursor", () => {
           const journal = readTranscriptArchiveRecoveryJournal(params.database);
@@ -574,8 +558,6 @@ export async function migrateCanonicalTranscriptArchives(
         { cause: error },
       );
     }
-    // Archive planning and file publication are synchronous. Give the lease
-    // heartbeat a scheduling point before the next bounded batch begins.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -583,7 +565,6 @@ export async function migrateCanonicalTranscriptArchives(
   }
 }
 
-/** Read and transform retained archives before Doctor stops the managed writer. */
 export async function prepareCanonicalTranscriptArchiveMigrations(
   discovery: PreparedAgentDatabaseMigrationDiscovery,
 ): Promise<void> {

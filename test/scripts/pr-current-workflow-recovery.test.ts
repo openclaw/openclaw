@@ -8,6 +8,7 @@ import {
   expectAncestors,
   expectCapturedFiles,
   expectExit,
+  expectRetained,
 } from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
 import { createPriorCiCandidateFactory } from "./pr-merge-prior-ci.test-support.js";
@@ -31,18 +32,21 @@ function sourceCommit(
   parent: string,
   directory: string,
   current: boolean,
+  originalCleanup?: string,
 ) {
   copyPrWrapperSources(directory);
   writeFileSync(join(directory, "owner.txt"), f.git(["show", `${parent}:owner.txt`]) + "\n");
   if (!current) {
-    // Pre-admission writers preserve unknown JSON and their predecessor, but
-    // retain only the historical schema's direct parents. The old reader also
-    // ignores retirement provenance, unlike workflowRecovery's strict shape.
     const outcome = join(directory, "scripts/pr-lib/merge-outcome.sh");
     writeFileSync(
       outcome,
       readFileSync(outcome, "utf8")
+        .replace(
+          /^merge_outcome_require_cleanup_absent\(\) \{[\s\S]*?^}$/m,
+          (cleanup) => originalCleanup ?? cleanup,
+        )
         .replace(",.workflowAdmission.binding,.workflowAdmission.from,.workflowAdmission.to", "")
+        .replace('select($prior | has("forkDispatchRefusal") | not) | ', "")
         .replaceAll("workflowRetirement", "unknownFutureWorkflowRetirement")
         .replace(
           "for workflow_kind in Admission Retirement; do",
@@ -118,7 +122,6 @@ const cancelled = reuseCompletedSetup((confirmed = true, replace = true) => {
   f.git(["fetch", "-q", "origin", "main"]);
   f.workflowSource(source, directory);
   configureMerge(f, { mode: "success", pr: { mergeStateStatus: "CLEAN" } });
-  // Keep Git transport private while qualifying the configured product source.
   useOfficialOrigin(f);
   return { f, outcome, binding, replacement, original, source, directory, retainedDirectory };
 });
@@ -205,8 +208,6 @@ function nativeEntrypoint(f: ReturnType<typeof fixture>) {
 }
 
 function historicalSuccessor(f: ReturnType<typeof fixture>, source: string) {
-  // Storage fixture for the later merge owner: the prepare command's authority
-  // and interruption behavior are exercised by pr-workflow-successor.test.ts.
   const record = {
     version: 1,
     repository: realpathSync(f.remote),
@@ -344,13 +345,47 @@ describePosix("current-main first admission with a retained workflow", () => {
   );
 });
 
-const rejectedAdmin = reuseCompletedSetup(() => {
+const releaseCleanupV20261210 = String.raw`merge_outcome_require_cleanup_absent() {
+  local pr="$1" root worktrees branch ref_status=0
+  root=$(repo_root) || return 1
+  worktrees=$(pr_git worktree list --porcelain) || return 1
+  if [ -e "$root/.worktrees/pr-$pr" ] || [ -L "$root/.worktrees/pr-$pr" ] ||
+    printf '%s\n' "$worktrees" | grep -Fxq "worktree $root/.worktrees/pr-$pr"; then
+    echo "Completion requires the native worktree to be absent; inspect its ownership before cleanup." >&2
+    return 1
+  fi
+  merge_outcome_head_branch "$pr" || return 1
+  for branch in "temp/pr-$pr" "pr-$pr" "pr-$pr-prep"; do
+    ref_status=0
+    pr_git show-ref --verify --quiet "refs/heads/$branch" || ref_status=$?
+    [ "$ref_status" -eq 1 ] || { echo "Completion requires local branch $branch to be absent; no deletion attempted." >&2; return 1; }
+  done
+  ref_status=0
+  pr_remote_branch_sha "https://$MERGE_REPO_HOST/$MERGE_HEAD_REPO.git" "$MERGE_HEAD_REF" >/dev/null || ref_status=$?
+  [ "$ref_status" -eq 2 ] || { echo "Completion requires authoritative remote branch absence; no deletion attempted." >&2; return 1; }
+}`;
+
+const rejectedAdmin = reuseCompletedSetup((fromFork = false, writer = "release") => {
   const f = preExistingCandidate();
+  const fork = fromFork ? f.fork() : undefined;
+  if (fork) {
+    const state = f.state();
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    f.save(state);
+  }
   const retainedDirectory = join(f.root, "retained-source");
-  const source = sourceCommit(f, f.base, retainedDirectory, false);
+  const source = sourceCommit(
+    f,
+    f.base,
+    retainedDirectory,
+    writer === "compatible",
+    writer === "release" ? releaseCleanupV20261210 : undefined,
+  );
   f.git(["push", "-q", "origin", `${source}:refs/heads/main`]);
   f.workflowSource(source, retainedDirectory);
   f.bindWorkflow();
+  f.useScripts(join(retainedDirectory, "scripts"));
   const refusal = readFileSync("test/fixtures/pr-admin-base-modified-405.txt", "utf8");
   configureMerge(f, { restMergeRefusal: refusal });
   expectExit(f.adminPriorCi(f.path), 1);
@@ -366,7 +401,7 @@ const rejectedAdmin = reuseCompletedSetup(() => {
   f.useScripts(join(directory, "scripts"));
   useOfficialOrigin(f);
   configureMerge(f, { restMergeRefusal: "", comment: "lost" });
-  return { f, outcome, binding, source, current };
+  return { f, outcome, binding, source, current, fork, retainedDirectory };
 });
 
 describePosix("current-workflow selection handoff", () => {
@@ -407,8 +442,6 @@ describePosix("current-workflow selection handoff", () => {
       );
       f.workflowAfterHold(hook);
 
-      // The fixture loses only the final comment acknowledgment. Reaching its
-      // durable result proves both the descriptor read and locked qualification.
       expectExit(runCurrent(f, { outcome, admin: f.path }), 1);
       expect(f.record()).toMatchObject({
         phase: "commenting",
@@ -459,6 +492,76 @@ describePosix("current-workflow selection handoff", () => {
 });
 
 describePosix("current-main recovery of a retained workflow", () => {
+  it("completes an interrupted same-head fork admin recovery without redispatch", () => {
+    const { f, source, current, retainedDirectory } = firstAdmission();
+    const binding = f.git(["rev-parse", bindingRef]);
+    const fork = f.fork();
+    const state = f.state();
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    state.forkMetadataAtIntent = { delete_branch_on_merge: true };
+    f.save(state);
+    const stopped = expectExit(runCurrent(f, { admin: f.path }), 1);
+    const refusal = f.git(["rev-parse", outcomeRef]);
+    expect(stopped.output).toContain(
+      `merge-recover 123 ${refusal} --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin --current-workflow`,
+    );
+    const refused = f.record();
+    expect(refused).toMatchObject({
+      accepted: false,
+      forkDispatchRefusal: { gate: "fork-protection" },
+    });
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+
+    const restored = f.state();
+    restored.retentionForkRepository.delete_branch_on_merge = false;
+    restored.retentionSourceRepository!.delete_branch_on_merge = false;
+    f.save(restored);
+    const interrupted = expectExit(runCurrent(f, { outcome: refusal, admin: f.path }), 1);
+    const receipt = f.git(["rev-parse", outcomeRef]);
+    const accepted = f.record();
+    expect(accepted, interrupted.output).toMatchObject({
+      phase: "commenting",
+      route: "admin",
+      accepted: true,
+      head: f.head,
+      landed: f.state().pr.mergeCommit?.oid,
+    });
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    const captures = f.captures();
+    expect(captures.map(([name]) => name)).toContain(`merge-output.${accepted.attempt}.log`);
+    f.recover();
+    f.useScripts(join(retainedDirectory, "scripts"));
+    f.workflowSource(source, retainedDirectory);
+    expectExit(f.run());
+    expect(f.record()).toMatchObject({ phase: "commented", landed: accepted.landed });
+    f.git(["worktree", "remove", "--force", f.worktree]);
+    f.git(["branch", "-D", "pr-123-prep", "pr-123"]);
+    expectExit(f.complete(f.git(["rev-parse", outcomeRef])));
+    expect(f.record()).toMatchObject({
+      phase: "complete",
+      landed: accepted.landed,
+      priorCiAdmin: accepted.priorCiAdmin,
+      forkRefusalRecovery: accepted.forkRefusalRecovery,
+    });
+    expect(accepted.forkRefusalRecovery).toMatchObject({
+      outcome: refusal,
+      attempt: refused.attempt,
+      workflow: { binding, from: source, to: current },
+    });
+    expectAncestors(
+      f,
+      [refused.forkDispatchRefusal.intent, refusal, binding, source, current, receipt],
+      outcomeRef,
+    );
+    expectCapturedFiles(f, captures, outcomeRef);
+    expect(JSON.parse(f.git(["show", `${receipt}:outcome.json`]))).toEqual(accepted);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+    for (const remote of [f.remote, fork]) {
+      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    }
+  });
+
   it.each([false, true])(
     "retains current-workflow retirement through concurrent merge=%s",
     (merged) => {
@@ -585,6 +688,119 @@ describePosix("current-main recovery of a retained workflow", () => {
     expectCapturedFiles(f, captures, outcomeRef);
   });
 
+  it("prints the current-workflow recovery command only for an exact fork 405", () => {
+    const { f } = firstAdmission();
+    f.fork();
+    const state = f.state();
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    state.restMergeRefusal = readFileSync("test/fixtures/pr-admin-base-modified-405.txt", "utf8");
+    f.save(state);
+    const stopped = expectExit(runCurrent(f, { admin: f.path }), 1);
+    const oid = f.git(["rev-parse", outcomeRef]);
+    const command = `merge-recover 123 ${oid} --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin --current-workflow`;
+    expect(stopped.output).toContain("GitHub rejected the fork admin request");
+    expect(stopped.output).toContain(command);
+    expect(stopped.output).not.toContain("Native fork admin check refused before dispatch");
+    writeFileSync(join(f.worktree, `.local/merge-output.${f.record().attempt}.log`), "HTTP 405\n");
+    const uncertain = expectExit(f.run(), 1);
+    expect(uncertain.output).toContain("prior dispatch unresolved");
+    expect(uncertain.output).not.toContain(command);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(oid);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 0 });
+  });
+
+  it("retains a qualified fork HTTP 405 when the bound reader requires remote branch absence", () => {
+    const { f, outcome, binding, fork } = rejectedAdmin(true);
+    const captures = f.captures();
+    expect(captures).toEqual([
+      [
+        `merge-output.${f.record().attempt}.log`,
+        readFileSync("test/fixtures/pr-admin-base-modified-405.txt", "utf8"),
+      ],
+    ]);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 0 });
+    const result = expectExit(runCurrent(f, { outcome, admin: f.path }), 1);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 0, pr: { state: "OPEN" } });
+    expect(result.output).toContain(
+      "cannot qualify the original bound workflow to complete with the contributor fork intact",
+    );
+    expectRetained(f, outcome, captures);
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    for (const remote of [f.remote, fork]) {
+      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    }
+  });
+
+  it("retains a fork 405 before a writer that requires a refused attempt capture can strand it", () => {
+    const { f, outcome, binding } = rejectedAdmin(true, "capture-required");
+    const captures = f.captures();
+    configureMerge(f, { forkMetadataAtIntent: { delete_branch_on_merge: true } });
+    const result = expectExit(runCurrent(f, { outcome, admin: f.path }), 1);
+    expect(result.output).toContain("settle a refused recovery without a new request capture");
+    expectRetained(f, outcome, captures);
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 0, pr: { state: "OPEN" } });
+  });
+
+  it("retains a cancelled auto request before a fork replacement with an unqualified bound writer", () => {
+    const { f: prepared, binding, outcome, replacement, directory } = cancelled(true, false);
+    const current = prepared.git(["rev-parse", "refs/remotes/origin/main"]);
+    const f = preExistingCandidate(undefined, { ...prepared, head: replacement, base: current });
+    f.fork();
+    const state = f.state();
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    f.save(state);
+    f.useScripts(join(directory, "scripts"));
+    const captures = f.captures();
+    const result = expectExit(runCurrent(f, { outcome, head: replacement, admin: f.path }), 1);
+    expect(result.output).toContain("settle a refused recovery without a new request capture");
+    expectRetained(f, outcome, captures);
+    expectCapturedFiles(f, captures, outcomeRef);
+    expect(f.record()).toMatchObject({
+      route: "auto",
+      accepted: true,
+      cancellation: { state: "confirmed" },
+    });
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    expect(f.state()).toMatchObject({ mutations: 1, cancellations: 1, posts: 0 });
+  });
+
+  it("settles an externally merged, refused fork 405 recovery through the compatible bound writer", () => {
+    const { f, outcome, binding, source, current, retainedDirectory } = rejectedAdmin(
+      true,
+      "compatible",
+    );
+    const captures = f.captures();
+    configureMerge(f, { forkMetadataAtIntent: { delete_branch_on_merge: true } });
+    const result = expectExit(runCurrent(f, { outcome, admin: f.path }), 1);
+    const refused = f.git(["rev-parse", outcomeRef]);
+    expect(f.record(), result.output).toMatchObject({
+      accepted: false,
+      forkDispatchRefusal: { gate: "fork-protection" },
+      workflowRecovery: { binding, from: source, to: current },
+      recovery: { outcome, providerRejection: { kind: "github-base-modified-405" } },
+    });
+    const intent = f.record().forkDispatchRefusal.intent;
+    const landed = f.commit(f.git(["merge-tree", "--write-tree", current, f.head]), [current]);
+    f.git(["push", "-q", "origin", `${landed}:refs/heads/main`]);
+    configureMerge(f, { pr: { state: "MERGED", mergeCommit: { oid: landed } } });
+    f.recover();
+    f.useScripts(join(retainedDirectory, "scripts"));
+    f.workflowSource(source, retainedDirectory);
+    expectExit(f.run());
+    expect(f.record()).toMatchObject({ phase: "merged", landed, accepted: false });
+    expect(f.captures()).toEqual(captures);
+    expectCapturedFiles(f, captures, outcomeRef);
+    expect(f.git(["ls-tree", "--name-only", outcomeRef]).split("\n")).toEqual([
+      ...captures.map(([name]) => name),
+      "outcome.json",
+    ]);
+    expectAncestors(f, [binding, source, current, outcome, intent, refused], outcomeRef);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 0 });
+  });
+
   it.each(["capture", "head", "admin", "security"])(
     "current workflow cannot bypass same-head admin recovery %s validation",
     (fault) => {
@@ -633,7 +849,6 @@ describePosix("current-main recovery of a retained workflow", () => {
     const selected = selection(setup);
     expectExit({ ...selected, output: selected.stdout + selected.stderr }, 0);
     expect(selected.stdout.trim()).toBe(`${binding}\t${main}`);
-    // Lost comment acknowledgement leaves ordinary reconciliation meaningful.
     configureMerge(f, { comment: "lost" });
     f.useScripts(join(directory, "scripts"));
     const recovery = runCurrent(f, { outcome, head: replacement });

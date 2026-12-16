@@ -236,7 +236,6 @@ describe("runCodexAppServerAttempt native hook relay", () => {
       },
     });
     expect(approvalSpy).toHaveBeenCalledWith(expect.objectContaining({ autoApprove: true }));
-    // Commands backed by mutable file bytes cannot receive reusable approval.
     expect(commandResponse).toEqual({ decision: "accept" });
     await expect(
       harness.handleServerRequest({
@@ -300,14 +299,12 @@ describe("runCodexAppServerAttempt native hook relay", () => {
         threadId: "thread-1",
         turnId: "turn-1",
         itemId: "cmd-policy-unattended",
-        // Executable binding must reach the hook without requiring an unrelated CLI installation.
         command: "node --version",
         cwd: workspaceDir,
       },
     });
 
     expect(response).toEqual({ decision: "decline" });
-    // Binding mutable executable bytes precedes the hook; the decision must not wait for review.
     expect(reviewRequestedAtMs).toBeGreaterThan(0);
     expect(performance.now() - reviewRequestedAtMs).toBeLessThan(1_000);
     expect(onResolution).toHaveBeenCalledWith("cancelled");

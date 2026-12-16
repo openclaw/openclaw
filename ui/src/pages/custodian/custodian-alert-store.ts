@@ -13,11 +13,6 @@ class CustodianAlertStore {
     return this.admission?.isCurrent() === false ? null : this.presentedAlert;
   }
 
-  // Ask-once is scoped to the current presentation, not to the alert id forever.
-  // A failed automation keeps one incident id across recover-then-fail-again, so
-  // a permanent id set would silently swallow the explanation every later time
-  // the same job breaks. Automatic presentations have their own admission
-  // owner, and both observing surfaces still share this one flag.
   private askedPresented = false;
   private readonly listeners = new Set<AlertListener>();
 
@@ -48,7 +43,6 @@ class CustodianAlertStore {
     }
     this.askedPresented = true;
     if (this.admission) {
-      // Automatic diagnostics keep their detailed facts in the scoped card.
       send(alert.question, this.admission, alert.title);
     } else {
       send(alert.question);

@@ -29,8 +29,6 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
         const snapshot = () => gateway.read().snapshot;
         const connected = () => snapshot().phase === "connected";
         const tab = createMemo(() => readBrowserTabTarget(value.target.tab));
-        // Session tab lists include only tracked or referenced tabs; a tool result
-        // may name an untracked tab, such as a reused startup tab.
         const referencedTabs = createMemo(() => {
           const current = tab();
           return current ? [current] : [];

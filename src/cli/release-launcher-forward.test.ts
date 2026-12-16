@@ -7,7 +7,6 @@ import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 const metadata = vi.hoisted(() => ({ unsafePath: "", foreignOwner: false, writable: false }));
-// Fixed external ownership facts let unprivileged CI exercise root's loader policy.
 vi.mock("node:fs", async (original) => {
   const native = await original<typeof NodeFs>();
   return {

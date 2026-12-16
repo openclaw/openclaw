@@ -430,6 +430,34 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
             }))
     }
 
+    func listQuestions() async throws -> [QuestionRecord] {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-protected-question-fixture") else { return [] }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        return [
+            QuestionRecord(
+                id: "screenshot-protected-question",
+                questions: [
+                    Question(
+                        questionid: "credential",
+                        header: "Authentication",
+                        question: "Enter a synthetic credential",
+                        options: [],
+                        isother: true,
+                        issecret: true,
+                        secretstore: QuestionSecretStoreBinding(
+                            name: "SYNTHETIC_CREDENTIAL",
+                            kind: AnyCodable("secret"),
+                            reason: "Verifies protected entry focus.")),
+                ],
+                agentid: self.fixture.defaultAgentID,
+                sessionkey: self.fixture.sessionKey,
+                runid: "screenshot-protected-question-run",
+                createdatms: now,
+                expiresatms: now + 600_000,
+                status: .pending),
+        ]
+    }
+
     func listChildSessions(parentKey: String) async throws -> OpenClawChatChildSessionsResult {
         if let children = try await ActivityPillsFixture.childSessions(
             parentKey: parentKey,
@@ -598,6 +626,12 @@ actor LocalFixtureChatStore {
             : ScreenshotFixtureMode.toolFailuresEnabled
             ? ToolActivityFixtures.toolFailures()
             : JSONDecoder().decode([AnyCodable].self, from: JSONEncoder().encode(historyMessages))
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-outcomes-fixture") {
+            historyWireMessages = try ToolActivityFixtures.activityOutcomes()
+        }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-command-group-fixture") {
+            historyWireMessages = try ToolActivityFixtures.commandGroup()
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-image-review-tools-fixture") {
             historyWireMessages = try ToolActivityFixtures.imageReview()
         }
@@ -621,6 +655,9 @@ actor LocalFixtureChatStore {
         }
         historyWireMessages += self.importedToolRows
         var historyActivity = try self.importedToolRows.isEmpty ? nil : Self.importedHistoryActivity()
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-outcomes-fixture") {
+            historyActivity = try ToolActivityFixtures.outcomeStatuses()
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-step-labels-fixture") {
             historyActivity = try ToolActivityFixtures.stepLabels()
         }
@@ -638,6 +675,26 @@ actor LocalFixtureChatStore {
         if let clockMedia = try ScreenshotFixtureMode.clockMediaHistory() {
             historyWireMessages = clockMedia
         }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-clawhub-fixture") {
+            historyWireMessages = try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+            [{"role":"user","__openclaw":{"id":"plugin-question"},
+              "content":[{"type":"text","text":"Which plugins could help with our release?"}]},
+             {"role":"assistant","__openclaw":{"id":"plugin-reply"},"content":[
+             {"type":"text","text":"These three plugins can help:"},
+             {"type":"clawhub","kind":"plugin","id":"ch_github","name":"GitHub","official":true,"installed":false},
+             {"type":"clawhub","kind":"plugin","id":"ch_notes","name":"Release Notes",
+              "official":false,"installed":false},
+             {"type":"clawhub","kind":"plugin","id":"ch_slack","name":"Slack","official":true,"installed":true}]}]
+            """#.utf8))
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-clawhub-cards-only") {
+                historyWireMessages = try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+                [{"role":"assistant","__openclaw":{"id":"plugin-cards-only"},"content":[
+                 {"type":"clawhub","kind":"plugin","id":"ch_github","name":"GitHub"}]}]
+                """#.utf8))
+            }
+        }
+        #endif
         if let tiles = try ResourceTileFixture.history() {
             historyWireMessages = tiles
         }
@@ -1051,12 +1108,14 @@ actor LocalFixtureChatStore {
         if let toolOverrides = patch.toolOverrides {
             self.toolOverrides = toolOverrides
         }
+        let isNoEffortLayoutModel = ScreenshotFixtureMode.composerModelLayout &&
+            self.modelID.split(separator: "/").last == "nova-extended"
         return OpenClawChatModelPatchResult(
             key: key,
             modelProvider: self.selectedModelProvider,
             model: self.modelID,
             thinkingLevel: self.thinkingLevel,
-            thinkingLevels: Self.thinkingLevels,
+            thinkingLevels: isNoEffortLayoutModel ? [.init(id: "off", label: "Off")] : Self.thinkingLevels,
             fastMode: self.fastMode,
             effectiveFastMode: self.fastMode,
             verboseLevel: self.verboseLevel,

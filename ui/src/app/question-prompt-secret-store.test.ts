@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Store-bound questions never retain submitted credentials in terminal UI state.
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { Question, QuestionRecord, QuestionResolveResult } from "@openclaw/gateway-protocol";
 import { describe, expect, it, vi } from "vitest";

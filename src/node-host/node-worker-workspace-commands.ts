@@ -54,7 +54,6 @@ export const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 const NODE_MANIFEST_MEMO_BYTES = NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES - 4096;
 const boundedManifestScript = createRemoteWorkspaceManifestScript(NODE_MANIFEST_MEMO_BYTES);
 
-/** Exact built-in argv retains the workspace-exec contract; other programs still run as children. */
 function nodeWorkspaceManifestCapture(argv: readonly string[], workspaceDir: string) {
   if (
     argv[0] !== "node" ||
@@ -136,7 +135,6 @@ export async function readWorkspaceManifest(
   return { raw, manifest };
 }
 
-/** Environment for node-owned workspace commands: pinned HOME, no credential prompts. */
 export function workspaceCommandEnv(
   homeDir: string,
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -174,7 +172,6 @@ export function nodeWorkerGitExecutable(env: NodeJS.ProcessEnv): string {
   return executable;
 }
 
-/** Runs one workspace-scoped command, requiring successful exit and complete stdout. */
 export async function runWorkspaceCommand(params: {
   workspaceDir: string;
   homeDir: string;
@@ -281,7 +278,6 @@ export function projectWorkspaceOperationResult(
   );
 }
 
-/** Dispatch node-owned workspace commands through the existing process and manifest owners. */
 export async function executeNodeWorkerWorkspaceCommand(params: {
   input: NodeWorkerWorkspaceExecInput;
   workspaceDir: string;

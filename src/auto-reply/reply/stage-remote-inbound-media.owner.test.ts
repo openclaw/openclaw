@@ -69,7 +69,6 @@ it.each([
         }
         expect(await stage(state.workspaceDir)).toBe(false);
       } finally {
-        // Cache mode uses the test harness's process root; remove only this call's input directory.
         if (remoteMediaMode === "cache") {
           await fs.rm(path.dirname(staged), { recursive: true, force: true });
         }

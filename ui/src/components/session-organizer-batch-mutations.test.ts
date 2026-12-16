@@ -185,7 +185,6 @@ describe("patchSessionRows", () => {
       await h.action({ kind: "toggle-unread" }, [parent], true);
       await h.action({ kind: "toggle-unread" }, [parent], false);
 
-      // Selected rows keep their explicit batch read; folded runs keep manual markers.
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(parent)], patch: { unread: false } },
         { targets: [sessionTarget(parent)], patch: { unread: true } },
@@ -637,7 +636,6 @@ describe("session organizer destructive confirmations", () => {
     expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(showToast).toHaveBeenCalledWith({ severity: "error", message: operation.staleMessage });
 
-    // Reconnecting must release the old dialog's lock before the operator retries.
     h.renewScope();
     const reopened = operation.run(h);
     await answer();
@@ -812,7 +810,6 @@ describe("session organizer destructive confirmations", () => {
     answerConfirmDialog(actions, "confirm");
     await pending;
 
-    // A mounted Settings -> Appearance only rereads settings on this signal.
     expect(h.refreshTheme).toHaveBeenCalledOnce();
     expect(loadSettings().sessionDeleteConfirm).toBe(false);
   });

@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Browser consumers register their fallback without taxing UI startup.
 const enBrowser = {
   browser: {
     sharedWithAgent: "A shared browser for you and {agent}.",
@@ -50,8 +49,12 @@ const enBrowser = {
     previewUnavailable: "This browser doesn’t provide a page preview.",
     start: "Start browser",
     errors: {
-      pasteFailed: "Couldn’t paste. Reconnect to a managed browser and try again.",
+      textInsertionUnconfirmed:
+        "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.\nThe text may already be in the field, even if the preview looks empty.",
+      textInsertionUnsupported:
+        "This browser doesn’t support inserting text this way. Use a browser managed by OpenClaw instead.\nNo text was inserted by this action.",
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
+      tabListFailed: "Couldn’t check which tabs are open.",
       downloadFailed: "Couldn’t confirm the file was saved. Try again.\n{error}",
       downloadEmpty: "The browser didn’t return the information needed to save the file.",
       screenshotPathMissing: "The browser didn’t say where to find the screenshot.",
@@ -63,9 +66,6 @@ const enBrowser = {
     },
     annotatePrompt: {
       browserTarget: "Browser target: {target}",
-      // introTitled/elementDetail (not intro/element): translated keys never
-      // retranslate on source-wording changes, so the provenance-label rewrite
-      // required fresh key names to propagate to all locales.
       introTitled:
         'I annotated the page at {url} (page-reported title: "{title}") — the attached screenshot shows my markup.',
       introUntitled: "I annotated the page at {url} — the attached screenshot shows my markup.",
@@ -121,7 +121,6 @@ const enBrowser = {
 export const registerBrowserEnglish = Object.assign(
   () => {
     const { errors, annotatePrompt, ...labels } = enBrowser.browser;
-    // Extend the shared objects so existing Browser copy and readers survive.
     Object.assign(en.browser, labels);
     Object.assign(en.browser.errors, errors);
     Object.assign(en.browser.annotatePrompt, annotatePrompt);

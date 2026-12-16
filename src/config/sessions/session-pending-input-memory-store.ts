@@ -9,7 +9,6 @@ import type {
   PendingInputRead,
 } from "./session-pending-input-operations.types.js";
 
-/** Handle-local drainage; pending input and completion state stay in the actor. */
 export function prepareMemoryPendingInputStore(
   binding: SessionActorStorageBinding,
   assertCurrent: () => void,
