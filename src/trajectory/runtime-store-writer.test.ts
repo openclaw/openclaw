@@ -410,6 +410,8 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
     await patchSessionEntryCore(target, () => ({ updatedAt: 2 }));
     await flush(events[2]!);
     expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual(events.slice(1));
+    const file = logs.trajectoryLogPath(target.storePath, target.sessionId);
+    fs.copyFileSync(file, file + ".tmp");
     const publish = logs.publishTrajectoryLog;
     vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async (...args) => {
       await deleteSessionEntryLifecycle({
@@ -418,6 +420,7 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
         archiveTranscript: false,
         deleteTranscriptWithoutArchive: true,
       });
+      expect(fs.existsSync(file + ".tmp")).toBe(false);
       await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 3 });
       return publish(...args);
     });
@@ -613,6 +616,13 @@ it("protects old runs from rolling and global trim after enabling the guard on a
     assert(retention.accepted);
     await retention.accepted;
     expect(await eventTypes(target)).toEqual(["session.ended", "current"]);
+    const file = logs.trajectoryLogPath(target.storePath, target.sessionId);
+    const original = fs.statSync(file, { bigint: true });
+    const next = await createRecorder(target, { maxRuntimeFileBytes: cap, runId: "another-run" });
+    next.recordEvent("session.ended");
+    await next.flush();
+    expect(await eventTypes(target)).toEqual(["session.ended", "current", "session.ended"]);
+    expect(fs.statSync(file, { bigint: true }).ino).toBe(original.ino);
   });
 });
 

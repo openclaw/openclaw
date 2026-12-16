@@ -87,6 +87,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   if (!scanDue && !(policy.trajectoryArchiveGuard && now >= (state.archiveRetryAt ?? Infinity))) {
     return undefined;
   }
+  const retry = state.retryAt !== undefined;
   state.archiveRetryAt = policy.trajectoryArchiveGuard ? now + CONFLICT_RETRY_MS : undefined;
   if (scanDue) {
     state.sweptAt = now;
@@ -169,19 +170,32 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         }
         return result;
       };
-      const result = await maintainTrajectoryLogs(options, execute, assertCurrent, now, policy, {
-        sessionId: params.sessionId,
-        invalidate: () => invalidateTrajectoryRuntimeWindowFacts(identity),
-      });
+      const result = await maintainTrajectoryLogs(
+        options,
+        execute,
+        assertCurrent,
+        now,
+        policy,
+        scanDue
+          ? {
+              sessionId: params.sessionId,
+              invalidate: () => invalidateTrajectoryRuntimeWindowFacts(identity),
+            }
+          : undefined,
+      );
       deleted = result.deleted;
       deletedBytes = result.deletedBytes;
       archiveLagMs = result.status.oldestUnacknowledgedAgeMs;
       archiveBackfillComplete = result.status.backfillComplete;
       headroom = policy.trajectoryArchiveGuard ? result.headroom : undefined;
-      state.sweptAcknowledgedThrough = result.status.acknowledgedThrough;
-      state.retryAt = result.refresh ? Date.now() + CONFLICT_RETRY_MS : undefined;
-      state.archiveRetryAt = undefined;
-      outcome = result.refresh ? "snapshot changed" : "complete";
+      if (scanDue) {
+        state.sweptAcknowledgedThrough = result.status.acknowledgedThrough;
+        state.retryAt = result.refresh && !retry ? Date.now() + CONFLICT_RETRY_MS : undefined;
+      }
+      if (!result.status.more) {
+        state.archiveRetryAt = undefined;
+      }
+      outcome = !scanDue ? "backfill only" : result.refresh ? "snapshot changed" : "complete";
     } catch (error) {
       outcome = controller.signal.aborted ? "revoked" : `deferred: ${String(error)}`;
     } finally {

@@ -169,6 +169,7 @@ it.each([
     clock.mockReturnValue(now + backoff);
     await scheduleSqliteTrajectoryRuntimeRetention(request);
     expect(fixture.maintain).toHaveBeenCalledTimes(2);
+    expect(fixture.maintain.mock.calls[1]?.[5] === undefined).toBe(guard && outcome === "error");
     expect(fixture.releaseExecution).toHaveBeenCalledTimes(2);
   },
 );

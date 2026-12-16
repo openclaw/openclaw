@@ -34,7 +34,7 @@ function fixture(storePath: string) {
         () => {},
       );
     },
-    sweep: (maxGlobalRuntimeBytes: number) =>
+    sweep: (maxGlobalRuntimeBytes: number, invalidate = () => {}) =>
       maintainTrajectoryLogs(
         options,
         async () => {
@@ -43,7 +43,7 @@ function fixture(storePath: string) {
         () => {},
         now,
         { maxGlobalRuntimeBytes },
-        { sessionId: "current", invalidate() {} },
+        { sessionId: "current", invalidate },
       ),
     load: (sessionId: string) => loadSqliteTrajectoryRuntimeEvents(scope(sessionId)),
   };
@@ -102,5 +102,26 @@ it("keeps the native tie-break order for locale-equal session IDs and null run I
     await sweep(Buffer.byteLength(JSON.stringify(keep)) + 1);
     expect(await load(older)).toEqual([]);
     expect(await load(newer)).toEqual([keep]);
+  });
+});
+
+it("limits each eviction batch to sixteen whole runs", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+    const events = Array.from({ length: 17 }, (_, seq) =>
+      createTrajectoryEvent({
+        sessionId: "history",
+        type: "session.ended",
+        runId: String(seq),
+        ts: new Date(now - 1000 + seq).toISOString(),
+      }),
+    );
+    await seed("history", events);
+    let batches = 0;
+    await sweep(1, () => {
+      batches++;
+    });
+    expect(batches).toBe(2);
+    expect(await load("history")).toEqual([]);
   });
 });

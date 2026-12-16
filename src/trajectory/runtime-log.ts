@@ -1,4 +1,4 @@
-import { hash, randomUUID } from "node:crypto";
+import { hash } from "node:crypto";
 import {
   accessSync,
   constants,
@@ -9,7 +9,6 @@ import {
   readSync,
   fstatSync,
   mkdirSync,
-  unlinkSync,
   writeFileSync,
   linkSync,
   rmSync,
@@ -257,7 +256,8 @@ export async function publishTrajectoryLog(
   assertCurrent: () => void,
 ) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + "." + randomUUID() + ".tmp";
+  const temp = file + ".tmp";
+  await rm(temp, { force: true });
   try {
     await writeFile(temp, encodeLog(log), { mode: 0o600, flag: "wx", flush: true });
     assertCurrent();
@@ -273,20 +273,21 @@ export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessi
     return;
   }
   const file = trajectoryLogPath(database.path, sessionId);
-  if (statSync(file, { throwIfNoEntry: false })) {
+  if (
+    statSync(file, { throwIfNoEntry: false }) ||
+    statSync(file + ".tmp", { throwIfNoEntry: false })
+  ) {
     accessSync(path.dirname(file), constants.W_OK | constants.X_OK);
   }
-  deferSqlitePostCommitPublication(database.db, () => removeTrajectoryLog(database.path, sessionId));
+  deferSqlitePostCommitPublication(database.db, () =>
+    removeTrajectoryLog(database.path, sessionId),
+  );
 }
 
 export function removeTrajectoryLog(database: string, sessionId: string) {
-  try {
-    unlinkSync(trajectoryLogPath(database, sessionId));
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-  }
+  const file = trajectoryLogPath(database, sessionId);
+  rmSync(file, { force: true });
+  rmSync(file + ".tmp", { force: true });
 }
 
 export function readTrajectoryLogSync(database: string, sessionId: string) {
@@ -313,7 +314,8 @@ export function copyTrajectoryLogForRepair(database: string, source: TrajectoryL
   const records = source.records.map(({ cursor: _cursor, ...row }) => row);
   const text = encodeLog({ sessionId: source.sessionId, records });
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + "." + randomUUID() + ".tmp";
+  const temp = file + ".tmp";
+  rmSync(temp, { force: true });
   try {
     writeFileSync(temp, Buffer.concat(Array.from(text, (chunk) => Buffer.from(chunk))), {
       flag: "wx",

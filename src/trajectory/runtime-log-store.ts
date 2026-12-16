@@ -1,5 +1,6 @@
-import { unlink } from "node:fs/promises";
+import { rm, unlink } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
 import {
@@ -9,6 +10,7 @@ import {
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseExecutionScope } from "../state/openclaw-agent-execution-contract.js";
+import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
 import { TRAJECTORY_SETTLE_MS } from "./runtime-archive.sqlite.js";
 import {
   appendLogBatch,
@@ -31,6 +33,10 @@ import {
   type TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
 import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
+
+const MAX_BATCHES_PER_SWEEP = 128;
+const DELETE_RUN_BATCH_SIZE = 16;
+const BATCH_PAUSE_MS = 100;
 
 type Run = {
   logRange?: TrajectoryLogRange;
@@ -242,7 +248,8 @@ export async function appendTrajectoryLog(
       return { nextSeq: known.nextSeq + additions.length, retainedBytes };
     }
   }
-  let log = await readTrajectoryLog(file);
+  const existing = await readTrajectoryLog(file);
+  let log = existing;
   if (!log) {
     const source = await readSource(options, input.sessionId);
     if (source.kind !== "session") {
@@ -267,13 +274,19 @@ export async function appendTrajectoryLog(
     }
     archive = status;
   }
+  const count = log.records.length;
   roll(log, limit, archive, new Set(additions.map((row) => row.runId)));
-  await publishTrajectoryLog(file, log, () => {
+  const assertPolicy = () => {
     assertCurrent();
     if (Boolean(readPolicy().trajectoryArchiveGuard) !== guard) {
       throw new Error("Trajectory archive policy changed during append");
     }
-  });
+  };
+  if (archive && existing && known?.nextSeq === seq && log.records.length === count) {
+    await appendLogBatch(file, additions, assertPolicy);
+  } else {
+    await publishTrajectoryLog(file, log, assertPolicy);
+  }
   return {
     nextSeq: (log.records.at(-1)?.seq ?? -1) + 1,
     retainedBytes: log.records.reduce((sum, row) => sum + row.bytes, 0),
@@ -319,7 +332,7 @@ async function maintainLogs(
   const database = resolveOpenClawAgentSqlitePath(options);
   assertCurrent();
   let source;
-  for (;;) {
+  for (let batch = 1; ; batch++) {
     source = await readSource(options);
     if (source.kind !== "inventory") {
       throw new Error("Missing trajectory inventory");
@@ -354,13 +367,15 @@ async function maintainLogs(
     if (source.sessions.length <= MIGRATION_SESSION_BATCH) {
       break;
     }
-    if (cleanup) {
+    if (cleanup && batch < MAX_BATCHES_PER_SWEEP) {
+      await pause(BATCH_PAUSE_MS);
+      assertCurrent();
       continue;
     }
     return {
       deleted: 0,
       deletedBytes: 0,
-      refresh: false,
+      refresh: Boolean(cleanup),
       headroom: undefined,
       status: {
         registeredThrough: source.registeredThrough,
@@ -444,8 +459,46 @@ async function maintainLogs(
   let deletedBytes = 0;
   let refresh = false;
   if (cleanup) {
-    const protectedSessions = new Set([cleanup.sessionId]);
     const expired = new Map<string, Map<string | null, number>>();
+    const applyBatch = async () => {
+      for (const [id, selected] of expired) {
+        const file = trajectoryLogPath(database, id);
+        await trajectoryLogQueue.enqueue(file, async () => {
+          using session = retainTrajectorySession(database, id, assertCurrent);
+          const log = await readTrajectoryLog(file);
+          if (!log) {
+            refresh = true;
+            return;
+          }
+          const matched = new Set<string | null>();
+          for (const run of trajectoryLogRuns(log, encoding)) {
+            if (selected.get(run.runId) === run.lastSeq) {
+              matched.add(run.runId);
+              deletedBytes += run.logicalBytes;
+            }
+          }
+          refresh ||= matched.size !== selected.size;
+          if (!matched.size) {
+            return;
+          }
+          log.records = log.records.filter((row) => !matched.has(row.runId));
+          cleanup.invalidate();
+          if (log.records.length) {
+            await publishTrajectoryLog(file, log, session.assertCurrent);
+          } else {
+            session.assertCurrent();
+            await rm(file + ".tmp", { force: true });
+            session.assertCurrent();
+            await unlink(file);
+          }
+          deleted += matched.size;
+        });
+      }
+      expired.clear();
+    };
+    let batches = 0;
+    let count = 0;
+    let bytes = 0;
     for (const run of runs.toSorted((a, b) => {
       const order =
         a.newest - b.newest ||
@@ -462,49 +515,35 @@ async function maintainLogs(
         break;
       }
       if (
-        protectedSessions.has(run.sessionId) ||
+        run.sessionId === cleanup.sessionId ||
         (policy.trajectoryArchiveGuard &&
           run.runId !== null &&
           (run.cursor ?? Infinity) > acknowledged)
       ) {
         continue;
       }
+      if (
+        count === DELETE_RUN_BATCH_SIZE ||
+        (count > 0 && bytes + run.logicalBytes > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES)
+      ) {
+        await applyBatch();
+        batches++;
+        if (refresh || batches === MAX_BATCHES_PER_SWEEP) {
+          break;
+        }
+        await pause(BATCH_PAUSE_MS);
+        assertCurrent();
+        count = 0;
+        bytes = 0;
+      }
       const group = expired.get(run.sessionId) ?? new Map<string | null, number>();
       group.set(run.runId, run.lastSeq);
       expired.set(run.sessionId, group);
       totalBytes -= run.logicalBytes;
+      bytes += run.logicalBytes;
+      count++;
     }
-    for (const [id, selected] of expired) {
-      const file = trajectoryLogPath(database, id);
-      await trajectoryLogQueue.enqueue(file, async () => {
-        using session = retainTrajectorySession(database, id, assertCurrent);
-        const log = await readTrajectoryLog(file);
-        if (!log) {
-          refresh = true;
-          return;
-        }
-        const matched = new Set<string | null>();
-        for (const run of trajectoryLogRuns(log, encoding)) {
-          if (selected.get(run.runId) === run.lastSeq) {
-            matched.add(run.runId);
-            deletedBytes += run.logicalBytes;
-          }
-        }
-        refresh ||= matched.size !== selected.size;
-        if (!matched.size) {
-          return;
-        }
-        log.records = log.records.filter((row) => !matched.has(row.runId));
-        cleanup.invalidate();
-        if (log.records.length) {
-          await publishTrajectoryLog(file, log, session.assertCurrent);
-        } else {
-          session.assertCurrent();
-          await unlink(file);
-        }
-        deleted += matched.size;
-      });
-    }
+    await applyBatch();
   }
   return {
     deleted,
