@@ -226,6 +226,16 @@ const profileSources = /** @type {const} */ ([
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
   ],
+  [
+    "DEEPGRAM_REALTIME_TRANSCRIPTION",
+    "extensions/deepgram/model-profiles/realtime-transcription.yml",
+    {
+      provider: "deepgram",
+      task: "transcription",
+      classId: "openclaw:deepgram-realtime-transcription",
+      segmentation: "endpointing",
+    },
+  ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
     "ZAI_GLM_54",
