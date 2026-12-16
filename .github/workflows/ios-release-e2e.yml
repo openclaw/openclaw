@@ -252,10 +252,9 @@ jobs:
           CAPABILITY_DEADLINE_MS: ${{ steps.start.outputs.capability-deadline-ms }}
         run: |
           if [[ "$CAPABILITY_FIDELITY" == 1 ]]; then
-            node --import ./scripts/tsx.mjs scripts/ios-simulator-capabilities.ts \
+            exec node --import ./scripts/tsx.mjs scripts/ios-simulator-capabilities.ts \
               --target-sha "$TARGET_SHA" --output "$PROOF_PATH" \
               --deadline-ms "$CAPABILITY_DEADLINE_MS"
-            exit
           fi
           client_args=()
           if [[ -n "$CLIENT_SHA" ]]; then

@@ -986,6 +986,8 @@ describe("release qualification workflow authority", () => {
         `
 const fs = require("node:fs");
 fs.writeFileSync(process.env.FIXTURE_RECORD, JSON.stringify({
+  pid: process.pid,
+  stepPid: Number(process.env.FIXTURE_STEP_PID),
   args: process.argv.slice(2),
   diagnostics: process.env.OPENCLAW_IOS_RESOURCE_DIAGNOSTICS,
   snapshots: process.env.OPENCLAW_SNAPSHOT_DIAGNOSTICS,
@@ -1021,7 +1023,7 @@ process.exitCode = 23;
       const proof = path.join(root, "proof.json");
       const gateway = path.join(root, "gateway");
       const target = "a".repeat(40);
-      const execution = spawnSync("/bin/bash", ["-c", step.run], {
+      const execution = spawnSync("/bin/bash", ["-c", `export FIXTURE_STEP_PID=$$\n${step.run}`], {
         cwd: root,
         encoding: "utf8",
         env: {
@@ -1042,6 +1044,9 @@ process.exitCode = 23;
       });
       expect(execution.status, execution.stderr).toBe(23);
       const observed = JSON.parse(readFileSync(record, "utf8"));
+      if (capabilities) {
+        expect(observed.pid).toBe(observed.stepPid);
+      }
       expect(observed.diagnostics).toBe(diagnostics ? "1" : "0");
       expect(Boolean(observed.phasePath)).toBe(capabilities ? false : diagnostics);
       expect(readdirSync(root).includes("ios-resource-timeline.jsonl")).toBe(
