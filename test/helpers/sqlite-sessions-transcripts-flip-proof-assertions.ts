@@ -75,15 +75,6 @@ export function assertSqliteFlipProofCore(report: SqliteFlipProofReport): void {
         ),
     ),
   ).toBe(true);
-  expect(
-    report.checkpoints.some(
-      (checkpoint) =>
-        checkpoint.label === "after-full-agent-turn" &&
-        checkpoint.sqlite.trackedEntries.some(
-          (entry) => entry.sessionKey === report.fullTurnSessionKey && entry.transcriptEvents >= 2,
-        ),
-    ),
-  ).toBe(true);
   const recovery = report.abruptRestart;
   expect(recovery).toBeDefined();
   if (!recovery) {

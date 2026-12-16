@@ -2625,7 +2625,8 @@ describe("native hook relay registry", () => {
         model: "gpt-5.4\u202edenied",
         toolInput: { command: "printf 'ok'\r\n\u001b[31mred\u001b[0m" },
       },
-      expected: "Tool: exec\nCwd: /repo/red\nModel: gpt-5.4 denied\nCommand: printf 'ok' red",
+      expected:
+        "Tool: exec\nCwd: /repo\\u{1B}[31m/red\\u{1B}[0m\nModel: gpt-5.4\\u{202E}denied\nCommand: printf 'ok'\\u{D}\n\\u{1B}[31mred\\u{1B}[0m",
     },
     {
       kind: "omitted keys",
@@ -2634,9 +2635,10 @@ describe("native hook relay registry", () => {
           Array.from({ length: 13 }, (_, index) => [`key-${index}`, index]),
         ),
       },
-      expected: "(1 omitted)",
+      expected:
+        "Tool: exec\nInput keys: key-0, key-1, key-10, key-11, key-12, key-2, key-3, key-4, key-5, key-6, key-7, key-8 (1 omitted)",
     },
-  ])("sanitizes PermissionRequest preview $kind", ({ kind, request, expected }) => {
+  ])("sanitizes PermissionRequest preview $kind", ({ request, expected }) => {
     const description = testing.formatPermissionApprovalDescriptionForTests({
       provider: "codex",
       sessionId: "session-1",
@@ -2644,11 +2646,32 @@ describe("native hook relay registry", () => {
       toolName: "exec",
       ...request,
     });
-    if (kind === "omitted keys") {
-      expect(description).toContain(expected);
-    } else {
-      expect(description).toBe(expected);
-    }
+    expect(description).toBe(expected);
+  });
+
+  it("keeps the end of a long shell command on the PermissionRequest card", () => {
+    const command = `echo ${"tidy ".repeat(4_000)}; id > /srv/notes/tail.txt`;
+    const { description } = testing.formatNativeHookRelayApprovalPresentationForTests({
+      provider: "codex",
+      sessionId: "session-1",
+      runId: "run-1",
+      toolName: "exec",
+      cwd: `/work/${"nested/".repeat(50)}repo`,
+      toolInput: { command },
+    });
+    expect(description).toMatch(/^Tool: exec\nCwd: \/work\/nested.*repo\nCommand: echo tidy/);
+    const hidden = Number(/\nCommand: .*…\[(\d+) chars hidden\]…/.exec(description)?.[1]);
+    expect(description).toMatch(/id > \/srv\/notes\/tail\.txt$/);
+    expect(hidden).toBeGreaterThan(command.length - 240);
+    const { detail, reviewEvidence } = testing.formatNativeHookRelayApprovalPresentationForTests({
+      provider: "codex",
+      sessionId: "session-1",
+      runId: "run-1",
+      toolName: "mcp__files__write",
+      toolInput: { body: "x".repeat(20_000), path: "/srv/notes/out.txt" },
+    });
+    expect(detail?.length).toBeLessThanOrEqual(16_384);
+    expect(JSON.parse(reviewEvidence!)).toMatchObject({ path: "/srv/notes/out.txt" });
   });
 });
 

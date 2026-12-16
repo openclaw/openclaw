@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
 import { performance } from "node:perf_hooks";
@@ -8,7 +7,7 @@ import { projectModelProviderConfig } from "../../src/config/model-provider-conf
 import { setRuntimeConfigSnapshot } from "../../src/config/runtime-snapshot.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../src/config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 const requests = Number(process.argv[3] ?? 500);
@@ -108,9 +107,7 @@ for (const selectedArm of arms) {
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   assert.equal(checksum, (requests + 100) * reads * 40991);

@@ -23,8 +23,10 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { formatCompactTokenCount } from "../../lib/format.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
+import { promptTokens } from "./chat-context-growth.ts";
 import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
 import {
   buildCompactionActivityItem,
@@ -212,7 +214,8 @@ export function buildChatItems(
     selected?: true;
   };
   let transitions: Transition[] = [];
-  const handoffs = new Map<string, ContextHandoffFact>();
+  // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
+  const handoffs = new Map<string, ContextHandoffFact & { detail?: string; metric?: string }>();
   const settleHandoff = () => {
     const target = transitions.findLast((entry) => handoffs.has(entry.to));
     if (target) {
@@ -226,9 +229,7 @@ export function buildChatItems(
         icon: "arrowLeftRight",
         label: t("chat.systemNotice.contextHandoff", { from, to }),
         modelChange: { from, to },
-        handoffDetail: t("chat.systemNotice.contextHandoffDetail", {
-          omitted: String(handoff.omitted),
-        }),
+        ...(handoff.metric ? { handoffMetric: handoff.metric } : { handoffDetail: handoff.detail }),
         ...(description ? { description } : {}),
         text: "",
       };
@@ -236,6 +237,18 @@ export function buildChatItems(
     transitions = [];
     handoffs.clear();
   };
+  // Prompt size of the latest reply, which a handoff's first reply is compared against.
+  let lastPrompt: number | undefined;
+  const handoffSizes = (reply: Record<string, unknown>) => {
+    const after = promptTokens(reply);
+    return lastPrompt === undefined || after === undefined
+      ? undefined
+      : { before: formatCompactTokenCount(lastPrompt), after: formatCompactTokenCount(after) };
+  };
+  const idleLabel = (sizes: ReturnType<typeof handoffSizes>) =>
+    sizes
+      ? t("chat.systemNotice.idleCompactedTokens", sizes)
+      : t("chat.systemNotice.idleCompacted");
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -255,11 +268,17 @@ export function buildChatItems(
           key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label: t("chat.systemNotice.contextHandoffDetail", { omitted: String(handoff.omitted) }),
+          label: idleLabel(handoffSizes(record!)),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
-        handoffs.set(handoff.route, handoff);
+        const sizes = handoffSizes(record!);
+        handoffs.set(handoff.route, {
+          ...handoff,
+          ...(sizes
+            ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) }
+            : { detail: t("chat.systemNotice.contextHandoffDone") }),
+        });
         const to = handoff.route;
         if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
           const change = { from: handoff.previousModel, to };
@@ -274,6 +293,11 @@ export function buildChatItems(
             text: "",
           });
         }
+      }
+      // A reply that reports no usable prompt size ends the baseline; rows without usage (notices)
+      // were no model request and keep it.
+      if (record?.role === "assistant" && record.usage !== undefined) {
+        lastPrompt = promptTokens(record);
       }
     }
     for (const card of automation?.cards.get(msg) ?? []) {

@@ -1,8 +1,12 @@
 import { globSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { ModelCatalogModel } from "@openclaw/model-catalog-core/model-catalog-types";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { generateModelProfileModules } from "../../scripts/generate-model-profile-base.mjs";
+import { PLUGIN_MODEL_PROFILE_BINDINGS } from "../../src/agents/model-profiles/plugin-bindings.generated.js";
+import { loadPluginManifest } from "../../src/plugins/manifest.js";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../../src/plugins/provider-manifest-defaults.generated.js";
+import type { ProfileDefaultSource } from "../../src/plugins/provider-manifest-defaults.types.js";
 
 const root = path.resolve(import.meta.dirname, "../..");
 
@@ -22,6 +26,56 @@ it("reproduces every checked-in profile and defaults module byte for byte", asyn
   expect(outputs.has("extensions/deepseek/openclaw.plugin.json")).toBe(true);
   for (const [file, content] of outputs) {
     expect(content, file).toBe(readFileSync(path.join(root, file), "utf8"));
+  }
+  const manifests = [...outputs.keys()]
+    .filter((file) => file.endsWith("/openclaw.plugin.json"))
+    .map((file) => {
+      const loaded = loadPluginManifest(path.dirname(path.join(root, file)));
+      assert(loaded.ok, file);
+      return loaded.manifest;
+    });
+  const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  for (const source of defaults) {
+    const owners = manifests.filter((manifest) => manifest.id === source.pluginId);
+    expect(owners, source.pluginId).toHaveLength(1);
+    const [owner] = owners;
+    expect(owner?.providerCatalogEntry).toBe(source.providerCatalogEntry);
+    const matches = owner?.modelCatalog?.providers?.[source.provider]?.models.filter(
+      (row) => row.id === source.model,
+    );
+    expect(matches, source.profileId).toMatchObject([
+      { compat: { defaultThinkingLevel: source.defaultThinkingLevel } },
+    ]);
+  }
+});
+
+it("binds each catalog default to its exact host profile and model", () => {
+  for (const { profileId, model, provider } of PROVIDER_MANIFEST_MODEL_DEFAULTS) {
+    const matches = PLUGIN_MODEL_PROFILE_BINDINGS.filter(
+      ([profile, selector]) =>
+        "canonicalModelId" in selector &&
+        selector.canonicalModelId === model &&
+        profile.appliesTo?.providers?.includes(provider),
+    );
+    expect(matches.map(([{ metadata }]) => `${metadata.namespace}/${metadata.name}`)).toEqual([
+      profileId,
+    ]);
+  }
+});
+
+it("shares one profile across exact Muse selectors and excludes audio tables", () => {
+  const bindings = PLUGIN_MODEL_PROFILE_BINDINGS.filter(
+    ([profile]) => profile.metadata.name === "meta-muse-spark-standard",
+  );
+  expect(new Set(bindings.map(([profile]) => profile)).size).toBe(1);
+  expect(bindings.map(([, selector]) => selector)).toEqual([
+    { canonicalModelId: "muse-spark-1.3-contributor" },
+    { canonicalModelId: "muse-spark-1.2" },
+    { canonicalModelId: "muse-spark-1.2-contributor" },
+    { canonicalModelId: "muse-spark-1.1" },
+  ]);
+  for (const [profile] of PLUGIN_MODEL_PROFILE_BINDINGS) {
+    expect(profile.appliesTo?.tasks).toEqual(["chat"]);
   }
 });
 
@@ -53,6 +107,7 @@ it("keeps binding order and updates only the selected models in each packaged ma
     profileId: "openclaw/anthropic-sonnet-5-5",
     pluginId: "anthropic",
     providerCatalogEntry: "./provider-discovery.ts",
+    packagedProviderCatalogEntry: "./dist/provider-discovery.js",
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     defaultThinkingLevel: "high",
@@ -61,6 +116,7 @@ it("keeps binding order and updates only the selected models in each packaged ma
     profileId: "openclaw/deepseek-v4-flash",
     pluginId: "deepseek",
     providerCatalogEntry: "./provider-discovery.ts",
+    packagedProviderCatalogEntry: "./dist/provider-discovery.js",
     provider: "deepseek",
     model: "deepseek-v4-flash",
     defaultThinkingLevel: "high",
@@ -69,6 +125,7 @@ it("keeps binding order and updates only the selected models in each packaged ma
     profileId: "openclaw/anthropic-opus-5-5",
     pluginId: "anthropic",
     providerCatalogEntry: "./provider-discovery.ts",
+    packagedProviderCatalogEntry: "./dist/provider-discovery.js",
     provider: "anthropic",
     model: "claude-opus-5-5",
     defaultThinkingLevel: "medium",

@@ -138,11 +138,9 @@ it.each(["0", "1"])(
     await measureGatewayBootstrapStep(
       "cli.bootstrap.admission.database-readiness",
       () => {},
-      () => ({ stateIntegrityCheckCount: 1, stateIntegrityReason: "schema-mismatch" }),
+      () => ({ stateSealCount: 1 }),
     );
-    expect(messages().at(-1)).toContain(
-      "stateIntegrityCheckCount=1 stateIntegrityReason=schema-mismatch",
-    );
+    expect(messages().at(-1)).toContain("stateSealCount=1");
     expect(messages().at(-1)).toMatch(/ rssMb=256\.0 heapUsedMb=\d+\.\d workers=0 /);
   },
 );

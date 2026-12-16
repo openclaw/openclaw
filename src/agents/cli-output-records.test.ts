@@ -13,7 +13,7 @@ type ParseCliOutputParams = Parameters<typeof parseCliOutput>[0];
 const OPENAI_COMPATIBLE_CLI_USAGE_CASES = [
   ...createOpenAiCompatibleCliUsageCases(),
   {
-    name: "all-zero token fields are treated as absent usage",
+    name: "all-zero context stays absent with measured zero settlement",
     raw: {
       input_tokens: 0,
       output_tokens: 0,
@@ -229,6 +229,7 @@ describe("parseCliJson", () => {
     expect(result).toEqual({
       text: "Claude says hi",
       sessionId: "session-789",
+      diagnosticUsage: { input: 9, output: 4, usageReport: { state: "available" } },
       usage: {
         input: 9,
         output: 4,
@@ -283,6 +284,13 @@ describe("parseCliJson", () => {
       text: "Gemini says hello",
       sessionId: "gemini-session",
       usage: { input: 5, output: 5, cacheRead: 8, total: 21 },
+      diagnosticUsage: {
+        input: 5,
+        output: 5,
+        cacheRead: 8,
+        total: 21,
+        usageReport: { state: "available" },
+      },
     });
   });
 
@@ -326,6 +334,10 @@ describe("parseCliJson", () => {
         text: "OpenAI-compatible response",
         sessionId: "openai-compatible-session",
         usage: normalized,
+        diagnosticUsage: {
+          ...(normalized ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }),
+          usageReport: { state: "available" },
+        },
       });
     },
   );
