@@ -314,7 +314,7 @@ export function validateSandboxBindsBeforeRestart(
   for (const refusal of iterateSandboxBindRefusals(cfg)) {
     throw new Error(
       `Sandbox container "${containerName}" was not restarted. ${refusal.message} ` +
-        "If the bind source path changed after the container was created (for example, it was replaced with a link), restore the original directory at that path and retry.",
+        "If a link now sits at that bind source path, put the original directory back at that path and retry.",
     );
   }
 }

@@ -200,7 +200,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     const restart = ensure();
     await expect(restart).rejects.toThrow('Sandbox container "oc-test-shared" was not restarted.');
     await expect(restart).rejects.toThrow(`bind mount "${source}:/cache:rw"`);
-    await expect(restart).rejects.toThrow("restore the original directory at that path");
+    await expect(restart).rejects.toThrow("put the original directory back at that path");
     expect(calls("start")).toHaveLength(2);
     expect(calls("create")).toHaveLength(1);
   });
