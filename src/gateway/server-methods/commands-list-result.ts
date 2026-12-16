@@ -29,7 +29,10 @@ import {
   getPluginCommandEntrySpecsFromRegistrations,
 } from "../../plugins/command-specs.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
-import { prepareSkillCommandsForWorkspace } from "../../skills/discovery/chat-commands.js";
+import {
+  prepareSkillCommandsForAgents,
+  prepareSkillCommandsForWorkspace,
+} from "../../skills/discovery/chat-commands.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 
 export async function buildCommandsListResult(params: {
@@ -48,14 +51,22 @@ export async function buildCommandsListResult(params: {
   const provider = normalizeOptionalLowercaseString(params.provider);
 
   const skillCommands = (
-    await prepareSkillCommandsForWorkspace({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
-      sessionEntry: params.sessionEntry,
-      sessionKey: params.sessionKey,
-      ...params.projectSkillRoot,
-    })
+    params.sessionEntry
+      ? await prepareSkillCommandsForWorkspace({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
+          sessionEntry: params.sessionEntry,
+          sessionKey: params.sessionKey,
+          ...params.projectSkillRoot,
+        })
+      : await prepareSkillCommandsForAgents({
+          cfg: params.cfg,
+          agentIds: [params.agentId],
+          sessionEntry: params.sessionEntry,
+          sessionKey: params.sessionKey,
+          ...params.projectSkillRoot,
+        })
   ).toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));

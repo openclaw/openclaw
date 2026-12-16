@@ -98,24 +98,20 @@ export const commandsHandlers: GatewayRequestHandlers = {
         return;
       }
       let draftSelections: Parameters<typeof assertPreparedSkillLibrarySelection>[0];
-      const respondCurrent: typeof respond = (ok, payload, error, meta) => {
-        if (ok) {
+      const respondCurrent: typeof respond = (...response) => {
+        if (response[0]) {
           try {
             assertPreparedSkillLibrarySelection(draftSelections);
           } catch (cause) {
             if (!(cause instanceof SkillLibraryError)) {
               throw cause;
             }
-            respond(
-              false,
-              undefined,
-              errorShape(ErrorCodes.UNAVAILABLE, cause.message, { retryable: true }),
-              meta,
-            );
-            return;
+            response[0] = false;
+            response[1] = undefined;
+            response[2] = errorShape(ErrorCodes.UNAVAILABLE, cause.message, { retryable: true });
           }
         }
-        respond(ok, payload, error, meta);
+        respond(...response);
       };
       const discover = async (
         sessionEntry?: SessionEntry,

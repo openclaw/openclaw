@@ -139,12 +139,11 @@ export function clearSlashCommandCache(
   scope?: Pick<RemoteSlashCommandScope, "agentId" | "sessionKey">,
   defaults: UiSessionDefaultsHost = { hello: client.hello },
 ): void {
-  const [agentId, sessionKey] = JSON.parse(sessionCacheKey(scope ?? {}, defaults)) as [
-    string | null,
-    string | null,
-  ];
+  const [agentId, sessionKey]: readonly unknown[] = JSON.parse(
+    sessionCacheKey(scope ?? {}, defaults),
+  );
   const matchesScope = (key: string) => {
-    const [cachedAgentId, cachedSessionKey] = JSON.parse(key) as [string | null, string | null];
+    const [cachedAgentId, cachedSessionKey]: readonly unknown[] = JSON.parse(key);
     return (
       (agentId === null || cachedAgentId === agentId) &&
       (sessionKey === null || cachedSessionKey === sessionKey)
@@ -175,6 +174,17 @@ export function invalidateSessionSlashCommands(
   if (activeOwner?.client === client && activeOwner.scope === key) {
     replaceSlashCommands(buildFallbackSlashCommands());
   }
+}
+
+export function isSlashCommandCatalogCurrent(
+  client: GatewayBrowserClient,
+  scope: RemoteSlashCommandScope,
+): boolean {
+  return sameCommandOwner(activeOwner, {
+    client,
+    scope: sessionCacheKey(scope, { hello: client.hello }),
+    variant: variantCacheKey(scope),
+  });
 }
 
 export async function refreshSlashCommands(params: {

@@ -73,7 +73,8 @@ vi.mock("../../auto-reply/commands-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auto-reply/commands-registry.js")>()),
   listChatCommandsForConfig: vi.fn(() => mockChatCommands),
 }));
-vi.mock("../../skills/discovery/chat-commands.js", () => ({
+vi.mock("../../skills/discovery/chat-commands.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../skills/discovery/chat-commands.js")>()),
   prepareSkillCommandsForWorkspace: vi.fn(async () => mockSkillCommands),
 }));
 vi.mock("../../plugins/command-specs.js", async (importOriginal) => ({
@@ -97,7 +98,8 @@ vi.mock("../../plugins/commands.js", () => ({
 vi.mock("../../config/config.js", () => ({
   getRuntimeConfig: vi.fn(() => ({})),
 }));
-vi.mock("../../agents/agent-scope.js", () => ({
+vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/agent-scope.js")>()),
   AgentSelectionRequiredError: class AgentSelectionRequiredError extends Error {},
   listAgentIds: vi.fn(() => ["main", "dev"]),
   resolveDefaultAgentId: vi.fn(() => "main"),

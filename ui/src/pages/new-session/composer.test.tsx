@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandsListResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
+import { handleShellMetadataEvent } from "../../app/app-shell-metadata.ts";
 import {
   buildFallbackSlashCommands,
   getSkillCommandCompletions,
@@ -272,7 +273,7 @@ describe("new-session composer keyboard submission", () => {
     },
   );
 
-  it("reuses a draft slash catalog until the menu or connection changes", async () => {
+  it("reuses a draft slash catalog until the menu, connection or catalog changes", async () => {
     const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
     const request = vi
       .spyOn(client, "request")
@@ -280,7 +281,8 @@ describe("new-session composer keyboard submission", () => {
     const hello = vi
       .spyOn(client, "hello", "get")
       .mockReturnValue(gatewayHelloForMethods(["commands.list"]));
-    const { composer } = renderComposer({ context: composerContext({ client }) });
+    const context = composerContext({ client });
+    const { composer } = renderComposer({ context });
     const textarea = getComposerTextarea(composer);
     const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
     typeDraft(textarea, "/");
@@ -313,6 +315,28 @@ describe("new-session composer keyboard submission", () => {
     await waitForSolid(() => expect(menu()).toContain("/harbor_reconnected"));
     expect(menu()).not.toContain("/harbor_reopened");
     expect(request).toHaveBeenCalledTimes(4);
+
+    request.mockResolvedValue({ commands: [skillEntry("harbor_updated")] });
+    handleShellMetadataEvent(context, {
+      type: "event",
+      event: "chat.metadata.changed",
+      payload: {
+        agentId: "main",
+        modelCatalogChanged: false,
+        authChanged: false,
+        commandsChanged: true,
+      },
+    });
+    flush();
+    expect(menu()).not.toContain("/harbor_reconnected");
+    enter(textarea);
+    expect(textarea.value).toBe("/harbor");
+    typeDraft(textarea, "/harbor_u");
+    await waitForSolid(() => expect(menu()).toContain("/harbor_updated"));
+    expect(menu()).not.toContain("/harbor_reconnected");
+    expect(request).toHaveBeenCalledTimes(5);
+    typeDraft(textarea, "/harbor_up");
+    expect(request).toHaveBeenCalledTimes(5);
   });
 
   it("requests the new project's slash catalog while the previous project's is pending", async () => {

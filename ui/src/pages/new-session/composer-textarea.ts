@@ -1,7 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { findInlineSlashCompletion } from "../../lib/chat/commands.ts";
+import { findInlineSlashCompletion, subscribeSlashCommands } from "../../lib/chat/commands.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
-import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
+import {
+  isSlashCommandCatalogCurrent,
+  refreshSlashCommands,
+} from "../../lib/chat/slash-command-catalog.ts";
 import {
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
@@ -22,6 +25,7 @@ export function createNewSessionComposerTextarea() {
   let textarea: HTMLTextAreaElement | null = null;
   let skillCommandClient: GatewayBrowserClient | null = null;
   let skillCommandHello: GatewayBrowserClient["hello"] | undefined;
+  let unsubscribeSkillCommands: (() => void) | undefined;
   let skillCommandAgentId = "";
   let skillCommandDraftOwnerKey = "";
   let skillCommandProjectId = "";
@@ -65,6 +69,7 @@ export function createNewSessionComposerTextarea() {
       if (control.ownsSkillCommands(client, scope)) {
         return;
       }
+      unsubscribeSkillCommands?.();
       skillCommandClient = client;
       skillCommandHello = undefined;
       skillCommandAgentId = scope.agentId.trim();
@@ -74,6 +79,22 @@ export function createNewSessionComposerTextarea() {
       control.skillMenu.reset();
       control.slashMenu.dispose();
       control.slashMenu.reset();
+      unsubscribeSkillCommands = client
+        ? subscribeSlashCommands(() => {
+            if (
+              isSlashCommandCatalogCurrent(client, {
+                agentId: skillCommandAgentId,
+                projectId: skillCommandProjectId || undefined,
+              })
+            ) {
+              return;
+            }
+            skillCommandHello = undefined;
+            control.skillMenu.reset();
+            control.slashMenu.dispose();
+            control.slashMenu.reset();
+          })
+        : undefined;
     },
     ownsSkillCommands(client: GatewayBrowserClient | null, scope: SkillCommandScope): boolean {
       return (
@@ -110,6 +131,8 @@ export function createNewSessionComposerTextarea() {
       });
     },
     disconnect() {
+      unsubscribeSkillCommands?.();
+      unsubscribeSkillCommands = undefined;
       control.skillMenu.dispose();
       control.slashMenu.dispose();
       control.emojiMenu.dispose();
