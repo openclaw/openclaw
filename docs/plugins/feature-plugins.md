@@ -976,12 +976,18 @@ activation without retiring the preceding working UI.
 
 If **Customize UI** already shows the view you want, select **Keep on reload**
 beside it. Changing the selection also records your choice for this connection.
-A plugin cannot switch you to another plugin view. Its startup selection
-also cannot override your choice on reload. After activation, the selected
-plugin can return its own surface to **Built-in** by calling
-`host.ui.selectReplacement(surface, null)`. Reserve that call for recovery.
-It works from the plugin host as well as the mounted view and keeps
-**Built-in** selected until you choose another view or reconnect.
+Once you confirm a choice, plugin defaults cannot switch you to another
+view, even on reload.
+
+After activation, the selected plugin can return its own surface to
+**Built-in** by calling `host.ui.selectReplacement(surface, null)` from the
+plugin host or the mounted view. Reserve this call for recovery.
+
+- If you chose or confirmed the plugin view, **Built-in** becomes your choice
+  for this connection. You can change it in **Customize UI**.
+- If the plugin selected the view by default and you never confirmed it,
+  **Built-in** appears temporarily. The plugin can select its default again
+  on reload.
 
 The first recovery account can become available after you choose a view.
 The choice carries over when the same plugin registers the same view for
