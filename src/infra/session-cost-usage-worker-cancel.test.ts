@@ -154,13 +154,15 @@ it("removes scratch databases after repeated refresh deadlines and accepts a lat
       preload,
       `
 const fs = require("node:fs");
-const mkdtempSync = fs.mkdtempSync;
-fs.mkdtempSync = function(prefix, ...args) {
-  const directory = Reflect.apply(mkdtempSync, this, [prefix, ...args]);
-  if (String(prefix).endsWith("openclaw-archive-selection-")) {
+const path = require("node:path");
+const openSync = fs.openSync;
+fs.openSync = function(file, ...args) {
+  const fd = Reflect.apply(openSync, this, [file, ...args]);
+  const directory = path.dirname(String(file));
+  if (path.basename(String(file)) === "navigation.sqlite" && path.basename(directory).startsWith("openclaw-archive-selection-")) {
     fs.appendFileSync(${JSON.stringify(allocations)}, directory + "\\n");
   }
-  return directory;
+  return fd;
 };
 require("node:module").syncBuiltinESMExports();
 `,
@@ -175,21 +177,19 @@ require("node:module").syncBuiltinESMExports();
       try {
         for (let iteration = 0; iteration < 2; iteration++) {
           const pricing = createDeferred();
-          using deadline = vi
-            .spyOn(costRefreshLane.pool, "run")
-            .mockImplementation((input, options) =>
-              run(input, {
-                ...options,
-                timeoutMs: 2_000,
-                onRequest: async (value, context) => {
-                  if (isRecord(value) && value.kind === "pricing") {
-                    pricing.resolve();
-                    await withinTest(new Promise<never>(() => {}), context.signal);
-                  }
-                  return options.onRequest!(value, context);
-                },
-              }),
-            );
+          using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+            run(input, {
+              ...options,
+              timeoutMs: 2_000,
+              onRequest: async (value, context) => {
+                if (isRecord(value) && value.kind === "pricing") {
+                  pricing.resolve();
+                  await withinTest(new Promise<never>(() => {}), context.signal);
+                }
+                return options.onRequest!(value, context);
+              },
+            }),
+          );
           const refreshing = refreshCostUsageCacheForAgent(request);
           const timedOut = expect(refreshing).rejects.toMatchObject({ code: "timeout" });
           await Promise.race([pricing.promise, refreshing]);
