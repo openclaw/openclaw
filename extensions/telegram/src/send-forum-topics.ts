@@ -270,12 +270,12 @@ export async function deleteForumTopicTelegram(
     if (!direct && threadId === TELEGRAM_GENERAL_TOPIC_ID) {
       throw new Error("Telegram does not support deleting General.");
     }
-    const userId=resolveTelegramBotUserIdFromToken(opts.token || account.token);
-    const key = telegramTopicDeletionKey(account.accountId, chatId, threadId,userId);
+    const userId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
+    const key = telegramTopicDeletionKey(account.accountId, chatId, threadId, userId);
     const progress = openTelegramTopicProgress();
     const alreadyDeleted = await progress.lookup(key);
     const warnings: string[] = [];
-    let recorded=Boolean(alreadyDeleted);
+    let recorded = Boolean(alreadyDeleted);
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
     } else {
@@ -315,9 +315,11 @@ export async function deleteForumTopicTelegram(
       );
       try {
         await progress.register(key, true);
-        recorded=true;
+        recorded = true;
       } catch {
-        warnings.push("Telegram deleted the topic, but OpenClaw could not record the deletion. Do not repeat the delete command. Verify the topic in Telegram, check local storage and remove its stale configured address.");
+        warnings.push(
+          "Telegram deleted the topic, but OpenClaw could not record the deletion. Do not repeat the delete command. Verify the topic in Telegram, check local storage and remove its stale configured address.",
+        );
       }
     }
     try {
@@ -337,8 +339,10 @@ export async function deleteForumTopicTelegram(
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
     }
-    if(recorded && warnings.length){
-      warnings.push("Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.");
+    if (recorded && warnings.length) {
+      warnings.push(
+        "Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.",
+      );
     }
     return {
       ok: true,

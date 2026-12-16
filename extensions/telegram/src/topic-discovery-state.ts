@@ -14,27 +14,38 @@ export function openTelegramTopicProgress(assertCurrent?: () => void) {
   );
 }
 
-function deletionPrefix(accountId: string, chatId: string, botUserId?:number) {
-  const identity=chatId.startsWith("-")?[accountId,chatId]:[accountId,chatId,botUserId];
+function deletionPrefix(accountId: string, chatId: string, botUserId?: number) {
+  const identity = chatId.startsWith("-") ? [accountId, chatId] : [accountId, chatId, botUserId];
   return `deleted.${sha256Hex(JSON.stringify(identity))}.`;
 }
 
-export function telegramTopicDeletionKey(accountId: string, chatId: string, threadId: number,botUserId?:number) {
-  if(!chatId.startsWith("-") && !botUserId){
+export function telegramTopicDeletionKey(
+  accountId: string,
+  chatId: string,
+  threadId: number,
+  botUserId?: number,
+) {
+  if (!chatId.startsWith("-") && !botUserId) {
     throw new Error("Check the configured bot account before deleting a private topic.");
   }
-  return deletionPrefix(accountId, chatId,botUserId) + String(threadId);
+  return deletionPrefix(accountId, chatId, botUserId) + String(threadId);
 }
 
-export async function readDeletedTelegramTopics(accountId: string, chatId: string,cfg:OpenClawConfig) {
+export async function readDeletedTelegramTopics(
+  accountId: string,
+  chatId: string,
+  cfg: OpenClawConfig,
+) {
   const ids = new Set<number>();
-  const direct=!chatId.startsWith("-");
-  const botUserId=direct?resolveTelegramBotUserIdFromToken(resolveTelegramToken(cfg,{accountId}).token):undefined;
-  if(direct && !botUserId){
+  const direct = !chatId.startsWith("-");
+  const botUserId = direct
+    ? resolveTelegramBotUserIdFromToken(resolveTelegramToken(cfg, { accountId }).token)
+    : undefined;
+  if (direct && !botUserId) {
     return ids;
   }
   const store = openTelegramTopicProgress();
-  const prefix = deletionPrefix(accountId, chatId,botUserId);
+  const prefix = deletionPrefix(accountId, chatId, botUserId);
   let cursor = prefix;
   const limit = 256;
   for (;;) {
