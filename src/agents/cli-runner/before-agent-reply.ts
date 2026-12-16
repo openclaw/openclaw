@@ -38,6 +38,7 @@ export async function runCliBeforeAgentReply(
             sessionId: params.sessionId,
             workspaceDir: params.workspaceDir,
             trigger: params.trigger,
+            inputProvenance: params.inputProvenance,
             ...buildAgentHookContextChannelFields(params),
             ...buildAgentHookContextIdentityFields(params),
           },

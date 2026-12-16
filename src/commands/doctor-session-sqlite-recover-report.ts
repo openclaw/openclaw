@@ -366,8 +366,9 @@ async function repairCanonicalIndexesForRecovery(
   maintenance: OpenClawStateLeaseContext,
 ): Promise<{ ok: true } | { error: unknown; ok: false }> {
   try {
+    // Index drift (rows missing from an index) is only found and repaired by a full integrity check.
     await migrateOpenClawAgentDatabaseForMaintenance(
-      { agentId: databaseOptions.agentId, pathname: sqlitePath },
+      { agentId: databaseOptions.agentId, pathname: sqlitePath, integrityCheck: "full" },
       maintenance,
     );
     maintenance.assertOwned();

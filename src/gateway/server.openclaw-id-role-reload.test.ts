@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import http, { type IncomingMessage } from "node:http";
 import { expect, it, vi } from "vitest";
-import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
+import type {
+  HelloOk,
+  PluginsUiDescriptorsResult,
+} from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   formatIrohEndpointKey,
@@ -112,6 +115,9 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
       signal,
     });
     clients.push(owner);
+    const initialUi = await owner.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {});
+    expect(ownerHello?.features.methods).not.toContain("openclawId.status");
+    expect(initialUi.methods).not.toContain("openclawId.status");
     const deviceToken = ownerHello?.auth.deviceToken;
     expect(deviceToken).toBeTruthy();
     await owner.stopAndWait();
@@ -357,10 +363,15 @@ it("orders delayed startup presets before live policy and reports reload-off act
       scopes: ["operator.admin"],
       signal,
     });
+    const enabledUi = await owner.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {});
+    expect(enabledUi.methods).toContain("openclawId.status");
     const config = structuredClone(getRuntimeConfig());
     config.gateway!.openclawId = { enabled: false };
     config.gateway!.reload = { mode: "hybrid" };
     expect(await apply(config)).toBe("applied");
+    const disabledUi = await owner.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {});
+    expect(disabledUi.methods).toContain("plugins.uiDescriptors");
+    expect(disabledUi.methods).not.toContainEqual(expect.stringMatching(/^openclawId\./));
     const disabled = structuredClone(getRuntimeConfig());
     expect(
       await apply({

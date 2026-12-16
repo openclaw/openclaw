@@ -316,6 +316,48 @@ describe("ClawRouter native speech", () => {
     });
   });
 
+  it.each([
+    ["openai", "alloy", "shimmer", "nova"],
+    ["gradium", "YTpq7expH9539ERJ", "configured-voice", "override-voice"],
+  ] as const)(
+    "uses the %s voice default only for absent or blank selections",
+    async (upstreamProvider, defaultVoice, configured, override) => {
+      const gradium = upstreamProvider === "gradium";
+      await withFixture(
+        async (fixture) => {
+          const cfg = gradium ? selectGradium(fixture) : fixture.cfg;
+          const provider = speech(cfg);
+          const base = gradium
+            ? { upstreamProvider: "openai", voice: "coral" }
+            : { upstreamProvider: "gradium", voiceId: "other-voice" };
+          const switched = provider.resolveTalkConfig!({
+            cfg,
+            baseTtsConfig: { providers: { clawrouter: base } },
+            talkProviderConfig: { upstreamProvider },
+            timeoutMs: 5000,
+          });
+          for (const [config, providerOverrides] of [
+            [{ upstreamProvider }, undefined],
+            [{ upstreamProvider, voice: "  " }, { speakerVoiceId: " " }],
+            [{ upstreamProvider, voice: configured }, { voice: " " }],
+            [{ upstreamProvider, voice: configured }, { speakerVoiceId: override }],
+            [switched, undefined],
+          ] as const) {
+            await provider.synthesize({ ...fixture.request(config), cfg, providerOverrides });
+          }
+          expect(fixture.requests.map(({ body }) => body[gradium ? "voice_id" : "voice"])).toEqual([
+            defaultVoice,
+            defaultVoice,
+            configured,
+            override,
+            defaultVoice,
+          ]);
+        },
+        gradium ? respondGradium : undefined,
+      );
+    },
+  );
+
   it("applies Talk config, canonical speaker selection and per-call overrides through TTS", async () => {
     await withFixture(
       async ({ cfg, tts, requests }) => {

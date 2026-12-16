@@ -17,6 +17,53 @@ const canonicalTransports = {
 };
 
 describe("legacy MCP server config migrate", () => {
+  it.each(["mcp", "nodeHost"])("keeps explicit %s server options over legacy aliases", (scope) => {
+    const legacy = {
+      disabled: true,
+      workingDirectory: "/legacy",
+      supports_parallel_tool_calls: true,
+      ssl_verify: false,
+      client_cert: "legacy.crt",
+      client_key: "legacy.key",
+    };
+    const current = {
+      enabled: true,
+      cwd: "/current",
+      supportsParallelToolCalls: false,
+      sslVerify: true,
+      clientCert: "current.crt",
+      clientKey: "current.key",
+    };
+    const codex = { default_tools_approval_mode: "prompt", agents: ["main"] };
+    const mcp = {
+      servers: {
+        old: command({ ...legacy, codex }),
+        both: command({
+          ...legacy,
+          ...current,
+          codex: { ...codex, defaultToolsApprovalMode: "auto" },
+        }),
+      },
+    };
+    const raw = scope === "mcp" ? { mcp } : { nodeHost: { mcp } };
+    const result = migrateLegacyConfigForTest(raw);
+    const servers =
+      scope === "mcp" ? result.config?.mcp?.servers : result.config?.nodeHost?.mcp?.servers;
+    expect(servers).toEqual({
+      old: command({
+        enabled: false,
+        cwd: "/legacy",
+        supportsParallelToolCalls: true,
+        sslVerify: false,
+        clientCert: "legacy.crt",
+        clientKey: "legacy.key",
+        codex: { defaultToolsApprovalMode: "prompt", agents: ["main"] },
+      }),
+      both: command({ ...current, codex: { defaultToolsApprovalMode: "auto", agents: ["main"] } }),
+    });
+    expect(migrateLegacyConfigForTest(result.config)).toEqual({ config: null, changes: [] });
+  });
+
   it.each([
     {
       name: "disabled flags",
