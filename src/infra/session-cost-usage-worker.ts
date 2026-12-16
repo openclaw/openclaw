@@ -454,9 +454,14 @@ export async function executeUsageCostWorker(
   if (sourcesByPath.size > 0) {
     if (sqliteBackgroundRefresh) {
       for (const [key, source] of sourcesByPath) {
+        if (source.kind !== "sqlite") {
+          continue;
+        }
+        if (!sourceUpdates.has(key)) {
+          quarterGaps.add(key);
+          continue;
+        }
         if (
-          source.kind === "sqlite" &&
-          sourceUpdates.has(key) &&
           !behindRebuild.has(key) &&
           !rebuildByPath.has(key) &&
           (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
@@ -604,7 +609,7 @@ export async function executeUsageCostWorker(
     }
   };
   let hasSupersededArchives = false;
-  if (!operation.sessionFiles && !sqliteBackgroundRefresh) {
+  if (!operation.sessionFiles) {
     await prune({
       include: ({ key }) => {
         if (livePaths.has(key)) {

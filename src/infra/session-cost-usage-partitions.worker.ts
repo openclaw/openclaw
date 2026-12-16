@@ -276,13 +276,14 @@ export function readSessionUsageSourceUpdatesInDatabase(
   rollupIds?: readonly string[],
   pricingFingerprint?: string,
 ): Map<string, number> | undefined {
-  if (isPostgresSqlConnection(db)) {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts")
+  ) {
     return undefined;
   }
   const updates = new Map<string, number>();
-  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "rollup_facts")) {
-    return updates;
-  }
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
   for (const ids of rollupIds ? chunkItems([...new Set(rollupIds)], 100) : [undefined]) {
     const query = kysely

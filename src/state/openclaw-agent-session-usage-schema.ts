@@ -10,6 +10,7 @@ import type { SessionUsageRows } from "../infra/session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
@@ -35,6 +36,10 @@ const SESSION_NODE_USAGE_RESTRICTED_KIND = sql.raw(SESSION_NODE_USAGE_RESTRICTED
 export function hasSessionUsageIndex(db: EngineConnection, name: string): boolean {
   if (isPostgresSqlConnection(db)) {
     return false;
+  }
+  const admitted = getAdmittedSqliteSchemaFacts(db);
+  if (admitted) {
+    return admitted.indexes.has(name);
   }
   return readSqliteSchemaObjects(db).some((row) => row.type === "index" && row.name === name);
 }
