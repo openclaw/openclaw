@@ -227,17 +227,17 @@ it.for([
         turnId: string;
         snapshot: ReturnType<typeof readCodexThreadContextSnapshot>;
       }[] = [];
-      const removeUsage = client.addNotificationHandler(({ method, params }) => {
+      const removeUsage = client.addNotificationHandler(({ method, params: payload }) => {
         if (
           method === "thread/tokenUsage/updated" &&
-          isJsonObject(params) &&
-          typeof params.threadId === "string" &&
-          typeof params.turnId === "string"
+          isJsonObject(payload) &&
+          typeof payload.threadId === "string" &&
+          typeof payload.turnId === "string"
         ) {
           usage.push({
-            threadId: params.threadId,
-            turnId: params.turnId,
-            snapshot: readCodexThreadContextSnapshot(params),
+            threadId: payload.threadId,
+            turnId: payload.turnId,
+            snapshot: readCodexThreadContextSnapshot(payload),
           });
         }
       });
