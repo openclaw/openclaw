@@ -56,6 +56,7 @@ function allocationIdentity(runAttempt) {
 }
 const { leaseID, label } = allocationIdentity(attempt);
 const receiptPath = join(env.RUNNER_TEMP, `boat-${role}-runner.json`);
+const receiptLogPrefix = "OPENCLAW_BOAT_RECEIPT_V1";
 const crabbox = env.CRABBOX_BIN || "crabbox";
 const providerArgs = [
   "--provider",
@@ -153,7 +154,10 @@ function receiptSignature(receipt) {
 }
 
 function authenticateReceipt(text, kind, previous) {
-  const envelope = JSON.parse(text);
+  let envelope;
+  try {
+    envelope = JSON.parse(text);
+  } catch {}
   if (
     !envelope ||
     Object.keys(envelope).toSorted().join(",") !== "receipt,signature" ||
@@ -242,6 +246,48 @@ function downloadReceipt(artifact, kind, previous) {
   return authenticateReceipt(files.get(file).toString("utf8"), kind, previous);
 }
 
+function readLoggedReceipts(job, previous) {
+  if (!Number.isSafeInteger(job.id) || job.id <= 0) {
+    throw new Error(`Original Boat job identity is invalid for attempt ${previous}.`);
+  }
+  const result = spawnSync(
+    "gh",
+    [
+      "api",
+      "--allow-escape-sequences",
+      `repos/${env.GITHUB_REPOSITORY}/actions/jobs/${job.id}/logs`,
+    ],
+    {
+      env: { ...githubEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
+      encoding: "utf8",
+      timeout: 60_000,
+      maxBuffer: 4 * 1024 * 1024,
+    },
+  );
+  if (result.error || result.status !== 0) {
+    return null;
+  }
+  const receipts = new Map();
+  for (const line of result.stdout.split("\n")) {
+    const start = line.indexOf(`${receiptLogPrefix} `);
+    if (start < 0) {
+      continue;
+    }
+    const entry = line.slice(start).trim();
+    const match = /^OPENCLAW_BOAT_RECEIPT_V1 (vm|runner) ([A-Za-z0-9+/]+={0,2})$/.exec(entry);
+    if (!match || match[2].length > 5464) {
+      throw new Error(`Original Boat receipt log is invalid for attempt ${previous}.`);
+    }
+    const [, kind, encoded] = match;
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.length > 4096 || bytes.toString("base64") !== encoded || receipts.has(kind)) {
+      throw new Error(`Original Boat receipt log is inconsistent for attempt ${previous}.`);
+    }
+    receipts.set(kind, authenticateReceipt(bytes.toString("utf8"), kind, previous));
+  }
+  return receipts;
+}
+
 function recover() {
   if (attempt === "1") {
     return;
@@ -300,17 +346,31 @@ function recover() {
       if (neverStarted && !vmArtifact && !runnerArtifact) {
         continue;
       }
-      if (!step || neverStarted || !vmArtifact) {
+      if (!step || neverStarted) {
         throw new Error(
           `Original Boat VM receipt is missing or inconsistent for attempt ${previous}; reconcile that allocation and start a new workflow run.`,
         );
       }
+      let logged;
+      const readReceipt = (kind, artifact) => {
+        if (artifact) {
+          return downloadReceipt(artifact, kind, previous);
+        }
+        if (logged === undefined) {
+          logged = readLoggedReceipts(job, previous);
+        }
+        return logged?.get(kind);
+      };
       const expected = allocationIdentity(String(previous));
-      const vm = downloadReceipt(vmArtifact, "vm", previous);
+      const vm = readReceipt("vm", vmArtifact);
+      if (!vm) {
+        throw new Error(
+          `Original Boat VM receipt is missing for attempt ${previous}; reconcile that allocation and start a new workflow run.`,
+        );
+      }
       vmReceipt(vm, expected.leaseID);
-      let runner = "";
-      if (runnerArtifact) {
-        runner = downloadReceipt(runnerArtifact, "runner", previous);
+      const runner = readReceipt("runner", runnerArtifact) || "";
+      if (runner) {
         runnerReceipt(runner, expected);
       } else {
         const runners = githubCollection(
@@ -378,10 +438,12 @@ if (command === "seal-vm" || command === "seal-runner") {
       ? vmReceipt(env.BOAT_VM_RECEIPT || "null")
       : runnerReceipt(env.BOAT_RUNNER_RECEIPT || "null");
   const path = join(env.RUNNER_TEMP, `boat-${role}-${kind}.json`);
-  writeFileSync(path, JSON.stringify({ receipt, signature: receiptSignature(receipt) }), {
+  const sealed = JSON.stringify({ receipt, signature: receiptSignature(receipt) });
+  writeFileSync(path, sealed, {
     mode: 0o600,
   });
   chmodSync(path, 0o600);
+  console.log(`${receiptLogPrefix} ${kind} ${Buffer.from(sealed).toString("base64")}`);
 } else if (command === "recover") {
   preflight();
   recover();

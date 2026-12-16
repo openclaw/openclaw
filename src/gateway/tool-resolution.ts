@@ -820,7 +820,10 @@ export async function resolveGatewayScopedTools(
           const grantedTools = filterToolOperations(inheritableTools, (name) =>
             callableToolNames.has(name.trim()),
           );
-          if (params.toolsAllow !== undefined) {
+          if (
+            params.toolsAllow !== undefined &&
+            (params.toolsAllowCatalogOnly !== true || shouldInheritEffectiveToolAllowlist)
+          ) {
             replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
               ...grantedTools,
               ...nativeCreatorTools,

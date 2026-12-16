@@ -24,6 +24,7 @@ vi.mock("./model-profiles/realtime-conversation.generated.js", async (importOrig
     ...actual,
     OPENAI_REALTIME_CONVERSATION_DEFAULTS: {
       ...actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS,
+      voice: "cedar",
       turnDetection: {
         ...actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection,
         threshold: 0.37,
@@ -43,6 +44,7 @@ const {
   parseSent,
   requireFetchJsonBody,
   requireNestedRecord,
+  requireRecord,
   resetTestState,
   restoreTestEnvironment,
 } = createOpenAIRealtimeTestSupport({ ...mocks, buildOpenAIRealtimeVoiceProvider });
@@ -71,6 +73,9 @@ describe("OpenAI conversational turn detection", () => {
     });
     try {
       const socket = await connectReadyBridge(bridge);
+      const initial = parseSent(socket)[0]?.session;
+      const voice = route === "Azure preview" ? initial?.voice : initial?.audio?.output?.voice;
+      expect(voice).toBe("cedar");
       bridge.triggerGreeting?.("Say hello.");
       emitServerEvent(socket, { type: "response.done" });
       const updates = parseSent(socket)
@@ -88,6 +93,50 @@ describe("OpenAI conversational turn detection", () => {
     } finally {
       await bridge.close();
     }
+  });
+
+  it.each([
+    ["OpenAI", {}, "ash"],
+    ["Azure GA", { azureEndpoint, speakerVoice: " Verse " }, "verse"],
+    ["Azure preview", { azureEndpoint, azureApiVersion: "2024-10-01-preview" }, "ash"],
+  ] as const)("prefers the configured voice on %s", async (route, config, expected) => {
+    const bridge = createNativeBridge({
+      providerConfig: { ...providerConfig, ...config, voice: " Ash " },
+    });
+    try {
+      const socket = await connectReadyBridge(bridge);
+      const session = parseSent(socket)[0]?.session;
+      const voice = route === "Azure preview" ? session?.voice : session?.audio?.output?.voice;
+      expect(voice).toBe(expected);
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it.each([
+    ["profile", undefined, undefined, "cedar"],
+    ["configured voice", " Ash ", undefined, "ash"],
+    ["invalid request", "ash", "unknown", "ash"],
+    ["request", "ash", " Verse ", "verse"],
+  ] as const)("uses %s for browser and gateway voice", async (_, saved, voice, expected) => {
+    const { broker, createBrowserSession } = createQuicksilverBrowserBrokerFixture();
+    const provider = buildOpenAIRealtimeVoiceProvider({ quicksilverBrowserSessionBroker: broker });
+    const request = { providerConfig: { ...providerConfig, voice: saved }, voice };
+    mockRealtimeClientSecretResponse();
+    const browser = await provider.createBrowserSession?.(request);
+    expect(browser).toMatchObject({ voice: expected });
+    expect(requireFetchJsonBody()).toHaveProperty("session.audio.output.voice", expected);
+
+    await provider.createBrowserSession?.({
+      ...request,
+      clientControl: { owner: "gateway" },
+      gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn() },
+    });
+    expect(createBrowserSession).toHaveBeenCalledOnce();
+    expect(createBrowserSession.mock.calls[0]?.[0]).toMatchObject({
+      voice: expected,
+      gaSession: { audio: { output: { voice: expected } } },
+    });
   });
 
   it.each([
@@ -155,6 +204,7 @@ describe("OpenAI conversational turn detection", () => {
     expect(createBrowserSession).toHaveBeenCalledOnce();
     const request = createBrowserSession.mock.calls[0]?.[0];
     expect(request).toMatchObject({ model: "gpt-live-1" });
+    expect(requireRecord(request, "GPT Live broker request").voice).toBeUndefined();
     expect(requireNestedRecord(request, ["providerConfig"])).toStrictEqual({
       apiKey: "test-api-key",
     });
