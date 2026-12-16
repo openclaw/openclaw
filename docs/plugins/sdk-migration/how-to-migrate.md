@@ -450,8 +450,10 @@ The synchronous signatures remain deprecated until a separately announced
 ordinary stable release. `list` and `dismiss` return `UNAVAILABLE` with the
 awaited replacement in the message. `invalidate` throws a migration error.
 These three methods do not schedule background work. Legacy
-`recordCommittedInput` queues work after commit and discards it on rollback.
-Await `recordCommittedInputAsync` for completion.
+`recordCommittedInput` defers work only during a managed transaction on
+the Inbox database connection. A rollback there discards the request.
+Otherwise the Inbox queues accepted work immediately, even inside a
+transaction on another connection.
 
 The five methods share one `DEP_SESSION_PERSISTENCE` warning per plugin per
 process. Unscoped calls share one SDK-level family warning.

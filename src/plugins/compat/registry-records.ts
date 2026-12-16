@@ -53,7 +53,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     warningStarts: "2026-10-03",
     removalGate: "stable-deprecation-period",
     replacement:
-      "Await mentionInbox.validateRecipientsAsync(client, input, profileIds), mentionInbox.listAsync(client, publish), mentionInbox.dismissAsync(client, ids, publish), mentionInbox.recordCommittedInputAsync(input), and mentionInbox.invalidateAsync(sessionKey). Publish list and dismiss responses synchronously in the callback. Until an announced later ordinary stable release, validateRecipients still validates synchronously, list and dismiss return UNAVAILABLE, invalidate throws migration guidance, and recordCommittedInput queues work after commit.",
+      "Await mentionInbox.validateRecipientsAsync(client, input, profileIds), mentionInbox.listAsync(client, publish), mentionInbox.dismissAsync(client, ids, publish), mentionInbox.recordCommittedInputAsync(input), and mentionInbox.invalidateAsync(sessionKey). Publish list and dismiss responses synchronously in the callback. Until an announced later ordinary stable release, validateRecipients still validates synchronously, list and dismiss return UNAVAILABLE, invalidate throws migration guidance, and recordCommittedInput defers work only during a managed transaction on the Inbox database connection.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations",
     surfaces: [
       "GatewayRequestHandlerOptions.context.mentionInbox.list",

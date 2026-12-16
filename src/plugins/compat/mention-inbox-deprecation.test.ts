@@ -60,6 +60,9 @@ it("warns once per plugin and Inbox family, including after a plugin reload", as
       expect(calls[0]?.[0]).toContain(`mentionInbox.${method}Async`);
       expect(calls[0]?.[0]).toContain("validateRecipients still validates synchronously");
       expect(calls[0]?.[0]).toContain(
+        "After the source message commits, await recordCommittedInputAsync",
+      );
+      expect(calls[0]?.[0]).toContain(
         "Removal requires an announced ordinary stable release window",
       );
       expect(calls[0]?.[1]).toMatchObject({
