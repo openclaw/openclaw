@@ -143,6 +143,7 @@ describe.skipIf(!mixedAgentConnection)(
       expect(await migrateWorkerPlacementExecutionMode(process.env)).toEqual({
         changes: [],
         warnings: first.warnings,
+        warningDisposition: "recoverable",
       });
       expect(snapshot()).toEqual(settled);
     });
