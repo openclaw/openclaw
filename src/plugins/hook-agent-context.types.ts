@@ -36,6 +36,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   memoryAudience?: MemoryAudience;
   assertMemoryAudienceCurrent?: () => void;
   sandboxed?: boolean;
+  readOnly?: boolean;
   workspaceDir?: string;
   workspaceMemoryPath?: string;
   activeProjectKeys?: string[];
@@ -63,4 +64,5 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
     cacheOnly?: boolean;
     signal?: AbortSignal;
   }>;
+  reportProgress?: (detail?: string) => void;
 };

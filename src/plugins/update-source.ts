@@ -384,19 +384,6 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
   return { packageName: parsed.name, registryLine, version };
 }
 
-export function formatChannelFallbackOutcomeSuffix(params: {
-  fallbackLabel: string | undefined;
-  fallbackSpec: string | undefined;
-  verb: "used" | "would use";
-  channel: "stable" | "beta";
-}): string {
-  if (!params.fallbackSpec) {
-    return "";
-  }
-  const target = params.fallbackLabel ?? `${params.channel} target`;
-  return ` (warning: ${params.channel} channel fallback ${params.verb} ${params.fallbackSpec} because ${target} could not be used).`;
-}
-
 export function resolveNpmSpecPackageName(spec: string | undefined): string | undefined {
   return spec ? parseRegistryNpmSpec(spec)?.name : undefined;
 }
@@ -524,7 +511,6 @@ export async function resolveClawHubUpdateSpecs(params: {
   installSpec?: string;
   recordSpec?: string;
   fallbackSpec?: string;
-  fallbackLabel?: string;
   minimumStableVersion?: string;
 }> {
   const clawhubPackage =

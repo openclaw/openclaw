@@ -70,6 +70,9 @@ async function compileVitestWorkerArtifacts(
     console.error(
       `[vitest-workers] local cache ${restored ? "hit" : "miss"} after ${Math.round(performance.now() - started)}ms`,
     );
+    if (!restored && cache.missReason) {
+      console.error(`[vitest-workers] cache miss reason: ${cache.missReason}`);
+    }
   }
   if (restored) {
     const manifest = await prepareVitestWorkerManifest(
@@ -153,7 +156,11 @@ async function compileVitestWorkerArtifacts(
         : preservedModuleBuildSources;
   const preservedAssets =
     preset === "tooling"
-      ? ["scripts/lib/vitest-worker-bootstrap.mts", "scripts/lib/vitest-worker-descriptor.mts"]
+      ? [
+          "scripts/lib/vitest-worker-bootstrap.mts",
+          "scripts/lib/vitest-worker-descriptor.mts",
+          "scripts/lib/vitest-outcome.mts",
+        ]
       : preset === "runtime"
         ? []
         : preservedModuleBuildAssets;

@@ -19,6 +19,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -34,6 +35,7 @@ import { readLocalWorkspaceTree } from "./local-workspace-cas.kernel.js";
 import { registerSandboxCheckpointTests } from "./local-workspace-checkpoint.test-support.js";
 import {
   prepareLegacyArchiveRetention,
+  proveCorruptRetiredBaselineRejected,
   proveAcceptedDirectoryRetention,
   proveArchivedInputRetention,
   proveLastFileDirectoryRetention,
@@ -55,9 +57,21 @@ import {
   proveWorkerOwnedIncrementalWorkspace,
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
-import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
+import {
+  checkpointLocalWorkspace,
+  resolveLocalWorkspaceOwner,
+  withLocalWorkspaceProjection,
+  withSettledLocalWorkspace,
+} from "./local-workspace-projection.js";
 import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
-import { proveRejectedWorkspaceCheckpoint } from "./local-workspace-recovery.test-support.js";
+import {
+  proveHostWorkspaceOmission,
+  proveLocalWorkspaceNoteOwner,
+  proveOversizedWorkspaceOmission,
+  provePublicationWorkspaceOmission,
+  proveRecurrentWorkspaceOmission,
+  proveRejectedWorkspaceCheckpoint,
+} from "./local-workspace-recovery.test-support.js";
 import {
   proveConcurrentWorkspacePreparation,
   proveColdPreparationCapacityIsolation,
@@ -195,9 +209,49 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+it("keeps projection-free settlement independent of runtime config", async () => {
+  await archiveFixture();
+  expect(await readProjection()).toBeUndefined();
+  clearRuntimeConfigSnapshot();
+  const source = await withSettledLocalWorkspace(
+    { worktree: owner.worktree, assertCurrent: owner.assertCurrent, retireRuntime: "archive" },
+    async (custody) => {
+      expect(custody?.worktreeId).toBe(owner.worktree.id);
+      return await readText(canonical, "source.txt");
+    },
+  );
+  expect(source).toBe("original\n");
+  expect(await readProjection()).toBeUndefined();
+});
+
 it("checkpoints sandbox file writes once", () => proveSandboxMutationCheckpoints(owner));
 
 registerSandboxCheckpointTests(() => owner, checkpointLog);
+
+for (const [label, link, file] of [
+  ["ordinary", "z-link", "a-file"],
+  ["Unicode", "\u00e9", "e\u0301"],
+] as const) {
+  it(`preserves ${label} paths and contents when checkpointing`, async ({ skip }) => {
+    const projection = await prepare();
+    await fs.symlink("source.txt", path.join(projection, link));
+    try {
+      await fs.writeFile(path.join(projection, file), "AB", { flag: "wx" });
+    } catch (error) {
+      if (label === "Unicode" && hasErrnoCode(error, "EEXIST")) {
+        skip();
+        return;
+      }
+      throw error;
+    }
+    expect(await fs.readlink(path.join(projection, link))).toBe("source.txt");
+    await expectText(projection, file, "AB");
+    await checkpointLocalWorkspace(owner, { knownMutation: true });
+    expect(await fs.readlink(path.join(canonical, link))).toBe("source.txt");
+    await expectText(canonical, file, "AB");
+    expect((await readProjection())?.pending_ref).toBeNull();
+  });
+}
 
 it.each(["canonical", "projection"] as const)(
   "quarantines rejected checkpoints while allowing new agent work: %s",
@@ -230,9 +284,86 @@ it.each(["read", "observation", "cancel"] as const)(
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
   proveSharedSandboxCheckpoints(owner, signal));
 
-it.each([false, true])(
-  "recovers an oversized artifact before sandbox preparation (EXDEV: %s)",
-  async (crossDevice) => {
+it("skips oversized files and resumes an unstaged checkpoint", async () => {
+  await archiveFixture();
+  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("refuses publication and archive with oversized files", async () => {
+  await archiveFixture();
+  await provePublicationWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("reports a new omission after identical bytes shrink and regrow", async ({ signal }) => {
+  await archiveFixture();
+  await proveRecurrentWorkspaceOmission({ owner, canonical, stateRoot }, signal);
+});
+
+it("refuses oversized host imports and preserves accepted guest structure", async () => {
+  await archiveFixture();
+  await proveHostWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("keeps local omission notes redacted and bound to the selected writer", async () => {
+  await archiveFixture();
+  await proveLocalWorkspaceNoteOwner({ owner, canonical, stateRoot });
+});
+
+it("delivers a private workspace notice through the actor selected at preparation", async () => {
+  const { createMemorySessionActorOwner } =
+    await import("../../config/sessions/session-actor-memory.js");
+  const { runWithSessionActorStorage } =
+    await import("../../config/sessions/session-actor-storage-binding.js");
+  const { memoryStorage } =
+    await import("../../config/sessions/session-actor-memory-publication.test-support.js");
+  const { resolveIncognitoOpenClawAgentSqlitePath } =
+    await import("../../state/openclaw-agent-db.paths.js");
+  const { agentId, sessionId, worktree } = owner;
+  const sessionKey = `agent:main:dashboard:incognito-${sessionId}`;
+  owner.sessionKey = sessionKey;
+  worktree.ownerId = sessionKey;
+  await archiveFixture();
+  const location = { agentId, path: resolveIncognitoOpenClawAgentSqlitePath({ agentId }) };
+  const memory = createMemorySessionActorOwner(location);
+  const actor = await memory.acquire(
+    { database: memory.identity, sessionKey },
+    { assertCurrent() {}, assertReadable() {} },
+  );
+  try {
+    const storage = memoryStorage(actor.storage!);
+    await storage.commit("session.entry.create", {
+      entry: {
+        sessionId,
+        incognito: true,
+        updatedAt: Date.now(),
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: worktree.repoRoot,
+        },
+      },
+    });
+    using selected = await runWithSessionActorStorage(
+      { ...location, actor, authority: { assertCurrent() {}, authorize() {} } },
+      () => resolveLocalWorkspaceOwner({ cfg: {}, agentId, sessionKey, workspaceDir: canonical }),
+    );
+    await selected!.reportNote!("Skipped private.bin", "private");
+    const history = await storage.read("session.history.hydrate", {});
+    expect(history.kind === "full" && history.snapshot.events).toContainEqual(
+      expect.objectContaining({ type: "custom_message", content: "Skipped private.bin" }),
+    );
+  } finally {
+    await actor.release();
+    memory.close();
+  }
+});
+
+it.each([
+  { settled: false, crossDevice: false },
+  { settled: true, crossDevice: true },
+])(
+  "recovers an oversized artifact (settled: $settled, EXDEV: $crossDevice)",
+  async ({ settled, crossDevice }) => {
     await archiveFixture();
     if (crossDevice) {
       const openRoot = fsSafe.root;
@@ -250,7 +381,7 @@ it.each([false, true])(
     }
     const { proveOversizedWorkspaceRecovery } =
       await import("./local-workspace-recovery.test-support.js");
-    await proveOversizedWorkspaceRecovery({ owner, canonical, stateRoot });
+    await proveOversizedWorkspaceRecovery({ owner, canonical, stateRoot, settled });
   },
 );
 
@@ -860,7 +991,14 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
-it.each(["legacy decoder", "failed restore retry", "retention", "legacy retention"] as const)(
+it.each([
+  "legacy decoder",
+  "failed restore retry",
+  "retention",
+  "legacy retention",
+  "corrupt baseline retention",
+  "revoked retention",
+] as const)(
   "preserves accepted ignored files, symlinks and empty directories through archive: %s",
   async (mode) => {
     const { restoreProvisionedFiles } = await import("../../agents/worktrees/provisioned-files.js");
@@ -897,12 +1035,58 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
     ))!;
     expect(legacyState).toEqual([{ path: ".env.allowed", mode: expect.any(Number), chunks: 1 }]);
     await closeOpenClawStateDatabaseAsync();
-    if (mode === "retention" || mode === "legacy retention") {
+    if (
+      mode === "retention" ||
+      mode === "legacy retention" ||
+      mode === "corrupt baseline retention" ||
+      mode === "revoked retention"
+    ) {
       await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
         removedAt: Date.now() - retentionMs - 1,
       });
       if (mode === "legacy retention") {
         await prepareLegacyArchiveRetention({ owner, receipt, originalInput });
+      }
+      if (mode === "corrupt baseline retention") {
+        await proveCorruptRetiredBaselineRejected(owner, receipt, originalInput);
+      }
+      if (mode === "revoked retention") {
+        const { expireLocalWorkspaceProjection } = await import("./local-workspace-projection.js");
+        const checkout = await import("./local-workspace-checkout.js");
+        const gitWorker = await import("../../infra/git-worker.js");
+        const original = checkout.assertLocalWorkspaceDirectory;
+        const directories = vi
+          .spyOn(checkout, "assertLocalWorkspaceDirectory")
+          .mockImplementation(async (directory) => {
+            await original(directory);
+            if (directory === projection) {
+              revoked = true;
+            }
+          });
+        const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+        const retireSnapshot = vi.fn();
+        try {
+          await expect(
+            expireLocalWorkspaceProjection({
+              worktree: getRegistryWorktree(process.env, owner.worktree.id)!,
+              env: process.env,
+              assertCurrent: owner.assertCurrent,
+              retireSnapshot,
+            }),
+          ).rejects.toThrow("revoked");
+          expect(revoked).toBe(true);
+          expect(retireSnapshot).not.toHaveBeenCalled();
+          expect(
+            operations.mock.calls.filter(
+              ([command]) => command.type === "workspace.manifest.document",
+            ),
+          ).toHaveLength(0);
+          await expect(fs.stat(projection)).resolves.toBeDefined();
+        } finally {
+          revoked = false;
+          operations.mockRestore();
+          directories.mockRestore();
+        }
       }
       await writeText(projection, "guest-ignored/data", "unaccepted newer bytes");
       expect((await service.gc()).snapshotsPruned).toBe(0);
@@ -911,11 +1095,20 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
       );
       await fs.writeFile(path.join(projection, "guest-ignored/data"), bytes);
       const sql = observeLocalWorkspaceStoreSql();
+      const gitWorker = await import("../../infra/git-worker.js");
+      const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
       try {
         sql.calibrate();
         expect((await service.gc()).snapshotsPruned).toBe(1);
         sql.expectIdle();
+        expect(
+          operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
+        ).toHaveLength(mode === "legacy retention" ? 1 : 0);
+        expect(
+          operations.mock.calls.some(([command]) => command.type === "workspace.manifest.document"),
+        ).toBe(true);
       } finally {
+        operations.mockRestore();
         sql.restore();
       }
       expect(await readProjection()).toBeUndefined();

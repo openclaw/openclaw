@@ -60,7 +60,7 @@ import * as requester from "./github-publication-requester.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "./operator-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { sessionsFilesHandlers } from "./server-methods/sessions-files.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
@@ -81,20 +81,12 @@ async function requestSessionFile(
   params: Record<string, unknown>,
   client: GatewayClient | null = null,
 ) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "sessions.files.get",
-      method: "sessions.files.get",
-      params: { sessionKey, path: "notes.md", ...params },
-    },
-    client,
-    context,
-    respond,
-    isWebchatConnect: () => false,
-    extraHandlers: sessionsFilesHandlers,
-  });
+  const { request, respond } = startExactAuthorizationRequest(
+    "sessions.files.get",
+    { sessionKey, path: "notes.md", ...params },
+    { client, context, extraHandlers: sessionsFilesHandlers },
+  );
+  await request;
   expect(respond).toHaveBeenCalledOnce();
   return respond.mock.calls[0]!;
 }
@@ -143,20 +135,12 @@ it("adopts one empty owner and keeps original message files separate from same-n
       params: Record<string, unknown> = {},
     ) => {
       const method = `sessions.files.${operation}`;
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: method,
-          method,
-          params: { sessionKey: target.sessionKey, path: "notes.md", ...params },
-        },
-        client: null,
-        context,
-        respond,
-        isWebchatConnect: () => false,
-        extraHandlers: sessionsFilesHandlers,
-      });
+      const { request: pending, respond } = startExactAuthorizationRequest(
+        method,
+        { sessionKey: target.sessionKey, path: "notes.md", ...params },
+        { client: null, context, extraHandlers: sessionsFilesHandlers },
+      );
+      await pending;
       expect(respond).toHaveBeenCalledOnce();
       return respond.mock.calls[0]!;
     };
@@ -569,7 +553,7 @@ function stubPullRequestPreparation(sessionKey: string) {
   vi.spyOn(availability, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue(identity);
   vi.spyOn(availability, "matchesCurrentGitHubPublicationIdentity").mockReturnValue(true);
   vi.spyOn(preflight, "assertExistingPullRequestWriteAccess").mockResolvedValue(undefined);
-  const resolveSandbox = vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
+  vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
     async (params) =>
       ({
         ...createSandboxTestContext({
@@ -600,7 +584,7 @@ function stubPullRequestPreparation(sessionKey: string) {
         review: { mode: "local", base: "b".repeat(40) },
       };
     });
-  return { resolveSandbox, integrate };
+  return { integrate };
 }
 
 function createPreparationContext(cfg: OpenClawConfig) {

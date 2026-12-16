@@ -7,7 +7,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const configuredBun = process.env.OPENCLAW_BUN_PATH?.trim();
 const bunCommand = configuredBun || "bun";
-// Explicit compilers are exercised by the fixtures; probing cannot change admission.
 const hasBun =
   Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
@@ -32,7 +31,6 @@ it.skipIf(!hasBun)("bundles staged packages when the output is inside the checko
   runBundleFixture(
     "standalone-bundle-checkout-",
     (root) => {
-      // Bun caches directories at startup, so the checkout must exist before it runs.
       fs.writeFileSync(
         path.join(root, "tsconfig.json"),
         '{"compilerOptions":{"paths":{"example/*":["./src/*.ts"]}}}',
@@ -125,7 +123,6 @@ console.log("orphan removed; reachable and declared markers rejected");
   },
 );
 
-// Node-only CI does not provision Bun; an explicit compiler override must work.
 it.skipIf(!hasBun)(
   "removes dead exports inside live chunks without removing namespace or declared exports",
   () => {

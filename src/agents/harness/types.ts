@@ -198,6 +198,8 @@ type AgentHarnessIsolatedCompletionParams = {
     maxTokens?: number;
     temperature?: number;
   };
+  /** Internal defaults may be omitted when the selected auth route cannot honor them. */
+  streamParamsMode?: "preferred";
 };
 export type AgentHarnessIsolatedCompletionAuthorization =
   | {
@@ -417,12 +419,15 @@ export type AgentHarnessSessionDeletionParams = {
 
 export type AgentHarnessSessionDeletionMutation = {
   /**
-   * @deprecated Opaque callbacks run after durable session commit. Use
+   * @deprecated Durable Gateway operations run unbound cleanup after worker acknowledgement. Use
    * createNativeSessionBindingLifecycleV2 for stored bindings or
    * createNativeSessionCommitFinalizer for cleanup.
    */
   commit: () => void;
-  /** @deprecated Opaque callbacks no longer run before commit, so their rollback is unused. */
+  /**
+   * @deprecated Durable Gateway operations skip unbound rollback.
+   * Offline maintenance, incognito deletion and incognito resets can still call it.
+   */
   rollback: () => void;
 };
 

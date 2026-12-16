@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resumeThread } from "../command-handler-bindings.js";
 import { createCodexCommandHost } from "../command-host.test-support.js";
 import * as commandRpc from "../command-rpc.js";
+import { buildCodexThreadModelReport } from "./attempt-context.js";
 import {
   claimCodexAppServerLiveThread,
   ensureCodexAppServerClientRuntime,
@@ -78,6 +79,7 @@ import {
   releaseCodexAppServerBindingSubscription,
   withCodexAppServerThreadMutation,
 } from "./thread-ownership.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 import { buildThreadResumeParams } from "./thread-requests.js";
 
 function createFixedThreadRequest(threadId: string, methods: string[]) {
@@ -90,12 +92,7 @@ function createFixedThreadRequest(threadId: string, methods: string[]) {
 }
 
 const PREFLIGHT_METHODS = ["config/read", "configRequirements/read"];
-const COLD_RESUME_METHODS = [
-  ...PREFLIGHT_METHODS,
-  "thread/read",
-  "thread/resume",
-  "thread/inject_items",
-];
+const COLD_RESUME_METHODS = [...PREFLIGHT_METHODS, "thread/read", "thread/resume"];
 const WARM_RESUME_METHODS = [
   ...PREFLIGHT_METHODS,
   "thread/start",
@@ -103,7 +100,6 @@ const WARM_RESUME_METHODS = [
   "thread/read",
   "thread/unsubscribe",
   "thread/resume",
-  "thread/inject_items",
 ];
 const START_THEN_RESUME_METHODS = [
   ...PREFLIGHT_METHODS,
@@ -967,7 +963,11 @@ describe("Codex app-server thread lifecycle bindings", () => {
         threadId: `thread-warm-${denied}-deny`,
         lifecycle: { action: "resumed" },
       });
-      expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(
+        denied === "ask_user"
+          ? [...WARM_RESUME_METHODS, "thread/inject_items"]
+          : WARM_RESUME_METHODS,
+      );
       const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
       expect(resumeParams).toMatchObject({ config: expected });
       if (denied === "ask_user") {
@@ -1053,6 +1053,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
         switched.threadId,
         switched.liveThreadOwnership?.release,
         switched.liveThreadConfigFingerprint,
+        undefined,
+        { instructionSources: [path.join(workspaceDir, "AGENTS.override.md")] },
       ),
     ).resolves.toBe(true);
     const restored = await startOrResumeThread({
@@ -1062,6 +1064,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
     expect(switched.threadId).toBe(started.threadId);
     expect(restored.threadId).toBe(started.threadId);
+    expect(restored.preparedInstructionSources).toBeNull();
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
       "thread/start",
@@ -1266,7 +1269,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         }
         return respond(method);
       });
-      const starting = fixture.start();
+      const starting = fixture.start({ developerInstructions: "updated policy" });
       const settledStart = Promise.allSettled([starting]);
       let mutation: Promise<unknown> | undefined;
       try {
@@ -1555,7 +1558,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
       lifecycle: { action: "resumed" },
     });
     expect(resumed.liveThreadConfigFingerprint).not.toBe(started.liveThreadConfigFingerprint);
-    expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...WARM_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
     expect(resumeParams).toMatchObject({
       developerInstructions: expect.stringContaining(
@@ -2720,7 +2726,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1] as
       | Record<string, unknown>
       | undefined;
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...COLD_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     expect(resumeParams?.model).toBe("openai/gpt-oss-20b");
     expect(resumeParams?.modelProvider).toBe("lmstudio");
     expect(binding.threadId).toBe("thread-existing");
@@ -3341,7 +3350,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
       },
     });
 
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...COLD_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     expect(request.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toEqual(
       expect.objectContaining({
         config: {
@@ -3394,7 +3406,12 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding?.pluginAppPolicyContext).toEqual(pluginAppPolicyContext);
   });
 
-  it("preserves the bound auth profile when resume params omit authProfileId", async () => {
+  it.each([
+    { name: "confirmed identity", model: "gpt-5.4-codex", provider: "openai", status: "resolved" },
+    { name: "missing provider", model: "gpt-5.4-codex", provider: undefined, status: "rejected" },
+    { name: "null provider", model: "gpt-5.4-codex", provider: null, status: "rejected" },
+    { name: "changed model", model: "gpt-5.5", provider: "openai", status: "native-deferred" },
+  ])("preserves the bound auth profile on resume with $name", async (response) => {
     const { sessionFile, workspaceDir } = createPaths();
     await writeCodexAppServerBinding(sessionFile, {
       threadId: "thread-existing",
@@ -3422,15 +3439,53 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const fixture = await createLeasedCodexLifecycleHarness({
       agentDir: params.agentDir,
       persistedThreads: ["thread-existing"],
-      respond: createFixedThreadRequest("thread-existing", ["thread/resume"]),
+      respond: createLifecycleRequest(async (method) => {
+        if (method === "thread/resume") {
+          return {
+            ...threadStartResult("thread-existing"),
+            model: response.model,
+            modelProvider: response.provider,
+          };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      }),
     });
-    const binding = await startOrResumeThread({
+    const resume = startOrResumeThread({
       client: fixture.client,
       params,
       appServer: { ...createAppServerOptions(), connectionClass: "local-loopback" },
     });
 
+    if (response.status === "rejected") {
+      // A saved provider cannot supply the required identity of a malformed resume reply.
+      await expect(resume).rejects.toMatchObject({
+        name: "CodexAppServerUnsafeSubscriptionError",
+        message: expect.stringContaining("Invalid Codex app-server thread/resume response"),
+      });
+      const stored = await readCodexAppServerBinding(sessionFile);
+      expect(stored).toMatchObject({
+        threadId: "thread-existing",
+        model: "gpt-5.4-codex",
+        authProfileId: "openai:bound",
+      });
+      expect(stored).not.toHaveProperty("admittedModelIdentity");
+      return;
+    }
+    const binding = await resume;
     expect(binding.authProfileId).toBe("openai:bound");
     expect(binding.modelProvider).toBeUndefined();
+    const profile = prepareCodexThreadPrompt(params, {
+      provider: "openai",
+      modelId: "gpt-5.4-codex",
+    }).modelProfile;
+    expect(buildCodexThreadModelReport(binding, profile)).toMatchObject({
+      provider: response.provider,
+      model: response.model,
+      modelProfile: { status: response.status },
+    });
+    const persisted = await readCodexAppServerBinding(sessionFile);
+    expect(persisted?.authProfileId).toBe("openai:bound");
+    expect(persisted?.modelProvider).toBeUndefined();
+    expect(persisted).not.toHaveProperty("admittedModelIdentity");
   });
 });

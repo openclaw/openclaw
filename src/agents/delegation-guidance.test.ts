@@ -113,6 +113,23 @@ describe("buildDelegationGuidanceSection", () => {
     );
   });
 
+  it.each([false, true])(
+    "keeps builds and tests with the parent (workerPlacement=%s)",
+    (workerPlacement) => {
+      const section = buildSection(
+        workerPlacement ? { workerPlacement, hiddenDelegationTool: "" } : {},
+      ).join("\n");
+      expect(section).toContain(
+        "when asked, for independent parallel work, or if you lack the tool",
+      );
+      expect(section).toContain(
+        "Otherwise run your own builds, tests, and sequential work; collect long ones in the parent.",
+      );
+      expect(section).not.toContain("Run your own builds and tests;");
+      expect(section).not.toContain("long builds/test runs");
+    },
+  );
+
   it.each([
     ["hasVisibleSessionSpawn", "`sessions_spawn` with `visible=true`"],
     ["hasSessionsSend", "`sessions_send`"],

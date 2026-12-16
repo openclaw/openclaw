@@ -160,7 +160,6 @@ describe("PR #126853 real Gateway lane proof", () => {
               : body.includes(visibleMarker)
                 ? "visible"
                 : undefined;
-            // Startup automations share this provider; hold only the two explicit turns.
             if (!kind) {
               writeAssistantResponse(response, "NO_REPLY");
               return;

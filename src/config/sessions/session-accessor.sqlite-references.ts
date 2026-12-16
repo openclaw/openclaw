@@ -3,10 +3,12 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { sql } from "kysely";
 import {
   executeSqliteQuerySync,
+  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readLegacyCompactionHistory } from "./legacy-compaction-history.js";
 import {
@@ -47,6 +49,7 @@ function addRetainedWindowSessionReferences(
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
   diskBudget?: { preserveRecentMs?: number | null },
+  assertCurrent?: () => void,
 ): void {
   const db = getSessionKysely(database.db);
   let query = db
@@ -70,6 +73,7 @@ function addRetainedWindowSessionReferences(
     query = query.where("session_windows.session_id", "in", sqliteStringSet(candidateSessionIds));
   }
   for (const row of iterateSqliteQuerySync(database.db, query)) {
+    assertCurrent?.();
     if (excludedSessionKeys.has(row.session_key)) {
       continue;
     }
@@ -89,13 +93,18 @@ function addRetainedWindowSessionReferences(
   }
 }
 
+type SessionNodesRowidDatabase = {
+  session_nodes: OpenClawAgentKyselyDatabase["session_nodes"] & { rowid: number };
+};
+
 function* readSessionNodeReferences(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
   ordered = false,
+  assertCurrent?: () => void,
 ): Generator<{ sessionKey: string; sessionId: string }> {
-  const db = getSessionKysely(database.db);
+  const db = getNodeSqliteKysely<SessionNodesRowidDatabase>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
   const excludedKeys = [...excludedSessionKeys].filter(
     (key) => toUSVString(key) === key && !key.includes("\0") && !/[\uFFFE\uFFFF]/u.test(key),
@@ -115,18 +124,38 @@ function* readSessionNodeReferences(
       (candidate) => toUSVString(candidate) === candidate && !/[\0\uFFFD-\uFFFF]/u.test(candidate),
     )
   ) {
-    query = query.where((eb) =>
-      eb.or([
-        eb.or(
-          candidateSessionIds.map((candidate) =>
-            postgres
-              ? /* kysely-allow-raw: PostgreSQL substring narrowing retains trimmed current IDs. */ sql<boolean>`strpos(current_session_id, ${candidate}) > 0`
-              : /* kysely-allow-raw: substring narrowing retains trimmed current IDs. */ sql<boolean>`instr(current_session_id, ${candidate}) > 0`,
+    if (postgres) {
+      query = query.where((eb) =>
+        eb.or([
+          eb.or(
+            candidateSessionIds.map(
+              (candidate) =>
+                /* kysely-allow-raw: PostgreSQL substring narrowing retains trimmed current IDs. */ sql<boolean>`strpos(current_session_id, ${candidate}) > 0`,
+            ),
           ),
-        ),
-        eb("has_optional_references", "=", 1),
-      ]),
-    );
+          eb("has_optional_references", "=", 1),
+        ]),
+      );
+    } else {
+      // Split into covering-index rowid subqueries so SQLite scans only the compact
+      // current_session_id and partial has_optional_references indexes instead of
+      // reading full entry_json table pages for every session_nodes row.
+      const matchingRowids = db
+        .selectFrom("session_nodes")
+        .select("rowid")
+        .where((eb) =>
+          eb.or(
+            candidateSessionIds.map(
+              (candidate) =>
+                /* kysely-allow-raw: substring narrowing retains trimmed current IDs. */ sql<boolean>`instr(current_session_id, ${candidate}) > 0`,
+            ),
+          ),
+        )
+        .unionAll(
+          db.selectFrom("session_nodes").select("rowid").where("has_optional_references", "=", 1),
+        );
+      query = query.where("rowid", "in", matchingRowids);
+    }
   }
   const referenceQuery = db
     .with(
@@ -155,11 +184,12 @@ function* readSessionNodeReferences(
     .$if(ordered, (builder) => builder.orderBy("session_key", "asc"));
   const rows = iterateSqliteQuerySync(
     database.db,
-    postgres
+    postgres || assertCurrent
       ? query.select((eb) => ["entry_json", eb.val(null).as("atom"), eb.val(null).as("fullkey")])
       : referenceQuery,
   );
   for (const row of rows) {
+    assertCurrent?.();
     if (excludedSessionKeys.has(row.session_key)) {
       continue;
     }
@@ -217,6 +247,7 @@ export function readReferencedSessionIds(
   excludedSessionKeys: ReadonlySet<string> = new Set(),
   candidateSessionIds?: readonly string[],
   diskBudget?: { preserveRecentMs?: number | null },
+  assertCurrent?: () => void,
 ): Set<string> {
   if (candidateSessionIds?.length === 0) {
     return new Set();
@@ -227,6 +258,8 @@ export function readReferencedSessionIds(
     database,
     excludedSessionKeys,
     candidateSessionIds,
+    false,
+    assertCurrent,
   )) {
     if (!candidates || candidates.has(sessionId)) {
       sessionIds.add(sessionId);
@@ -238,6 +271,7 @@ export function readReferencedSessionIds(
     excludedSessionKeys,
     candidateSessionIds,
     diskBudget,
+    assertCurrent,
   );
   return candidateSessionIds
     ? new Set(candidateSessionIds.filter((sessionId) => sessionIds.has(sessionId)))

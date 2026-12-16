@@ -297,9 +297,15 @@ export async function normalizeEmbeddedRunAttempt(input: {
   const lastAssistantUsage = normalizeAssistantUsageForContext(sessionLastAssistant);
   const currentAttemptAssistantUsage = normalizeAssistantUsageForContext(currentAttemptAssistant);
   const promptCacheLastCallUsage = normalizeUsage(attempt.promptCache?.lastCallUsage as UsageLike);
+  const attemptContextUsage =
+    attempt.attemptUsage?.contextUsage &&
+    (runtime.pluginHarnessOwnsTransport ||
+      attempt.attemptUsage.usageReport?.state !== "unavailable")
+      ? attempt.attemptUsage
+      : undefined;
   const callUsage = resolveLatestCallUsage({
     currentAttemptCandidates: [
-      attempt.attemptUsage?.contextUsage ? attempt.attemptUsage : undefined,
+      attemptContextUsage,
       currentAttemptAssistantUsage,
       promptCacheLastCallUsage,
     ],

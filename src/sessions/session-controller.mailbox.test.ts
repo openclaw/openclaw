@@ -9,8 +9,10 @@ import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { withSessionTurn } from "./session-controller.admission.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
@@ -18,6 +20,7 @@ import {
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
+  releaseSessionControllerSourceTurn,
   retireSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   abortSessionControllerInput,
@@ -154,6 +157,80 @@ describe("controller mailbox scheduling", () => {
     released.resolve(undefined);
     await queued.controllerInput!.settlement.promise;
     expect(dispatched).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  describe("queued turn whose dispatcher's work scope closes while it waits", () => {
+    function blockBehindYieldingTurn(sessionId: string) {
+      const active = activeOperation(sessionId);
+      const released = createDeferredCore();
+      registerReplyOperationSuccessorBarrier({
+        operation: active,
+        sessionId: active.sessionId,
+        sessionKeys: [key],
+        start: () => released.promise,
+      });
+      return () => {
+        active.complete();
+        released.resolve(undefined);
+      };
+    }
+
+    function queueTurnIn(
+      dispatcherWork: AsyncWorkScope,
+      sessionId: string,
+      abortSignal?: AbortSignal,
+    ) {
+      const input = reserveSource();
+      const ran = vi.fn();
+      const turn = dispatcherWork.run(() =>
+        withSessionTurn(
+          { sessionKey: key, sessionId, controllerInput: input, abortSignal },
+          async () => {
+            const signal = getAsyncWorkSignal();
+            ran(signal?.aborted ?? false);
+            signal?.throwIfAborted();
+            return "delivered";
+          },
+        ),
+      );
+      void turn.catch(() => {});
+      return { turn, ran };
+    }
+
+    it.each([
+      ["the dispatching turn's cleanup", "closed-dispatcher-turn"],
+      ["a plugin replacement", "closed-plugin-scope"],
+    ])("still runs after %s drains that scope", async (_cause, sessionId) => {
+      const release = blockBehindYieldingTurn(`${sessionId}-active`);
+      const dispatcherWork = new AsyncWorkScope();
+      const { turn, ran } = queueTurnIn(dispatcherWork, sessionId);
+      void dispatcherWork.drain();
+      release();
+      await expect(turn).resolves.toBe("delivered");
+      expect(ran).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
+    it("still cancels when its own abort signal fires while it waits", async () => {
+      const release = blockBehindYieldingTurn("cancelled-queued-active");
+      const dispatcherWork = new AsyncWorkScope();
+      const cancel = new AbortController();
+      const { turn, ran } = queueTurnIn(dispatcherWork, "cancelled-queued", cancel.signal);
+      cancel.abort(new Error("user stopped the turn"));
+      void dispatcherWork.drain();
+      release();
+      await expect(turn).rejects.toThrow();
+      expect(ran).not.toHaveBeenCalled();
+    });
+
+    it("keeps an explicitly closed scope's reason", async () => {
+      const release = blockBehindYieldingTurn("explicit-close-active");
+      const dispatcherWork = new AsyncWorkScope();
+      const { turn } = queueTurnIn(dispatcherWork, "explicit-close");
+      const reason = new Error("Gateway is closing");
+      dispatcherWork.beginClose(reason);
+      release();
+      await expect(turn).rejects.toBe(reason);
+    });
   });
 
   it("keeps participating inputs separate from owner collect batches and steering", async () => {
@@ -354,6 +431,19 @@ describe("controller mailbox scheduling", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(findSessionControllerEntry(key)).toBeUndefined();
   });
+  it("admits a waiting turn while an interrupt-priority source finishes its reply", async () => {
+    const replying = interruptSource();
+    const next = reserveSource();
+    const claim = claimSessionControllerTask(next, () => {});
+    try {
+      releaseSessionControllerSourceTurn(replying);
+      expect(next.claim).toBeDefined();
+    } finally {
+      retireSessionControllerInput(replying);
+      releaseSessionControllerClaim(await claim);
+    }
+  });
+
   it("reserves interrupt D before A settles, then keeps B,C in original order", async () => {
     const a = activeOperation("a");
     const order: string[] = [];
@@ -401,6 +491,22 @@ describe("controller mailbox scheduling", () => {
     expect(abortSessionControllerInput(input, undefined)).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
     expect(findSessionControllerEntry(key)).toBeUndefined();
+  });
+  it("collects followups across a pending cost reply that yielded its turn", async () => {
+    const active = activeOperation("collect-cost-predecessor");
+    const settings = { mode: "collect" as const, debounceMs: 0 };
+    const prompts: string[] = [];
+    const dispatch = async (run: ReturnType<typeof source>) => {
+      prompts.push(run.prompt);
+    };
+    const after = source("after cost");
+    enqueueFollowupRun(key, source("before cost"), settings, "none", dispatch);
+    releaseSessionControllerSourceTurn(reserveSource({ policy: settings }));
+    enqueueFollowupRun(key, after, settings, "none", dispatch);
+    active.complete();
+    await after.controllerInput!.settlement.promise;
+    await after.controllerInput!.claim?.settlement.promise;
+    expect(prompts).toEqual([expect.stringMatching(/before cost.*after cost/s)]);
   });
   it("runs an explicit source task between collect-mode followups instead of collecting its payload", async () => {
     const active = activeOperation("collect-task-predecessor");

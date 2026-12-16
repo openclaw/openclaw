@@ -57,6 +57,7 @@ export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" 
     sources: Array<{ legacyDir: string; standalone: boolean; boundaryRoot: string }>;
     targetDir?: string;
     hasLegacy: boolean;
+    hasInspectionFailures?: boolean;
   };
   pluginPlans?: {
     hasLegacy: boolean;

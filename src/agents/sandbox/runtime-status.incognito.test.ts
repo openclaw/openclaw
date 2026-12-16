@@ -83,7 +83,9 @@ it("classifies unbound memory policy and rejects execution after permission or s
         permissionMode: "full" as const,
       };
       expect(classify().sandboxed).toBe(false);
-      await expect(assertAgentHarnessExecutionEnvironment(harness, params)).resolves.toBe(true);
+      await expect(assertAgentHarnessExecutionEnvironment(harness, params)).resolves.toMatchObject({
+        consented: true,
+      });
       const prepared = { ...request, preparedSessionEntry: { sandbox: "required" as const } };
       expect(resolveSandboxRuntimeStatus(prepared).sandboxRequired).toBe(true);
       await expect(read()).resolves.toMatchObject({ sandboxed: false });

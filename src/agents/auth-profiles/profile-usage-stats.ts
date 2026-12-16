@@ -1,4 +1,4 @@
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { asDateTimestampMs, asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isStringOption } from "../../utils/string-readers.js";
@@ -8,7 +8,7 @@ import type {
   AuthProfileCooldownClassification,
   ProfileUsageStats,
 } from "./types.js";
-import { AUTH_PROFILE_FAILURE_REASONS } from "./usage-state.js";
+import { AUTH_PROFILE_FAILURE_REASONS, readModelCooldowns } from "./usage-state.js";
 
 const AUTH_COOLDOWN_CLASSIFICATIONS = new Set<AuthProfileCooldownClassification>([
   "wham_token_expired",
@@ -42,6 +42,21 @@ function normalizeFailureCounts(raw: unknown): ProfileUsageStats["failureCounts"
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
+function readProviderReset(value: unknown): ProfileUsageStats["rateLimitReset"] {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const at = asDateTimestampMs(value.at);
+  const model = normalizeOptionalString(value.model);
+  if (at === undefined || at <= 0 || (value.model !== undefined && !model)) {
+    return undefined;
+  }
+  const sharedUntil = asDateTimestampMs(value.sharedUntil);
+  return model && sharedUntil && sharedUntil > 0 && sharedUntil < at
+    ? { at, model, sharedUntil }
+    : { at, model };
+}
+
 export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undefined {
   if (!isRecord(raw)) {
     return undefined;
@@ -57,7 +72,9 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       stats[key] = value;
     }
   }
+  setStat("signInRejected", raw.signInRejected === true ? true : undefined);
   setStat("lastUsed", asFiniteNumber(raw.lastUsed));
+  setStat("lastInheritedUse", asFiniteNumber(raw.lastInheritedUse));
   setStat("blockedUntil", asFiniteNumber(raw.blockedUntil));
   setStat("blockedReason", normalizeEnumValue(raw.blockedReason, AUTH_BLOCKED_REASONS));
   setStat("blockedSource", normalizeEnumValue(raw.blockedSource, AUTH_BLOCKED_SOURCES));
@@ -73,11 +90,39 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       : undefined,
   );
   setStat("cooldownModel", normalizeOptionalString(raw.cooldownModel));
-  if (stats.cooldownUntil && isRecord(raw.rateLimitReset)) {
-    const at = asFiniteNumber(raw.rateLimitReset.at);
-    const model = normalizeOptionalString(raw.rateLimitReset.model);
-    if (at !== undefined && at > 0 && (raw.rateLimitReset.model === undefined || model)) {
-      setStat("rateLimitReset", { at, model });
+  if (stats.cooldownUntil) {
+    setStat("rateLimitReset", readProviderReset(raw.rateLimitReset));
+  }
+  if (
+    Array.isArray(raw.otherModelCooldowns) &&
+    stats.cooldownUntil &&
+    readModelCooldowns(stats).length
+  ) {
+    const seen = new Set([stats.cooldownModel]);
+    for (const item of raw.otherModelCooldowns) {
+      if (!isRecord(item)) {
+        continue;
+      }
+      const model = normalizeOptionalString(item.model);
+      const at = asDateTimestampMs(item.at);
+      const reason = item.reason;
+      if (!model || !at || at < 0 || at > stats.cooldownUntil || seen.has(model)) {
+        continue;
+      }
+      if (reason === "rate_limit" || reason === "timeout" || reason === "model_not_found") {
+        seen.add(model);
+        (stats.otherModelCooldowns ??= []).push({
+          model,
+          at,
+          reason,
+          reset: readProviderReset(item.reset),
+        });
+      }
+    }
+    if (stats.otherModelCooldowns) {
+      stats.otherModelCooldowns = stats.otherModelCooldowns.toSorted(
+        (left, right) => right.at - left.at,
+      );
     }
   }
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
@@ -103,6 +148,7 @@ function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unk
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
     delete stats.rateLimitReset;
+    delete stats.otherModelCooldowns;
     delete stats.errorCount;
   }
 }

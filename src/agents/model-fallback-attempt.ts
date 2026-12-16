@@ -80,8 +80,12 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
   );
 }
 
-export type ModelFallbackRunOptions = {
+export type ModelFallbackProbeOptions = {
   allowTransientCooldownProbe?: boolean;
+  releaseUnstartedProbe?: () => void;
+};
+
+export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
   isFinalFallbackAttempt?: boolean;
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -247,7 +251,10 @@ export async function runFallbackAttempt<T>(
     }
 > {
   if (params.attempt > 1) {
-    params.abortSignal?.throwIfAborted();
+    if (params.abortSignal?.aborted) {
+      params.options?.releaseUnstartedProbe?.();
+      params.abortSignal.throwIfAborted();
+    }
     renewAgentRunDeadline(params.attribution?.runId);
   }
   const candidate = { provider: params.provider, model: params.model };
@@ -274,6 +281,7 @@ export async function runFallbackAttempt<T>(
         reason: chainStopReason,
         ...context,
         error: err,
+        abortSignal: params.abortSignal,
       });
       throw err;
     }
@@ -503,16 +511,17 @@ function buildFailedCandidateAttempt(
   candidate: ModelCandidate,
   described: ReturnType<typeof describeFailoverError>,
 ): FallbackAttempt {
+  const rawError =
+    !described.provider ||
+    (described.provider === candidate.provider &&
+      (!described.model || described.model === candidate.model))
+      ? described.rawError
+      : undefined;
   return {
     provider: candidate.provider,
     model: candidate.model,
-    error:
-      described.rawError &&
-      (!described.provider ||
-        (described.provider === candidate.provider &&
-          (!described.model || described.model === candidate.model)))
-        ? described.rawError
-        : described.message,
+    error: rawError || described.message,
+    ...(rawError ? { errorIsProviderDiagnostic: true } : {}),
     reason: described.reason ?? "unknown",
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     rateLimitResetAt: described.rateLimitResetAt,

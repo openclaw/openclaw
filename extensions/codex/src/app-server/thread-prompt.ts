@@ -44,6 +44,7 @@ export function prepareCodexThreadPrompt(
   }
   const plan = buildAgentRuntimePlan({
     config: params.config,
+    agentId: params.agentId,
     workspaceDir: params.workspaceDir,
     provider: identity.provider,
     modelId: identity.modelId,
@@ -82,6 +83,7 @@ export type CodexThreadPromptContext = Pick<
 const CODEX_RUNTIME_GUIDANCE = [
   "## Codex Runtime",
   "Commentary is the progress channel. The final message ends your turn and must stand alone, including every answer the user is still waiting for.",
+  "Viewing an image doesn't share it. Attach requested files with `media` on a `message` send or with `MEDIA:<path>` on its own line in an automatically delivered reply.",
   "A user message that arrives during work steers the active task: apply corrections, answer briefly, and continue unless they cancel or replace it.",
   "Automatic compaction does not end a task: continue from the summary without restarting finished work or repeating delivered updates.",
 ];
@@ -140,6 +142,7 @@ function buildCodexBaseInstructions(
         (options.nativeModelProvider
           ? buildAgentRuntimePlan({
               config: params.config,
+              agentId: params.agentId,
               workspaceDir: params.workspaceDir,
               provider: options.nativeModelProvider,
               modelId: params.modelId,

@@ -53,7 +53,7 @@ export function buildAttemptReplayMetadata(
   };
 }
 
-type TerminalAttemptState = Pick<
+export type TerminalAttemptState = Pick<
   EmbeddedRunAttemptResult,
   | "clientToolCalls"
   | "yieldDetected"

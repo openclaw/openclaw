@@ -36,7 +36,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { resolveUserPath } from "../../utils.js";
-import { isMarkdownCapableMessageChannel } from "../../utils/message-channel.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agent-scope.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
@@ -52,7 +52,10 @@ import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
-import { PreparedModelRuntimePublicationSupersededError } from "../prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "../prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
@@ -99,14 +102,17 @@ import {
   resolveInitialEmbeddedRunModel,
 } from "./run/runtime-resolution.js";
 import { prepareEmbeddedRunSession } from "./run/session-bootstrap.js";
+import { resolveEmbeddedToolResultFormat } from "./tool-result-format.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
 const EMPTY_EMBEDDED_AGENT_CONFIG: OpenClawConfig = Object.freeze({});
 
 export function runEmbeddedAgent(
-  internalParamsInput: RunEmbeddedAgentInternalParams,
+  internalParamsInput: Omit<RunEmbeddedAgentInternalParams, "permissionMode" | "sessionRoot">,
 ): Promise<EmbeddedAgentRunResult> {
+  // The run's permission mode and root come only from its admission grant.
+  const grant = readRunExecutionGrant(internalParamsInput);
   const config = resolveEmbeddedRunConfig(internalParamsInput);
   const lifecycleGeneration =
     internalParamsInput.lifecycleGeneration ??
@@ -126,6 +132,8 @@ export function runEmbeddedAgent(
       withAgentRunLifecycleGeneration(lifecycleGeneration, async () => {
         const prepared = await prepareEmbeddedRunSession({
           ...internalParamsInput,
+          permissionMode: grant?.permissionMode,
+          sessionRoot: grant?.sessionRoot,
           config,
           lifecycleGeneration,
           ...(pluginGeneration ? { pluginGeneration } : {}),
@@ -195,10 +203,7 @@ async function runEmbeddedAgentForSession(
     },
   });
   const { enqueueGlobal, enqueueSession, noteLaneTaskProgress, throwIfAborted } = laneController;
-  const channelHint = params.messageChannel ?? params.messageProvider;
-  const resolvedToolResultFormat =
-    params.toolResultFormat ??
-    (!channelHint || isMarkdownCapableMessageChannel(channelHint) ? "markdown" : "plain");
+  const resolvedToolResultFormat = resolveEmbeddedToolResultFormat(params);
   const isProbeSession = params.sessionId?.startsWith("probe-") ?? false;
   throwIfAborted();
 
@@ -340,6 +345,14 @@ async function runEmbeddedAgentForSession(
               throwIfAborted();
               return admitRuntime(configuredGeneration);
             })
+            .catch((error: unknown) => {
+              if (!refreshed && error instanceof PreparedModelRuntimeOwnerNotPublishedError) {
+                if (error.admissionBlocked) {
+                  params.releaseUnstartedProbe?.();
+                }
+              }
+              throw error;
+            })
             .finally(() => {
               noteLaneTaskProgress();
               laneController.setLaneTaskDeadline(undefined);
@@ -459,11 +472,13 @@ async function runEmbeddedAgentForSession(
                 runId: params.runId,
                 trigger: params.trigger,
                 event: { cleanedBody: params.prompt },
-                context: hookCtx,
+                context: { ...hookCtx, inputProvenance: params.inputProvenance },
                 onDispatch: () =>
                   notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
                 onDeclined: () =>
                   notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
+                onProgress: noteLaneTaskProgress,
+                watchdog: params.replyOperation?.watchdog,
               });
               if (hookResult?.handled) {
                 return {
