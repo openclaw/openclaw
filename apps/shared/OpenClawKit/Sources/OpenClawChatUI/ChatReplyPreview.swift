@@ -58,6 +58,12 @@ struct ChatReplyPill: View {
                         .font(OpenClawChatTypography.footnoteSemiBold)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if target.isExcerpt {
+                        Text(verbatim: ChatReplyQuote.previewText(target.text).text)
+                            .font(OpenClawChatTypography.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                     Button { self.viewModel.clearReplyTarget() } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .semibold))

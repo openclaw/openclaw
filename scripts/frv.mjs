@@ -3566,6 +3566,14 @@ async function mapBounded(values, limit, operation) {
   return results;
 }
 
+function interruptedWatch(state, cause) {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  return new Error(
+    `Local watch stopped for ${state.repository} run ${state.parentRunId}; hosted outcome unknown: ${detail}. Check GitHub access and resume the same watch with the same state; do not redispatch.`,
+    { cause },
+  );
+}
+
 async function pollRelease(state, client, pending, observation, readOptions) {
   const events = [];
   const failedReads = [];
@@ -3609,7 +3617,7 @@ async function pollRelease(state, client, pending, observation, readOptions) {
         classifyReleaseGhTransportError(error) === "hard" &&
         !/HTTP 404\b/u.test(text)
       ) {
-        throw error;
+        throw interruptedWatch(state, error);
       }
       if (required) {
         failedReads.push(label);
@@ -3923,8 +3931,11 @@ export async function watchRelease(parentRunId, client, options = {}) {
       return { complete, statePath };
     }
     const remaining = operationDeadline - Date.now();
-    if (options.once || remaining < 1) {
+    if (options.once) {
       return { complete, statePath };
+    }
+    if (remaining < 1) {
+      throw interruptedWatch(state, new Error("watch deadline expired"));
     }
     await sleep(Math.min(Math.max(intervalMs, state.nextCheckAt - Date.now()), remaining));
   }

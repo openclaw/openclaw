@@ -1,4 +1,5 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import path from "node:path";
+import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -8,6 +9,7 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
+import { tryReadJson } from "./json-files.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
@@ -18,6 +20,21 @@ type NpmPackageTargetStatus = {
   error?: string;
   versionMissing?: boolean;
 };
+
+export async function readInstalledPackageTarget(root: string, options?: { maxBytes: number }) {
+  const manifest = asNullableRecord(
+    await tryReadJson<unknown>(path.join(root, "package.json"), options),
+  );
+  const version = toOptionalTrimmedString(manifest?.version);
+  if (!version) {
+    return undefined;
+  }
+  return {
+    version,
+    nodeEngine: toOptionalTrimmedString(asNullableRecord(manifest?.engines)?.node),
+    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+  };
+}
 
 function readUnpackedSize(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;

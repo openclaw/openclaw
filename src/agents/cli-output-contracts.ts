@@ -13,6 +13,7 @@ import type {
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
 import type { McpConnectAction } from "./mcp-connect-action.js";
+import type { NormalizedUsage } from "./usage.js";
 
 export type CliUsage = CliBackendJsonlUsage;
 
@@ -55,7 +56,7 @@ export type CliOutput = {
   sessionId?: string;
   resumeCheckpointId?: string | null;
   usage?: CliUsage;
-  diagnosticUsage?: CliUsage;
+  diagnosticUsage?: NormalizedUsage;
   childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;
   nativeCompaction?: {
