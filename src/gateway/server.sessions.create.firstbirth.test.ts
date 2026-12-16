@@ -9,8 +9,8 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import * as sessionReaders from "../config/sessions/session-transcript-worker-resources.js";
 import { resolveStateDir } from "../config/state-dir.js";
