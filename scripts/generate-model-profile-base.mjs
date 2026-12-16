@@ -223,6 +223,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   [
+    "DEEPSEEK_V4_FLASH_VISION_EXP",
+    "extensions/deepseek/model-profiles/v4-flash-vision-exp.yml",
+    { provider: "deepseek", model: "deepseek-v4-flash-vision-exp", scope: "catalog" },
+  ],
+  [
     "DEEPSEEK_V4_PRO",
     "extensions/deepseek/model-profiles/v4-pro.yml",
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },

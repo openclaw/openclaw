@@ -25,6 +25,15 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     defaultThinkingLevel: "high",
   },
   {
+    profileId: "openclaw/deepseek-v4-flash-vision-exp",
+    pluginId: "deepseek",
+    providerCatalogEntry: "./provider-discovery.ts",
+    provider: "deepseek",
+    model: "deepseek-v4-flash-vision-exp",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
+  {
     profileId: "openclaw/deepseek-v4-pro",
     pluginId: "deepseek",
     providerCatalogEntry: "./provider-discovery.ts",

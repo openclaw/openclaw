@@ -25,6 +25,7 @@ import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.genera
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { DEEPINFRA_ANTHROPIC_MODEL_PROFILE } from "./deepinfra-anthropic.generated.js";
 import { DEEPSEEK_FLASH_MODEL_PROFILE } from "./deepseek-flash.generated.js";
+import { DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE } from "./deepseek-v4-flash-vision-exp.generated.js";
 import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
 import { DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./deepseek-v4-pro.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
@@ -107,6 +108,10 @@ const hostBindings: readonly HostBinding[] = [
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
+  [
+    DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE,
+    { canonicalModelId: "deepseek-v4-flash-vision-exp" },
+  ],
   [DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
   [DEEPSEEK_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-flash" }],
 ];
