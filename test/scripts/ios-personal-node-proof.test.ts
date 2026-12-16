@@ -1,6 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { CompilerInputSnapshot } from "../../scripts/lib/compiler-input-snapshot.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+const diagnosticRoots = useAutoCleanupTempDirTracker(afterEach);
 
 describe.skipIf(process.platform === "win32")(
   "iOS personal-node native result qualification",
@@ -445,7 +450,7 @@ class Child:
             if mode == "observer-unavailable": raise OSError("PRIVATE_SENTINEL")
             if mode == "observer-exit": self.returncode = 1
             observer = self
-            pathlib.Path(args[-1], "worker-preparation.json").write_text('[{"event":"retained-observation"}]')
+            pathlib.Path(args[-1], "worker-preparation.log").write_text('[{"event":"retained-observation"}]')
         elif mode == "spawn-failed": raise OSError("primary-spawn-failed")
     def wait(self, timeout=None):
         events.append(["observer-wait" if self.observer else "primary-wait", timeout])
@@ -633,12 +638,13 @@ with tempfile.TemporaryDirectory() as scratch:
         return types.SimpleNamespace(stdout=output, returncode=0)
     proof.subprocess.run = run
     proof.observe_preparation(directory)
-    text = (directory / "worker-preparation.json").read_text()
+    text = (directory / "worker-preparation.log").read_text()
     records = json.loads(text)
     rows = [row for record in records for row in record.get("processes", [])]
     stacks = [record for record in records if record["event"] == "stack"]
     print(json.dumps({"elapsed":clock,"sampleTimes":samples,"events":[record["event"] for record in records],
                       "pids":sorted({row["pid"] for row in rows}),
+                      "files":sorted(entry.name for entry in directory.iterdir() if entry.is_file()),
                       "roles":sorted({row["role"] for row in rows if "role" in row}),
                       "resources":sorted({(row["pid"],row["state"],row["cpuPercent"],row["rssKiB"]) for row in rows}),
                       "nodeHashes":sorted({row["sha256"] for row in rows if "sha256" in row}),
@@ -657,6 +663,7 @@ with tempfile.TemporaryDirectory() as scratch:
       elapsed: number;
       sampleTimes: number[];
       pids: number[];
+      files: string[];
       roles: string[];
       resources: (string | number)[][];
       nodeHashes: string[];
@@ -668,6 +675,22 @@ with tempfile.TemporaryDirectory() as scratch:
     };
     expect(observed.secretsAbsent).toBe(true);
     expect(observed.unrelatedArgsQueried).toBe(false);
+    if (mode === "capture") {
+      const root = diagnosticRoots.make("preparation-observation-cache-");
+      const directory = path.join(root, "apps/ios/build/LifecycleTestResults/PersonalNode-fixture");
+      mkdirSync(directory, { recursive: true });
+      const signature = () =>
+        new CompilerInputSnapshot(root, {
+          toolchainFiles: [],
+          generatorInputs: [],
+        }).environmentSignature(["fixture-compiler"]);
+      const before = signature();
+      for (const file of observed.files) {
+        expect(path.basename(file)).toBe(file);
+        writeFileSync(path.join(directory, file), "fixture");
+      }
+      expect(signature()).toBe(before);
+    }
     expect(observed.elapsed).toBeLessThanOrEqual(300);
     if (mode === "ps-unavailable") {
       expect(observed.events).toContain("unavailable");

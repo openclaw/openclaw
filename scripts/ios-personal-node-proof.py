@@ -158,7 +158,7 @@ def stop_preparation_observer(observer, log):
     except Exception as error:
         preparation_observer_status(log, "unavailable", stage="stop", errorType=type(error).__name__)
     try:
-        with (Path(log.name).parent / "worker-preparation.json").open("rb") as data:
+        with (Path(log.name).parent / "worker-preparation.log").open("rb") as data:
             contents = data.read(3 * 1024 * 1024 + 1)
         if len(contents) > 3 * 1024 * 1024:
             raise ValueError("Observation size limit")
@@ -228,7 +228,7 @@ def observe_preparation(directory):
         records.append(value)
         temporary = directory / "worker-preparation.tmp"
         temporary.write_text(json.dumps(records))
-        temporary.replace(directory / "worker-preparation.json")
+        temporary.replace(directory / "worker-preparation.log")
     def stopped(*_):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stopped)
