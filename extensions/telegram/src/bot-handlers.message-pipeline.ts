@@ -199,21 +199,29 @@ export function createTelegramMessagePipeline({
       caption_entities: node.sourceMessage.caption_entities,
     };
   };
-  const refreshBufferedMessage = async <T extends { ctx: TelegramContext; msg: Message }>(
-    entry: T,
-    agentId: string,
-  ): Promise<T> => {
-    const msg = await readMessageEdit(entry.msg);
-    if (!msg || msg === entry.msg) {
-      return entry;
+  const refreshBufferedMessages = async <T extends { ctx: TelegramContext; msg: Message }>(
+    entries: T[],
+    agentId: string | undefined,
+    assemble: (messages: readonly Message[]) => ReturnType<typeof getTelegramTextParts>,
+  ): Promise<T[]> => {
+    const refreshed = await Promise.all(
+      entries.map(async (entry) => {
+        const msg = await readMessageEdit(entry.msg);
+        return msg && msg !== entry.msg
+          ? { ...entry, msg, ctx: buildSyntheticContext(entry.ctx, msg) }
+          : entry;
+      }),
+    );
+    if (refreshed.every((entry, index) => entry === entries[index])) {
+      return entries;
     }
     const commandOptions = {
-      botUsername: entry.ctx.me?.username,
+      botUsername: entries[0]?.ctx.me?.username,
       channel: "telegram",
       agentId,
     };
-    for (const source of [entry.msg, msg]) {
-      const parts = getTelegramTextParts(source);
+    for (const source of [entries, refreshed]) {
+      const parts = assemble(source.map((entry) => entry.msg));
       const text = projectChannelCommandText(
         renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
       );
@@ -222,10 +230,10 @@ export function createTelegramMessagePipeline({
         isAbortRequestText(text, commandOptions) ||
         (await hasExecutableCommand(text, readConfig(), commandOptions))
       ) {
-        return entry;
+        return entries;
       }
     }
-    return { ...entry, msg, ctx: buildSyntheticContext(entry.ctx, msg) };
+    return refreshed;
   };
   const replayGuard = createTelegramMessageDispatchReplayGuard({
     onDiskError: (error) => {
@@ -743,7 +751,7 @@ export function createTelegramMessagePipeline({
   };
 
   return {
-    refreshBufferedMessage,
+    refreshBufferedMessages,
     resolveMediaRuntime,
     mergeDispatchDedupeClaims,
     releaseDispatchDedupeClaims,

@@ -2,7 +2,6 @@ import type { Message } from "grammy/types";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
-  type ChannelCommandSource,
   implicitMentionKindWhen,
   matchesMentionWithExplicit,
   resolveInboundMentionDecision,
@@ -147,7 +146,7 @@ export function createTelegramInboundMedia({
     settleSpooledReplayParticipants,
     resolveTelegramSessionState,
     processMessageWithReplyChain,
-    refreshBufferedMessage,
+    refreshBufferedMessages,
   } = message;
   const timeoutMs =
     typeof opts.testTimings?.mediaGroupFlushMs === "number" &&
@@ -335,9 +334,6 @@ export function createTelegramInboundMedia({
   const processMediaGroup = async (entry: BufferedMediaGroupEntry) => {
     try {
       const finalIngressMessageId = entry.messages.at(-1)?.msg.message_id;
-      entry.messages = await Promise.all(
-        entry.messages.map((item) => refreshBufferedMessage(item, entry.agentId)),
-      );
       entry.messages.sort((a, b) => a.msg.message_id - b.msg.message_id);
       let primary =
         entry.messages.find((item) => item.msg.caption || item.msg.text) ?? entry.messages[0];
@@ -346,43 +342,47 @@ export function createTelegramInboundMedia({
         settleSpooledReplayParticipants(entry.spooledReplayParticipants, { kind: "skipped" });
         return;
       }
-      const captionParts = entry.messages
-        .map(({ msg }) => msg)
-        .filter((msg) => getTelegramTextParts(msg).text.trim());
-      let preparedCommandSource: ChannelCommandSource | undefined;
-      if (captionParts.length > 1) {
-        const botUsername = primary.ctx.me?.username;
-        const commandCaptionIndex = captionParts.findIndex((msg) =>
-          hasControlCommand(getTelegramTextParts(msg).text, entry.authorizationCfg, {
-            botUsername,
-          }),
-        );
-        if (commandCaptionIndex > 0) {
-          const [commandCaption] = captionParts.splice(commandCaptionIndex, 1);
-          if (commandCaption) {
-            captionParts.unshift(commandCaption);
+      const botUsername = primary.ctx.me?.username;
+      const assembleCaptions = (messages: readonly Message[]) => {
+        const captionParts = messages.filter((msg) => getTelegramTextParts(msg).text.trim());
+        if (captionParts.length > 1) {
+          const commandCaptionIndex = captionParts.findIndex((msg) =>
+            hasControlCommand(getTelegramTextParts(msg).text, entry.authorizationCfg, {
+              botUsername,
+            }),
+          );
+          if (commandCaptionIndex > 0) {
+            const [commandCaption] = captionParts.splice(commandCaptionIndex, 1);
+            if (commandCaption) {
+              captionParts.unshift(commandCaption);
+            }
           }
         }
-        const {
-          text: caption,
-          entities: captionEntities,
-          commandSource,
-        } = joinTelegramTextParts(captionParts, "\n");
-        preparedCommandSource = commandSource;
-        const combinedMessage = {
-          ...primary.msg,
-          text: undefined,
-          entities: undefined,
-          caption,
-          caption_entities: captionEntities.length ? captionEntities : undefined,
-        } as Message;
-        const combinedContext = Object.create(primary.ctx) as TelegramContext;
-        Object.defineProperty(combinedContext, "message", {
-          value: combinedMessage,
-          enumerable: true,
-        });
-        primary = { ctx: combinedContext, msg: combinedMessage };
-      }
+        return joinTelegramTextParts(captionParts, "\n");
+      };
+      entry.messages = await refreshBufferedMessages(
+        entry.messages,
+        entry.agentId,
+        assembleCaptions,
+      );
+      const {
+        text: caption,
+        entities: captionEntities,
+        commandSource: preparedCommandSource,
+      } = assembleCaptions(entry.messages.map(({ msg }) => msg));
+      const combinedMessage = {
+        ...primary.msg,
+        text: undefined,
+        entities: undefined,
+        caption,
+        caption_entities: captionEntities.length ? captionEntities : undefined,
+      } as Message;
+      const combinedContext = Object.create(primary.ctx) as TelegramContext;
+      Object.defineProperty(combinedContext, "message", {
+        value: combinedMessage,
+        enumerable: true,
+      });
+      primary = { ctx: combinedContext, msg: combinedMessage };
       const mediaDisposition = await resolveUnaddressedGroupMediaDisposition({
         ...entry,
         ...primary,

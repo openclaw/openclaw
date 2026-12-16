@@ -593,6 +593,140 @@ describe("Telegram durable ingress coalescing", () => {
     },
   );
 
+  it.for([
+    {
+      kind: "album argument",
+      captions: ["/think", "high"],
+      edited: "low",
+      expected: "/think\nhigh",
+    },
+    {
+      kind: "reordered album argument",
+      captions: ["high", "/think"],
+      edited: "low",
+      expected: "/think\nhigh",
+      editFirst: true,
+    },
+    {
+      kind: "album directive",
+      captions: ["/etc/openclaw", "Please review"],
+      edited: "Please review /think high",
+      expected: "/etc/openclaw\nPlease review",
+    },
+    {
+      kind: "text directive",
+      captions: ["/etc/openclaw", "Please review"],
+      edited: "Please review /think high",
+      expected: "/etc/openclaw\nPlease review",
+    },
+  ])("preserves assembled commands for a pre-flush $kind edit", async (testCase, { signal }) => {
+    const { monitor } = await createMonitor({
+      config: { channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } } },
+    });
+    useIngressTimers();
+    const updates = testCase.captions.map((caption, index) =>
+      testCase.kind === "text directive"
+        ? textUpdate({ updateId: 731 + index, messageId: 1 + index, text: caption })
+        : photoUpdate({ updateId: 731 + index, messageId: 1 + index, caption }),
+    );
+    const edited = updates[testCase.editFirst ? 0 : 1]!.message;
+    monitor.start();
+    try {
+      for (const update of updates) {
+        await monitor.admit(update);
+        await monitor.waitForIdle();
+      }
+      await monitor.admit({
+        update_id: 733,
+        edited_message: {
+          ...edited,
+          edit_date: edited.date,
+          ...(testCase.kind === "text directive"
+            ? { text: testCase.edited }
+            : { caption: testCase.edited }),
+        },
+      });
+      await monitor.waitForIdle();
+      expect(downstreamTurns).not.toHaveBeenCalled();
+      const dispatched = captureNextDownstreamTurn();
+      await vi.advanceTimersByTimeAsync(300);
+      const turn = await withinTest(dispatched, signal);
+      await monitor.waitForDeferredClaims();
+      expect(turn.CommandBody).toBe(testCase.expected);
+      expect(turn.RawBody).toBe(testCase.expected);
+      expect(runtimeErrors).toEqual([]);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it.for(["added", "removed"] as const)(
+    "keeps the album anchor when a caption is $0",
+    async (kind, { signal }) => {
+      const reaction = createDeferred<unknown>();
+      const { monitor, bot } = await createMonitor({
+        config: {
+          messages: { ackReaction: "👀", ackReactionScope: "all" },
+          channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+        },
+      });
+      bot.api.config.use(async (previous, method, payload, requestSignal) => {
+        if (method === "setMessageReaction") {
+          reaction.resolve(payload);
+        }
+        return await previous(method, payload, requestSignal);
+      });
+      useIngressTimers();
+      const updates = [kind === "added" ? undefined : "First caption", "Second caption"].map(
+        (caption, index) => {
+          const update = photoUpdate({ updateId: 741 + index, messageId: 1 + index, caption });
+          Object.assign(update.message, {
+            reply_to_message: textUpdate({
+              updateId: 700 + index,
+              messageId: 91 + index,
+              text: `Reply target ${index + 1}`,
+            }).message,
+          });
+          return update;
+        },
+      );
+      const original = updates[0]!.message;
+      monitor.start();
+      try {
+        for (const update of updates) {
+          await monitor.admit(update);
+          await monitor.waitForIdle();
+        }
+        await monitor.admit({
+          update_id: 743,
+          edited_message: {
+            ...original,
+            edit_date: original.date,
+            caption: kind === "added" ? "New caption" : "",
+          },
+        });
+        await monitor.waitForIdle();
+        const dispatched = captureNextDownstreamTurn();
+        await vi.advanceTimersByTimeAsync(300);
+        const turn = await withinTest(dispatched, signal);
+        await monitor.waitForDeferredClaims();
+        const anchorId = kind === "added" ? 2 : 1;
+        expect(turn).toMatchObject({
+          RawBody: kind === "added" ? "New caption\nSecond caption" : "Second caption",
+          MessageSid: "2",
+          ProviderUpdateId: kind === "added" ? "742" : "741",
+          ReplyToId: String(90 + anchorId),
+          ReplyToBody: `Reply target ${anchorId}`,
+        });
+        expect(await withinTest(reaction.promise, signal)).toMatchObject({ message_id: anchorId });
+        expect(turn.media).toHaveLength(2);
+        expect(runtimeErrors).toEqual([]);
+      } finally {
+        await monitor.stop();
+      }
+    },
+  );
+
   it("keeps an album retryable when its media is replaced before hydration", async ({ signal }) => {
     const failed = createDeferred<unknown>();
     const { monitor } = await createMonitor({

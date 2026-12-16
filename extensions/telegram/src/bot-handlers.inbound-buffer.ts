@@ -86,7 +86,7 @@ export function createTelegramInboundBuffers({
     releaseDispatchDedupeClaims,
     settleSpooledReplayParticipants,
     processMessageWithReplyChain,
-    refreshBufferedMessage,
+    refreshBufferedMessages,
     resolveMediaRuntime,
   } = message;
   const readConfig = createRuntimeConfigReader(cfg);
@@ -191,8 +191,22 @@ export function createTelegramInboundBuffers({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
-            const refreshed = await Promise.all(
-              bufferedEntries.map((entry) => refreshBufferedMessage(entry, entry.agentId)),
+            const assembleText = (messages: readonly Message[]) =>
+              joinTelegramTextParts(
+                messages,
+                bufferedEntries.at(-1)?.debounceLane === "forward"
+                  ? "\n"
+                  : (previous) => {
+                      const previousEntry = bufferedEntries.find(
+                        (entry) => entry.msg.message_id === previous.message_id,
+                      );
+                      return previousEntry && isNearLimit(previousEntry) ? "" : "\n";
+                    },
+              );
+            const refreshed = await refreshBufferedMessages(
+              bufferedEntries,
+              bufferedEntries[0]?.agentId,
+              assembleText,
             );
             const entries = await hydrateBufferedMedia(refreshed, participants);
             const first = entries[0];
@@ -203,19 +217,7 @@ export function createTelegramInboundBuffers({
             const batched = entries.length > 1;
             const original = batched ? undefined : first.ctx.update?.message;
             const messages = entries.map((entry) => entry.msg);
-            const textParts = batched
-              ? joinTelegramTextParts(
-                  messages,
-                  last.debounceLane === "forward"
-                    ? "\n"
-                    : (previous) => {
-                        const previousEntry = bufferedEntries.find(
-                          (entry) => entry.msg.message_id === previous.message_id,
-                        );
-                        return previousEntry && isNearLimit(previousEntry) ? "" : "\n";
-                      },
-                )
-              : undefined;
+            const textParts = batched ? assembleText(messages) : undefined;
             const allMedia = batched ? entries.flatMap((entry) => entry.allMedia) : first.allMedia;
             const dispatchDedupeClaims = batched
               ? mergeDispatchDedupeClaims(...entries.map((entry) => entry.dispatchDedupeClaims))
