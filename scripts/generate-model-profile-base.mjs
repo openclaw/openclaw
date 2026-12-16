@@ -62,6 +62,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", canonicalModelId: "gemini-3.5-flash", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_3_6_FLASH",
+    "extensions/google/model-profiles/gemini-3-6-flash.yml",
+    { provider: "google", canonicalModelId: "gemini-3.6-flash", defaultThinkingLevels: ["medium"] },
+  ],
+  [
     "GOOGLE_GEMINI_3_7_FLASH",
     "extensions/google/model-profiles/gemini-3-7-flash.yml",
     { provider: "google", canonicalModelId: "gemini-3.7-flash", defaultThinkingLevels: ["medium"] },
@@ -231,6 +236,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "xai", model: "grok-4.3", scope: "catalog" },
   ],
   [
+    "XAI_GROK_FRONTIER",
+    "extensions/xai/model-profiles/grok-frontier.yml",
+    { provider: "xai", model: ["grok-4.5", "grok-4.6", "grok-4.7"], scope: "catalog" },
+  ],
+  [
     "MISTRAL_REALTIME_TRANSCRIPTION",
     "extensions/mistral/model-profiles/realtime-transcription.yml",
     {
@@ -365,7 +375,12 @@ const profileSources = /** @type {const} */ ([
   [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
-    { selector: { canonicalModelId: "glm-5.2" } },
+    {
+      provider: "zai",
+      canonicalModelId: "glm-5.2",
+      defaultThinkingLevels: ["off", "low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "BASETEN_DEEPSEEK_V41_FLASH",
@@ -421,6 +436,11 @@ const profileSources = /** @type {const} */ ([
       model: ["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"],
       scope: "catalog",
     },
+  ],
+  [
+    "MISTRAL_ZAI_GLM_53",
+    "extensions/mistral/model-profiles/zai-glm-5-3.yml",
+    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
   ],
   [
     "VOLCENGINE_SPEECH",

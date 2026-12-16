@@ -12,6 +12,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { showToast } from "../../lib/toast.ts";
 
 type AgentFileVersion = { hash: string } | { missing: true };
+type SaveObserver = { onSaving?: (saving: boolean) => void };
 
 export type AgentFileOutcome =
   | { result: boolean; error?: never }
@@ -104,7 +105,7 @@ async function requestAgentFile(
         resolution?: "draft" | "hash";
         onConflictResolved?: () => void;
       }
-    | { kind: "write"; content: string; canToastStartTimeout?: () => boolean },
+    | ({ kind: "write"; content: string; canToastStartTimeout?: () => boolean } & SaveObserver),
 ): Promise<boolean> {
   const saving = operation.kind === "write";
   const busy = saving ? "agentFileSaving" : "agentFilesLoading";
@@ -142,6 +143,8 @@ async function requestAgentFile(
   state.agentFileOutcome = completion.promise;
   if (!saving) {
     state.agentFileRead = completion.promise;
+  } else {
+    operation.onSaving?.(true);
   }
   state[busy] = true;
   try {
@@ -231,6 +234,7 @@ async function requestAgentFile(
     if (isConnected()) {
       if (saving) {
         advanceWriteRevision();
+        operation.onSaving?.(false);
       }
       state[busy] = false;
     }
@@ -272,6 +276,7 @@ async function overwriteAgentFile(
   agentId: string,
   name: string,
   content: string,
+  onSaving: (saving: boolean) => void,
   onConflictResolved?: () => void,
 ): Promise<boolean> {
   const client = state.client;
@@ -292,7 +297,7 @@ async function overwriteAgentFile(
   ) {
     return false;
   }
-  return await requestAgentFile(state, agentId, name, { kind: "write", content });
+  return await requestAgentFile(state, agentId, name, { kind: "write", content, onSaving });
 }
 
 export function createAgentFilePanel(
@@ -306,6 +311,7 @@ export function createAgentFilePanel(
     isCurrent: (client: GatewayBrowserClient, generation: number, agentId: string) => boolean;
   },
 ) {
+  let savingFile: string | null = null;
   async function selectDefault(agentId: string, force = false) {
     const files = state.agentFilesList?.files ?? [];
     if (!state.agentFileActive || !files.some((file) => file.name === state.agentFileActive)) {
@@ -349,11 +355,19 @@ export function createAgentFilePanel(
     }
     state.agentFilesList = list ?? agents.files(agentId).list;
     if (list) {
+      if (force) {
+        const pending = state.agentFileSaving && savingFile;
+        const keep = new Set([state.agentFileActive, state.agentFileConflict, pending]);
+        const editors = Object.entries(state.agentFileEditors);
+        const retained = editors.filter(([name, file]) => keep.has(name) || isAgentFileDirty(file));
+        state.agentFileEditors = Object.fromEntries(retained);
+      }
       await selectDefault(agentId, force);
     }
   }
 
   function invalidate() {
+    savingFile = null;
     state.agentFilesLoading = false;
     state.agentFileRead = null;
     state.agentFileOutcome = null;
@@ -379,18 +393,23 @@ export function createAgentFilePanel(
         }
         const content =
           state.agentFileEditors[name]?.draft ?? state.agentFileEditors[name]?.content ?? "";
+        const onSaving = (saving: boolean) => {
+          savingFile = saving ? name : null;
+        };
         if (overwrite) {
           return overwriteAgentFile(
             state,
             selectedAgentId,
             name,
             content,
+            onSaving,
             overwrite.onConflictResolved,
           );
         }
         return requestAgentFile(state, selectedAgentId, name, {
           kind: "write",
           content,
+          onSaving,
           canToastStartTimeout:
             state.agentFileConflict === name
               ? undefined

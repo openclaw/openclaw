@@ -13,6 +13,10 @@ export const GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-3-5-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b41636dcbdb50f6a89639bb2a6432d4baa7691d6/src/auto-reply/thinking.ts","revision":"b41636dcbdb50f6a89639bb2a6432d4baa7691d6"}]},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+export const GOOGLE_GEMINI_3_6_FLASH_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-3-6-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/1c36928b4495234a6685a4428086eaa58d6ede89/src/auto-reply/thinking.ts","revision":"1c36928b4495234a6685a4428086eaa58d6ede89"},{"uri":"https://github.com/openclaw/openclaw/blob/1c36928b4495234a6685a4428086eaa58d6ede89/extensions/google/provider-policy.ts#L148-L179","revision":"1c36928b4495234a6685a4428086eaa58d6ede89"}]},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 export const GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-3-7-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/88f780305ece8ddd407decca77bbf6b55440e8b3/src/auto-reply/thinking.ts","revision":"88f780305ece8ddd407decca77bbf6b55440e8b3"}]},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -35,6 +39,10 @@ export const ANTHROPIC_SONNET_55_MODEL_PROFILE = JSON.parse(
 
 export const XAI_GROK_43_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"xai-grok-4-3","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/xai/openclaw.plugin.json","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"},{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/xai/provider-policy-api.ts","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["xai"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"low"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+export const XAI_GROK_FRONTIER_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"xai-grok-frontier","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/56b2108db3e81a900fbcd31dd4dff83388076e2e/extensions/xai/openclaw.plugin.json","revision":"56b2108db3e81a900fbcd31dd4dff83388076e2e"},{"uri":"https://github.com/openclaw/openclaw/blob/56b2108db3e81a900fbcd31dd4dff83388076e2e/extensions/xai/provider-policy-api.ts","revision":"56b2108db3e81a900fbcd31dd4dff83388076e2e"}]},"extends":"openclaw/base","appliesTo":{"providers":["xai"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 export const AMAZON_BEDROCK_ERGO_MODEL_PROFILE = JSON.parse(
@@ -127,6 +135,10 @@ export const MISTRAL_SMALL_4_MODEL_PROFILE = JSON.parse(
 
 export const MISTRAL_LARGE_4_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"mistral-large-4","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/c70c6fa3f85232e7ae13fd5721a46e8bb1e85487/extensions/mistral/openclaw.plugin.json#L68-L150","revision":"c70c6fa3f85232e7ae13fd5721a46e8bb1e85487"}]},"extends":"openclaw/base","appliesTo":{"providers":["mistral"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+export const MISTRAL_ZAI_GLM_53_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"mistral-zai-glm-5-3","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/225a00ce67b01a83883764f06d471f5738919533/extensions/mistral/openclaw.plugin.json#L349-L404","revision":"225a00ce67b01a83883764f06d471f5738919533"}]},"extends":"openclaw/base","appliesTo":{"providers":["mistral"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 export const ZAI_GLM_53_MODEL_PROFILE = JSON.parse(
