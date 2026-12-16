@@ -220,6 +220,53 @@ describe("retireTelegramStreamPreviewAcrossAccounts", () => {
     }
   });
 
+  it("fences a cold sibling channel replay with the bounded cache key", async () => {
+    const channelChat = { id: -100998, type: "channel" as const, title: "News" };
+    await cacheFor("default").record({
+      accountId: "default",
+      chatId: channelChat.id,
+      msg: message(13, "draft", channelChat),
+      historyEligible: true,
+    });
+    await retireTelegramStreamPreviewAcrossAccounts({
+      cfg,
+      originAccountId: "default",
+      chatId: channelChat.id,
+      messageId: 13,
+      chatType: "channel",
+    });
+
+    const sibling = cacheFor("secondary");
+    await sibling.record({
+      accountId: "secondary",
+      chatId: channelChat.id,
+      msg: message(13, "draft", channelChat),
+      historyEligible: true,
+    });
+    await sibling.record({
+      accountId: "secondary",
+      chatId: channelChat.id,
+      msg: message(14, "ordinary post", channelChat),
+      historyEligible: true,
+    });
+    expect(
+      (
+        await sibling.readHistory({ accountId: "secondary", chatId: channelChat.id, limit: 10 })
+      ).messages.map((node) => node.messageId),
+    ).toEqual(["14"]);
+
+    resetTelegramMessageCacheForTest();
+    const reopened = cacheFor("secondary");
+    expect(
+      await reopened.get({ accountId: "secondary", chatId: channelChat.id, messageId: "13" }),
+    ).toBeNull();
+    expect(
+      (
+        await reopened.readHistory({ accountId: "secondary", chatId: channelChat.id, limit: 10 })
+      ).messages.map((node) => node.messageId),
+    ).toEqual(["14"]);
+  });
+
   it("stays account-local when the chat type is unknown", async () => {
     for (const accountId of ["default", "secondary"]) {
       const cache = cacheFor(accountId);

@@ -68,6 +68,13 @@ export type TelegramMessageCache = {
     accountId: string;
     chatId: string | number;
     messageId: string | number;
+    chatType?: string;
+  }) => Promise<boolean>;
+  isRetired?: (params: {
+    accountId: string;
+    chatId: string | number;
+    messageId: string | number;
+    chatType?: string;
   }) => Promise<boolean>;
   recentBefore: (params: {
     accountId: string;
@@ -223,6 +230,7 @@ function hydrateMessageCacheBucket(
   maxMessages: number,
   scopeKey?: string,
   excludeGroups = false,
+  wasRetired?: (key: string) => Promise<boolean>,
 ): Promise<void> {
   bucket.hydratePromise ??= (async () => {
     let storeEntries: Array<{ key: string; value: unknown }> = [];
@@ -246,6 +254,9 @@ function hydrateMessageCacheBucket(
         continue;
       }
       for (const entry of parsePersistedCacheValue(key, value)) {
+        if (wasRetired && (await wasRetired(entry.key))) {
+          continue;
+        }
         bucket.chatRetention?.set(entry.key.slice(0, entry.key.lastIndexOf(":") + 1), "bounded");
         upsertCachedMessageNode({
           messages: bucket.messages,
@@ -479,8 +490,12 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     return true;
   };
 
-  const usesRetainedHistory = (accountId: string, chatId: string | number): boolean => {
-    if (!hasRetainedStore) {
+  const usesRetainedHistory = (
+    accountId: string,
+    chatId: string | number,
+    chatType?: string,
+  ): boolean => {
+    if (!hasRetainedStore || chatType === "channel") {
       return false;
     }
     const prefix = telegramMessageCacheKeyPrefix({ scopeKey, accountId, chatId });
@@ -488,11 +503,27 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     return retention === "retained" || (retention === undefined && String(chatId).startsWith("-"));
   };
 
+  const retirementIdentity = (
+    accountId: string,
+    chatId: string | number,
+    messageId: string | number,
+    chatType?: string,
+  ) => {
+    const retained = usesRetainedHistory(accountId, chatId, chatType);
+    const id = retained ? retainedMessageId(String(messageId)) : String(messageId);
+    return {
+      retained,
+      key: id
+        ? `${telegramMessageCacheKeyPrefix({ scopeKey, accountId, chatId })}${id}`
+        : undefined,
+    };
+  };
+
   const get: TelegramMessageCache["get"] = async ({ accountId, chatId, messageId }) => {
     if (!messageId) {
       return null;
     }
-    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
+    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore, wasRetired);
     if (usesRetainedHistory(accountId, chatId)) {
       const id = retainedMessageId(messageId);
       if (!id) {
@@ -516,15 +547,15 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     accountId,
     chatId,
     messageId,
+    chatType,
   }) => {
-    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
-    if (usesRetainedHistory(accountId, chatId)) {
-      const id = retainedMessageId(String(messageId));
-      if (!id) {
-        return false;
-      }
+    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore, wasRetired);
+    const { retained, key } = retirementIdentity(accountId, chatId, messageId, chatType);
+    if (!key) {
+      return false;
+    }
+    if (retained) {
       const store = await openRetainedStore();
-      const key = `${telegramMessageCacheKeyPrefix({ scopeKey, accountId, chatId })}${id}`;
       return withKeyWriter(key, async () => {
         await markRetired(key);
         let observation = await store.observe(key);
@@ -546,7 +577,6 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
         }
       });
     }
-    const key = `${telegramMessageCacheKeyPrefix({ scopeKey, accountId, chatId })}${String(messageId)}`;
     return withKeyWriter(key, async () => {
       await markRetired(key);
       let removed = messages.delete(key);
@@ -588,7 +618,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     const matches = (node: TelegramCachedMessageNode) =>
       node.threadId === thread && (!options.historyOnly || node.historyEligible === true);
     const prefix = telegramMessageCacheKeyPrefix({ scopeKey, ...options });
-    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
+    await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore, wasRetired);
     if (usesRetainedHistory(options.accountId, options.chatId)) {
       const store = await openRetainedStore();
       let keyStartInclusive = `${prefix}${String(minId).padStart(10, "0")}`;
@@ -642,6 +672,10 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
   };
 
   return {
+    isRetired: async ({ accountId, chatId, messageId, chatType }) => {
+      const { key } = retirementIdentity(accountId, chatId, messageId, chatType);
+      return key ? wasRetired(key) : false;
+    },
     record: async ({
       accountId,
       botUserId,
@@ -655,7 +689,13 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       const retained = hasRetainedStore && isGroupMessage(msg);
       const store = retained ? await openRetainedStore() : undefined;
       if (!retained) {
-        await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
+        await hydrateMessageCacheBucket(
+          bucket,
+          maxMessages,
+          scopeKey,
+          hasRetainedStore,
+          wasRetired,
+        );
       }
       const threadBinding = createTelegramMessageThreadBinding(providerObservedThread);
       const observations = normalizeMessageNodes(msg, {
@@ -727,7 +767,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       return recordedEntry;
     },
     recordResolvedMedia: async ({ accountId, botUserId, chatId, messageId, media }) => {
-      await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
+      await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore, wasRetired);
       const resolvedMedia = parseTelegramResolvedMedia(media);
       if (!resolvedMedia) {
         throw new Error(`Telegram message ${messageId} has invalid resolved media`);
@@ -877,11 +917,22 @@ export async function buildTelegramReplyChain(params: {
   }
   const get = (messageId: string) =>
     params.cache.get({ accountId: params.accountId, chatId: params.chatId, messageId });
+  const checkRetired = async (messageId: string) =>
+    (await params.cache.isRetired?.({
+      accountId: params.accountId,
+      chatId: params.chatId,
+      messageId,
+      chatType: params.msg.chat?.type,
+    })) ?? false;
   const maxDepth = TELEGRAM_REPLY_CHAIN_MAX_DEPTH;
   const visited = new Set<string>();
   const chain: TelegramCachedMessageNode[] = [];
   let current: TelegramCachedMessageNode | null = await get(String(replyMessage.message_id));
-  if (!current && params.msg.reply_to_message) {
+  if (
+    !current &&
+    params.msg.reply_to_message &&
+    !(await checkRetired(String(replyMessage.message_id)))
+  ) {
     current = normalizeMessageNode(params.msg.reply_to_message, {
       threadId:
         parseTelegramMessageThreadId(params.msg.reply_to_message.message_thread_id) ??
@@ -902,15 +953,21 @@ export async function buildTelegramReplyChain(params: {
       break;
     }
     const storedReply = await get(current.replyToId);
-    current =
-      storedReply ??
-      (embeddedReply && String(embeddedReply.message_id) === current.replyToId
-        ? normalizeMessageNode(embeddedReply, {
-            threadId:
-              parseTelegramMessageThreadId(embeddedReply.message_thread_id) ??
-              parseTelegramMessageThreadId(current.threadId),
-          })
-        : null);
+    if (storedReply) {
+      current = storedReply;
+    } else if (
+      embeddedReply &&
+      String(embeddedReply.message_id) === current.replyToId &&
+      !(await checkRetired(current.replyToId))
+    ) {
+      current = normalizeMessageNode(embeddedReply, {
+        threadId:
+          parseTelegramMessageThreadId(embeddedReply.message_thread_id) ??
+          parseTelegramMessageThreadId(current.threadId),
+      });
+    } else {
+      current = null;
+    }
   }
 
   return chain;

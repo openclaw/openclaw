@@ -136,6 +136,24 @@ describe("telegram message cache", () => {
     );
   });
 
+  it("does not rehydrate a retired embedded reply", async () => {
+    const preview = message(17, "Preview");
+    await record(reply(18, "Answer", preview), { historyEligible: true });
+
+    expect(await cache.retireMessage({ accountId: "default", chatId: 7, messageId: 17 })).toBe(
+      true,
+    );
+    expect(await get("17")).toBeNull();
+
+    reopen();
+    expect(await get("17")).toBeNull();
+    expect(
+      (await cache.recentBefore({ accountId, chatId, messageId: "19", limit: 10 })).map(
+        (node) => node.messageId,
+      ),
+    ).toEqual(["18"]);
+  });
+
   it("retires a message given a numeric message id and leaves other chats untouched", async () => {
     const group = { id: -1001, type: "supergroup" as const, title: "Local group" };
     await record(message(5, "Ada"));

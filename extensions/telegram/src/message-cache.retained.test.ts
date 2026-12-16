@@ -418,6 +418,22 @@ describe("Telegram retained message history", () => {
     );
   });
 
+  it("does not use a retired embedded reply as a reply-chain fallback", async () => {
+    const cache = createCache();
+    const preview = message(17);
+    await record(cache, reply(18, preview));
+    expect(await cache.retireMessage({ accountId, chatId, messageId: 17 })).toBe(true);
+
+    const chain = await buildTelegramReplyChain({
+      cache,
+      accountId,
+      chatId,
+      msg: reply(19, reply(18, preview)),
+    });
+
+    expect(chain.map((node) => node.messageId)).toEqual(["18"]);
+  });
+
   it("retires a persisted preview after its memory entry was evicted", async () => {
     const privateChat = { id: 7, type: "private" as const, first_name: "Ada" };
     const dmPrefix = `${scopeKey}:${accountId}:7:`;

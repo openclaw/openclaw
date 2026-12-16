@@ -37,6 +37,7 @@ export async function retireTelegramStreamPreviewAcrossAccounts(params: {
           accountId,
           chatId: params.chatId,
           messageId: params.messageId,
+          chatType: params.chatType,
         });
       } catch (error) {
         logVerbose(
