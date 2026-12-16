@@ -197,3 +197,24 @@ it("names denied children only while every remaining child is one", () => {
   fixture.exit(4242);
   expect(fixture.owner.deniedOnly()).toEqual([]);
 });
+
+it("stops treating a child as denied once a later signal reaches it", () => {
+  const owner = acquireLinuxChildSubreaper();
+  proc.children = "4242";
+  native.inspectChildWaitState.mockImplementation((pid?: number) =>
+    pid === 4242 || pid === undefined ? { kind: "running" } : { kind: "none" },
+  );
+  const kill = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+    if (signal === "SIGTERM") {
+      throw errno("EPERM");
+    }
+    return true;
+  });
+
+  expect(owner.drain("SIGTERM")).toBe(false);
+  expect(owner.denied()).toEqual([4242]);
+  expect(owner.drain("SIGKILL")).toBe(false);
+  expect(kill).toHaveBeenLastCalledWith(4242, "SIGKILL");
+  expect(owner.denied()).toEqual([]);
+  expect(owner.deniedOnly()).toEqual([]);
+});

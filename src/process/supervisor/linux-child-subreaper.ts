@@ -135,6 +135,10 @@ export function acquireLinuxChildSubreaper() {
         ) {
           try {
             process.kill(pid, signal);
+            // Only the latest signal result counts: a child that refused SIGTERM
+            // but took SIGKILL is signalable now, so it is waited for and reaped
+            // like any other instead of being treated as denied.
+            deniedChildren.delete(pid);
           } catch (error) {
             // A subreaper adopts every orphaned descendant, including one that
             // changed uid (sudo, a setuid helper, a sandbox that drops
