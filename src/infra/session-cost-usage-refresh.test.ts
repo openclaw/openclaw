@@ -1195,3 +1195,77 @@ test("keeps same-agent refreshes owned by independent scopes", async ({
   await second.drain();
   expect(completed).toEqual(["first", "second"]);
 });
+
+it.for(["coalesced", "immediate"] as const)(
+  "preserves a %s append's priority after a busy retry with a live sibling reader",
+  async (mode) => {
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const journal = await import("../state/agent-deletion-journal.read.js");
+    const agentId = "busy-window";
+    const { location } = worker.prepareUsageCostWorker({ config, agentId });
+    const first = path.join(location.storePath, "first.jsonl");
+    const second = path.join(location.storePath, "second.jsonl");
+    const fixture = makeRefreshFixture(agentId, [first, second]);
+    const busy = fixture.hold("busy");
+    const published = new Set<string>();
+    using _journal = vi
+      .spyOn(journal, "readAgentDeletionJournalStatusInWorker")
+      .mockResolvedValue("absent");
+    using _report = vi
+      .spyOn(worker, "runUsageCostWorker")
+      .mockImplementation(async (_prepared, task) => {
+        if (task.kind !== "sessions") {
+          throw new Error("Expected a selected-session report");
+        }
+        const fresh = task.sessions.every(({ sessionFile }) => published.has(sessionFile));
+        return {
+          kind: "sessions",
+          summaries: task.sessions.map(() => null),
+          cacheStatus: {
+            status: fresh ? "fresh" : "stale",
+            cachedFiles: fresh ? task.sessions.length : 0,
+            staleFiles: fresh ? 0 : task.sessions.length,
+            pendingFiles: 0,
+          },
+          staleSessionFiles: [],
+          invalidRows: [],
+        };
+      });
+    fixture.refresh
+      .mockReturnValueOnce(busy.promise)
+      .mockImplementation(async ({ sessionFiles = [] }) => {
+        for (const file of sessionFiles) {
+          published.add(file);
+        }
+        return "refreshed";
+      });
+    vi.useFakeTimers();
+    try {
+      fixture.request({ ...location, sessionFiles: [first, second], coalesce: true });
+      const expires = fixture.read(first, { maxPublicationWaitMs: 10 });
+      const live = fixture.read(second);
+      await tick(0, 1);
+      expect(fixture.refresh.mock.lastCall?.[0].sessionFiles).toEqual([first, second]);
+      busy.resolve("busy");
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await expires).cacheStatus.status).toBe("stale");
+      fixture.request({ ...location, sessionFiles: [first], coalesce: mode === "coalesced" });
+      await vi.advanceTimersByTimeAsync(42);
+      expect((await live).cacheStatus.status).toBe("fresh");
+      expect(fixture.refresh.mock.calls[1]?.[0].sessionFiles).toEqual([second]);
+      if (mode === "coalesced") {
+        await tick(29_957, 2);
+        await tick(1, 3);
+      }
+      expect(fixture.refresh.mock.calls.map(([params]) => params.sessionFiles)).toEqual([
+        [first, second],
+        [second],
+        [first],
+      ]);
+    } finally {
+      await fixture.close();
+      fixture.refresh.mockReset();
+      vi.useRealTimers();
+    }
+  },
+);
