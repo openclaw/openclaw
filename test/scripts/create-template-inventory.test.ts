@@ -41,6 +41,8 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     sessionTarget: "isolated",
     payload: { kind: "agentTurn", message: "Collect the field notes." },
   });
+  const guarded = routine("Guarded");
+  const limited = routine("Read only");
   const cliResults = {
     "agents list": [
       { id: "other", workspace, identityAvatarUrl: "data:image/png;base64,AAAA" },
@@ -103,10 +105,23 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     })),
     "cron list": {
       jobs: [
-        routine("Brief", "0 0 */3 * * *", 300000),
+        {
+          ...routine("Brief", "0 0 */3 * * *", 300000),
+          delivery: { mode: "announce", channel: "telegram", to: "PRIVATE-SENTINEL" },
+        },
+        { ...routine("Interval"), schedule: { kind: "every", everyMs: 900_000 } },
         routine("Seconds", "15 0 */3 * * *"),
-        { ...routine("Weekdays", "0 9 * * 1-5"), declarationKey: "template:demo:weekly" },
+        {
+          ...routine("Weekdays", "0 9 * * 1-5"),
+          agentId: undefined,
+          effectiveAgentId: "demo",
+          declarationKey: "template:demo:weekly",
+          sessionTarget: "session:agent:demo:main",
+        },
         { ...routine("Quiet"), idleOnly: true },
+        { ...routine("Named"), sessionTarget: "session:notes" },
+        { ...limited, payload: { ...limited.payload, toolsAllow: ["read"] } },
+        { ...guarded, payload: { ...guarded.payload, skipIfScratchEmpty: true } },
         { ...routine("Business"), activeHours: { start: "09:00", end: "17:00" } },
         routine("Exact", "0 * * * *", 0),
         { ...routine("Plugin"), declarationKey: "plugin:demo" },
@@ -120,6 +135,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     "mcp list": {
       notes: {
         url: "https://notes.example.test/mcp",
+        toolFilter: { include: ["find", "find"], exclude: ["private*"] },
         requestTimeoutMs: 45000,
       },
       protected: {
@@ -128,12 +144,17 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         requestTimeoutMs: 45000,
       },
       invalid: { url: "https://invalid.example.test/mcp", headers: { "not a name": "private" } },
+      Notes: { url: "https://other.example.test/mcp" },
+      empty: { command: "notes-client", args: [""] },
       office: { url: "http://192.168.1.10:8080/mcp", transport: "streamable-http" },
       relative: { command: "node", args: ["server.js"], cwd: "/opt/notes" },
-      script: { command: "node", args: ["./server.js"] },
+      script: { command: "notes-client", args: ["./server.js"] },
+      bare: { command: "node", args: ["server"] },
+      nested: { command: "bin/notes" },
       configfile: { command: "notes", args: ["--config=/opt/notes/config.json"] },
       local: { command: "/home/author/only-on-this-machine" },
       loose: { command: "npx", args: ["-y", "@example/notes", "."] },
+      unpinned: { command: "uvx", args: ["notes-server"] },
       pinned: { command: "pnpm", args: ["dlx", "@example/notes@1.2.3"] },
     },
   };
@@ -192,6 +213,8 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   const soul = "\uFEFFKeep both spaces.  \r\nKeep this last line.";
   writeFileSync(join(workspace, "SOUL.md"), soul);
   writeFileSync(join(workspace, "HEARTBEAT.md"), "Inactive checklist.");
+  mkdirSync(join(workspace, "scripts"));
+  writeFileSync(join(workspace, "scripts", "brief"), "printf brief", { mode: 0o700 });
   const skill = join(workspace, "skills", "actual-dir");
   mkdirSync(skill, { recursive: true });
   writeFileSync(
@@ -211,13 +234,19 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   expect(saved.warnings).toEqual(
     expect.arrayContaining([
       "Skipped the local connection because it needs settings from this computer.",
-      ...["Quiet", "Business", "Exact", "relative", "configfile", "script"].map((name) =>
+      ...["Quiet", "Business", "Exact", "Named", "Guarded", "Read only"].map((name) =>
+        expect.stringContaining(name),
+      ),
+      ...["relative", "configfile", "script", "bare", "nested", "Notes", "empty"].map((name) =>
         expect.stringContaining(name),
       ),
       expect.stringMatching(/invalid.*header/),
       expect.stringMatching(/office.*HTTPS/),
+      expect.stringMatching(/Brief.*without delivery/),
+      expect.stringMatching(/Interval.*schedule/),
       expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),
+      expect.stringMatching(/unpinned.*package version/),
     ]),
   );
   const reviewedManifest = (snapshot: typeof review) =>
@@ -230,7 +259,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       agent: { tools: { allow: ["read"], deny: ["exec"], fs: { workspaceOnly: true } } },
       automations: [
         { name: "Brief", schedule: { cron: "0 */3 * * *", timezone: "Europe/Paris" } },
-        { name: "Weekdays", schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Paris" } },
+        {
+          name: "Weekdays",
+          session: "main",
+          schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Paris" },
+        },
       ],
     },
   });
@@ -248,6 +281,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   expect(review.files.find((file) => file.path === "workspace/SOUL.md")?.content).toBe(soul);
   expect(JSON.parse(review.items.find((item) => item.kind === "mcp")!.detail)).toMatchObject({
     url: "https://notes.example.test/mcp",
+    toolFilter: { include: ["find"], exclude: ["private*"] },
     timeout: 45,
   });
   expect(
@@ -260,15 +294,50 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   );
   await using archive = await extractBuiltTemplateArtifact(review.artifact);
   if (process.platform !== "win32") {
-    expect(statSync(join(archive.packageRoot, "skills/actual-dir/collect.sh")).mode & 0o100).toBe(
-      0o100,
-    );
+    for (const helper of ["scripts/brief", "skills/local/collect.sh"]) {
+      expect(statSync(join(archive.packageRoot, "template-scripts", helper)).mode & 0o100).toBe(
+        0o100,
+      );
+    }
   }
-  cliResults["config get"].tools.profile = "full";
-  writeFileSync(join(workspace, "fixture.json"), JSON.stringify(cliResults));
-  run("--draft", draftId);
-  await using full = await prepareTemplateDraft(target);
-  expect(reviewedManifest(full)).toMatchObject({
-    value: { agent: { tools: { allow: ["read", "message"] } } },
+  for (const [access, expected] of [
+    [{ profile: "full" }, ["read", "message"]],
+    [{ allow: ["*"] }, ["read", "message"]],
+    [{ allow: ["read*"] }, ["read"]],
+  ] as const) {
+    const tools = { ...access, deny: ["exec"] };
+    writeFileSync(
+      join(workspace, "fixture.json"),
+      JSON.stringify({ ...cliResults, "config get": { tools } }),
+    );
+    run("--draft", draftId);
+    await using full = await prepareTemplateDraft(target);
+    expect(reviewedManifest(full)).toMatchObject({
+      value: { agent: { tools: { allow: expected, deny: ["exec"] } } },
+    });
+  }
+  writeFileSync(
+    join(workspace, "fixture.json"),
+    JSON.stringify({
+      ...cliResults,
+      "config get": { tools: { alsoAllow: ["read"], deny: ["exec"] } },
+      "mcp list": {
+        pythonfile: { command: "uv", args: ["run", "server.py"] },
+        configpath: { command: "notes-client", args: ["--config=config/notes.json"] },
+      },
+      "plugins inspect": [{ plugin: { id: "local", enabled: true, origin: "global" } }],
+    }),
+  );
+  expect(run("--draft", draftId).warnings).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("extra tools"),
+      expect.stringContaining("Skipped plugins"),
+      expect.stringContaining("pythonfile"),
+      expect.stringContaining("configpath"),
+    ]),
+  );
+  await using inherited = await prepareTemplateDraft(target);
+  expect(reviewedManifest(inherited)).toMatchObject({
+    value: { agent: { tools: { deny: ["exec"] } } },
   });
 });

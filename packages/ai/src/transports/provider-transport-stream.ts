@@ -1,8 +1,10 @@
 import type { Api, Model, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
+import { resolveOpenAIResponsesRequestServiceTier } from "./openai-responses-payload-policy.js";
 import {
   createAzureOpenAIResponsesTransportStreamFn,
   createOpenAIResponsesTransportStreamFn,
@@ -51,26 +53,64 @@ function createProviderOwnedGoogleTransportStreamFn(
     : undefined;
 }
 
-const TRANSPORT_STREAM_FACTORIES = new Map<
-  Api,
-  (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined
->([
-  ["openai-responses", createOpenAIResponsesTransportStreamFn],
-  ["openai-chatgpt-responses", createOpenAIResponsesTransportStreamFn],
-  ["openai-completions", createOpenAICompletionsTransportStreamFn],
-  ["azure-openai-responses", createAzureOpenAIResponsesTransportStreamFn],
-  ["anthropic-messages", createAnthropicMessagesTransportStreamFn],
-  ["google-generative-ai", createProviderOwnedGoogleTransportStreamFn],
+type TransportDispatch = {
+  create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
+};
+
+const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
+  ["openai-responses", { create: createOpenAIResponsesTransportStreamFn }],
+  ["openai-chatgpt-responses", { create: createOpenAIResponsesTransportStreamFn }],
+  ["openai-completions", { create: createOpenAICompletionsTransportStreamFn }],
+  ["azure-openai-responses", { create: createAzureOpenAIResponsesTransportStreamFn }],
+  ["anthropic-messages", { create: createAnthropicMessagesTransportStreamFn }],
+  ["google-generative-ai", { create: createProviderOwnedGoogleTransportStreamFn }],
+]);
+
+/**
+ * How each API's transport sends `StreamOptions.cachePrewarm`, a read of the cached prefix: with no
+ * output (Anthropic `max_tokens: 0`, OpenAI Responses `prompt_cache_options.prewarm`) or with a
+ * one-token output cap where the API has no zero-output request. Other APIs would answer the
+ * prewarm as an ordinary request.
+ */
+const PROMPT_CACHE_PREWARM_FORMS = new Map<Api, "no output" | "one output token">([
+  ["openai-responses", "no output"],
+  ["openai-chatgpt-responses", "no output"],
+  ["azure-openai-responses", "no output"],
+  ["anthropic-messages", "no output"],
+  ["openai-completions", "one output token"],
 ]);
 
 function createSupportedTransportStreamFn(
   model: Model,
   ctx?: ProviderTransportStreamContext,
 ): StreamFn | undefined {
-  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.(model, ctx);
+  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create(model, ctx);
 }
 
-/** Maps public model APIs to the internal transport API id used by simple runtime dispatch. */
+export { isPromptCachePrewarmRefusal } from "./anthropic-prewarm.js";
+
+export function resolvePromptCachePrewarmRefusal(
+  model: Pick<Model, "api" | "baseUrl" | "id" | "provider" | "compat" | "reasoning">,
+  requestParams?: Record<string, unknown>,
+): string | undefined {
+  const form = PROMPT_CACHE_PREWARM_FORMS.get(model.api);
+  if (requestParams?.cacheRetention === "none" || !form) {
+    return "no known warmable lifetime";
+  }
+  // Only Chat Completions caps a prewarm at one token; a route that fails a cut-short reply cannot.
+  if (
+    form === "one output token" &&
+    // SAFETY: only openai-completions maps to the one-token form.
+    !resolveOpenAICompletionsCompat(model as Model<"openai-completions">).returnsTruncatedOutput
+  ) {
+    return "prewarm unsupported on this route";
+  }
+  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
+  return resolveOpenAIResponsesRequestServiceTier(model, requestParams) === "ultrafast"
+    ? "prewarm unsupported on the ultrafast tier"
+    : undefined;
+}
+
 export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
   if (OPENAI_RESPONSES_APIS.has(api)) {
     const alias = `openclaw-${api}-transport` as Api;
@@ -79,7 +119,6 @@ export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
   return SIMPLE_TRANSPORT_API_ALIAS[api];
 }
 
-/** Creates a managed transport stream only when request overrides require it. */
 export function createTransportAwareStreamFnForModel(
   model: Model,
   ctx?: ProviderTransportStreamContext,
@@ -87,7 +126,7 @@ export function createTransportAwareStreamFnForModel(
   if (!getAiTransportHost().requiresManagedTransport(model)) {
     return undefined;
   }
-  const createStream = TRANSPORT_STREAM_FACTORIES.get(model.api);
+  const createStream = TRANSPORT_STREAM_FACTORIES.get(model.api)?.create;
   if (!createStream) {
     throw new Error(
       `Model-provider request.proxy/request.tls/localService is not yet supported for api "${model.api}"`,
@@ -100,7 +139,6 @@ export function createTransportAwareStreamFnForModel(
   return streamFn;
 }
 
-// Public entry points share the same transport dispatch; managed selection retains its guard.
 export {
   createSupportedTransportStreamFn as createOpenClawTransportStreamFnForModel,
   createSupportedTransportStreamFn as createBoundaryAwareStreamFnForModel,

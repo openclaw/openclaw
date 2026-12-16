@@ -38,7 +38,6 @@ export type UserProfileMutationOptions = OpenClawStateDatabaseOptions & {
   mutation?: UserProfileMutationContext;
 };
 
-/** Worker-only admission augments the existing transaction; native one-shots keep its kernel. */
 export function runUserProfileWriteTransaction<T>(
   operation: Parameters<typeof runOpenClawStateWriteTransaction<T>>[0],
   options: UserProfileMutationOptions,
@@ -57,6 +56,5 @@ export function runUserProfileWriteTransaction<T>(
 export function isUserProfileMutationPublication(
   value: unknown,
 ): value is UserProfileMutationPublication {
-  // Only the typed profile writer publishes this private admission/commit fact.
   return isRecord(value) && value.kind === "user-profile-mutation";
 }

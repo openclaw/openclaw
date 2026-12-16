@@ -168,9 +168,9 @@ function expectViews(
   expect(f.activeSession.messages).toEqual(expected);
   expect(result.messagesSnapshot).toEqual(expected);
 }
-function expectAppended(before: unknown[], after: unknown[], added = 1) {
+function expectAppended(before: unknown[], after: unknown[]) {
   expect(after.slice(0, before.length)).toEqual(before);
-  expect(after).toHaveLength(before.length + added);
+  expect(after).toHaveLength(before.length + 1);
 }
 function expectNoteEntry(manager: SessionManager) {
   const entry = manager.getLeafEntry();
@@ -185,7 +185,6 @@ function expectNoteEntry(manager: SessionManager) {
 describe("runEmbeddedAttemptSettledPhase", () => {
   it("runs prompt and finalization, cleans stream resources, then projects the result", async () => {
     const fixture = createFixture(mocks);
-    // Cleanup must release the exact attachment registered for this attempt's stream.
     const registration = {} as NonNullable<
       typeof fixture.input.preparedStreamRuntime.stream.registration
     >;
@@ -480,7 +479,6 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       const { fixture, target, before, previousLeaf, previousMessages } = f;
       await useActualResult(true);
       const database = openOpenClawAgentDatabase({ agentId: "main", path: target.storePath });
-      // Prepare before instrumentation so the probes must observe cached statements too.
       const calibration = database.db.prepare("SELECT 1 AS value");
       const probes = observeMainThreadSql();
       const result = await (async () => {
@@ -618,7 +616,6 @@ describe("runEmbeddedAttemptSettledPhase", () => {
   it.each(
     (["file-backed", "incognito"] as const).flatMap((storage) =>
       (["none", "side", "side-dirty", "controls-dirty", "visible"] as const)
-        // Memory actors publish their projection atomically and have no dirty SQLite index.
         .filter(
           (intervening) =>
             storage === "file-backed" ||

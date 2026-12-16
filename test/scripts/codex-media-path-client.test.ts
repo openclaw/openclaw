@@ -50,7 +50,6 @@ it("returns a structured error when request logging fails", async () => {
   const lines = createInterface({ input: child.stdout });
   const response = once(lines, "line");
   child.stderr.on("data", stderr.append);
-  // Reproduce independent pipe delivery: stdout can arrive before stderr.
   child.stderr.pause();
   const closed = once(child, "close");
   try {
@@ -64,7 +63,6 @@ it("returns a structured error when request logging fails", async () => {
       },
       id: "request-1",
     });
-    // The reply arrives with stdin open; close then joins both output streams.
     child.stdin.end();
     child.stderr.resume();
     await closed;

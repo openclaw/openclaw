@@ -12,16 +12,9 @@ import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { isClaudeServerSideTool } from "./prepare-claude.js";
 import type { RunCliAgentParams } from "./types.js";
 
-/**
- * Translate the caller's runtime tool cap into the CLI run's exact tool availability.
- * Native CLI tools cannot enforce workspace, channel, or inherited completion caps, so those
- * runs expose their whole surface through the mediated MCP policy projection. Bundled
- * local Claude agent turns use that same mediated surface even without a cap, so a
- * completion does not replace the native tool prefix of a running session. Operator-selected
- * backend tools stay on both turn kinds for the same reason.
- */
 export async function resolveCliRuntimeToolPolicy(input: {
   params: RunCliAgentParams;
   policySessionKey: string | undefined;
@@ -38,6 +31,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
   params: RunCliAgentParams;
   runtimeToolsAllowPolicy: string[] | undefined;
   managedNativeTools: readonly string[];
+  nativeExecutionTools: readonly string[] | undefined;
 }> {
   let { params } = input;
   let runtimeToolsAllowPolicy: string[] | undefined;
@@ -62,8 +56,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
         toolsAllow: undefined,
         cliToolAvailability: {
           native: [],
-          // Preserve the prior normalized fallback for modes without a catalog;
-          // catalog-backed paths replace it with exact names below.
           openClaw: fallbackOpenClawTools,
         },
       };
@@ -74,8 +66,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
     !input.isSideQuestion &&
     input.canEnforceExactToolAvailability
   ) {
-    // Selectable backends need the exact empty cap as well as the generic flag;
-    // otherwise their native tools remain selectable and the run must fail closed.
     runtimeToolsAllowPolicy = undefined;
     params = {
       ...params,
@@ -84,8 +74,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
     };
   }
   const requesterSessionKey = params.sessionKey ?? input.policySessionKey;
-  // Completion turns already require mediation. Ordinary resumes must derive the
-  // same restriction from the admitted child's policy, without guessing its sender.
   const requesterPolicy =
     params.disableTools === true || params.trustedInternalHandoff
       ? undefined
@@ -105,9 +93,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
         ).policy;
   const senderRestricted = requesterPolicy?.inheritedToolPolicySource === "sender";
   const delegatedExecution = Boolean(requesterPolicy?.delegatedToolPolicy);
-  // Controls that skip turn preparation and backend-enforced tool-free questions have no
-  // file authority. Compaction lists the turn's exact tools (its calls are refused), so it
-  // takes the same workspace restriction or its tools block would differ from the turns'.
   const workspaceOnly =
     (params.controlOperation === undefined || !input.skipsTurnPreparation) &&
     !(input.isSideQuestion && input.sideQuestionToolMode === "disabled") &&
@@ -153,6 +138,14 @@ export async function resolveCliRuntimeToolPolicy(input: {
     params.sessionEntry?.execHost !== "node" &&
     params.cliToolAvailability === undefined &&
     exec.host !== "node";
+  const canKeepSandboxServerTools =
+    !input.isSideQuestion &&
+    sandbox?.sandboxed &&
+    !sandbox.sandboxRequired &&
+    exec.host !== "sandbox" &&
+    exec.host !== "node" &&
+    (params.sessionEntry?.permissionMode === undefined ||
+      params.sessionEntry.permissionMode === "full");
   if (
     (params.trustedInternalHandoff ||
       senderRestricted ||
@@ -174,22 +167,25 @@ export async function resolveCliRuntimeToolPolicy(input: {
       );
     }
     if (params.cliMcpStartup) {
-      return { params, runtimeToolsAllowPolicy: undefined, managedNativeTools };
+      return {
+        params,
+        runtimeToolsAllowPolicy: undefined,
+        managedNativeTools,
+        nativeExecutionTools: params.cliToolAvailability?.native,
+      };
     }
-    // Only uncapped ordinary and verified completion turns reach this list, so both kinds
-    // launch the same native surface. Restricted, delegated, and workspace-only runs keep none.
     managedNativeTools =
       params.cliToolAvailability === undefined &&
       !senderRestricted &&
       !delegatedExecution &&
       !workspaceOnly &&
-      !mediatedExecution
-        ? [
-            ...(input.resolveManagedNativeTools?.({
+      (!mediatedExecution || canKeepSandboxServerTools)
+        ? (
+            input.resolveManagedNativeTools?.({
               config: params.config,
               agentId: input.policyAgentId,
-            }) ?? []),
-          ]
+            }) ?? []
+          ).filter((name) => !mediatedExecution || isClaudeServerSideTool(input.backendId, name))
         : [];
     const exactWorkspaceTools =
       (workspaceOnly || mediatedExecution) &&
@@ -200,7 +196,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
             ...(input.projectNativeToolAuthority?.(params.cliToolAvailability.native) ?? []),
           ]
         : undefined;
-    // Exact selections must bypass policy expansion (for example, write -> apply_patch).
     if (exactWorkspaceTools === undefined) {
       runtimeToolsAllowPolicy ??= senderRestricted
         ? (params.cliToolAvailability?.openClaw ?? ["*"])
@@ -212,14 +207,16 @@ export async function resolveCliRuntimeToolPolicy(input: {
       cliToolAvailability: { native: managedNativeTools, openClaw: exactWorkspaceTools ?? [] },
     };
   }
-  return { params, runtimeToolsAllowPolicy, managedNativeTools };
+  return {
+    params,
+    runtimeToolsAllowPolicy,
+    managedNativeTools,
+    nativeExecutionTools: canKeepSandboxServerTools
+      ? params.cliToolAvailability?.native.filter((name) => !managedNativeTools.includes(name))
+      : params.cliToolAvailability?.native,
+  };
 }
 
-/**
- * Bootstrap routing needs the run's final file access: a native file-capable
- * selection, or Claude's mediated OpenClaw read plus write tools. Managed native
- * selections confer no file capability by backend contract.
- */
 export function resolveCliBootstrapFileAccess(input: {
   backend: Pick<ResolvedCliBackend, "id" | "nativeToolMode">;
   params: Pick<RunCliAgentParams, "cliToolAvailability" | "disableTools">;
@@ -242,7 +239,6 @@ export function resolveCliBootstrapFileAccess(input: {
   );
 }
 
-/** Apply a `before_prompt_build` tool cap to native tools (by name or conferred capability) and mediated tools. */
 export function capCliToolAvailability(
   params: RunCliAgentParams,
   toolsAllow: string[] | undefined,
@@ -271,13 +267,6 @@ export function capCliToolAvailability(
   };
 }
 
-/**
- * Keep an operator-managed native tool only while the run's tool policy allows every
- * capability it confers (WebSearch confers web_search), so profile, agent, group, sender,
- * sandbox, and session policy cover the native tool too. Native search also follows the
- * CLI web-search rule; while it is kept, the turn's MCP catalog omits managed web_search.
- * Capability-free selections never resolve the policy profile.
- */
 export async function retainPolicyAllowedManagedNativeTools(
   params: RunCliAgentParams,
   managedNativeTools: readonly string[],
@@ -293,8 +282,6 @@ export async function retainPolicyAllowedManagedNativeTools(
   }
   const nativeWebSearchEnabled = resolveCliNativeWebSearchEnabled(params, backend);
   const resolved = await resolveCapabilityProfile();
-  // A completion checks its session's own inherited policy, not the requester cap, so it
-  // launches the ordinary list; isCliNativeToolCallable refuses these calls on completions.
   const { policy } = resolved;
   const profile =
     policy.requesterPolicySource === "completion-handoff"
@@ -319,7 +306,6 @@ export async function retainPolicyAllowedManagedNativeTools(
   return { ...params, cliToolAvailability: { ...availability, native } };
 }
 
-/** Operator-managed orchestration tools (no conferred capability) that survived every cap. */
 export function keptManagedNativeTools(
   managedNativeTools: readonly string[],
   params: Pick<RunCliAgentParams, "cliToolAvailability">,
@@ -332,7 +318,6 @@ export function keptManagedNativeTools(
   );
 }
 
-/** Discovery sees only the final MCP catalog and does not restore native execution tools. */
 export function withCliToolSearch(
   params: RunCliAgentParams,
   nativeToolSearch: string | undefined,
@@ -354,7 +339,6 @@ export function withCliToolSearch(
   };
 }
 
-/** Bind CLI session reuse to its stable native, discovery, and mediated tool catalog. */
 export function resolveCliToolAvailabilityHash(
   baseHash: string | undefined,
   availability: RunCliAgentParams["cliToolAvailability"],

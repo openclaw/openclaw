@@ -1000,6 +1000,31 @@ struct OnboardingAISetupTests {
         await gateway.shutdown()
     }
 
+    @Test func `local models row explains where the model runs and lists Llama first`() async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLocalModelsTests"))
+        let session = makeAISetupRequestSession(handler: { task, request in
+            guard request.method == "openclaw.setup.detect" else { return }
+            task.emitReceiveSuccess(.data(detectedSetupResponse(
+                id: request.id,
+                kind: "provider-auto:lmstudio",
+                credentials: true,
+                modelRef: "lmstudio/qwen-local"
+            )))
+        })
+        let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        await model.detectConnections()
+
+        let surface = await inspectAISetupSurface(OnboardingAISetupView(
+            model: model,
+            returnToGatewayAuthentication: {},
+            retryConfiguredGatewayProbe: { _ in }
+        ))
+        #expect(surface.labels.contains { $0.contains("Run a local model on your own computer") })
+        #expect(surface.labels.contains { $0.contains("Using Llama, LM Studio and Ollama") })
+        await gateway.shutdown()
+    }
+
     @Test func `remote custom endpoint shows host-side credential handoff`() async throws {
         let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingRemoteCustomHandoffTests"))
         let recorder = AISetupRequestRecorder()

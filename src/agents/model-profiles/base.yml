@@ -6,6 +6,8 @@ metadata:
   sources:
     - uri: https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/tool-search-config.ts
       revision: 821e5c206fb7775ce25ff4e34dc3c7e8a435958e
+    - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/src/agents/code-mode-runtime.ts
+      revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
 spec:
   openclaw.ai:
     schemaVersion: 1
@@ -18,3 +20,15 @@ spec:
               mode: tools
               searchDefaultLimit: 8
               maxSearchLimit: 20
+            codeMode:
+              enabled: auto
+              executor: node
+              mode: only
+              timeoutMs: 10000
+              memoryLimitBytes: 67108864
+              maxOutputBytes: 65536
+              maxSnapshotBytes: 10485760
+              maxPendingToolCalls: 16
+              snapshotTtlSeconds: 900
+              searchDefaultLimit: 8
+              maxSearchLimit: 50

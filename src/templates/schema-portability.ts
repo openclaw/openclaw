@@ -9,6 +9,7 @@ export {
   isExactSemVer,
   hasFiveCronFields,
   isTemplateMcpEndpoint,
+  TEMPLATE_ID_PATTERN,
   isTemplatePackageManagerArtifactPinned,
 } from "../../scripts/lib/template-portability.mjs";
 
@@ -21,7 +22,6 @@ export function isCanonicalClawHubPackageName(value: string): boolean {
   return PACKAGE_NAME_PATTERN.test(value);
 }
 
-/** Templates install by `@publisher/slug`, like skills; creator-published packages keep an unscoped stored name. */
 export function clawHubTemplateRef(packageName: string, ownerHandle: string | undefined): string {
   return packageName.startsWith("@") || !ownerHandle
     ? packageName

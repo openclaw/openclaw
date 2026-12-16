@@ -17,7 +17,7 @@ extension SettingsProTab {
             } else {
                 List {
                     switch route {
-                    case .deviceSettings, .voiceAndTalk, .liveActivities, .permissions, .accessories,
+                    case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories,
                          .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
@@ -255,6 +255,16 @@ extension SettingsProTab {
             Section {
                 ForEach(self.approvalItems, id: \.id) { item in
                     SettingsApprovalRow(item: item)
+                }
+                if let scope = pendingApproval.scope {
+                    Text(verbatim: scope.summary)
+                        .font(SettingsType.description)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let command = scope.command {
+                        Text(verbatim: command)
+                            .font(OpenClawType.mono)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if let warningText = pendingApproval.warningText {
                     Text(warningText)

@@ -1,8 +1,3 @@
-/**
- * OpenClaw system prompt renderer.
- *
- * Assembles runtime, workspace, tooling, memory, delegation, channel, and cache-boundary prompt sections.
- */
 import {
   normalizePromptCapabilityIds,
   SYSTEM_PROMPT_CACHE_BOUNDARY,
@@ -23,7 +18,7 @@ import { normalizeChatType } from "../channels/chat-type.js";
 import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -75,6 +70,7 @@ import {
   buildProcessInputLine,
   buildRuntimeContextSection,
   buildToolCallStyleSection,
+  COMMUNICATION_GUIDANCE,
   normalizeProviderPromptBlock,
 } from "./system-prompt-policy-sections.js";
 import { blindRuntime, blindWorkspace, buildRuntimeLine } from "./system-prompt-runtime.js";
@@ -107,21 +103,22 @@ function joinPromptLines(lines: readonly PromptLine[]): string {
     .join("\n");
 }
 
-const SYSTEM_PROMPT_STABLE_PREFIX_CACHE_LIMIT = 64;
-
-const stablePromptPrefixCache = new Map<string, string>();
+const MAX_STABLE_PROMPT_PREFIX_BYTES = 4 * 1024 * 1024;
+const stablePromptPrefixCache = new LruCache<string>(64, {
+  maxBytes: MAX_STABLE_PROMPT_PREFIX_BYTES,
+  sizeOf: (prefix) => 2 * prefix.length,
+});
 
 function cacheStablePromptPrefix(key: string, build: () => string): string {
   const cached = stablePromptPrefixCache.get(key);
   if (cached !== undefined) {
-    stablePromptPrefixCache.delete(key);
-    stablePromptPrefixCache.set(key, cached);
     return cached;
   }
 
   const value = build();
-  stablePromptPrefixCache.set(key, value);
-  pruneMapToMaxSize(stablePromptPrefixCache, SYSTEM_PROMPT_STABLE_PREFIX_CACHE_LIMIT);
+  if (2 * value.length <= MAX_STABLE_PROMPT_PREFIX_BYTES) {
+    stablePromptPrefixCache.set(key, value);
+  }
   return value;
 }
 
@@ -156,11 +153,8 @@ export type AgentSystemPromptParams = {
   workspaceDir: string;
   runtimeCwd?: string;
   reasoningLevel?: ReasoningLevel;
-  /** Config-derived availability of the owner /restart and /update commands. */
   restartCommandsEnabled?: boolean;
-  /** Stable configured-agent collision with the managed setup identity. */
   openClawSetupIssue?: string;
-  /** Session/config-derived availability of /reasoning and /status guidance. */
   reasoningCommandsEnabled?: boolean;
   extraSystemPrompt?: string;
   ownerNumbers?: string[];
@@ -168,9 +162,7 @@ export type AgentSystemPromptParams = {
   ownerDisplaySecret?: string;
   reasoningTagHint?: boolean;
   toolNames?: string[];
-  /** Callable tool names used for capability guidance without listing them as visible tools. */
   capabilityToolNames?: string[];
-  /** Prepared absence of managed setup after native routing and tool policy. */
   webSearchUnconfigured?: boolean;
   modelAliasLines?: string[];
   contextFiles?: EmbeddedContextFile[];
@@ -178,61 +170,42 @@ export type AgentSystemPromptParams = {
   bootstrapCompleted?: boolean;
   bootstrapTruncationNotice?: string;
   skillsPrompt?: string;
-  /** Records the catalog selected by the renderer without changing prompt bytes. */
   onRenderedSkillsPrompt?: (skillsPrompt: string) => void;
   codeModeActive?: boolean;
   docsPath?: string;
   sourcePath?: string;
   workspaceNotes?: string[];
   ttsHint?: string;
-  /** Controls which hardcoded sections to include. Defaults to "full". */
   promptMode?: PromptMode;
-  /** Controls generic silent-reply guidance for external message channels. */
   silentReplyPromptMode?: SilentReplyPromptMode;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   requireExplicitMessageTarget?: boolean;
-  /** Prompt-only strength for delegating non-trivial work through sub-agents. */
   subagentDelegationMode?: SubagentDelegationMode;
-  /** Run-scoped Ultra behavior below the cache boundary; independent from delegation preference. */
   proactiveSubagentOrchestration?: boolean;
-  /** Whether ACP-specific routing guidance should be included. Defaults to true. */
   acpEnabled?: boolean;
-  /** Prompt surface controls runtime-specific fallback fragments. Defaults to OpenClaw main. */
   promptSurface?: AgentPromptSurfaceKind;
-  /** Registered runtime slash/native command names such as `codex`. */
   nativeCommandNames?: string[];
-  /** Plugin-owned prompt guidance for registered native slash commands. */
   nativeCommandGuidanceLines?: string[];
   runtimeInfo?: SystemPromptRuntimeInfo;
   messageToolHints?: string[];
   toolSchemaDirectoryPrompt?: string;
-  /** Session tools are the worker-placed variants, whose `sessions_spawn` takes only `task`, `label`, `agentId`, `model` and `runTimeoutSeconds`. */
   workerPlacement?: boolean;
-  /** Deferred directory tools can be invoked by name in the embedded harness. */
   deferredToolsDirectlyCallable?: boolean;
-  /** Guidance published by the MCP servers backing this prompt's visible tools. */
   mcpServerInstructions?: readonly McpServerInstruction[];
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
-  /** Whether read/write/edit/apply_patch are restricted to the workspace root. */
   fsWorkspaceOnly?: boolean;
   sessionProjectGuidance?: string;
-  /** Reaction guidance for the agent (for Telegram minimal/extensive modes). */
   reactionGuidance?: {
     level: "minimal" | "extensive";
     channel: string;
   };
   includeMemorySection?: boolean;
   memoryCitationsMode?: MemoryCitationsMode;
-  /** Immutable memory state prepared before synchronous prompt assembly. */
   preparedMemoryPrompt?: PreparedMemoryPromptSection;
-  /** Watched same-agent group sessions prepared before synchronous prompt assembly. */
   preparedWatchedSessions?: PreparedWatchedSessionsPrompt;
-  /** Per-turn repository facts rendered below the cache boundary, separate from recall instructions. */
   projectMemoryBootstrap?: string[];
-  /** Prepared repository identities used to filter curated raw context fail-closed. */
   activeProjectKeys?: readonly string[];
-  /** Current repository identity passed to memory prompt sections. */
   projectKey?: string;
   promptContribution?: ProviderSystemPromptContribution;
 };
@@ -252,7 +225,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   const promptSurface = params.promptSurface ?? "openclaw_main";
   const sandboxedRuntime = params.sandboxInfo?.enabled === true;
   const acpSpawnRuntimeEnabled = acpEnabled && !sandboxedRuntime && !params.workerPlacement;
-  // Preserve first caller casing; sparse tool arrays skip absent entries.
   const visibleTools = new Map<string, string>();
   (params.toolNames ?? []).forEach((tool) => {
     const name = tool.trim();
@@ -368,8 +340,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? sanitizedSandboxContainerWorkspace
       : sanitizedWorkspaceDir;
-  // Reply file paths: repo-relative paths in a reply opened from the session
-  // workspace instead of the repository, so chat file links showed "session file not found".
   const workspaceGuidance =
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths. Prefer relative paths for both.` : ""} In replies, relative file paths resolve from the working directory; write other paths as absolute.`
@@ -430,7 +400,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       activeProjectKeys: params.activeProjectKeys,
     }).filter((file) => file.path.trim().length > 0),
   );
-  // Cache keys and bootstrap checks retain the original ordered file objects.
   const contextFiles = preparedContextFiles.map(({ file }) => file);
   const bootstrapSystemPromptSections = buildBootstrapSystemPromptSection({
     bootstrapMode: params.bootstrapMode,
@@ -459,9 +428,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       stableContextFiles: contextFiles,
     }),
   );
-  // Every section of the manifest renders here; region and order come from the manifest.
   const sectionRenderers: Record<SystemPromptSectionId, () => PromptLine> = {
     identity: () => "You are a personal assistant running inside OpenClaw.",
+    communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
     interaction_style: () => providerSectionOverrides.interaction_style,
     execution_bias: () =>
       providerSectionOverrides.execution_bias || (!isMinimal && buildExecutionBiasSection()),
@@ -472,8 +441,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     bootstrap: () => bootstrapSystemPromptSections,
     reasoning_format: () => reasoningHint && ["## Reasoning Format", reasoningHint],
     project_context: () => buildProjectContextSection(preparedContextFiles),
-    // Admitted capabilities and refreshed catalogs belong to this run. Keep whole
-    // instruction sections at system authority without rewriting cached project context.
     tooling: () =>
       buildSystemPromptToolingSection({
         includeToolGuidance,
@@ -493,12 +460,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         sessionsSpawnHint,
         presentationTools.has("screen") &&
           `Use \`${resolveToolName("screen")}\` to drive the Control UI only on web or app turns, never on messaging turns.`,
-        // The repeat is noticed during ordinary work, not while reading the
-        // automations schema, so this trigger cannot live in that tool's
-        // description; it is gated on the tool so it vanishes when absent.
-        // Create enabled: a failing enabled job is alerted and auto-disabled
-        // by the scheduler, while a job left disabled pending confirmation
-        // is watched by nothing and dies silently.
         hasAutomations && [
           `If \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one \`run\`; remove it if that fails.`,
         ],
@@ -597,7 +558,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
             ? `Current elevated level: ${elevated.defaultLevel} (full auto-approval unavailable here; use ask/on instead).`
             : "Current elevated level: off (elevated exec unavailable)."
         : "",
-    // TRANSITIONAL(marker-retirement): bracket directives remain for automatic replies.
     output_directives: () =>
       !isMinimal &&
       (!sourceMessageToolOnly || messageToolAvailable) &&
@@ -613,8 +573,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         `With nothing to say, reply with exactly ${SILENT_REPLY_TOKEN}: uppercase, no Markdown, punctuation, quotes, or other text.`,
         `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
       ],
-    // Approval UI and owner identity vary by turn, so keep both below the stable prefix.
-    // A tool_call_style override owns the complete section and suppresses default guidance.
     exec_approval: () =>
       !providerSectionOverrides.tool_call_style &&
       hasExec && [
@@ -665,8 +623,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         requireExplicitMessageTarget: params.requireExplicitMessageTarget,
         silentReplyPromptMode,
       }),
-    // Capability-gated reply guidance stays below the cache boundary so channel changes
-    // cannot alter the byte-identical stable prefix shared across sessions.
     collapsible_details: () =>
       !isMinimal &&
       collapsibleDetailsSupported && [
@@ -691,16 +647,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       return ["## Reactions", guidanceText];
     },
     provider_dynamic_suffix: () => providerDynamicSuffix,
-    // Watched sessions change rarely but per-session; keep them below the cache
-    // boundary so the shared stable prefix stays byte-identical across sessions.
     watched_sessions: () => buildWatchedSessionsPromptLines(params.preparedWatchedSessions),
     runtime: () => [
       "## Runtime",
       runtimeInfo?.gitCoauthorPrompt,
       modelIdentityLine,
       `Reasoning=${reasoningLevel}; hidden unless on/stream.${params.reasoningCommandsEnabled === false ? "" : " Toggle /reasoning; /status shows when enabled."}`,
-      // Only Runtime facts may move behind tools. Close the region before callers
-      // append hook instructions or permission notices that must retain their role.
       SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
       `${buildRuntimeLine(blindRuntime(runtimeInfo), runtimeChannel, runtimeCapabilities)}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
     ],

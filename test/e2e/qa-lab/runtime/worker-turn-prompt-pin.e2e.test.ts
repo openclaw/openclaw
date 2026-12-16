@@ -27,8 +27,6 @@ type ChatRequest = { messages: Array<{ role: string; content?: unknown; tool_cal
 const text = (content: unknown) =>
   typeof content === "string" ? content : JSON.stringify(content);
 
-// A workspace instruction change between worker turns must reach the provider as an appended
-// prompt update; the session's system prompt, and so the cached prefix, stays unchanged.
 it.skipIf(process.platform === "win32")(
   "keeps a worker session's system prompt across a workspace instruction change",
   async (context) => {
@@ -141,7 +139,6 @@ it.skipIf(process.platform === "win32")(
             deliver: false,
             idempotencyKey: runId,
           });
-          // agent.wait reports queue admission as "pending" before the terminal result.
           let result: { status: string };
           do {
             result = await operator!.request<{ status: string }>(
@@ -161,7 +158,6 @@ it.skipIf(process.platform === "win32")(
         const system = requests.map((request) => text(request.messages[0]?.content));
         expect(system[0]).toContain("Be brief.");
         expect(new Set(system).size).toBe(1);
-        // The update rides turn 3's user message and replays unchanged on turn 4.
         const sent = requests[third - 1]!.messages;
         expect(
           sent.some(

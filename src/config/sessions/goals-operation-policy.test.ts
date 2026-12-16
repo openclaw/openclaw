@@ -17,6 +17,7 @@ const entry: SessionEntry = {
     createdAt: 1,
     updatedAt: 2,
     tokenStart: 100,
+    tokenStartFresh: true,
     tokensUsed: 12,
     tokenBudget: 50,
     continuationTurns: 3,
@@ -30,7 +31,6 @@ const replace: SessionGoalOperation & { action: "replace" } = {
   expectedGoalUpdatedAt: 2,
 };
 
-/** Applies the operation, then applies it again to the result, as a retry would. */
 function applyTwice(start: SessionEntry, operation: SessionGoalOperation) {
   const first = applySessionGoalOperation(start, operation, 10);
   const retried = applySessionGoalOperation({ ...start, goal: first.goal }, operation, 20);

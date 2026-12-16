@@ -15,6 +15,34 @@ extension OpenClawChatViewModel {
         self.updateStreamingAssistantText(nil)
     }
 
+    #if os(iOS)
+    func settleToolActivitiesAfterStop() {
+        self.cliAssistantStream = nil
+        self.runStartup = nil
+        self.stoppedToolRunIDs.formUnion(self.turnToolCallsById.values.compactMap(\.runID))
+        self.turnToolCallsById = self.turnToolCallsById.mapValues { call in
+            var settled = call
+            settled.isComplete = true
+            return settled
+        }
+        self.retireRecordedStoppedTools()
+        self.updateStreamingAssistantText(nil)
+    }
+
+    /// A stopped run's settled step leaves once history records its own run's call.
+    func retireRecordedStoppedTools() {
+        guard !self.stoppedToolRunIDs.isEmpty else { return }
+        let recorded = ChatAssistantRunGroup.recordedToolCalls(in: self.messages)
+        let kept = self.turnToolCallsById.filter { _, call in
+            guard let run = call.runID, self.stoppedToolRunIDs.contains(run) else { return true }
+            return !recorded.contains("\(run):\(call.id)")
+        }
+        if kept.count != self.turnToolCallsById.count { self.turnToolCallsById = kept }
+        let live = Set(kept.values.compactMap(\.runID))
+        self.stoppedToolRunIDs.formIntersection(live)
+    }
+    #endif
+
     public var pendingToolCalls: [OpenClawChatPendingToolCall] {
         self.toolActivities.filter { !$0.isComplete }
     }
@@ -51,6 +79,21 @@ extension OpenClawChatViewModel {
         guard let phase = evt.data["phase"]?.value as? String else { return }
         guard let name = evt.data["name"]?.value as? String else { return }
         guard let toolCallId = evt.data["toolCallId"]?.value as? String else { return }
+        #if os(iOS)
+        if phase == "review" {
+            guard var pending = calls[toolCallId], pending.runID == evt.runId, !pending.isComplete,
+                  let payload = evt.data["review"], let review = ChatToolReview(payload) else { return }
+            if let index = pending.approvalReviews.firstIndex(where: { $0.id == review.id }) {
+                guard pending.approvalReviews[index].status == .reviewing else { return }
+                pending.approvalReviews[index] = review
+            } else {
+                if pending.approvalReviews.count == ChatToolReview.limit { pending.approvalReviews.removeFirst() }
+                pending.approvalReviews.append(review)
+            }
+            calls[toolCallId] = pending
+            return
+        }
+        #endif
         if phase == "start" {
             self.updateActiveSessionRunWithoutChatSnapshot(false)
             let args = evt.data["args"]
@@ -104,7 +147,7 @@ extension OpenClawChatViewModel {
                 // A warm refresh can settle a live call, but cannot replay its start or discard richer live data.
                 let phase = event.data["phase"]?.stringValue
                 guard known.runID == event.runId,
-                      (event.stream == "tool" && phase == "result" && !known.isComplete) ||
+                      (event.stream == "tool" && (phase == "result" || phase == "review") && !known.isComplete) ||
                       (event.stream == "item" && phase == "end" && known.activity?.phase != "end") else { continue }
             }
             if event.stream == "tool" {

@@ -2,7 +2,7 @@
 
 Start with what the user needs to do. A follow-up changes part of the task; keep the rest of the agreed outcome. If the proposed fix leaves the problem in place, explain why and take a better route within scope.
 
-**Before adding code, ask what work can disappear.** Reproduce a bug at the real entry point. Trace the first wrong decision or write. If two callers reconstruct a value the operation already returns, use its result and delete both reconstructions. A reconciliation step would leave the cause intact.
+**Before adding code, ask what work can disappear.** Reproduce the problem at the real entry point. Trace the first wrong decision or operation and fix it at the layer that owns it. Don't compensate for a defect in one layer by adding complexity to another.
 
 Keep local fixes local. Before redesigning a shared path, compare reuse with removing the step entirely. Prove one complete path, then migrate affected readers, writers and recovery together. Remove the old paths and verify nothing still uses them. Judge the result by behavior and work removed, not lines deleted.
 
@@ -38,6 +38,7 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 
 ## Cross-directory rules
 
+- Agent runtimes and CLI backends: Keep shared behavior consistent wherever supported. Update and test affected implementations. Explain intentional differences in the PR.
 - CLI: `pnpm openclaw ...` or `pnpm dev`. Use latest stable Bun or the pinned fork. [Tooling and scripts](scripts/AGENTS.md).
 - Keep optional capabilities in plugins. Use the [SDK ladder](src/plugin-sdk/AGENTS.md#choose-the-capability-surface), [plugin boundaries](extensions/AGENTS.md) and [loader](src/plugins/AGENTS.md). Before provider, picker, model or pricing edits read [listing](src/plugins/AGENTS.md#model-listing), [catalogs](docs/plugins/sdk-provider-plugins/model-catalogs.md) and [usage](src/gateway/AGENTS.md#usage-and-cost).
 - Dispatch: [channels](src/channels/AGENTS.md), [plugin responsibilities](docs/plugins/sdk-channel-plugins.md). Tools, prompts and lifecycle: [agents](src/agents/AGENTS.md), [Gateway](src/gateway/AGENTS.md). Keep the [prompt prefix](docs/reference/prompt-caching.md#stable-tools-between-turns) stable and `src/agents/agent-tools.prefix-stability.test.ts` green. Defer stable prompt changes to the next session unless explicitly invalidated. Side requests sharing history reuse turn preparation or carry no cache identity. Only compaction rewrites history.

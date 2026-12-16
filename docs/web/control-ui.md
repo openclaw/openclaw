@@ -390,7 +390,7 @@ Use **Snooze → Choose another time** in a session menu to pick a future date a
 
 Snoozing also hides pinned sessions from the Active sidebar until they wake. Their pins and relative order are preserved, and snoozed sessions remain discoverable with the **Snoozed** or **All** filter.
 
-The chat header’s **Details** panel groups session information into collapsible sections separated by subtle dividers. **Environment** shows the workspace name, branch, worktree, execution device, and model. Absolute workspace paths stay out of the panel text and tooltips; use **Copy path** when you need the full path, copy the branch, or open **Show session files** to browse the workspace. The composer's context ring shows a compact usage breakdown, latest-run tokens, and provider plan limits. **View context** opens the complete report, Refresh, and compaction action in one side panel. Approximate usage keeps its `~` marker. **Changes** keeps pull requests, change totals, checks, and available publication actions together. Background tasks, automations, participants, and task progress retain their existing session-scoped actions. On wide conversations, Details docks beside the transcript; narrower conversations use a dismissible popover below the header. On desktop, use the **Details** toggle to open or close the panel; mobile keeps a close button inside the panel.
+The chat header’s **Details** panel groups session information into collapsible sections separated by subtle dividers. **Environment** shows the workspace name, branch, worktree, execution device, and model. Absolute workspace paths stay out of the panel text and tooltips; use **Copy path** when you need the full path, copy the branch, or open **Show session files** to browse the workspace. The composer's context ring shows a compact usage breakdown, latest-run tokens, and provider plan limits. When you return to a session or the connection recovers, the popover shows the breakdown and session total it last loaded for that session and model while fresh usage loads, with the total as a lower bound (`≥`) and the cache rate withheld until that load completes; a different session, model or account never reuses them. While a run adds tokens, the breakdown scales to the current token count. Token changes during an outstanding usage read are coalesced into one follow-up read, and the last total is shown as a lower bound (`≥`) until a complete total for the current count arrives; while the Gateway is still computing it, the popover retries with backoff. **View context** opens the complete report, Refresh, and compaction action in one side panel. Approximate usage keeps its `~` marker. **Changes** keeps pull requests, change totals, checks, and available publication actions together. Background tasks, automations, participants, and task progress retain their existing session-scoped actions. On wide conversations, Details docks beside the transcript; narrower conversations use a dismissible popover below the header. On desktop, use the **Details** toggle to open or close the panel; mobile keeps a close button inside the panel.
 
 Session details share concurrent reads across the sidebar, chat, and resource panels. Returning to a session reuses its details on the same connection, including updates received through complete session snapshots. Incomplete updates, explicit refreshes, and reconnects fetch current details; failed reads remain retryable.
 
@@ -509,14 +509,16 @@ appears under the newest steer that can interrupt. Session writers can click it
 to interrupt supported running tools and deliver the waiting steers sooner,
 keeping the same agent run alive. The model receives a tool result explaining
 the user interruption. The link sits in the slot the message's footer actions use
-once it is delivered, so spacing stays the same. When nothing can interrupt, for
-viewers without steer access, tools that cannot be interrupted safely, and
-runtimes without tool interruption, the newest waiting message shows a muted
-**Steering…** label instead; hovering it explains what the steer is waiting for.
-A refused **Send now** returns the row to **Steering…** without a separate error.
-A steer sent while the model is still answering, with no tool running, also shows
-**Steering…**; it reaches the model on its next turn. This includes steers into
-an automation turn that runs in the chat.
+once it is delivered, so spacing stays the same.
+
+While the agent is writing, the label below your message says "The agent
+will see this before its next reply." The current reply can still finish
+first. This label also appears during an automation in the chat or when
+the runtime cannot report tool activity. When the runtime reports a tool
+that is still running, the label reads **Waiting for the current step to
+finish**. If **Send now** is refused, the message keeps its status without a
+separate error.
+
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 
@@ -700,10 +702,22 @@ control beside its heading to switch between **List** and **Grid** and to sort b
 **Default**, **Date**, **Name**, or **Type**. Default keeps the Gateway's file
 order followed by attachments in transcript order. Date puts the most recently
 modified files and most recently sent attachments first; entries without a
-recorded time, such as artifacts, follow in default order. The grid shows image
-previews once they load and large file icons for other files; untitled images
-show their picture without a caption. The choice is remembered in this browser
-for every session's Files panel. The project tree keeps its folder structure.
+recorded time, such as artifacts, follow in default order. Each image is named
+after its original filename, its description, or a readable file name from its
+source, or **Image** when it has none. When several attachments from the chat
+share a name, each keeps that name and the list shows its position among them in
+the default order, such as **2 of 3**.
+The grid shows image previews once they load and large file icons for other
+files; unnamed images show their picture without a caption. The choice is
+remembered in this browser for every session's Files panel. The project tree
+keeps its folder structure.
+
+Image previews load as their rows scroll into view. Selecting an image whose
+preview is still loading opens the viewer as soon as it arrives. An image that
+can't be loaded shows its error; **Retry** appears only when loading it again
+can help, such as a missing or interrupted download, and never while an image
+is still loading. On a phone, the error is a mark on the row: tap it to read the
+reason. The list doesn't move when it appears.
 
 Use **Show in chat** beside an attachment to jump to the message that shared it.
 If a transcript search is filtering the conversation, the jump clears the filter
@@ -916,7 +930,7 @@ is absent from the window, its agent's most recent session supplies the preview.
 
 - [Connect and pair](/web/control-ui/connect-and-pair) — pair a browser or phone, reach the UI over Tailscale, and fix a blank page.
 - [Sessions and sidebar](/web/control-ui/sessions-and-sidebar) — sidebar zones, session menus, and the New session page.
-- [Systems workspace](/web/control-ui/sessions-and-sidebar#systems-workspace) — contextual machine navigation and a desktop-first workspace.
+- [Systems workspace](/web/control-ui/sessions-and-sidebar#systems-workspace) — contextual machine navigation, a fleet command center, and per-machine charts.
 - [Chat](/web/control-ui/chat) — composer controls, the session rail, transcript rendering, and hosted embeds.
 - [Panels and docks](/web/control-ui/panels) — Ask OpenClaw, the Home dock, the operator terminal, and the browser panel.
 - [Settings](/web/control-ui/settings) — identity, appearance, plugins, updates, MCP, activity, and meetings.

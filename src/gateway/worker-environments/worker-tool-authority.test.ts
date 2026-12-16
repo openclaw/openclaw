@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { stableStringify } from "@openclaw/normalization-core";
+import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../../agents/test-helpers/fast-bash-tools.js";
 import "../../agents/test-helpers/fast-coding-tools.js";
+import { AgentToolSurfacePresentationSchema } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsInternal } from "../../agents/agent-tools.js";
@@ -10,6 +12,7 @@ import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveNodeExecutionTarget } from "../../agents/bash-tools.exec-host-node-phases.js";
 import * as conversationPolicy from "../../agents/conversation-capability-profile.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
 import {
@@ -19,6 +22,7 @@ import {
 } from "../../infra/diagnostic-events.js";
 import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import * as logger from "../../logger.js";
+import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { consumeRunSkillUsage } from "../../skills/runtime/run-usage.js";
 import { createFixtureSkillEntry } from "../../skills/test-support/test-helpers.js";
 import { createWorkerPlacementTools } from "../../worker/worker-placement-tools.js";
@@ -116,6 +120,94 @@ afterEach(() => {
 });
 
 describe("resolveWorkerToolAuthority", () => {
+  it.each<{
+    name: string;
+    earlier: Partial<Parameters<typeof prepareCandidateModelProfile>[0]>;
+    parameterCount?: number;
+    reused: boolean;
+  }>([
+    { name: "matching turn", earlier: {}, reused: true },
+    { name: "different model", earlier: { modelId: "previous" }, reused: false },
+    { name: "different wire model", earlier: { wireModelId: "previous" }, reused: false },
+    { name: "different catalog identity", earlier: { modelParams: {} }, reused: false },
+    { name: "different agent selection", earlier: { config: {} }, reused: false },
+    { name: "different provider policy", earlier: { policy: undefined }, reused: false },
+    { name: "matching counted model", earlier: {}, parameterCount: 25_000_000_000, reused: true },
+    {
+      name: "different count in the same size class",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 26_000_000_000,
+      reused: true,
+    },
+    {
+      name: "different size class",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 70_000_000_000,
+      reused: false,
+    },
+    {
+      name: "newly known count",
+      earlier: { selectedModel: undefined },
+      parameterCount: 25_000_000_000,
+      reused: false,
+    },
+    {
+      name: "removed count",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      reused: false,
+    },
+    {
+      name: "invalid count",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 0,
+      reused: false,
+    },
+  ])("exports only validated tool settings for a $name", async (fixture) => {
+    const { earlier, parameterCount, reused } = fixture;
+    const config = { agents: { entries: { main: { modelProfile: "auto" } } } };
+    const plugin = {
+      id: modelRef.provider,
+      label: "Profile fixture",
+      auth: [],
+      resolveModelProfileClasses: vi.fn(() => ["openclaw:openai"]),
+    };
+    const model = attachModelProviderRuntimePluginHandle(
+      { id: "wire-model", parameterCount, params: { canonicalModelId: "catalog-model" } },
+      { provider: modelRef.provider, plugin },
+    );
+    const candidate = prepareCandidateModelProfile({
+      config,
+      agentId: placement.agentId,
+      provider: modelRef.provider,
+      modelId: modelRef.model,
+      wireModelId: model.id,
+      selectedModel: model,
+      modelParams: model.params,
+      runtime: "openclaw",
+      policy: plugin,
+      ...earlier,
+    });
+    const codeMode = { defaults: { enabled: true, maxSearchLimit: 2 }, origins: {} };
+    const preparedModelProfile = {
+      ...candidate,
+      modelProfile: { ...candidate.modelProfile, codeMode },
+    };
+    plugin.resolveModelProfileClasses.mockClear();
+    const { presentation } = await resolveWorkerToolAuthority({
+      modelRef,
+      model,
+      placement,
+      turn: turn({ config, preparedModelProfile }),
+      assertCurrent: () => {},
+    });
+    expect(plugin.resolveModelProfileClasses).toHaveBeenCalledTimes(reused ? 0 : 1);
+    expect(presentation.codeMode).toMatchObject({
+      enabled: reused,
+      maxSearchLimit: reused ? 2 : 50,
+    });
+    expect(Value.Check(AgentToolSurfacePresentationSchema, presentation)).toBe(true);
+  });
+
   it.each([
     { deny: ["code-mode-quickjs"] },
     { entries: { "code-mode-quickjs": { enabled: false } } },
@@ -135,7 +227,6 @@ describe("resolveWorkerToolAuthority", () => {
     ],
   ])("preserves launch fingerprint bytes across JSON for %s policy", async (_name, overrides) => {
     const { exec } = await resolvedAuthority(overrides);
-    // The node supervisor fingerprints the projection before and after JSON transport.
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- Exercise JSON transport, which omits undefined fields.
     expect(stableStringify(JSON.parse(JSON.stringify(exec)))).toBe(stableStringify(exec));
   });

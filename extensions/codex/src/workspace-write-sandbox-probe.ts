@@ -41,7 +41,6 @@ function renderCommand(argv: string[]): string {
     .join(" ");
 }
 
-/** Runs Codex's own Linux sandbox so network isolation also exercises bwrap loopback setup. */
 export async function probeCodexWorkspaceWriteSandbox(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -135,7 +134,6 @@ export async function probeCodexWorkspaceWriteSandbox(params: {
     }
   } catch (error) {
     const reason = coerceErrorMessage(error);
-    // A configured runtime that cannot be resolved is unverified, not absent.
     return command
       ? { status: "inconclusive", command, reason }
       : { status: "inconclusive", reason };

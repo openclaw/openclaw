@@ -46,6 +46,7 @@ runs:
       shell: bash
       env:
         SDK_OPERATION: ${{ inputs.mode }}
+        SDK_CACHE_MODE: ${{ inputs.cache-mode }}
       run: |
         set -euo pipefail
         case "$SDK_OPERATION" in restore-main|save-main|publish-run|restore-run) ;; *) exit 1 ;; esac
@@ -56,7 +57,11 @@ runs:
         echo "enabled=true" >> "$GITHUB_OUTPUT"
         # Only cache lookup needs identity before authoritative pack/restore.
         case "$SDK_OPERATION" in
-          restore-main) node scripts/ci-sdk-declarations.mts key ;;
+          restore-main)
+            if [[ "$SDK_CACHE_MODE" != "off" ]]; then
+              node scripts/ci-sdk-declarations.mts key
+            fi
+            ;;
         esac
 
     - name: Restore main SDK declarations

@@ -28,6 +28,14 @@ and shows an inline **Grant** card in the Control UI conversation. Computer Cont
 reports its missing Accessibility, Event Posting, Screen Recording, and OpenClaw
 capability grants together. The agent waits for your confirmation before retrying.
 
+The iOS app can't grant access on a Mac. Its conversation shows a notice that
+names the missing permissions and the Mac, and says what clears the refusal in the
+OpenClaw Mac app: **Settings → This Mac → Permissions** to request or grant access,
+**Settings → This Mac → Capabilities** for a capability that is off in OpenClaw, or
+quitting and reopening OpenClaw when macOS needs a relaunch. If the action itself
+finished, its result stays visible above the notice. Fix it on the Mac, then ask the
+agent to try again.
+
 In the Mac app, the card's primary action follows the current permission state:
 **Grant _permission_** requests access, **Open System Settings** handles denied or
 stale grants, **Relaunch OpenClaw** handles a required restart, and

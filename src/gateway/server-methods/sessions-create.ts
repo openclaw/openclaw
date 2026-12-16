@@ -202,13 +202,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       }, hasCurrentClientAuthority),
       { retain: sessionMutationAuthorization?.retain },
     );
-    // Account selection is connection-bound until committed. Placement then consumes
-    // that committed session under its retained request and session authority.
     const deviceFolderAuthority: { assertCurrent?: () => void } = {};
     const commitGuard = () => {
       assertSessionCreateCurrent();
-      // Agent-created sessions fence the requesting tool at commit only; once committed,
-      // the session owns its opening input and run even if that tool stops.
       if (agentCreated || spawnRequesterSessionKey) {
         toolRequester?.assertCurrent?.();
       }
@@ -287,7 +283,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      // Mention validation and later creation must use the same real child target.
       sessionKey ??= buildDashboardSessionKey(explicitlyRequestedAgent.agentId);
       const mentionError = await validateSessionCreateInitialMentions({
         client,
@@ -330,8 +325,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (projectPreparationError) {
       return respond(false, undefined, projectPreparationError);
     }
-    // Cloning by URL uses the Gateway's GitHub identity. Other callers may name a
-    // registered project by its URL; the request then continues as that projectId.
     const projectRequester = projectRequesterForClient(client, cfg);
     if (requestedProjectGitUrl && !hasFullProjectAccess(projectRequester)) {
       const project = await resolveRequesterProjectByGitUrl(
@@ -349,7 +342,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           ),
         );
       }
-      // resolveRequestedSessionProject below reads the request's projectId.
       p.projectId = project.id;
       requestedProjectGitUrl = p.projectGitUrl = undefined;
     }
@@ -398,14 +390,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       p.worktree === true && !emptyWorkspace && hasInitialTurn && !existingTargetEntry;
     const sessionAgentId = explicitlyRequestedAgent.agentId;
     if (repository) {
-      // Mention validation and later creation must use the same real child target.
       sessionKey ??= buildDashboardSessionKey(sessionAgentId, { incognito: p.incognito });
     }
     let preparedWorktree: PreparedGatewaySessionLifecycle | undefined;
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
     let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
-    // Worktree creation validates its own source; the default may exist only on a worker.
     const preparedRoot =
       repository || emptyWorkspace || deviceFolder || p.worktree === true
         ? undefined
@@ -558,7 +548,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
-      applyAgentPermissionDefault: isAttendedSessionCreator(client),
+      applyAgentPermissionDefault:
+        isAttendedSessionCreator(client) ||
+        (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
       recordFullAccessConsent:
         p.permissionMode === "full" &&
         client !== null &&
@@ -574,7 +566,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       execNode: requestedExecNode,
       execCwd: sessionExecCwd,
       clearExecBinding: !requestedExecNode,
-      // A plain New Chat with no cwd must not inherit the prior session cwd.
       clearSpawnedCwd: p.worktree !== true && !sessionCwd,
       worktree: p.worktree,
       fork: p.fork,
@@ -728,8 +719,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         payload: runPayload,
         cached: runMeta?.cached === true,
       });
-    // Only a supervised spawn child this request just created exists solely for its
-    // opening task; independent, idle, required-worker, and reset-in-place creates keep it.
     if (
       freshSession &&
       committedChild &&

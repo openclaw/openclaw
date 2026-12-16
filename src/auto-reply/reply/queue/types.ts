@@ -1,10 +1,16 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
+import type { SteeringInboundContext } from "../../../agents/internal-runtime-context.js";
 import type { PreparedCandidateModelProfile } from "../../../agents/model-profile.types.js";
 import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
-import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import type {
+  GetReplyOptions,
+  GroupHistorySnapshot,
+  SourceReplyDeliveryMode,
+} from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
@@ -46,14 +52,26 @@ export function bindReplyOperationQueueDisposition(
 type QuietGroupRow = {
   line: string;
   senderIds: readonly string[];
-  editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
+  snapshot?: (
+    readBody?: (entry: HistoryEntry) => string,
+  ) => GroupHistorySnapshot["entries"][number];
+  editable?: {
+    entry: HistoryEntry;
+    format: (body: string, captionInQuote?: boolean) => string | undefined;
+  };
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender" | "retainQueuedRows"
+  "owner" | "key" | "includesSender" | "retainQueuedRows" | "capture"
 > & {
   own: QuietGroupRow[];
+  ownTruncated?: true;
   ownBlock?: string;
+  replyTarget?: {
+    entry: HistoryEntry;
+    original: string;
+    renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
+  };
   active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
   carried: QuietGroupRow[];
@@ -61,7 +79,6 @@ export type QueuedGroupHistory = Pick<
   attached?: true;
 };
 
-/** A synthetic continuation or serialized run must not inherit the source's quiet rows. */
 export function bindQueuedGroupHistory(
   run: FollowupRun,
   history: QueuedGroupHistory | undefined,
@@ -71,25 +88,29 @@ export function bindQueuedGroupHistory(
   }
 }
 
-/** Admission-owned image facts stay out of the public FollowupRun contract. */
+export type QueuedSteeringContext = SteeringInboundContext & {
+  refreshQueuedMessage?: (
+    prompt: string,
+  ) => Promise<
+    { prompt: string; transcriptPrompt: string; message: PersistedUserTurnMessage } | undefined
+  >;
+};
+
 export type InternalFollowupRun = FollowupRun & {
+  refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
-  /** Prepared policy callbacks are process-local and never part of the queued wire payload. */
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
-  /** Concrete transport destination captured alongside the logical reply target. */
   originatingDeliveryTo?: string;
   groupParticipation?: {
     agentName?: string;
     replyToText?: string;
     promptComponentByMode?: Record<SourceReplyDeliveryMode, string>;
   };
-  /** Bounded background data expires with this turn; retries attach it only once. */
   ambientOverflowContext?: {
     entries: Array<{ sequence: number; line: string }>;
     attached?: true;
   };
   currentTurnImagesPrepared?: true;
-  /** Fact indexes are relative to this run's media array. */
   mediaImageLayout?: MediaImageLayout;
 };
 

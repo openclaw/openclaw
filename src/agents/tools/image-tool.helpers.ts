@@ -1,8 +1,16 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
+import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
-import { coerceToolModelConfig, type ToolModelConfig } from "./model-config.helpers.js";
+import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import {
+  coerceToolModelConfig,
+  resolveDefaultModelRef,
+  type ToolModelConfig,
+} from "./model-config.helpers.js";
 
 export type ImageModelConfig = ToolModelConfig;
 
@@ -104,4 +112,20 @@ export function resolveProviderVisionModelFromConfig(params: {
   const idProvider = slash === -1 ? "" : normalizeLowercaseStringOrEmpty(id.slice(0, slash));
   const selectedProvider = normalizeLowercaseStringOrEmpty(params.provider);
   return idProvider && idProvider === selectedProvider ? id : `${params.provider}/${id}`;
+}
+
+export function resolveCatalogVisionDefaultModel(
+  cfg: OpenClawConfig | undefined,
+  preparedModelRuntime: PreparedModelRuntimeSnapshot | undefined,
+): ModelRef | undefined {
+  const primary = resolveDefaultModelRef(cfg);
+  if (!primary || !preparedModelRuntime || isMinimaxVlmProvider(primary.provider)) {
+    return undefined;
+  }
+  const catalog =
+    readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime) ??
+    preparedModelRuntime.modelCatalog;
+  return modelSupportsVision(findModelInCatalog(catalog.entries, primary.provider, primary.model))
+    ? primary
+    : undefined;
 }

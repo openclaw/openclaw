@@ -112,6 +112,34 @@ describe("TUI plugin approvals", () => {
     expect(harness.addSystem).toHaveBeenLastCalledWith("plugin approval: allowed once");
   });
 
+  it.each([false, true])(
+    "shows a participant call's arguments verbatim and allows it (truncated=%s)",
+    async (truncated) => {
+      const harness = createHarness();
+      const full = '{\n  "path": "notes.txt",\n  "content": "hello  world\u202e\t"\n}';
+      harness.request({
+        title: "Allow Carol to use write?",
+        detail: truncated ? '{\n  "path": "notes.txt",\n  "content": "hel…[truncated]' : full,
+        ...(truncated ? { hasReviewEvidence: true } : {}),
+      });
+      const prompt = expectDefined(harness.openOverlay.mock.calls[0]?.[0], "prompt");
+      let rendered = stripAnsi(harness.render());
+      for (let page = 0; page < 3; page += 1) {
+        prompt.handleInput?.("\u001b[6~");
+        rendered += stripAnsi(harness.render());
+      }
+      expect(rendered).toContain('  "path": "notes.txt",');
+      expect(rendered).toContain(
+        truncated ? '  "content": "hel…[truncated]' : '  "content": "hello  world\\u202e\\u0009"',
+      );
+      expect(rendered.includes("Full arguments in the Control UI.")).toBe(truncated);
+      expect(harness.selectors[0]?.items.map((item) => item.value)).toEqual(["allow-once", "deny"]);
+      harness.allow();
+      harness.allow();
+      await harness.expectAllowed();
+    },
+  );
+
   it("ignores other sessions and restores matching pending approvals after connect", async () => {
     const harness = createHarness();
     harness.request({ agentId: "other", sessionKey: "agent:other:main" }, { id: "plugin:other" });

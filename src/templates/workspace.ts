@@ -1,4 +1,3 @@
-// Creates Template-owned bootstrap and supporting files inside the new agent workspace.
 import { realpath } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { root as fsSafeRoot, type Root } from "../infra/fs-safe.js";
@@ -115,7 +114,6 @@ export async function createTemplateWorkspaceFiles(
       }
       await options.prepareEffect?.();
       assertForwardCurrent();
-      // Only empty directories created by this attempt may be removed.
       await workspace.remove(directory, {
         recursive: false,
         assertBeforeMutation: assertForwardCurrent,
@@ -157,13 +155,9 @@ export async function createTemplateWorkspaceFiles(
         };
         if (await workspace.exists(targetRelative)) {
           const retained = options.resume?.[expectedRecord.path];
-          if (retained !== digest) {
-            throw new TemplateWorkspaceWriteError();
-          }
-          const installed = await workspace.read(targetRelative);
           if (
-            digestTemplateBytes(installed.buffer) !== retained ||
-            (action.executable && process.platform !== "win32" && !(installed.stat.mode & 0o100))
+            retained !== digest ||
+            digestTemplateBytes((await workspace.read(targetRelative)).buffer) !== retained
           ) {
             throw new TemplateWorkspaceWriteError();
           }
@@ -185,7 +179,6 @@ export async function createTemplateWorkspaceFiles(
         await workspace.write(targetRelative, resolvedSource.content, {
           mkdir: true,
           overwrite: false,
-          ...(action.executable ? { mode: 0o700 } : {}),
           assertBeforeMutation: assertForwardCurrent,
         });
         fileIdentities.set(expectedRecord.path, await workspace.stat(targetRelative));

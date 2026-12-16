@@ -961,6 +961,14 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+When plugin convergence newly installs a plugin that the config activates but
+whose required settings are missing, it records the plugin disabled, as
+`openclaw plugins install` does, so the restarted Gateway still accepts the
+config. If `plugins.allow` has entries, the plugin is added there so it can be
+enabled later. Set `plugins.entries.<id>.config`, then run
+`openclaw plugins enable <id>`. Settings that are present but invalid are left
+for `openclaw doctor --fix`.
+
 A plugin or Doctor failure is owed only when the updater can show what it left
 behind. These failures still fail the command, and roll back a replaced core:
 
@@ -1736,11 +1744,10 @@ integrity, install-policy, and capability-consent checks still apply to the
 selected package. A fallback to another target resolves that target separately.
 
 ClawHub plugins on the beta channel take the newer of their `beta` and `latest`
-releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw falls back to the default/latest spec and reports a
-warning naming the requested and used targets.
-Integrity, compatibility, trust, install-policy, and capability-consent failures
-do not trigger fallback. Availability fallback warnings do not fail the core
-update. Pins outside the managed release-pin recovery described above, ranges,
+releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw
+tries the default/latest release without a warning. Integrity, compatibility,
+trust, install-policy, and capability-consent failures do not trigger fallback.
+Pins outside the managed release-pin recovery described above, ranges,
 and explicit tags other than `beta` retain their selector.
 Doctor can refresh a stale official runtime plugin that is bound to the current
 OpenClaw release cohort. That repair stays on the recorded registry and verifies

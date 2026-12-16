@@ -110,8 +110,6 @@ describe("dispatchReplyFromConfig message session identity", () => {
   };
 
   it("stamps the admitted agent turn session id on the processed message event", async () => {
-    // A /new continuation admits a fresh session mid-turn; the pre-admission
-    // capture on the lifecycle would group the message with the prior conversation.
     await dispatchWithAdmittedOwner(admittedOwnerFor("agent:main:main", "admitted-session-id"));
     expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
       expect.objectContaining({

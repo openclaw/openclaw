@@ -3,6 +3,7 @@
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import type { ApplicationContext } from "../app/context-types.ts";
 import {
   parseApprovalRequestedEvent,
   resolveApprovalRequest,
@@ -10,7 +11,12 @@ import {
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
 import { i18n } from "../i18n/index.ts";
+import { ApplicationProvider } from "../lib/reactive/context.ts";
 import { projectSessionApprovalReplay } from "../pages/chat/session-approval-projection.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import {
@@ -90,18 +96,28 @@ function renderSurface(
   onDecision: ExecApprovalCardProps["onDecision"] = vi.fn(),
   presentation?: "mobile",
   canGrant = true,
+  application?: ApplicationContext,
 ) {
   const props = { ...ready, approval: request, canGrant };
+  const surface = () =>
+    variant === "sidebar"
+      ? createComponent(SidebarApprovalRow, {
+          ...props,
+          onDecision: (_event, id, decision) => void onDecision(id, decision),
+        })
+      : createComponent(ExecApprovalCard, {
+          props: { ...props, variant, presentation, onDecision },
+        });
   const view = mountSolid(
     () =>
-      variant === "sidebar"
-        ? createComponent(SidebarApprovalRow, {
-            ...props,
-            onDecision: (_event, id, decision) => void onDecision(id, decision),
+      application
+        ? createComponent(ApplicationProvider, {
+            value: application,
+            get children() {
+              return surface();
+            },
           })
-        : createComponent(ExecApprovalCard, {
-            props: { ...props, variant, presentation, onDecision },
-          }),
+        : surface(),
     { container },
   );
   return { ...view, card: container.querySelector<HTMLElement>(".exec-approval-card") };
@@ -116,6 +132,38 @@ function renderCard(
 }
 
 describe("exec approval card", () => {
+  it.each(["inline", "modal", "mobile"] as const)(
+    "keeps override names inside request details on the %s surface",
+    (surface) => {
+      const parsed = parseApprovalRequestedEvent("exec.approval.requested", {
+        id: "env-review",
+        createdAtMs: 1000,
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "git ls-remote origin", envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"] },
+      });
+      if (!parsed) {
+        throw new Error("Expected exec approval");
+      }
+      const view = renderSurface(
+        parsed,
+        surface === "modal" ? "modal" : "inline",
+        undefined,
+        surface === "mobile" ? "mobile" : undefined,
+      );
+      const details = container.querySelector(
+        surface === "mobile" ? "details .exec-approval-meta" : ".exec-approval-details",
+      );
+      expect(details?.textContent).toContain("GIT_SSH_COMMAND, NODE_OPTIONS");
+      expect(container.textContent?.match(/GIT_SSH_COMMAND/g)).toHaveLength(1);
+      view.unmount();
+    },
+  );
+
+  it("omits the info button when there are no details", () => {
+    renderCard(approval({ kind: "exec", request: { command: "pwd", envKeys: [] } }), "inline");
+    expect(container.querySelector(".exec-approval-info")).toBeNull();
+  });
+
   beforeEach(async () => {
     await i18n.setLocale("en");
     container = document.createElement("div");
@@ -440,7 +488,6 @@ describe("exec approval card", () => {
         ["Allow while this App is open", "allow-always"],
         ["Deny", "deny"],
       ] as const;
-      // The right-aligned modal footer keeps its primary decision at the trailing edge.
       const order = variant === "modal" ? expected.toReversed() : expected;
       expect(actions.map((button) => button.textContent?.trim())).toEqual(
         order.map(([label]) => label),
@@ -467,6 +514,102 @@ describe("exec approval card", () => {
     expect(previews[1]?.closest("details")).toBeNull();
     expect(card?.querySelector("script")).toBeNull();
   });
+
+  it.each([
+    ["a truncated participant request with full arguments", true, true],
+    ["a complete participant request", false, true],
+    ["a truncated request without full arguments", true, false],
+  ] as const)(
+    "shows %s verbatim with Allow once on the card and in the inbox",
+    (_label, truncated, hasReviewEvidence) => {
+      const detail = truncated
+        ? `{\n  "content": "a  b${"x".repeat(40)}…[truncated]`
+        : '{\n  "content": "a  b"\n}';
+      for (const variant of ["inline", "sidebar"] as const) {
+        const view = renderSurface(
+          approval({
+            id: "plugin:long",
+            pluginDetail: detail,
+            pluginHasReviewEvidence: hasReviewEvidence,
+          }),
+          variant,
+        );
+        expect(text("[data-approval-arguments]")).toBe(detail);
+        expect(container.querySelector("[data-approval-arguments-show-all]") !== null).toBe(
+          truncated && hasReviewEvidence,
+        );
+        expect(text("a[href*='plugin%3Along']")).toBe("Details");
+        expect(buttons().some((button) => button.textContent?.includes("Allow"))).toBe(true);
+        expect(buttons().some((button) => button.textContent?.includes("Deny"))).toBe(true);
+        view.unmount();
+      }
+    },
+  );
+
+  it.each(["inline", "modal", "sidebar"] as const)(
+    "expands a participant call's truncated arguments in place on the %s surface",
+    async (variant) => {
+      const full = JSON.stringify(
+        { path: "notes.txt", content: `a  b${"x".repeat(20_000)}\u2066c\u202Ed` },
+        null,
+        2,
+      );
+      const request = {
+        ...plugin(
+          {
+            title: "Allow Carol to use write?",
+            detail: `${full.slice(0, 64)}…[truncated]`,
+            hasReviewEvidence: true,
+            severity: "warning",
+            toolName: "write",
+          },
+          true,
+        ),
+        id: "plugin:participant-write",
+      };
+      const client = {
+        request: vi.fn(async () => ({
+          approval: {
+            id: request.id,
+            urlPath: `/approve/${encodeURIComponent(request.id)}`,
+            status: "pending",
+            createdAtMs: request.createdAtMs,
+            expiresAtMs: request.expiresAtMs,
+            presentation: {
+              kind: "plugin",
+              title: "Allow Carol to use write?",
+              description: "Carol is a participant in this session.",
+              severity: "warning",
+              allowedDecisions: ["allow-once", "deny"],
+            },
+          },
+          reviewEvidence: full,
+        })),
+      };
+      const source = createApplicationGateway(
+        createApplicationGatewaySnapshot({ client: client as never, phase: "connected" }),
+      );
+      const onDecision = vi.fn();
+      renderSurface(request, variant, onDecision, undefined, true, {
+        gateway: source.gateway,
+      } as unknown as ApplicationContext);
+      container.querySelector<HTMLButtonElement>("[data-approval-arguments-show-all]")?.click();
+      await waitForSolid(() =>
+        expect(text("[data-approval-arguments]")).toBe(
+          full.replace("\u2066c\u202Ed", "\\u{2066}c\\u{202E}d"),
+        ),
+      );
+      expect(client.request).toHaveBeenCalledExactlyOnceWith("approval.get", {
+        id: request.id,
+        includeReviewEvidence: true,
+      });
+      expect(container.querySelector("[data-approval-arguments-show-all]")).toBeNull();
+      buttons()
+        .find((button) => button.textContent?.includes("Allow"))!
+        .click();
+      expect(onDecision).toHaveBeenCalledExactlyOnceWith(request.id, "allow-once");
+    },
+  );
 
   it("labels an approval projected from a child session", () => {
     const card = renderCard(approval({ sourceSessionKey: "agent:main:cloud-child" }), "inline");
@@ -565,7 +708,6 @@ describe("exec approval card", () => {
     );
     const disclosure = container.querySelector<HTMLDetailsElement>("details")!;
     const cancel = vi.fn();
-    // JSDOM lacks Web Animations; retain the resource returned to the real click handler.
     const animate = vi.fn(() => ({ cancel, onfinish: null }));
     Object.defineProperty(disclosure, "animate", { configurable: true, value: animate });
     disclosure

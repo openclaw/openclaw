@@ -55,7 +55,6 @@ it("enforces turn and connection authority before tools/call reaches the MCP ser
       platform: "linux",
       commands: [command],
     });
-    // Deliver the real registry event to its own physical supervisor. Only the socket is in memory.
     client.socket.send = (data) => {
       const frame = JSON.parse(String(data));
       if (frame.event === "node.worker.localMcpPolicy") {
@@ -136,12 +135,11 @@ it("enforces turn and connection authority before tools/call reaches the MCP ser
     await owner.complete(first.launchId, "idle");
     const second = turn("second-turn", "second-handle");
     await original.supervisor.launch(second, TEST_WORKER_ENDPOINT, undefined, oldSession());
-    // The stale frame is silently discarded. Send a valid request afterwards as an I/O barrier.
     const beforeStale = server.toolRequests.length;
     await owner.emit(receipt("previous-turn-frame", first.launchId, "first-handle"));
     await attempt(owner, "previous-handle-on-current-turn", second.launchId, "first-handle", false);
     await attempt(owner, "allowed-current-turn", second.launchId, "second-handle", true);
-    const staleCalls = server.toolRequests.length - beforeStale - 1; // Exclude the admitted current-turn call.
+    const staleCalls = server.toolRequests.length - beforeStale - 1;
     expect(staleCalls).toBe(0);
     expect(mocks.send).not.toHaveBeenCalledWith(
       owner.adapter,
@@ -169,7 +167,7 @@ it("enforces turn and connection authority before tools/call reaches the MCP ser
     onTestFinished(() => resetPluginRuntimeStateForTest());
     const secondSignal = oldSession().signal;
     publishPolicy(true);
-    expect(secondSignal.aborted).toBe(false); // An equivalent reload keeps current turn grants.
+    expect(secondSignal.aborted).toBe(false);
     publishPolicy(false);
     expect(secondSignal.aborted).toBe(true);
     await attempt(owner, "policy-replaced", second.launchId, "second-handle", false);

@@ -39,9 +39,6 @@ type MattermostDraftPreviewDeliverParams = {
   resolvePreviewFinalText: (text?: string) => MattermostPreviewFinalResolution | undefined;
   logVerboseMessage: (message: string) => void;
   deliverPayload: (payload: ReplyPayload) => Promise<MattermostReplyDeliveryResult>;
-  // Visible same-thread finals can be delivered by editing the draft preview in
-  // place (onPreviewFinalized) without ever calling deliverPayload; this lets the
-  // caller record thread participation on that path too.
   recordThreadParticipation?: () => Promise<void> | void;
   findPostAfterPreview?: (previewPostId: string) => Promise<string | undefined>;
 };
@@ -111,9 +108,6 @@ export async function deliverMattermostReplyWithDraftPreview(
           return { message: previewFinalText };
         },
         editFinal: async (previewPostId, edit) => {
-          // Mattermost lists posts by create_at, and an edit neither moves a post nor notifies.
-          // Once anything was posted after the preview, decline the edit: core then sends a
-          // fresh final that lands last and notifies, and deletes the preview.
           const newerPostId = await params
             .findPostAfterPreview?.(previewPostId)
             .catch((err: unknown) => {
@@ -138,7 +132,6 @@ export async function deliverMattermostReplyWithDraftPreview(
           };
         },
         onPreviewFinalized: async () => {
-          // Supplemental retries must not repost text already committed by the preview edit.
           previewFinalTextAlreadyDelivered = true;
           await params.recordThreadParticipation?.();
         },
@@ -164,8 +157,6 @@ export async function deliverMattermostReplyWithDraftPreview(
         const resolvedDeliveryText =
           previewFinalDeliveryText ?? (previewFinalTextAlreadyDelivered ? "" : undefined);
         const payloadText = payload.text?.trim();
-        // TTS metadata is authoritative when its text is already visible. Only restore
-        // spoken text when neither that contract nor provider-confirmed preview posts cover it.
         const deliveryPayload =
           payload.isError !== true &&
           supplement &&
@@ -207,8 +198,6 @@ export async function deliverMattermostReplyWithDraftPreview(
       }),
     };
   } catch (error: unknown) {
-    // Core owns receipts from this delivery. Only prepend earlier sealed
-    // assistant generations that were not part of its send/edit operation.
     if (!confirmedPreviewDelivery?.visibleReplySent) {
       throw error;
     }

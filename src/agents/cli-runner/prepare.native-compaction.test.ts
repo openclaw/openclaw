@@ -20,7 +20,7 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import {
@@ -56,7 +56,7 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 const nativeSessionId = "8f0e7a52-5b8e-4f4e-9d47-3c1f0b9a2d61";
-const sent: CliBackendExecuteContext[] = [];
+const sent: CliBackendExecuteContextV2[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 
@@ -79,12 +79,11 @@ beforeEach(() => {
             "claude-opus-4-7": "opus",
           },
         },
-        // Only provider I/O is replaced; preparation and execution run their production paths.
         runtimeArtifact: undefined,
         validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push(input);
             if (input.args.includes("missing-picture")) {
               throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
@@ -116,7 +115,12 @@ beforeEach(() => {
       return createTestMcpLoopbackClientGrant(grant);
     },
     bindMcpLoopbackClientGrantAdmission: () => true,
-    activateMcpLoopbackClientGrantCapture: () => ({ captureNativeToolAuthority: () => true }),
+    activateMcpLoopbackClientGrantCapture: () => ({
+      captureNativeToolAuthority: () => true,
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
+    }),
     revokeMcpLoopbackClientGrant: () => true,
     revokeMintedMcpLoopbackClientGrant: () => true,
     resolveMcpLoopbackPolicyTools,
@@ -353,9 +357,7 @@ it.each([
       tools: { allow: ["read"], ...(workspaceOnly ? { fs: { workspaceOnly: true } } : {}) },
     };
     setRuntimeConfigSnapshot(config);
-    // Only the reply pipeline knows inbound metadata; compaction must still send it.
     await run(config, { prompt: "follow-up", extraSystemPrompt: "TURN-ONLY-INBOUND-METADATA" });
-    // Compaction runs as its own resumed process; read what that process receives.
     let compaction: { argv: string[]; systemPrompt: string } | undefined;
     supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
       if (spawn.mode !== "child") {
@@ -377,7 +379,6 @@ it.each([
 
     const [turn] = sent;
     expect(turn?.systemPrompt).toContain("TURN-ONLY-INBOUND-METADATA");
-    // Turns replace Claude Code's prompt with OpenClaw's; the compaction process must too.
     expect(compaction?.systemPrompt).toBe(turn?.systemPrompt);
     expect(compaction?.argv).not.toContain("--append-system-prompt-file");
     expect(compaction?.argv.at(-1)).toBe("/compact");

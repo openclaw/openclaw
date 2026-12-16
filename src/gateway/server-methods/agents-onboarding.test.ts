@@ -252,7 +252,6 @@ it("runs a chat-based Template opening hidden, under the agent's own tool policy
   );
   const [request] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toBe("Fixture setup prompt");
-  // Inherit the selected model's policy: a nonreasoning model cannot accept explicit low effort.
   expect(request.params).not.toHaveProperty("thinking");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
@@ -265,7 +264,6 @@ it("runs a chat-based Template opening hidden, under the agent's own tool policy
     timeoutMs: 172_860_000,
   });
   const internal = sendInternalChat.mock.calls[0]![2];
-  // No runtime allowlist: an empty one would remove automations, plugins and message.
   expect(internal).toEqual({
     transcript: { display: false },
     deferWorkspaceBootstrap: true,

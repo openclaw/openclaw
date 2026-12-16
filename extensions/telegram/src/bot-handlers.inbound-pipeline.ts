@@ -5,6 +5,7 @@ import {
   isBtwRequestText,
 } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
+import { formatChannelMediaLimitExceeded } from "openclaw/plugin-sdk/media-store";
 import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
@@ -54,7 +55,6 @@ import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 
-// The child file logger never reaches stdout, where container operators look.
 const mediaLog = createSubsystemLogger("telegram/media");
 
 export function createTelegramInboundPipeline({
@@ -66,7 +66,7 @@ export function createTelegramInboundPipeline({
   message: TelegramMessagePipeline;
   authorization: TelegramHandlerAuthorization;
 }): TelegramInboundPipeline {
-  const { accountId, bot, opts, runtime, shouldSkipUpdate, mediaMaxBytes } = handlerParams;
+  const { accountId, bot, opts, runtime, shouldSkipUpdate } = handlerParams;
   const {
     resolveMediaRuntime,
     recordMessageResolvedMedia,
@@ -138,8 +138,6 @@ export function createTelegramInboundPipeline({
       ? normalizeChannelPostMessage(msg)
       : withResolvedTelegramForumFlag(msg, isForum);
     const botUserId = resolveBotUserId(ctx);
-    // Bot-authored message updates can be echoed back by Telegram. Channel-originated posts
-    // remain eligible even when their sender is this bot.
     if (!isChannelPost && normalizedMsg.from?.id != null && normalizedMsg.from.id === botUserId) {
       return { kind: "ignored" };
     }
@@ -264,8 +262,6 @@ export function createTelegramInboundPipeline({
         return { kind: "buffered", buffer: "media-group" };
       }
 
-      // Wait in the ordinary conversation lane, never the independent control lane.
-      // The album queue releases at adoption (or claim release), not reply completion.
       const pendingAlbums = !bypassTextBuffer && pendingMediaGroups(mediaInput);
       if (pendingAlbums) {
         const lifecycle = getTelegramSpooledReplayLifecycle();
@@ -294,10 +290,11 @@ export function createTelegramInboundPipeline({
       ): Promise<TelegramInboundMediaHydration> => {
         let media: Awaited<ReturnType<typeof resolveMedia>> = null;
         let unavailable: TelegramMediaRef["unavailable"];
+        const mediaLimit = mediaRuntime.resolveLimit();
         try {
           media = await resolveMedia({
             ctx: syntheticContext,
-            maxBytes: mediaMaxBytes,
+            maxBytes: mediaLimit.maxBytes,
             ...mediaRuntime,
           });
           if (mediaRuntime.abortSignal?.aborted) {
@@ -317,26 +314,30 @@ export function createTelegramInboundPipeline({
           }
         } catch (mediaErr) {
           if (mediaRuntime.abortSignal?.aborted) {
-            // The update's owner left (shutdown, lost claim) mid-fetch. Its next owner
-            // replays it; settling it here would drop the message. Any other media
-            // failure delivers the message without the attachment: retrying it would
-            // hold every later message in the chat behind one unfetchable file.
             return { kind: "retry", error: mediaErr };
           }
           if (isMediaSizeLimitError(mediaErr)) {
-            const limitBytes =
-              mediaErr instanceof TelegramBotApiFileTooLargeError
-                ? Math.min(mediaErr.limitMb * 1024 * 1024, mediaMaxBytes)
-                : mediaMaxBytes;
-            const limit = formatByteSize(limitBytes, {
-              style: "legacy-binary",
-              maxUnit: "mega",
-              separator: "",
-              fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
-            });
+            const botApiRefusal =
+              mediaErr instanceof TelegramBotApiFileTooLargeError ? mediaErr : undefined;
+            const limit = formatByteSize(
+              botApiRefusal
+                ? Math.min(botApiRefusal.limitMb * 1024 * 1024, mediaLimit.maxBytes)
+                : mediaLimit.maxBytes,
+              {
+                style: "legacy-binary",
+                maxUnit: "mega",
+                separator: "",
+                fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
+              },
+            );
             unavailable = { reason: "oversize", limit };
             if (!isChannelPost && mediaDisposition !== "silent-ingest") {
-              await sendMediaWarning(mediaInput, `⚠️ File too large. Maximum size is ${limit}.`);
+              await sendMediaWarning(
+                mediaInput,
+                botApiRefusal
+                  ? `⚠️ ${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
+                  : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
+              );
             }
             mediaLog.warn(
               `${isChannelPost ? "channel post media exceeds size limit" : "media exceeds size limit"}: ${String(mediaErr)}`,
@@ -383,7 +384,6 @@ export function createTelegramInboundPipeline({
         allMedia,
         storeAllowFrom,
         receivedAtMs: Date.now(),
-        // Waiting here would hold the shared control lane and block /stop in other topics.
         debounceKey: bypassTextBuffer ? null : debounceKey,
         debounceLane,
         botUsername,
@@ -399,7 +399,6 @@ export function createTelegramInboundPipeline({
         debounceLane === "forward" &&
         inboundDebouncer.shouldBuffer(debounceEntry)
       ) {
-        // Downloading here would spend the forward quiet window and split the burst.
         debounceEntry.hydrateMedia = hydrateMedia;
       } else {
         const hydration = await hydrateMedia(resolveMediaRuntime());
@@ -414,12 +413,10 @@ export function createTelegramInboundPipeline({
         debounceEntry = createDebounceEntry(hydration.allMedia);
       }
       const shouldBufferDebounce = inboundDebouncer.shouldBuffer(debounceEntry);
-      if (shouldBufferDebounce) {
-        debounceEntry.spooledReplayParticipant =
-          createTelegramSpooledReplayDeferredParticipant(
-            `inbound-debounce:${debounceEntry.debounceKey}`,
-          ) ?? undefined;
-      }
+      debounceEntry.spooledReplayParticipant =
+        createTelegramSpooledReplayDeferredParticipant(
+          `inbound-debounce:${debounceEntry.debounceKey}`,
+        ) ?? undefined;
       await inboundDebouncer.enqueue(debounceEntry);
       return shouldBufferDebounce
         ? { kind: "buffered", buffer: "debounce" }
@@ -431,8 +428,6 @@ export function createTelegramInboundPipeline({
       const spooledReplay = isTelegramSpooledReplayUpdate(syntheticContext.update);
       if (err instanceof TelegramPairingStoreReadError || spooledReplay) {
         recordTelegramMessageProcessingResult({ kind: "failed-retryable", error: err });
-        // Spooled replays are durably retried; live updates get one apology
-        // because they are acked without replay.
         if (spooledReplay) {
           return { kind: "ignored" };
         }
@@ -484,7 +479,12 @@ export function createTelegramInboundPipeline({
       dmAccess: "silent",
     });
     if (gate.allowed) {
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await recordMessageForReplyChain(
+        normalizedMsg,
+        gate.context.threadSpec,
+        botUserId,
+        normalizedMsg.chat.type === "private" ? updateId : undefined,
+      );
       if (typeof updateId === "number") {
         emitTelegramLiveLocationMessageHook({
           accountId,

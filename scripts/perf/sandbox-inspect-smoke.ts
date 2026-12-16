@@ -1,7 +1,3 @@
-/** Real Docker/Podman CLI template proof against a synthetic API; no daemon or containers.
- * node --import ./scripts/tsx.mjs scripts/perf/sandbox-inspect-smoke.ts --engine docker --socket /short/private/path.sock
- * Repeat with --engine podman. The socket must not already exist.
- */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { parseArgs } from "node:util";

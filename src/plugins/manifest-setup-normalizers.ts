@@ -236,7 +236,6 @@ export function normalizeManifestDashboard(value: unknown): DashboardManifestRes
     return { ok: false, error: "dashboard must be an object" };
   }
   const groups: Array<{ field: keyof PluginManifestDashboard; entries: unknown[] }> = [];
-  // Validate both containers before entries to retain manifest error precedence.
   for (const field of ["dataBindings", "actionVerbs"] as const) {
     const entries = value[field];
     if (entries !== undefined && !Array.isArray(entries)) {

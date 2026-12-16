@@ -649,7 +649,6 @@ it.each(["transaction", "commit"] as const)(
           profileId: owner,
           authProfileId: first.authProfileId,
         });
-        // The real RPC mapper recognizes the authority error after worker transport.
         expect(respond).toHaveBeenCalledWith(
           false,
           undefined,
@@ -709,7 +708,6 @@ it.each(["credential", "selection"] as const)(
         matchesCredential(current) {
           expect(current).toEqual(credential);
           order.push("compare");
-          // A real competing commit here also proves the provider callback does not hold BEGIN.
           if (race === "credential") {
             updateUserModelAuthProfile(first.authProfileId, (profile) => {
               profile.credential = { ...credential, token: "synthetic-concurrent-refresh" };

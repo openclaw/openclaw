@@ -17,10 +17,12 @@ import {
 import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
+import { runUntilCompleted } from "../code-mode.test-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
 import * as builtInModelProfiles from "../model-profiles/built-in.js";
+import { createParticipationTestAuthority } from "../participation-ceiling.test-support.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
@@ -139,6 +141,33 @@ it("certifies plugin reads only from the concrete direct or dispatchable binding
 });
 
 describe("createAgentHarnessToolSurfaceRuntime", () => {
+  it("gates discovery controls compaction adds for a participant outside its ceiling", async () => {
+    const runtime = createAgentHarnessToolSurfaceRuntimeCore(
+      {
+        config: createCanonicalAgentConfigFixture({
+          tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
+        }).config,
+        modelToolsEnabled: true,
+      },
+      createParticipationTestAuthority({
+        kind: "send",
+        profileId: "participant",
+        sessionKey: "agent:main:shared",
+        tools: ["read"],
+      }),
+    );
+    runtimes.push(runtime);
+    const surface = runtime.compactTools(tools(["read", "fixture_target"]));
+    const toolDescribe = expectDefined(
+      surface.tools.find((tool) => tool.name === "tool_describe"),
+      "listed tool_describe",
+    );
+    expect((await toolDescribe.execute("describe", { id: "read" })).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: "tool_describe" },
+    });
+  });
+
   it.each(["direct", "catalog"] as const)(
     "keeps refused %s definitions out of the callable guidance",
     (mode) => {
@@ -199,7 +228,6 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       });
       const applied = policy.apply();
       expect(warn).not.toHaveBeenCalled();
-      // Reachability diagnostics and guidance do not alter stable offered definitions.
       expect(applied.tools.map((tool) => tool.name)).toEqual(
         surface.tools.map((tool) => tool.name),
       );
@@ -398,6 +426,61 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     const limitedResult = await search.execute("retained-maximum", { query: "fixture", limit: 10 });
     expect(defaultResult.details).toHaveLength(1);
     expect(limitedResult.details).toHaveLength(2);
+  });
+
+  it("uses the same Code Mode search limits for local and placed execution", async () => {
+    const base = builtInModelProfiles.resolveBuiltInModelProfile({
+      runtime: "embedded",
+      task: "chat",
+    });
+    const defaults = { enabled: true, timeoutMs: 13579, searchDefaultLimit: 1, maxSearchLimit: 2 };
+    const modelProfile = { ...base, codeMode: { defaults, origins: {} } };
+    const params = { config: {}, runtimePlan: { modelProfile } };
+    const local = rawRuntime(params);
+    const worker = createPreparedAgentHarnessToolSurfaceRuntime({
+      presentation: structuredClone(preparePresentation(params)),
+      modelToolsEnabled: true,
+    });
+    runtimes.push(worker);
+    defaults.timeoutMs = 999;
+    defaults.searchDefaultLimit = 3;
+    for (const runtime of [local, worker]) {
+      const surface = runtime.compactTools(
+        tools(["fixture_alpha", "fixture_beta", "fixture_gamma"]),
+      );
+      const execTool = getTool(surface.tools, "exec");
+      expect(execTool.description).toContain("13579 ms");
+      const result = await runUntilCompleted({
+        execTool,
+        waitTool: getTool(surface.tools, "wait"),
+        code: `return [(await catalog.search("fixture")).length,
+                       (await catalog.search("fixture", { limit: 10 })).length];`,
+      });
+      expect(result).toMatchObject({ status: "completed", value: [1, 2] });
+    }
+  });
+
+  it("rejects invalid Code Mode limits in a prepared model profile", () => {
+    const base = builtInModelProfiles.resolveBuiltInModelProfile({
+      runtime: "embedded",
+      task: "chat",
+    });
+    const modelProfile = { ...base, codeMode: { defaults: { timeoutMs: 0 }, origins: {} } };
+    expect(() => preparePresentation({ runtimePlan: { modelProfile } })).toThrow();
+  });
+
+  it("clamps transported Code Mode limits before constructing the controls", () => {
+    const presentation = preparePresentation({ config: { tools: { codeMode: true } } });
+    presentation.codeMode.timeoutMs = 1;
+    presentation.codeMode.maxPendingToolCalls = 99999;
+    presentation.codeMode.maxSearchLimit = 99999;
+    const runtime = rawRuntime({ presentation });
+    expect(runtime.plan.codeModeConfig).toMatchObject({
+      timeoutMs: 100,
+      maxPendingToolCalls: 128,
+      maxSearchLimit: 50,
+    });
+    expect(presentation.codeMode.timeoutMs).toBe(1);
   });
 
   it("keeps a transported Tool Search presentation within the protocol cap", () => {

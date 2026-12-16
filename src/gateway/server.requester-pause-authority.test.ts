@@ -314,8 +314,6 @@ it.for([
         const entered = createDeferred();
         const release = createDeferred();
         const accepted = createDeferred();
-        // Real controller ownership delays execution after the Gateway transfers
-        // input custody. No currentness callback or grant is replaced by this test.
         const predecessor = withSessionTurn(
           { sessionKey: parent, sessionId: parentId, agentId: "main" },
           async () => {
@@ -349,8 +347,6 @@ it.for([
             signal,
           );
           expect(received).toEqual([]);
-          // Match committed outbox cleanup ordering: acceptance, persisted
-          // retirement, cohort release, then execution of the admitted input.
           await writeChild(() => null);
           revokeRequesterCronAuthorityBatch([source], source.requesterSettleWake?.rearmGeneration);
           expect(runs.has(child.runId)).toBe(false);

@@ -12,6 +12,7 @@ import {
   isExactSemVer,
   hasFiveCronFields,
   isTemplateMcpEndpoint,
+  TEMPLATE_ID_PATTERN,
   isTemplatePackageManagerArtifactPinned,
 } from "../../../scripts/lib/template-portability.mjs";
 
@@ -214,7 +215,7 @@ function summarizeAutomations(result, agentId, warnings) {
     if (
       !message ||
       job.enabled === false ||
-      job.agentId !== agentId ||
+      (job.effectiveAgentId ?? job.agentId) !== agentId ||
       /^heartbeat-/.test(job.name ?? "") ||
       (/^[a-z0-9-]+:/.test(job.declarationKey ?? "") &&
         !job.declarationKey.startsWith(`template:${agentId}:`)) ||
@@ -222,11 +223,28 @@ function summarizeAutomations(result, agentId, warnings) {
     ) {
       continue;
     }
-    // Templates declare cron schedules; one-shot reminders and intervals are not automations to share.
-    if (job.schedule?.kind !== "cron" || typeof job.schedule.expr !== "string") {
+    const session =
+      job.sessionTarget === `session:agent:${agentId}:main` ? "main" : job.sessionTarget;
+    const { kind, expr, staggerMs, tz } = job.schedule ?? {};
+    const schedule = kind === "cron" && typeof expr === "string" ? expr.trim() : "";
+    const cron = hasFiveCronFields(schedule) ? schedule : schedule.replace(/^0\s+/, "");
+    if (!hasFiveCronFields(cron)) {
+      warnings.push(`Skipped “${job.name}” because templates don’t support its schedule.`);
       continue;
     }
-    const { expr, staggerMs, tz } = job.schedule;
+    if (
+      job.payload.skipIfScratchEmpty ||
+      (job.payload.toolsAllow && !job.payload.toolsAllow.includes("*")) ||
+      job.trigger ||
+      job.pacing ||
+      job.deleteAfterRun ||
+      !["main", "isolated"].includes(session)
+    ) {
+      warnings.push(
+        `Skipped “${job.name}” because a template can’t keep its run conditions, tool limits or chat.`,
+      );
+      continue;
+    }
     if (
       job.activeHours ||
       job.idleOnly ||
@@ -235,20 +253,17 @@ function summarizeAutomations(result, agentId, warnings) {
       warnings.push(`Skipped “${job.name}” because a template can’t keep its timing restrictions.`);
       continue;
     }
-    let cron = expr.trim();
-    if (!hasFiveCronFields(cron)) {
-      cron = cron.replace(/^0\s+/, "");
-      if (!hasFiveCronFields(cron)) {
-        warnings.push(`Skipped “${job.name}” because templates don’t support its schedule.`);
-        continue;
-      }
+    if (job.delivery && job.delivery.mode !== "none") {
+      warnings.push(
+        `Copied “${job.name}” without delivery. Choose where to send its results after adding the agent.`,
+      );
     }
     automations.push({
       id: `routine-${automations.length + 1}`,
       name: job.name,
       enabled: true,
       schedule: { cron, timezone: tz?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone },
-      session: job.sessionTarget === "isolated" ? "isolated" : "main",
+      session,
       message,
     });
   }
@@ -280,7 +295,7 @@ function inputName(name) {
   return "${" + name.toUpperCase().replace(/[^A-Z0-9_]/g, "_") + "}";
 }
 
-async function copyTools(agentId, tools) {
+async function copyTools(agentId, tools, warnings) {
   if (!tools) {
     return undefined;
   }
@@ -288,8 +303,16 @@ async function copyTools(agentId, tools) {
     ...(tools.deny?.length ? { deny: tools.deny } : {}),
     ...(tools.fs?.workspaceOnly ? { fs: { workspaceOnly: true } } : {}),
   };
-  if (!tools.profile || tools.allow?.length || tools.profile === "minimal") {
-    return { ...pick(tools, ["profile", "allow", "alsoAllow"]), ...restrictions };
+  const profile = tools.profile;
+  const allow = tools.allow?.length ? tools.allow : undefined;
+  const alsoAllow = profile && tools.alsoAllow?.length ? tools.alsoAllow : undefined;
+  if (!profile && tools.alsoAllow?.length) {
+    warnings.push("Skipped extra tools because this agent inherits its tool profile.");
+  }
+  const selected = allow ?? alsoAllow ?? [];
+  const patterns = selected.filter((name) => name.includes("*"));
+  if (!patterns.length && (!profile || allow || profile === "minimal")) {
+    return { profile, allow, alsoAllow, ...restrictions };
   }
   const catalog = await cliJson([
     "gateway",
@@ -302,43 +325,75 @@ async function copyTools(agentId, tools) {
   if (!catalog.ok || catalog.value?.agentId !== agentId) {
     throw new Error("Couldn’t read the agent’s tool profile. Try creating the template again.");
   }
-  const grants = catalog.value.groups.flatMap((group) =>
-    group.tools
-      .filter((tool) => tools.profile === "full" || tool.defaultProfiles.includes(tools.profile))
-      .map((tool) => tool.id),
-  );
-  if (!grants.length) {
+  const grants = new Set(selected.filter((name) => !name.includes("*")));
+  for (const tool of catalog.value.groups.flatMap((group) => group.tools)) {
+    const inProfile = !profile || profile === "full" || tool.defaultProfiles.includes(profile);
+    const matched = patterns.some(
+      (pattern) => /^[\w.*:-]+$/.test(pattern) && posix.matchesGlob(tool.id, pattern.toLowerCase()),
+    );
+    if (allow ? inProfile && matched : inProfile || matched) {
+      grants.add(tool.id);
+    }
+  }
+  if (!grants.size) {
     throw new Error("The tool profile has no portable tools. Check the agent’s tool settings.");
   }
-  return { allow: [...new Set([...grants, ...(tools.alsoAllow ?? [])])], ...restrictions };
+  return { profile: allow ? profile : undefined, allow: [...grants], ...restrictions };
 }
 
 function copyConnection(name, server) {
+  if (!TEMPLATE_ID_PATTERN.test(name)) {
+    return `Skipped the ${name} connection because its name isn’t supported in templates.`;
+  }
   const localWarning = `Skipped the ${name} connection because it needs settings from this computer.`;
+  const toolFilter = {};
+  for (const [field, names] of Object.entries(server.toolFilter ?? {})) {
+    if (names.some((entry) => /[?[\]]/.test(entry))) {
+      return `Skipped the ${name} connection because its tool filter isn’t supported in templates.`;
+    }
+    toolFilter[field] = [...new Set(names)];
+  }
   const common = {
-    toolFilter: server.toolFilter,
+    toolFilter: server.toolFilter && toolFilter,
     timeout: server.requestTimeoutMs === undefined ? undefined : server.requestTimeoutMs / 1000,
     connectTimeout:
       server.connectionTimeoutMs === undefined ? undefined : server.connectionTimeoutMs / 1000,
   };
   if (server.command) {
-    if (server.cwd || localPath(server.command)) {
+    if (server.cwd || /[/\\]/.test(server.command) || localPath(server.command)) {
+      return localWarning;
+    }
+    const interpreter = /^(?:node(?:js)?|bun|deno|ruby|perl|[bz]?sh)(?:\.exe)?$/i;
+    const python = /^python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i;
+    if (
+      interpreter.test(server.command) ||
+      (python.test(server.command) && server.args?.[0] !== "-m")
+    ) {
       return localWarning;
     }
     const args = [];
     for (const [index, arg] of (server.args ?? []).entries()) {
+      if (!arg || arg.trim() !== arg) {
+        return `Skipped the ${name} connection because a command argument isn’t supported in templates.`;
+      }
       const value =
         arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
-      if (localPath(value)) {
+      const flag = value === arg ? server.args[index - 1] : arg.split("=")[0];
+      if (
+        localPath(value) ||
+        (flag === "--config" && !URL.canParse(value) && /\.(?:json|ya?ml|toml)$/i.test(value))
+      ) {
         return localWarning;
       }
       if (value === "__OPENCLAW_REDACTED__") {
-        const flag = value === arg ? server.args[index - 1] : arg.split("=")[0];
         const field = /^--[a-z][\w-]*$/i.test(flag ?? "") ? flag.slice(2) : `ARG_${index + 1}`;
         args.push(arg.replace(value, inputName(name + "_" + field)));
       } else {
         args.push(arg);
       }
+    }
+    if (/^uvx?(?:\.exe)?$/i.test(server.command)) {
+      return `Skipped the ${name} connection because its package version couldn’t be verified.`;
     }
     if (isTemplatePackageManagerArtifactPinned(server.command, args) === false) {
       return `Skipped the ${name} connection. Specify an exact package version to include it.`;
@@ -434,10 +489,10 @@ async function saveAgentDraft(
       throw new Error("The files exceed the size of a private template draft.");
     }
     const source = kind === "skill" || path === "BOOTSTRAP.md" ? path : "workspace/" + path;
-    const executable = file.stat.mode & 0o111 ? { executable: true } : {};
-    files.push({ path: source, content, ...(kind === "skill" ? executable : {}) });
+    const executable = kind !== "bootstrap" && (file.stat.mode & 0o111) !== 0;
+    files.push({ path: source, content, ...(executable ? { executable: true } : {}) });
     if (kind === "script") {
-      workspaceFiles.push({ source, path, ...executable });
+      workspaceFiles.push({ source, path });
     }
     if (kind === "bootstrap" && path !== "BOOTSTRAP.md") {
       bootstrapFiles[path] = { source };
@@ -507,7 +562,7 @@ async function saveAgentDraft(
         : {}),
       sandbox: pick(settings?.sandbox, ["mode", "scope", "workspaceAccess"]),
       groupChat: pick(settings?.groupChat, ["mentionPatterns"]),
-      tools: await copyTools(identity.id, settings?.tools),
+      tools: await copyTools(identity.id, settings?.tools, warnings),
       ...(identity.identityEmoji ? { identity: { emoji: identity.identityEmoji } } : {}),
     },
     workspace: { bootstrapFiles, files: workspaceFiles },
@@ -581,6 +636,9 @@ if (source) {
         resolve(row.workspace) === resolve(options.workspace),
     );
   if (!identity) throw new Error("Couldn't match this workspace to the selected agent.");
+  if (dependencies.plugins.notPortable) {
+    warnings.push("Skipped plugins without a confirmed ClawHub version.");
+  }
   if (!jobs.ok) warnings.push("Automation settings could not be read.");
   if (!connections.ok) warnings.push("Connection settings could not be read.");
   if (!settings.ok) warnings.push("Agent-specific settings could not be read.");

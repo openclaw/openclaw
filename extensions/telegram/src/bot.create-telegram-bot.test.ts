@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -12,6 +13,7 @@ import {
   registerPluginInteractiveHandler,
 } from "openclaw/plugin-sdk/plugin-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
   clearRuntimeConfigSnapshot,
@@ -45,6 +47,7 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/conversation-binding-runtime", { spy: true });
 
 const harness = await import("./bot.create-telegram-bot.test-harness.js");
+const debounce = await import("openclaw/plugin-sdk/channel-inbound-debounce");
 const pluginStateTestRuntime = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
 const conversationRuntime = await import("openclaw/plugin-sdk/conversation-runtime");
 const bindingRuntime = await import("openclaw/plugin-sdk/conversation-binding-runtime");
@@ -1586,6 +1589,50 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-plugin-1");
   });
 
+  it.each(["tgcmd:/usage cost", "/usage: cost"])(
+    "keeps a Cost button pending until its replay key is saved (%s)",
+    async (data) => {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const writing = createDeferred<void>();
+      const saved = createDeferred<void>();
+      const commit = messageDispatchDedupe.commitTelegramMessageDispatchReplay;
+      using save = vi.spyOn(messageDispatchDedupe, "commitTelegramMessageDispatchReplay");
+      save.mockImplementationOnce(async (params) => {
+        writing.resolve();
+        await saved.promise;
+        await commit(params);
+      });
+      replySpy.mockImplementation(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const turn = opts?.turnAdoptionLifecycle;
+        readReplyInputLane(turn)?.release();
+        await turn?.onAdopted();
+        return undefined;
+      });
+      const press = (id: string, update_id: number) => {
+        const ctx = makeCallbackRetryContext({ id, data, messageId: 10 });
+        const update = { update_id, callback_query: ctx.callbackQuery };
+        return runWithTelegramSpooledReplayUpdate(update, () =>
+          getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
+        );
+      };
+      const replay = await press("cost", 7821);
+      try {
+        await writing.promise;
+        expect(replay.deferredWork?.isSettled()).toBe(false);
+      } finally {
+        saved.resolve();
+      }
+      await expect(replay.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+      await (
+        await press("cost", 7822)
+      ).deferredWork?.task;
+      await (
+        await press("new-cost", 7823)
+      ).deferredWork?.task;
+      expect(replySpy).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("respects native command callback ownership", async () => {
     const pluginHandler = vi.fn(async () => ({ handled: true }));
     expect(
@@ -1596,9 +1643,27 @@ describe("createTelegramBot", () => {
       }),
     ).toEqual({ ok: true });
     await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
-    await getCallbackHandler()(
-      makeCallbackRetryContext({ id: "cbq-command-1", data: "tgcmd:/fast status", messageId: 10 }),
+    const events: string[] = [];
+    replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      const turn = opts?.turnAdoptionLifecycle;
+      turn?.onDeferred?.();
+      await setImmediate();
+      events.push("adopt");
+      await turn?.onAdopted();
+      return undefined;
+    });
+    const ctx = makeCallbackRetryContext({
+      id: "cbq-command-1",
+      data: "tgcmd:/fast status",
+      messageId: 10,
+    });
+    const update = { update_id: 7824, callback_query: ctx.callbackQuery };
+    const replay = await runWithTelegramSpooledReplayUpdate(update, () =>
+      getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
     );
+    events.push("return");
+    await replay.deferredWork?.task;
+    expect(events).toEqual(["adopt", "return"]);
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-command-1");
     expect(replySpy).toHaveBeenCalledTimes(1);
     const payload = requireValue(replySpy.mock.calls.at(0), "replySpy call")[0];
@@ -1628,7 +1693,6 @@ describe("createTelegramBot", () => {
     { name: "live tap", durableReceivedAtMs: undefined },
     { name: "durable replay", durableReceivedAtMs: 1_736_381_700_000 },
   ])("stamps generic callbacks with receipt time for $name", async ({ durableReceivedAtMs }) => {
-    // Fixture card was sent at 1_736_380_800; the tap arrives 20 minutes later.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_736_382_000_000);
     try {
@@ -2087,7 +2151,6 @@ describe("createTelegramBot", () => {
       .spyOn(questionGatewayRuntime, "resolveOption")
       .mockRejectedValue(new Error("Unexpected duplicate question resolution"));
     try {
-      // Admission owns dedupe state; the duplicate handler must still acknowledge its button.
       await runTelegramMiddlewareChain({
         ctx: callbackCtx("cb-1", "ping"),
         finalHandler: callbackHandler,
@@ -2196,10 +2259,35 @@ describe("createTelegramBot", () => {
     expect(onUpdateId.mock.calls.map((call) => call[0])).toEqual([501, 502]);
   });
 
+  it("replays an immediate command once when the first flush cannot start", async () => {
+    configureOpenDm();
+    const create = debounce.createInboundDebouncer;
+    vi.spyOn(debounce, "createInboundDebouncer").mockImplementationOnce((params) =>
+      create({
+        ...params,
+        onFlush: vi.fn(params.onFlush).mockImplementationOnce(() => {
+          throw new Error("gateway draining");
+        }),
+      }),
+    );
+    const { onUpdateId } = await setupUpdateOffsetTracker({ lastUpdateId: 701 });
+    const handler = getMessageHandler();
+    const replay = (updateId: number) =>
+      dispatchSpooledPrivateText(handler, { updateId, messageId: 702, text: "/usage cost" });
+    replySpy.mockResolvedValue({ text: "recovered" });
+    const first = await replay(702);
+    await expect(first.deferredWork?.task).resolves.toMatchObject({ kind: "failed-retryable" });
+    expect(onUpdateId).not.toHaveBeenCalled();
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+    const retry = await replay(702);
+    await expect(retry.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+    await replay(703);
+    expect(replySpy).toHaveBeenCalledTimes(1);
+    expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual(["recovered"]);
+  });
+
   it("retries a deferred spooled update after its queued turn is abandoned", async () => {
     configureOpenDm();
-    // The first dispatch hydrates the per-test message cache before getReply
-    // runs; wait on the lifecycle itself instead of racing a polling timeout.
     const queuedLifecycleReady = createDeferred<GetReplyOptions["turnAdoptionLifecycle"]>();
     replySpy
       .mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {

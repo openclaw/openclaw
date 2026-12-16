@@ -1,7 +1,6 @@
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { TemplateAddReviewPlan } from "./templates-catalog-client.ts";
 
-// These are package declarations from the Gateway, not effective permission decisions.
 function declaration(json: string | undefined): Record<string, unknown> {
   if (!json) {
     return {};
