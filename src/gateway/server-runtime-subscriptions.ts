@@ -470,6 +470,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           : {};
         const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
           const presentation = trackedEntry?.adapter.chatFailurePresentation;
+          const { status } = resolveSessionLifecycleTerminal(evt);
           if (
             presentation &&
             definitiveTerminal &&
@@ -487,7 +488,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 { sessionKey, agentId },
               ),
             ) === trackedEntry &&
-            resolveSessionLifecycleTerminal(evt).status === "failed" &&
+            (status === "failed" || status === "timeout") &&
             evt.data.suppressErrorNotice !== true &&
             evt.data.errorKind !== "state_contention" &&
             resolvePublicLifecycleErrorNotice(evt.data)?.source !== "policy" &&
