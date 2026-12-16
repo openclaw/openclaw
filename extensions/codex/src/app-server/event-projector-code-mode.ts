@@ -119,3 +119,185 @@ export function codeModeCommandFailed(output: string): boolean {
     return false;
   }
 }
+
+const CODE_MODE_DIRECT_TOOL_NAMESPACES = new Set(["openclaw_direct", "openclaw"]);
+const CODE_MODE_NON_IMAGE_TOOLS = new Set([
+  "exec_command",
+  "apply_patch",
+  "read",
+  "write",
+  "edit",
+  "glob",
+  "grep",
+  "ls",
+  "skills_read",
+  "skills_search",
+  "tool_search",
+  "tool_describe",
+  "update_plan",
+]);
+
+type AstNode = Record<string, unknown> & { type: string };
+
+function isAstNode(value: unknown): value is AstNode {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
+}
+
+function readStaticMemberChain(
+  node: AstNode,
+): { root: string; segments: string[] } | "dynamic" | null {
+  const target =
+    node.type === "ChainExpression" && isAstNode(node.expression) ? node.expression : node;
+  if (target.type !== "MemberExpression") {
+    return null;
+  }
+  const segments: string[] = [];
+  let current: AstNode = target;
+  while (current.type === "MemberExpression") {
+    const prop = current.property;
+    if (!isAstNode(prop)) {
+      return "dynamic";
+    }
+    if (current.computed === true) {
+      if (prop.type === "Literal" && typeof prop.value === "string") {
+        segments.unshift(prop.value);
+      } else {
+        return "dynamic";
+      }
+    } else if (prop.type === "Identifier" && typeof prop.name === "string") {
+      segments.unshift(prop.name);
+    } else {
+      return "dynamic";
+    }
+    const obj = current.object;
+    if (!isAstNode(obj)) {
+      return "dynamic";
+    }
+    current = obj.type === "ChainExpression" && isAstNode(obj.expression) ? obj.expression : obj;
+  }
+  if (current.type === "Identifier" && typeof current.name === "string") {
+    return { root: current.name, segments };
+  }
+  return null;
+}
+
+function resolveCodeModeToolName(segments: readonly string[]): string | undefined {
+  if (segments.length === 1) {
+    const name = segments[0]!;
+    for (const namespace of CODE_MODE_DIRECT_TOOL_NAMESPACES) {
+      const prefix = `${namespace}__`;
+      if (name.startsWith(prefix)) {
+        return name.slice(prefix.length);
+      }
+    }
+    return name;
+  }
+  if (segments.length === 2 && CODE_MODE_DIRECT_TOOL_NAMESPACES.has(segments[0]!)) {
+    return segments[1];
+  }
+  return undefined;
+}
+
+export function isCodeModeViewImageInspectionExec(source: unknown): boolean {
+  if (typeof source !== "string" || !source.trim()) {
+    return false;
+  }
+  let program: unknown;
+  try {
+    program = parse(`"use strict"; (async () => {\n${source}\n});`, { ecmaVersion: "latest" });
+  } catch {
+    return false;
+  }
+  if (!isAstNode(program) || !Array.isArray(program.body)) {
+    return false;
+  }
+  const wrapper = program.body[1];
+  if (
+    !isAstNode(wrapper) ||
+    wrapper.type !== "ExpressionStatement" ||
+    !isAstNode(wrapper.expression) ||
+    wrapper.expression.type !== "ArrowFunctionExpression"
+  ) {
+    return false;
+  }
+  const rootBody = wrapper.expression.body;
+  if (!isAstNode(rootBody)) {
+    return false;
+  }
+
+  let sawViewImage = false;
+  let unsafe = false;
+
+  const walk = (value: unknown): void => {
+    if (unsafe || !value) {
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        walk(item);
+        if (unsafe) {
+          return;
+        }
+      }
+      return;
+    }
+    if (!isAstNode(value)) {
+      return;
+    }
+    if (value.type === "Identifier") {
+      if (value.name === "tools") {
+        unsafe = true;
+      }
+      return;
+    }
+    if (value.type === "CallExpression" && isAstNode(value.callee)) {
+      const chain = readStaticMemberChain(value.callee);
+      if (chain === "dynamic") {
+        walk(value.callee);
+        walk(value.arguments);
+        return;
+      }
+      if (chain && chain.root === "tools") {
+        const toolName = resolveCodeModeToolName(chain.segments);
+        if (toolName === "view_image") {
+          sawViewImage = true;
+        } else if (!toolName || !CODE_MODE_NON_IMAGE_TOOLS.has(toolName)) {
+          unsafe = true;
+          return;
+        }
+        walk(value.arguments);
+        return;
+      }
+    }
+    if (value.type === "MemberExpression") {
+      walk(value.object);
+      if (value.computed === true) {
+        walk(value.property);
+      }
+      return;
+    }
+    if (value.type === "Property") {
+      if (value.computed === true) {
+        walk(value.key);
+      }
+      walk(value.value);
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "type" || key === "start" || key === "end") {
+        continue;
+      }
+      walk(child);
+      if (unsafe) {
+        return;
+      }
+    }
+  };
+
+  walk(rootBody);
+  return sawViewImage && !unsafe;
+}

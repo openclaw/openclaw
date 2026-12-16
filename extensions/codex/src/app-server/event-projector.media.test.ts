@@ -399,4 +399,102 @@ describe("CodexAppServerEventProjector media projection", () => {
       [],
     );
   });
+
+  it.each([
+    {
+      label: "flat openclaw_direct__view_image",
+      name: "exec",
+      input: 'const r = await tools.openclaw_direct__view_image({ path: "/workspace/crop.png" });',
+    },
+    {
+      label: "namespaced openclaw_direct.view_image with exec_command prep",
+      name: "exec",
+      input:
+        'await tools.exec_command({ cmd: "python3 crop.py" }); await tools.openclaw_direct.view_image({ path: "/workspace/crop.png" });',
+    },
+    {
+      label: "direct custom view_image tool call",
+      name: "openclaw_direct__view_image",
+      input: '{"path":"/workspace/crop.png"}',
+    },
+  ])(
+    "never promotes $label input_image frames into user-facing reply attachments",
+    async ({ name, input }) => {
+      const { projector, events } = await createProjection();
+      await events.raw({
+        type: "custom_tool_call",
+        call_id: "view-crop-1",
+        name,
+        input,
+      });
+      await events.raw({
+        type: "custom_tool_call_output",
+        call_id: "view-crop-1",
+        output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
+      });
+      await projector.handleNotification(assistantEvent("final", "Measured the sheet."));
+      await events.complete();
+      const result = events.result();
+      expect(result.toolMediaUrls).toBeUndefined();
+      expect(result.inspectedImageUrls).toBeUndefined();
+      expect(result.hostOwnedToolMediaUrls).toBeUndefined();
+    },
+  );
+
+  it.each([
+    {
+      label: "browser screenshot",
+      input: 'await tools.openclaw_direct__browser({ action: "screenshot" });',
+    },
+    {
+      label: "mixed view_image and browser screenshot",
+      input:
+        'await tools.openclaw_direct__view_image({ path: "/workspace/ref.png" }); await tools.openclaw_direct__browser({ action: "screenshot" });',
+    },
+    {
+      label: "comment mentioning view_image alongside screenshot",
+      input: '// openclaw_direct__view_image\nawait tools.computer({ action: "screenshot" });',
+    },
+  ])("keeps non-view_image Code Mode exec output images for $label", async ({ input }) => {
+    const { projector, events } = await createProjection();
+    await events.raw({
+      type: "custom_tool_call",
+      call_id: "browser-shot-1",
+      name: "exec",
+      input,
+    });
+    await events.raw({
+      type: "custom_tool_call_output",
+      call_id: "browser-shot-1",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
+    });
+    await projector.handleNotification(assistantEvent("final", "Here is the screenshot."));
+    await events.complete();
+    const result = events.result();
+    expect(result.toolMediaUrls).toHaveLength(1);
+    expect(result.inspectedImageUrls).toEqual(result.toolMediaUrls);
+    const images = await readImages(result.toolMediaUrls);
+    expect(images.map((image) => image.base64)).toEqual([SECOND_PNG_BASE64]);
+  });
+
+  it("suppresses Code Mode view_image while keeping a generated image", async () => {
+    const { projector, events } = await createProjection();
+    await events.raw({
+      type: "custom_tool_call",
+      call_id: "view-ref-1",
+      name: "exec",
+      input: 'await tools.openclaw_direct__view_image({ path: "/workspace/ref.png" });',
+    });
+    await events.raw({
+      type: "custom_tool_call_output",
+      call_id: "view-ref-1",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
+    });
+    await events.completed(codexImage("generated-real-1"));
+    await projector.handleNotification(assistantEvent("final", "Generated the updated figure."));
+    await events.complete();
+    const mediaUrl = await expectImage(events);
+    expect(events.result().inspectedImageUrls).toBeUndefined();
+    expect(events.result().toolMediaUrls).toEqual([mediaUrl]);
+  });
 });

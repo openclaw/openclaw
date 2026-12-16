@@ -17,11 +17,17 @@ import {
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-store";
 import { isRecord, readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isCodeModeViewImageInspectionExec } from "./event-projector-code-mode.js";
 import type { CodexThreadItem, JsonObject } from "./protocol.js";
 
 const GENERATED_IMAGE_MEDIA_SUBDIR = "tool-image-generation";
 const TOOL_OUTPUT_IMAGE_MEDIA_SUBDIR = "tool-output-images";
 const MAX_TOOL_OUTPUT_IMAGES = 8;
+const VIEW_IMAGE_CUSTOM_TOOL_NAMES = new Set([
+  "view_image",
+  "openclaw_direct__view_image",
+  "openclaw__view_image",
+]);
 
 type PreparedToolOutputImage = {
   itemId: string;
@@ -50,6 +56,7 @@ export class CodexGeneratedMediaProjection {
   private readonly observedToolOutputImageIds = new Set<string>();
   private readonly byteBudgetedToolOutputImageIds = new Set<string>();
   private readonly hostDynamicToolCallIds = new Set<string>();
+  private readonly suppressedCustomToolOutputCallIds = new Set<string>();
   private readonly nativeImageViewPathById = new Map<string, string>();
   private readonly toolOutputImageItemIdsByOutputId = new Map<string, Set<string>>();
   private readonly pendingFunctionToolOutputs = new Map<
@@ -170,9 +177,26 @@ export class CodexGeneratedMediaProjection {
 
   async recordRaw(item: JsonObject): Promise<void> {
     const type = readString(item, "type");
+    if (type === "custom_tool_call") {
+      const name = readString(item, "name");
+      if (
+        (name && VIEW_IMAGE_CUSTOM_TOOL_NAMES.has(name)) ||
+        (name === "exec" && isCodeModeViewImageInspectionExec(item.input))
+      ) {
+        for (const id of readRawToolOutputIds(item)) {
+          this.suppressedCustomToolOutputCallIds.add(id);
+        }
+      }
+      return;
+    }
     if (type === "custom_tool_call_output") {
       const outputIds = readRawToolOutputIds(item);
-      if (outputIds.some((id) => this.hostDynamicToolCallIds.has(id))) {
+      if (
+        outputIds.some(
+          (id) =>
+            this.hostDynamicToolCallIds.has(id) || this.suppressedCustomToolOutputCallIds.has(id),
+        )
+      ) {
         return;
       }
       await this.materializePreparedToolOutputImages(

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { readCodeModeNativeCall } from "./event-projector-code-mode.js";
+import {
+  isCodeModeViewImageInspectionExec,
+  readCodeModeNativeCall,
+} from "./event-projector-code-mode.js";
 
 vi.mock("node:vm", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:vm")>();
@@ -37,4 +40,33 @@ describe("Code Mode native call syntax", () => {
       ).toBeUndefined();
     },
   );
+
+  it.each([
+    'const r = await tools.openclaw_direct__view_image({ path: "/workspace/crop.png" });',
+    'await tools.openclaw_direct.view_image({ path: "/workspace/crop.png" });',
+    'await tools.openclaw__view_image({ path: "/workspace/crop.png" });',
+    'await tools.openclaw.view_image({ path: "/workspace/crop.png" });',
+    'await tools.view_image({ path: "/workspace/crop.png" });',
+    'await tools["openclaw_direct__view_image"]({ path: "/workspace/crop.png" });',
+    'await tools.exec_command({ cmd: "python3 crop.py" }); await tools.openclaw_direct__view_image({ path: "crop.png" });',
+    'const meta = { tools: "crop.png" }; await tools.openclaw_direct__view_image({ path: meta.tools });',
+  ])("identifies view_image-only Code Mode exec snippet: %s", (source) => {
+    expect(isCodeModeViewImageInspectionExec(source)).toBe(true);
+  });
+
+  it.each([
+    'await tools.openclaw_direct__browser({ action: "screenshot" });',
+    'await tools.openclaw_direct__view_image({ path: "a.png" }); await tools.openclaw_direct__browser({ action: "screenshot" });',
+    'await tools.openclaw_direct__view_image({ path: "a.png" }); await tools.image_generate({ prompt: "diagram" });',
+    'await tools.openclaw_direct__view_image({ path: "a.png" }); await tools.computer({ action: "screenshot" });',
+    'await tools.openclaw_direct__view_image({ path: "a.png" }); await tools.custom_plugin.render({});',
+    '// tools.openclaw_direct__view_image\nawait tools.computer({ action: "screenshot" });',
+    'const label = "openclaw_direct__view_image"; text(label);',
+    'const { openclaw_direct__browser: run } = tools; await tools.openclaw_direct__view_image({ path: "a.png" }); await run({});',
+    'const fn = tools.openclaw_direct__browser; await tools.openclaw_direct__view_image({ path: "a.png" }); await fn({});',
+    'await tools[toolName]({ path: "a.png" });',
+    "not valid javascript {{{",
+  ])("does not classify non-view_image or mixed Code Mode exec snippet: %s", (source) => {
+    expect(isCodeModeViewImageInspectionExec(source)).toBe(false);
+  });
 });

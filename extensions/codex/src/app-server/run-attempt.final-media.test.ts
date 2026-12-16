@@ -196,3 +196,104 @@ it.each(["partial", "async", "denied", "cancel"] as const)(
     expect(delivered.buffer.toString()).toBe(remoteContents);
   },
 );
+
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
+
+it.each([
+  {
+    label: "blocks Code Mode view_image custom_tool_call_output from outbound reply media",
+    input: 'const r = await tools.openclaw_direct__view_image({ path: "/workspace/crop.png" });',
+    expectAttachment: false,
+  },
+  {
+    label: "keeps non-view_image Code Mode browser screenshot in outbound reply media",
+    input: 'await tools.openclaw_direct__browser({ action: "screenshot" });',
+    expectAttachment: true,
+  },
+])("$label", async ({ input, expectAttachment }) => {
+  const workspaceDir = path.join(tempDir, `code-mode-${expectAttachment ? "keep" : "drop"}`);
+  await fs.mkdir(workspaceDir, { recursive: true });
+  const params = createParams(
+    path.join(tempDir, `code-mode-${expectAttachment ? "keep" : "drop"}.jsonl`),
+    workspaceDir,
+  );
+  await attachSqliteSessionTarget(
+    params,
+    path.join(tempDir, `code-mode-${expectAttachment ? "keep" : "drop"}.sqlite`),
+    `code-mode-${expectAttachment ? "keep" : "drop"}`,
+  );
+  await bindProductionHarnessHostCapabilitiesForTest(params);
+  const harness = createStartedThreadHarness(async (method) =>
+    method === "thread/start" ? threadStartResult("thread-1", { cwd: workspaceDir }) : undefined,
+  );
+  const run = runCodexAppServerAttempt(params, {
+    pluginConfig: { appServer: { transport: "stdio" } },
+  });
+  await harness.waitForMethod("turn/start");
+  await harness.notify({
+    method: "rawResponseItem/completed",
+    params: {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: {
+        type: "custom_tool_call",
+        call_id: "code-mode-call-1",
+        name: "exec",
+        input,
+      },
+    },
+  });
+  await harness.notify({
+    method: "rawResponseItem/completed",
+    params: {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: {
+        type: "custom_tool_call_output",
+        call_id: "code-mode-call-1",
+        output: [{ type: "input_image", image_url: `data:image/png;base64,${TINY_PNG_BASE64}` }],
+      },
+    },
+  });
+  const answer = expectAttachment ? "Captured the screenshot." : "Checked the image.";
+  await harness.notify(
+    itemNotification("item/completed", {
+      id: "final-answer",
+      type: "agentMessage",
+      phase: "final_answer",
+      text: answer,
+    }),
+  );
+  await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+  const result = await run;
+  expect(result.terminal).toMatchObject({ kind: "ok" });
+
+  const payloads = buildContractReplyPayloads({
+    attempt: result,
+    runParams: {
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      runId: params.runId,
+      workspaceDir,
+      prompt: params.prompt,
+      timeoutMs: params.timeoutMs,
+      config: params.config,
+      provider: params.provider,
+      model: params.modelId,
+    },
+  });
+  const mediaUrls = payloads.flatMap(
+    (payload) => resolveSendableOutboundReplyParts(payload).mediaUrls,
+  );
+  expect(payloads.map((payload) => payload.text)).toEqual([answer]);
+  if (expectAttachment) {
+    expect(mediaUrls).toHaveLength(1);
+    await expect(fs.readFile(mediaUrls[0]!)).resolves.toEqual(
+      Buffer.from(TINY_PNG_BASE64, "base64"),
+    );
+  } else {
+    expect(mediaUrls).toEqual([]);
+    expect(result.toolMediaUrls ?? []).toEqual([]);
+  }
+});
