@@ -112,6 +112,17 @@ describe("runMessageAction plugin dispatch", () => {
     expect(await select("channel:" + parent, thread)).toBe("topic");
     expect(await select("channel:" + parent, other)).toBe("team");
     expect(await select("channel:" + other, "100000000000000004")).toBe("shared");
+    const { bindDashboardDiscordRead } = await import("../../cron/discord-read-account.js");
+    const accountFor = bindDashboardDiscordRead(cfg, "alpha", {
+      version: 1,
+      mode: "account",
+      ownerAccountId: "default",
+      ownerSessionKey: "agent:alpha:dashboard:watch",
+      ownerOrigin: { kind: "control-ui" },
+    });
+    expect(accountFor?.("channel:" + parent)).toBe("team");
+    expect(accountFor?.("channel:" + thread)).toBe("topic");
+    expect(accountFor?.("channel:" + other)).toBe("shared");
   });
 
   it("uses the effective topic to select the bound Telegram account before dispatch", async ({
