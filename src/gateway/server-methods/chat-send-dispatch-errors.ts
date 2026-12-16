@@ -191,7 +191,7 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
   const failover = describeFailoverError(error);
   const notice =
     error instanceof ProjectCloneError
-      ? error.message
+      ? (error.desktopNotice ?? error.message)
       : storageFailure === "SQLITE_BUSY" || storageFailure === "SQLITE_LOCKED"
         ? "The request was interrupted because OpenClaw storage is busy."
         : (resolveChatSendStorageErrorMessage(error) ??

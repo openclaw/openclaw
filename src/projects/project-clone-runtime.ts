@@ -67,6 +67,7 @@ export class ProjectCloneError extends Error {
   constructor(
     readonly failure: ProjectCloneFailureCause,
     message: string,
+    readonly desktopNotice?: string,
   ) {
     super(message);
     this.name = "ProjectCloneError";

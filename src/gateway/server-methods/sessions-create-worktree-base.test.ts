@@ -9,7 +9,8 @@ import {
   loadSessionEntry,
   loadTranscriptEventsSync,
 } from "../../config/sessions/session-accessor.js";
-import { refreshProjectClone } from "../../projects/project-clone.js";
+import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
+import * as projectClone from "../../projects/project-clone.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
 import {
@@ -237,7 +238,7 @@ test("remote retry refresh does not mutate a registered project checkout", async
 
   await git(publisher, "branch", "operator");
   await git(publisher, "push", upstream, "refs/heads/operator:refs/heads/operator");
-  await refreshProjectClone(project);
+  await projectClone.refreshProjectClone(project);
 
   await expect(
     git(projectRoot, "rev-parse", "--verify", "refs/remotes/origin/operator"),
@@ -388,6 +389,51 @@ test("sessions.create recovers a failed worktree in the same session with an exp
     expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
     expect(loadSessionEntry(target)?.sessionId).toBe(failed.sessionId);
   } finally {
+    await cleanupRun(context, storePath, sessionKey);
+  }
+});
+
+test("sessions.create names the shared identity opt-in when a credentialless cached-checkout refresh fails", async () => {
+  const { root, storePath } = await workspaceFixture("refresh-auth-hint");
+  const { projectRoot } = await cloneFixture(root);
+  projectCloneMocks.materialize.mockResolvedValue(
+    await registerClonedProjectRegistry({
+      path: projectRoot,
+      name: "Refresh hint",
+      originUrl: gitUrl,
+    }),
+  );
+  vi.stubEnv("GH_TOKEN", "");
+  vi.stubEnv("GITHUB_TOKEN", "");
+  const refreshSpy = vi
+    .spyOn(projectClone, "refreshProjectClone")
+    .mockRejectedValue(
+      new ProjectCloneError(
+        "auth_required",
+        "GitHub authentication is required. Configure gateway.controlUi.github.token or set GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment to clone private repositories.",
+      ),
+    );
+  const context = runContext();
+  const created = await createRun(
+    { message: "start", projectGitUrl: gitUrl, worktreeBaseRef: "origin/topic" },
+    { ...controlUiClient, context },
+  );
+  const sessionKey = created.key;
+  try {
+    await settleWorkspaceRuns(context, storePath, sessionKey);
+    expect(refreshSpy).toHaveBeenCalledOnce();
+    expect(context.broadcast).toHaveBeenCalledWith(
+      "chat",
+      expect.objectContaining({
+        runId: created.runId,
+        state: "error",
+        errorMessage: expect.stringContaining("gateway.projects.nativeGitHubSearch"),
+      }),
+      expect.anything(),
+    );
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  } finally {
+    refreshSpy.mockRestore();
     await cleanupRun(context, storePath, sessionKey);
   }
 });

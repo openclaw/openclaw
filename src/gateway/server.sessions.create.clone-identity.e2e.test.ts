@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { clearNativeGitHubTokenCache } from "../agents/github-read-identity.js";
 import {
   resolveManagedGitHubProfileDir,
   writeManagedGitHubProfileFiles,
@@ -9,6 +10,7 @@ import { requireGit } from "../agents/worktrees/git.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.js";
 import * as gitTransport from "../infra/git-object-store-transport.js";
 import * as processExec from "../process/exec.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
@@ -221,5 +223,141 @@ test.each(
         expect.anything(),
       );
     }
+  },
+);
+
+test.each([
+  {
+    name: "credentialless auth failure with opt-in disabled",
+    nativeGitHubSearch: false,
+    configuredToken: false,
+    sharedProfile: false,
+    stderr: "fatal: Authentication failed for 'https://github.com/x/y.git/'",
+    message: "GitHub authentication is required",
+    hint: true,
+  },
+  {
+    name: "credentialless private-not-found with opt-in disabled",
+    nativeGitHubSearch: false,
+    configuredToken: false,
+    sharedProfile: false,
+    stderr:
+      "remote: Repository not found.\nfatal: repository 'https://github.com/x/y.git/' not found",
+    message: "The repository was not found or is private",
+    hint: true,
+  },
+  {
+    name: "rejected configured token with opt-in disabled",
+    nativeGitHubSearch: false,
+    configuredToken: true,
+    sharedProfile: false,
+    stderr: "fatal: Authentication failed for 'https://github.com/x/y.git/'",
+    message: "GitHub rejected the active Control UI credential",
+    hint: false,
+  },
+  {
+    name: "shared identity auth failure with opt-in enabled",
+    nativeGitHubSearch: true,
+    configuredToken: false,
+    sharedProfile: true,
+    stderr: "fatal: Authentication failed for 'https://github.com/x/y.git/'",
+    message: "GitHub rejected the active Control UI credential",
+    hint: false,
+  },
+])(
+  "sessions.create checkout diagnostic mentions the shared identity opt-in only when credentialless and disabled ($name)",
+  async ({ nativeGitHubSearch, configuredToken, sharedProfile, stderr, message, hint }) => {
+    clearNativeGitHubTokenCache();
+    const git = await fixture({ setupRecipe: false });
+    vi.stubEnv("OPENCLAW_STATE_DIR", git.root);
+    vi.stubEnv("GH_TOKEN", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
+    vi.stubEnv("GH_CONFIG_DIR", path.join(git.root, "absent-gh-config"));
+    await createSessionStoreDir();
+    const gateway = {
+      projects: { nativeGitHubSearch },
+      ...(configuredToken ? { controlUi: { github: { token: TOKEN } } } : {}),
+    };
+    if (sharedProfile) {
+      const profileId = "ghp_22222222222222222222222222222222";
+      await writeManagedGitHubProfileFiles(
+        resolveManagedGitHubProfileDir({ agentId: "main", scope: "system", profileId }),
+        { login: "fixture", token: TOKEN },
+      );
+      setRuntimeConfigSnapshot({
+        ...getRuntimeConfig(),
+        tools: { github: { profileId } },
+        gateway,
+      });
+    } else {
+      setRuntimeConfigSnapshot({ ...getRuntimeConfig(), tools: {}, gateway });
+    }
+    const runCommand = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+      if (argv[0] === "git" && argv[1] === "clone") {
+        return Promise.resolve({
+          stdout: "",
+          stderr,
+          code: 128,
+          signal: null,
+          killed: false,
+          termination: "exit" as const,
+        });
+      }
+      return runCommand(argv, options);
+    });
+    dispatchInboundMessageMock.mockResolvedValue({
+      queuedFinal: false,
+      counts: { block: 0, final: 0, tool: 0 },
+    });
+    const broadcast = vi.fn();
+    const created = await directSessionReq<{ key: string; runId: string }>(
+      "sessions.create",
+      {
+        agentId: "main",
+        label: "Checkout diagnostic",
+        message: "Inspect the repository",
+        projectGitUrl: REPOSITORY_URL,
+      },
+      { ...controlUiClient, context: { broadcast } },
+    );
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    const { key } = created.payload!;
+    const target = await loadGatewaySessionEntryReadOnlyAsync(key, { agentId: "main" });
+    await captureSessionControllerSettlement({
+      scope: target.storePath,
+      identities: [key],
+    });
+    const errors = broadcast.mock.calls
+      .filter(([event, data]) => event === "chat" && data.state === "error")
+      .map(([, data]) => data.errorMessage as string);
+    expect(errors.length).toBeGreaterThan(0);
+    const errorMessage = errors.join("\n");
+    expect(errorMessage).toContain(message);
+    if (hint) {
+      expect(errorMessage).toContain("gateway.projects.nativeGitHubSearch");
+    } else {
+      expect(errorMessage).not.toContain("nativeGitHubSearch");
+    }
+    const settled = await loadGatewaySessionEntryReadOnlyAsync(key, { agentId: "main" });
+    const failureNotice = loadTranscriptEventsSync({
+      agentId: "main",
+      sessionKey: key,
+      storePath: target.storePath,
+      sessionId: settled.entry!.sessionId,
+    }).find((event) => {
+      const e = event as { type?: string; details?: { runId?: string } };
+      return e.type === "custom_message" && e.details?.runId === created.payload!.runId;
+    }) as { details?: { desktopNotice?: string } } | undefined;
+    const desktopNotice = failureNotice?.details?.desktopNotice;
+    expect(desktopNotice).toBeDefined();
+    if (hint) {
+      expect(desktopNotice).toContain("gateway.projects.nativeGitHubSearch");
+      expect(desktopNotice!.split(/(?<=[.!?])\s+|\r?\n/u)).toHaveLength(1);
+    } else {
+      expect(desktopNotice).not.toContain("nativeGitHubSearch");
+    }
+    expect(settled.entry?.projectId).toBeUndefined();
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   },
 );

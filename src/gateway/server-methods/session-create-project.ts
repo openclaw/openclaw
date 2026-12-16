@@ -24,6 +24,7 @@ import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-even
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
 import {
   materializeProjectClone,
   prepareProjectCloneDefaultBase,
@@ -412,11 +413,34 @@ export async function prepareSessionWorkspaceForRun(params: {
         assertCurrent: assertProjectCurrent,
         startRun: projectIdentity?.start,
       };
+      const withSharedIdentityCheckoutHint = (error: unknown): unknown => {
+        if (
+          !projectToken &&
+          cfg.gateway?.projects?.nativeGitHubSearch !== true &&
+          error instanceof ProjectCloneError &&
+          error.failure === "auth_required"
+        ) {
+          const hint =
+            "ask the Gateway operator to enable gateway.projects.nativeGitHubSearch to allow project checkout with the shared GitHub identity";
+          const firstSentence = (error.message.split(/(?<=[.!?])\s+|\r?\n/u, 1)[0] ?? "").replace(
+            /[.!?]$/u,
+            "",
+          );
+          return new ProjectCloneError(
+            error.failure,
+            `${error.message} Alternatively, ${hint}.`,
+            `${firstSentence}; ${hint}.`,
+          );
+        }
+        return error;
+      };
       const project = gitUrl
         ? await materializeProjectClone(
             { cfg, gitUrl },
             { ...cloneOptions, leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS },
-          )
+          ).catch((error: unknown) => {
+            throw withSharedIdentityCheckoutHint(error);
+          })
         : undefined;
       projectIdentity?.assertSelected();
       assertRunOwnership();
@@ -459,7 +483,9 @@ export async function prepareSessionWorkspaceForRun(params: {
           resolved.error.code === ErrorCodes.INVALID_REQUEST &&
           project?.source === "cloned"
         ) {
-          await refreshProjectClone(project, cloneOptions);
+          await refreshProjectClone(project, cloneOptions).catch((error: unknown) => {
+            throw withSharedIdentityCheckoutHint(error);
+          });
           projectIdentity?.assertSelected();
           assertRunOwnership();
           resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
