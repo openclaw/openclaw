@@ -1,10 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
 import { createChangedCheckPlan } from "../../scripts/check-changed.mts";
+import { createCiCheckPlan } from "../../scripts/ci-check-plan.mts";
 import { resolveCiExtensionLintSelection } from "../../scripts/lib/ci-extension-lint-plan.mts";
+import { readTestSelectorImportNames } from "../../scripts/lib/test-selector-source-facts.mts";
 import {
   createExtensionOxlintShards,
   createOxlintExtensionRootScope,
@@ -239,6 +241,89 @@ function selectionWorkspace() {
 }
 
 const smokeRoots = ["extensions/codex", "extensions/slack", "extensions/telegram"];
+const graphOwner = "scripts/test-projects.test-support.mts";
+
+function routingInventoryOwner() {
+  const plannerSource = readFileSync(graphOwner, "utf8");
+  const candidates = [
+    graphOwner,
+    ...[...readTestSelectorImportNames(plannerSource).keys()]
+      .filter((specifier) => specifier.startsWith("."))
+      .map((specifier) => path.posix.join(path.posix.dirname(graphOwner), specifier)),
+  ];
+  const sources = candidates.map((file) => ({ file, source: readFileSync(file, "utf8") }));
+  const owners = ['"scripts/pr-lib/gates.sh"', String.raw`/^scripts\/pr$/u`].map((marker) => {
+    const matches = sources.filter(({ source }) => source.includes(marker));
+    expect(matches).toHaveLength(1);
+    return matches[0]!.file;
+  });
+  expect(owners[1]).toBe(owners[0]);
+  return owners[0]!;
+}
+
+async function plannedExtensionLeaves(changedPath: string) {
+  const stripes = (count: number) => ({
+    include: Array.from({ length: count }, (_, index) => ({ stripe: index + 1 })),
+  });
+  const plan = await createCiCheckPlan({
+    changedPaths: [changedPath],
+    changedCoreTestPaths: null,
+    runnerProfile: "github",
+    extensionLintMode: "affected",
+    preserveFullChecks: true,
+    typeGraphBoundaryOwner: "",
+    checkMatrix: { include: [{ task: "lint", check_name: "check-lint", runner: "unused" }] },
+    coreTypeMatrix: stripes(0),
+    lintCoreMatrix: stripes(5),
+    lintExtensionMatrix: stripes(6),
+  });
+  const selections = [
+    plan.central_lint_selection_json,
+    ...plan.lint_core_matrix.include.map((row) => row.lint_selection_json!),
+    ...plan.lint_extension_matrix.include.map((row) => row.lint_selection_json!),
+  ];
+  const commands = selections.flatMap(
+    (encoded) =>
+      createChangedCheckPlan(detectChangedLanes([changedPath]), {
+        lintOnly: true,
+        lintSelection: JSON.parse(encoded),
+        lintThreads: 1,
+        platform: "linux",
+      }).commands,
+  );
+  const canonical = createExtensionOxlintShards({ platform: "linux" });
+  const leaves = commands
+    .filter(({ args }) => args.includes("--only=extensions"))
+    .flatMap(({ args }) => {
+      const options = parseShardRunnerArgs(args.slice(3));
+      const shards = options.extensionStripes.flatMap((stripe) =>
+        selectExtensionOxlintStripe(canonical, stripe),
+      );
+      return options.extensionRoots
+        ? createOxlintExtensionRootScope(options.extensionRoots).selectShards(shards)
+        : shards;
+    });
+  return { selection: JSON.parse(plan.extension_lint_selection_json), leaves, canonical };
+}
+
+it("keeps the actual routing inventory on smoke-only Linux lint commands", async () => {
+  const { selection, leaves } = await plannedExtensionLeaves(routingInventoryOwner());
+  expect(selection).toMatchObject({
+    mode: "selected",
+    extensionRoots: smokeRoots,
+    fullReasons: [],
+  });
+  expect(leaves.flatMap(({ args }) => args.slice(2)).toSorted()).toEqual(smokeRoots);
+});
+
+it("retains every Linux lint leaf for the import-graph owner", async () => {
+  const { selection, leaves, canonical } = await plannedExtensionLeaves(graphOwner);
+  expect(selection).toMatchObject({ mode: "full", extensionRoots: [] });
+  expect(leaves.map(({ name }) => name).toSorted()).toEqual(
+    canonical.map(({ name }) => name).toSorted(),
+  );
+});
+
 const alpha = "extensions/alpha";
 const unrelated = "extensions/unrelated";
 const selectedCases: [string[], string[]][] = [
@@ -254,6 +339,8 @@ const selectedCases: [string[], string[]][] = [
 ];
 const fullCases: [string, { forceFull?: boolean; baseRef?: string }?, string?][] = [
   ["pnpm-lock.yaml"],
+  ["scripts/check-changed.mts"],
+  ["config/tsconfig/oxlint.scripts.json"],
   ["extensions/shared.ts", {}, "direct shared extension source: extensions/shared.ts"],
   ["docs/example.md", { forceFull: true }, "OPENCLAW_CI_EXTENSION_LINT_FULL"],
   [
