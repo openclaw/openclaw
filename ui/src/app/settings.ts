@@ -531,14 +531,25 @@ function dictationPreference(gatewayUrl: string, profiles?: string[]) {
   };
 }
 
-export function reconcileStoredDictationChoice(gatewayUrl: string) {
+export function reconcileStoredDictationChoice(
+  gatewayUrl: string,
+  event: Pick<StorageEvent, "oldValue" | "newValue">,
+) {
   const scope = gatewayCredentialScope(gatewayUrl);
   const changes = pendingDictationAudio.get(scope);
   if (!changes) {
     return;
   }
+  const profiles = (value: string | null) =>
+    new Set(
+      normalizeUniqueTrimmedStringList(
+        asOptionalRecord(safeParseJson(value ?? ""))?.dictationAudioProfiles,
+      ),
+    );
+  const before = profiles(event.oldValue);
+  const after = profiles(event.newValue);
   for (const [profile, enabled] of changes) {
-    if (enabled) {
+    if (enabled && before.has(profile) !== after.has(profile)) {
       changes.delete(profile);
     }
   }
@@ -662,11 +673,15 @@ export function saveSettings(
   );
   const audioScope = gatewayCredentialScope(next.gatewayUrl);
   const profiles = new Set(normalizeUniqueTrimmedStringList(source?.parsed.dictationAudioProfiles));
-  for (const [profile, enabled] of pendingDictationAudio.get(audioScope) ?? []) {
-    if (!enabled) {
-      profiles.delete(profile);
-    } else if (options.enableDictationAudio && profile === dictationAudioProfile(next.gatewayUrl)) {
+  const pendingAudio = pendingDictationAudio.get(audioScope);
+  const enableProfile = options.enableDictationAudio
+    ? dictationAudioProfile(next.gatewayUrl)
+    : undefined;
+  for (const [profile, enabled] of pendingAudio ?? []) {
+    if (enabled && profile === enableProfile) {
       profiles.add(profile);
+    } else {
+      profiles.delete(profile);
     }
   }
   const persisted: PersistedUiSettings = {
@@ -760,7 +775,16 @@ export function saveSettings(
     const selectionKey = currentGatewaySelectionKeyForPage(pageUrl);
     if (available && storage) {
       storage.setItem(scopedKey, serialized);
-      pendingDictationAudio.delete(audioScope);
+      if (pendingAudio) {
+        for (const [profile, enabled] of pendingAudio) {
+          if (profiles.has(profile) === enabled) {
+            pendingAudio.delete(profile);
+          }
+        }
+        if (!pendingAudio.size) {
+          pendingDictationAudio.delete(audioScope);
+        }
+      }
       if (options.selectGateway || storage.getItem(selectionKey) == null) {
         storage.setItem(selectionKey, next.gatewayUrl);
       }

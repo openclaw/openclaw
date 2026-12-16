@@ -247,7 +247,7 @@ export function createApplicationTheme(
   const onStorage = (event: StorageEvent) => {
     const url = gateway.connection.gatewayUrl;
     if (event.key === null || event.key === settingsKeyForGateway(url)) {
-      reconcileStoredDictationChoice(url);
+      reconcileStoredDictationChoice(url, event);
       refresh();
     } else if (event.key === backgroundPreferenceStorageKey(url)) {
       refresh();

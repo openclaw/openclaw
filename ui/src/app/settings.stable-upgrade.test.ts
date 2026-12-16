@@ -7,6 +7,7 @@ import { createProfilePrefsServer } from "./server-prefs.test-support.ts";
 import { flushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
 import {
   dictationAudioConsent,
+  reconcileStoredDictationChoice,
   bindUiPreferences,
   setDictationAudioEnabled,
   loadSettings,
@@ -145,6 +146,36 @@ it.each(["local", "signed-in"])(
     expect(loadSettings().dictationAudioEnabled).toBe(true);
   },
 );
+it.each(["local save", "other tab"])(
+  "keeps a failed off-on sequence revoked through an unrelated %s",
+  (action) => {
+    rememberProfileAppearanceIdentity(scope, "first");
+    expect(setDictationAudioEnabled(true).dictationAudioEnabled).toBe(true);
+    const before = localStorage.getItem(settingsKey)!;
+    const blocked = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("Storage full");
+    });
+    try {
+      expect(setDictationAudioEnabled(false).dictationAudioEnabled).toBe(false);
+      expect(setDictationAudioEnabled(true).dictationAudioEnableFailed).toBe(true);
+    } finally {
+      blocked.mockRestore();
+    }
+    if (action === "local save") {
+      patchSettings({ talkChimeStart: false });
+    } else {
+      const after = JSON.stringify({ ...JSON.parse(before), talkChimeStart: false });
+      localStorage.setItem(settingsKey, after);
+      reconcileStoredDictationChoice(scope, { oldValue: before, newValue: after });
+    }
+    expect(dictationAudioConsent()).toBeUndefined();
+    expect(loadSettings().dictationAudioEnableFailed).toBe(true);
+    setDictationAudioEnabled(true);
+    expect(dictationAudioConsent()?.aborted).toBe(false);
+    setDictationAudioEnabled(false);
+  },
+);
+
 it("never grants or persists a failed opt-in through an unrelated save", () => {
   rememberProfileAppearanceIdentity(scope, "first");
   const write = localStorage.setItem.bind(localStorage);
