@@ -198,7 +198,8 @@ describe("runMessageAction plugin dispatch", () => {
           | "send"
           | "poll"
           | "thread-close"
-          | "thread-reopen" | "thread-delete"
+          | "thread-reopen"
+          | "thread-delete"
           | "sticker"
           | "topic-create"
           | "topic-edit",
