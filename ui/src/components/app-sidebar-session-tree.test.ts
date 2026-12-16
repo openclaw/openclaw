@@ -50,6 +50,7 @@ function project(
 it("keeps a workflow continuation in the same place without changing ordinary forks", () => {
   const source = makeRow("agent:main:dashboard:running", {
     sessionId: "source",
+    updatedAt: 10,
     parentSessionKey: homeKey,
     hasActiveRun: true,
     label: "Inventory",
@@ -59,10 +60,17 @@ it("keeps a workflow continuation in the same place without changing ordinary fo
     parentSessionKey: source.key,
     forkSource: { sessionKey: source.key, sessionId: "source" },
     workflowContinuation: true,
+    movedRunId: "running",
+    updatedAt: 30,
   });
   const home = makeRow(homeKey);
-  const tree = project([home, source, copy]);
+  const sibling = makeRow("agent:main:dashboard:recent", {
+    parentSessionKey: homeKey,
+    updatedAt: 20,
+  });
+  const tree = project([home], [home, source, sibling, copy], compareSessionRowsByUpdatedAt);
   expect(tree[0]?.children).toMatchObject([
+    { key: sibling.key },
     {
       key: conversationKey,
       active: true,
@@ -71,7 +79,8 @@ it("keeps a workflow continuation in the same place without changing ordinary fo
     },
   ]);
   expect(
-    project([home, source, { ...copy, workflowContinuation: undefined }])[0]?.children,
+    project([home, source, { ...copy, workflowContinuation: undefined, movedRunId: undefined }])[0]
+      ?.children,
   ).toMatchObject([{ key: source.key, children: [{ key: conversationKey }] }]);
 });
 

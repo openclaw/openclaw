@@ -226,6 +226,9 @@ export function projectSessionTree(params: {
     };
     sourceRows.set(session, row);
     const foreground = continuation ? build(continuation, isChild, ancestors, session) : session;
+    if (continuation?.movedRunId) {
+      sourceRows.set(foreground, row);
+    }
     if (ownsAncestor) {
       ancestors.delete(row.key);
     }
