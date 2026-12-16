@@ -1425,7 +1425,6 @@
 ["src/agents/embedded-agent-runner/run.overflow-compaction.test.ts","./compact.runtime.js","85685e4d0246fa673d9bf38d29d9a6dc442c6c1d52142d2af233d4cd7125bf5e",1]
 ["src/agents/embedded-agent-runner/run.overflow-context-recovery.test.ts","./context-engine-maintenance.js","8c2e3cb29ec947e0b50a8a18a47de2dadc7a6bee23914fea51671d89b3b1fd70",1]
 ["src/agents/embedded-agent-runner/run.overflow-context-recovery.test.ts","./logger.js","e937d720be22690174eb0c488c6f1882cbfd9c4d0b7681754419184abff4edb2",1]
-["src/agents/embedded-agent-runner/run.overflow-context-recovery.test.ts","./provider-prompt-state.js","9307e57d05cc8dd4add5b8296f46711b2433bebfa218c5c56207d01ada6fba31",1]
 ["src/agents/embedded-agent-runner/run.overflow-context-recovery.test.ts","./run/session-bootstrap.js","e7f2f38dcc40b322c313150102672f484b9418f8526b08bbaafbb6956597c8aa",1]
 ["src/agents/embedded-agent-runner/run.prepared-harness-source-delivery.integration.test.ts","../../auto-reply/reply-payload.js","9a2fb1fee7e667f865631b3297c5b3271a3edc89b52e4eca03db3dde884c343c",1]
 ["src/agents/embedded-agent-runner/run.prepared-harness-source-delivery.integration.test.ts","../../tts/tts.js","3daf0961f5b7ce7b11c3e768926974a19858997a36fe42c7a2db6d02b4ec8f0b",1]

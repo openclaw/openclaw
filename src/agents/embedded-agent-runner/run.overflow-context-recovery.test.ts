@@ -60,7 +60,8 @@ vi.mock("./logger.js", () => ({
   },
 }));
 
-vi.mock("./provider-prompt-state.js", () => ({
+vi.mock("./provider-prompt-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-prompt-state.js")>()),
   getProviderPromptState: mocks.getProviderPromptState,
   markLastProviderPromptContextRejected: mocks.markProviderPromptRejected,
 }));
