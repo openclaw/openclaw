@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { API } from "typescript/sync";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   countTestTimeoutRaceReferences,
   main,
@@ -19,9 +19,20 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+beforeEach(() => {
+  const env = createNestedGitEnv();
+  delete env.GIT_CONFIG;
+  delete env.GIT_CONFIG_PARAMETERS;
+  for (const name of new Set([...Object.keys(process.env), ...Object.keys(env)])) {
+    if (name.startsWith("GIT_")) {
+      vi.stubEnv(name, env[name]);
+    }
+  }
+});
 afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
 });
 
 function git(cwd: string, args: string[]) {
@@ -154,6 +165,15 @@ it("caps Git workers while preserving an explicit single-worker setting", () => 
     vi.mocked(spawnSync).mockClear();
     expect(main(root, ["--staged"])).toBe(0);
     expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain(`--threads=${expected}`);
+  }
+  git(root, ["config", "grep.threads", "1"]);
+  write("alternate-config", "[grep]\nthreads = 8\n");
+  write("invalid-config", "not a Git configuration\n");
+  for (const file of ["alternate-config", "invalid-config"]) {
+    vi.stubEnv("GIT_CONFIG", path.join(root, file));
+    vi.mocked(spawnSync).mockClear();
+    expect(main(root, ["--staged"])).toBe(0);
+    expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain("--threads=1");
   }
 });
 
