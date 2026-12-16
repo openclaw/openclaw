@@ -4,6 +4,7 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import type {
   OpenAsyncKeyedStoreOptions,
   OpenKeyedStoreOptions,
+  PluginStateActionAuthority,
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
@@ -21,10 +22,10 @@ export function setTelegramPluginStateRuntimeForTests(): void {
       state: {
         openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) =>
           createPluginStateKeyedStoreForTests<T>("telegram", options),
-        openKeyedStoreV2: <T>(options: OpenAsyncKeyedStoreOptions) =>
-          createPluginStateKeyedStoreForTests<T>("telegram", options).withCurrent({
-            assertCurrent: () => {},
-          }),
+        openKeyedStoreV2: <T>(options: OpenAsyncKeyedStoreOptions, authority?: PluginStateActionAuthority) =>
+          createPluginStateKeyedStoreForTests<T>("telegram", options).withCurrent(
+            authority ?? { assertCurrent: () => {} },
+          ),
         openSyncKeyedStore: <T>(options: OpenKeyedStoreOptions) =>
           createPluginStateSyncKeyedStoreForTests<T>("telegram", options),
       },

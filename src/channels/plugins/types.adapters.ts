@@ -314,6 +314,7 @@ export type ChannelDirectoryAdapter = {
     accountId: string;
     agentId: string;
     parent: string;
+    assertCurrent: () => void;
   }) => Promise<{
     parent: string;
     entries: readonly ChannelDirectoryEntry[];
@@ -328,11 +329,10 @@ export type ChannelDirectoryAdapter = {
           hidden?: boolean;
         }
       | undefined;
-    onRegistered?: (assertCurrent: () => void) => Promise<void>;
+    onRegistered?: () => Promise<void>;
     notice?: (params: {
       operatorId: string;
       acknowledge: boolean;
-      assertCurrent: () => void;
     }) => Promise<string | undefined>;
   }>;
   self?: (params: {
