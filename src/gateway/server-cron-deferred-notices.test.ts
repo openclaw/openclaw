@@ -1082,7 +1082,7 @@ it.each([
     const turns: string[][] = [];
     let now = at(sameTimezone ? "08:14" : "14:14");
     const startedAt = now;
-    using clock = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
+    using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
     const open = () => {
       const service = openNoticeService(
         () => now,
