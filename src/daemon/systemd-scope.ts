@@ -571,6 +571,9 @@ export async function resolveLegacySystemdUninstallTarget(
     }
     for (const assignment of launch.split("\0")) {
       const key = assignment.slice(0, assignment.indexOf("="));
+      if (defaultGateway && key === "NODE_OPTIONS" && assignment.slice(key.length + 1).trim()) {
+        return retained;
+      }
       if (
         (key === "HOME" || key === "USERPROFILE" || selector.test(assignment)) &&
         assignment.slice(key.length + 1) !== serviceEnv[key]

@@ -1798,6 +1798,7 @@ describe("systemd service install and uninstall", () => {
     ["profile", true],
     ["profile-xdg", false],
     ["default-xdg", false],
+    ["default-stale-xdg", false],
     ["default-active-file", false],
     ["default-runtime-env", false],
     ["default-unset-home", false],
@@ -1805,6 +1806,7 @@ describe("systemd service install and uninstall", () => {
     ["default-bun", false],
     ["default-runtime-preload", false],
     ["default-manager-options", false],
+    ["default-launch-options", false],
     ["default-argv-zero", false],
     ["default-bind-paths", false],
     ["inherited-state", true],
@@ -1828,6 +1830,7 @@ describe("systemd service install and uninstall", () => {
       const { env, unitPath } = await fixture("user");
       const namedProfile = kind === "profile-xdg";
       const defaultProfile = kind.startsWith("default-");
+      const defaultRemoval = kind === "default-xdg" || kind === "default-stale-xdg";
       const externalConfig = namedProfile || kind === "default-xdg";
       const activeFile = kind === "active-file" || kind === "default-active-file";
       const name = namedProfile
@@ -1846,6 +1849,10 @@ describe("systemd service install and uninstall", () => {
         await fs.symlink(env.HOME!, home, "junction");
         env.HOME = home;
       }
+      const shellUnit = resolveSystemdUnitPath(env);
+      if (kind === "default-stale-xdg") {
+        await writeUnit(shellUnit, "stale shell-path definition");
+      }
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({
         ...account,
@@ -1854,6 +1861,9 @@ describe("systemd service install and uninstall", () => {
       const readFile = fs.readFile.bind(fs);
       vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
         if (args[0] === "/proc/4242/environ") {
+          if (kind === "default-launch-options") {
+            return `HOME=${env.HOME}\0NODE_OPTIONS=--import=${path.join(env.HOME!, "other.mjs")}\0`;
+          }
           return kind === "removed-setting" ? "OPENCLAW_STATE_DIR=/work\0" : `HOME=${env.HOME}\0`;
         }
         return await readFile(...args);
@@ -1876,7 +1886,7 @@ describe("systemd service install and uninstall", () => {
       }
       const stopped =
         ["foreign", "manager-home", "failed"].includes(kind) ||
-        (defaultProfile && kind !== "default-xdg" && !activeFile);
+        (defaultProfile && !defaultRemoval && !activeFile && kind !== "default-launch-options");
       const restarting = kind === "auto-restart";
       const packageRoot = path.join(env.HOME!, "package");
       const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
@@ -1901,7 +1911,11 @@ describe("systemd service install and uninstall", () => {
         await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
       }
       const runtimeModule = path.join(env.HOME!, "other.mjs");
-      if (kind === "default-runtime-preload" || kind === "default-manager-options") {
+      if (
+        kind === "default-runtime-preload" ||
+        kind === "default-manager-options" ||
+        kind === "default-launch-options"
+      ) {
         await writeUnit(runtimeModule, 'process.env.OPENCLAW_STATE_DIR = "/other/state";\n');
       }
       if (kind === "default-bun") {
@@ -1920,9 +1934,8 @@ describe("systemd service install and uninstall", () => {
       const foreign = ["/usr/bin/sleep", "3600"];
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
-      const removed = ["owned", "historical", "custom", "profile-xdg", "default-xdg"].includes(
-        kind,
-      );
+      const removed =
+        ["owned", "historical", "custom", "profile-xdg"].includes(kind) || defaultRemoval;
       const definition =
         `[Service]\nExecStart=${kind === "default-argv-zero" ? "@/usr/bin/true " : ""}${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "default-bind-paths"
@@ -2027,7 +2040,7 @@ describe("systemd service install and uninstall", () => {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
         await expect(uninstall).rejects.toThrow(name);
-      } else if (defaultProfile && kind !== "default-xdg") {
+      } else if (defaultProfile && !defaultRemoval) {
         await expect(uninstall).rejects.toThrow("OpenClaw left the old service unchanged.");
       } else if (kind === "active-file" || restarting) {
         await expect(uninstall).resolves.toBe("legacy-running");
@@ -2040,6 +2053,7 @@ describe("systemd service install and uninstall", () => {
       await expectFiles({
         [unitPath]: null,
         ...(kind === "custom" ? { [stale]: "unrelated unit" } : {}),
+        ...(kind === "default-stale-xdg" ? { [shellUnit]: "stale shell-path definition" } : {}),
         [legacy]: removed ? null : definition,
         [`${legacy}.bak`]: removed ? null : "previous definition",
       });
