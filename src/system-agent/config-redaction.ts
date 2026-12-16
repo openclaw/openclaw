@@ -607,26 +607,24 @@ export function formatSystemAgentConfigReviewPath(path: string): string {
 export function describeSystemAgentConfigApproval(
   operation: SystemAgentOperation,
 ): { description: string } | { unavailable: true; retry?: "arguments" | "reference" } | undefined {
-  if (operation.kind === "config-unset") {
-    try {
-      const metadata = resolveSystemAgentConfigRedactionMetadata();
-      const tokens = parseConfigReviewPath(operation.path, metadata);
-      const metadataTokens = resolveConfigMetadataPath(tokens, metadata);
-      const parts = metadataTokens.map(String);
-      if (isPartialConfigSecretRefPath(metadataTokens, metadata)) {
-        return { unavailable: true, retry: "reference" };
-      }
-      if (hasSensitiveConfigPathData(parts, metadata)) {
-        return { unavailable: true };
-      }
-      return contextualArgsConfigPathKind(parts, metadata) === "entry"
-        ? { unavailable: true, retry: "arguments" }
-        : { description: `remove config ${formatSystemAgentConfigReviewPath(operation.path)}` };
-    } catch {
-      return { unavailable: true };
-    }
+  if (operation.kind !== "config-unset") {
+    return describeConfigApproval(operation);
   }
-  if (operation.kind !== "config-set" && operation.kind !== "config-set-ref") {
+  try {
+    return describeConfigApproval(operation);
+  } catch {
+    return { unavailable: true };
+  }
+}
+
+function describeConfigApproval(
+  operation: SystemAgentOperation,
+): ReturnType<typeof describeSystemAgentConfigApproval> {
+  if (
+    operation.kind !== "config-set" &&
+    operation.kind !== "config-set-ref" &&
+    operation.kind !== "config-unset"
+  ) {
     return undefined;
   }
   const metadata = resolveSystemAgentConfigRedactionMetadata();
@@ -754,15 +752,19 @@ export function describeSystemAgentConfigApproval(
   if (hasSensitiveConfigPathData(parts, metadata)) {
     return { unavailable: true };
   }
-  const value =
-    operation.kind === "config-set"
-      ? parseConfigSetValue(operation.value, false)
-      : {
-          source: operation.secret === undefined ? operation.source : "store",
-          provider: operation.provider ?? "default",
-          id: operation.id,
-        };
-  const projected = project(tokens, value);
+  const projected =
+    operation.kind === "config-unset"
+      ? undefined
+      : project(
+          tokens,
+          operation.kind === "config-set"
+            ? parseConfigSetValue(operation.value, false)
+            : {
+                source: operation.secret === undefined ? operation.source : "store",
+                provider: operation.provider ?? "default",
+                id: operation.id,
+              },
+        );
   const currentCommandPath = [...tokens.slice(0, -1), "command"];
   const currentCommand =
     contextualArgsConfigPathKind(parts, metadata) === "array"
@@ -780,6 +782,11 @@ export function describeSystemAgentConfigApproval(
   }
   if (argumentsRequired) {
     return { unavailable: true, retry: "arguments" };
+  }
+  if (operation.kind === "config-unset") {
+    return {
+      description: `remove config ${formatSystemAgentConfigReviewPath(operation.path)}${commandContext}`,
+    };
   }
   if (operation.kind === "config-set-ref" && operation.secret !== undefined) {
     const provider = operation.provider
@@ -888,18 +895,22 @@ function hasSensitiveContainerAssignment(
   const environmentKey =
     isCoreConfigContainerKey(path, index, "env") ||
     (index === 2 && path[0] === "env" && path[1] === "vars");
-  const headerKey = isHeaderConfigContainerKey(path, index);
+  const sensitiveContainerKey = isSensitiveConfigContainerKey(path, index);
+  const ownerSensitiveContainer =
+    sensitiveContainerKey &&
+    resolveConfigUiHint(
+      path.slice(0, index),
+      metadata.uiHints,
+      true,
+      (hint) => hint.sensitive !== undefined,
+    )?.sensitive === true;
+  const headerKey =
+    isHeaderConfigContainerKey(path, index) ||
+    (path[index - 1] === "headers" && ownerSensitiveContainer);
   return (
     ((environmentKey || headerKey) && /[=\s]|:\s/.test(path[index] ?? "")) ||
     (headerKey && !isValidHttpHeaderName(path[index] ?? "")) ||
-    (isSensitiveConfigContainerKey(path, index) &&
-      path[index]?.includes("=") === true &&
-      resolveConfigUiHint(
-        path.slice(0, index),
-        metadata.uiHints,
-        true,
-        (hint) => hint.sensitive !== undefined,
-      )?.sensitive === true)
+    (path[index]?.includes("=") === true && ownerSensitiveContainer)
   );
 }
 

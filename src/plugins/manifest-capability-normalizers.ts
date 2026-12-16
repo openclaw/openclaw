@@ -10,7 +10,6 @@ import { normalizeOptionalString } from "../../packages/normalization-core/src/s
 import {
   normalizeOptionalTrimmedStringList,
   normalizeTrimmedStringList,
-  normalizeUniqueTrimmedStringList,
 } from "../../packages/normalization-core/src/string-normalization.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import {

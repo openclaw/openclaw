@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as currentPluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
@@ -24,6 +25,21 @@ let pluginMetadata: SystemAgentPluginMetadataTestSnapshot | undefined;
 describe("configuration approval evidence", () => {
   const configSet = (path: string, value: unknown) =>
     describeSystemAgentConfigApproval({ kind: "config-set", path, value: JSON.stringify(value) });
+
+  it("retains the unavailable unset result when approval metadata cannot be read", () => {
+    const read = vi
+      .spyOn(currentPluginMetadata, "getCurrentPluginMetadataSnapshot")
+      .mockImplementationOnce(() => {
+        throw new Error("unavailable metadata");
+      });
+    try {
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: "gateway.port" }),
+      ).toEqual({ unavailable: true });
+    } finally {
+      read.mockRestore();
+    }
+  });
 
   it("preserves JSON command identity without executable control characters", () => {
     const command = "C:\\tools\\u202e\\runner\u202E.exe";
@@ -329,6 +345,12 @@ describe("configuration approval evidence", () => {
             configUiHints: { oldToken: { sensitive: true }, newToken: { sensitive: true } },
             configContracts: { secretInputs: { paths: [{ path: field }] } },
           },
+          {
+            id: "reload-proof",
+            origin: "bundled",
+            configSchema: { type: "object", properties: { shadowedToken: {} } },
+            configContracts: { secretInputs: { paths: [{ path: "shadowedToken" }] } },
+          },
         ],
       });
     const before = makeSnapshot("oldToken");
@@ -503,7 +525,7 @@ describe("configuration approval evidence", () => {
     "models.providers.local.localService",
     "tools.media.models[0]",
     "tools.links.models[0]",
-  ])("includes the configured executable when replacing %s arguments", (path) => {
+  ])("includes the configured executable when replacing or removing %s arguments", (path) => {
     const command = "C:\\tools\\runner\u202e.exe";
     const server = { command, args: ["old-argument"] };
     const config: OpenClawConfig = {
@@ -523,6 +545,11 @@ describe("configuration approval evidence", () => {
     setRuntimeConfigSnapshot(config, config);
     expect(configSet(`${path}.args`, ["--token", "synthetic-secret", "visible-argument"])).toEqual({
       description: `set config ${path}.args to ["--token","<redacted>","visible-argument"]\nCurrent command: "C:\\\\tools\\\\runner\\u202e.exe"`,
+    });
+    expect(
+      describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.args` }),
+    ).toEqual({
+      description: `remove config ${path}.args\nCurrent command: "C:\\\\tools\\\\runner\\u202e.exe"`,
     });
   });
 
@@ -598,6 +625,29 @@ describe("configuration approval evidence", () => {
       description: `set config ${root}.servers.docs.headers to {"X-Trace-Id":"<redacted>"}`,
     });
   });
+
+  it.each(["codex", "CoDeX"])("keeps %s header identities review-safe", (id) =>
+    pluginMetadata!.run(() => {
+      const root = `plugins.entries.${id}.config.appServer`;
+      for (const name of [
+        "Authorization: Bearer synthetic-header-secret",
+        "Bearer synthetic-header-secret",
+        "Authorization\r\nsynthetic-header-secret",
+      ]) {
+        const headers = { [name]: "synthetic-header-value" };
+        expect(
+          configSet(`${root}.headers[${JSON.stringify(name)}]`, "synthetic-header-value"),
+        ).toEqual({ unavailable: true });
+        expect(configSet(`${root}.headers`, headers)).toEqual({ unavailable: true });
+        expect(configSet(root, { command: "/usr/bin/true", headers })).toEqual({
+          unavailable: true,
+        });
+      }
+      expect(configSet(`${root}.headers`, { "X.Trace-Id": "synthetic-header-value" })).toEqual({
+        description: `set config ${root}.headers to {"X.Trace-Id":"<redacted>"}`,
+      });
+    }),
+  );
 
   it("keeps Gateway edge-auth header identities review-safe", () => {
     for (const name of [

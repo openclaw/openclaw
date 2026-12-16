@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { PLUGIN_ORIGIN_PRIORITIES } from "../plugins/record-groups.js";
 import { formatConcreteConfigPath, type ConcreteConfigPathSegment } from "../shared/dot-path.js";
 import { loadChannelSecretContractApi } from "./channel-contract-api.js";
 import { getPath } from "./path-utils.js";
@@ -474,9 +475,17 @@ export function createConfigSecretTargetPathMatcher(params?: {
     manifest?: CompiledTargetRegistryEntry[];
     withChannels?: CompiledTargetRegistryEntry[];
   };
-  const owners = new Map<string, Owner>(
-    (params?.manifestRegistry.plugins ?? []).map((plugin) => [plugin.id, { plugin }]),
-  );
+  const owners = new Map<string, Owner>();
+  for (const plugin of params?.manifestRegistry.plugins ?? []) {
+    const current = owners.get(plugin.id);
+    if (
+      !current ||
+      PLUGIN_ORIGIN_PRIORITIES[plugin.origin].explicit <
+        PLUGIN_ORIGIN_PRIORITIES[current.plugin.origin].explicit
+    ) {
+      owners.set(plugin.id, { plugin });
+    }
+  }
   const prepare = (owner: Owner, includeChannelContracts: boolean) => {
     const key = includeChannelContracts ? "withChannels" : "manifest";
     return (owner[key] ??= buildSecretTargetRegistryFromPlugins([owner.plugin], {
@@ -488,7 +497,12 @@ export function createConfigSecretTargetPathMatcher(params?: {
   };
   return (pathTokens) => {
     const matches = (entries: readonly CompiledTargetRegistryEntry[]) =>
-      entries.some((entry) => matchPathTokens(pathTokens, entry.pathTokens) !== null);
+      entries.some(
+        (entry) =>
+          matchPathTokens(pathTokens, entry.pathTokens) !== null ||
+          (entry.refPathTokens !== undefined &&
+            matchPathTokens(pathTokens, entry.refPathTokens) !== null),
+      );
     if (matches(coreEntries)) {
       return true;
     }

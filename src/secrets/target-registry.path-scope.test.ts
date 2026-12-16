@@ -143,11 +143,30 @@ describe("secret target path ownership", () => {
     });
     const tokens = ["channels", "sibling", "token"];
     expect(matches(tokens)).toBe(true);
+    expect(matches(["channels", "sibling", "tokenRef"])).toBe(true);
     expect(query.resolveConfigSecretTargetByPath(tokens)?.refPathSegments).toEqual([
       "channels",
       "sibling",
       "tokenRef",
     ]);
+  });
+
+  it.each([false, true])("uses the selected SecretRef owner (reverse=%s)", (reverse) => {
+    const selected = {
+      ...plugin("override", ["override"]),
+      configContracts: { secretInputs: { paths: [{ path: "selectedToken" }] } },
+    };
+    const shadowed = {
+      ...plugin("override", ["override"]),
+      origin: "bundled" as const,
+      configContracts: { secretInputs: { paths: [{ path: "shadowedToken" }] } },
+    };
+    const plugins = reverse ? [shadowed, selected] : [selected, shadowed];
+    const matches = query.createConfigSecretTargetPathMatcher({ manifestRegistry: { plugins } });
+    expect(matches(["plugins", "entries", "override", "config", "selectedToken"])).toBe(true);
+    expect(matches(["plugins", "entries", "override", "config", "shadowedToken"])).toBe(false);
+    expect(mocks.channelRecord.mock.calls.map(([record]) => record.origin)).toEqual(["config"]);
+    expectUndiscovered(mocks.metadata, mocks.channel);
   });
 
   it("prepares independent plugin and channel targets without process-wide discovery", () => {
