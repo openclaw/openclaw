@@ -349,8 +349,16 @@ Type `/` to open the command menu. `/steer` guides the agent’s current reply;
 `/redirect` restarts the agent’s reply with a new message. `/clear` clears the
 conversation. The `/help` result uses the heading **Available commands**.
 
-While `/steer` or `/redirect` is in progress, the status reads **Steering…** or
-**Redirecting…**. A finished action shows **Steered.** or **Redirected.**
+When a `/steer` correction waits for an active reply, the status below your
+message explains the wait and clears when the agent takes the correction.
+An idle session starts a normal turn. If the active reply cannot accept
+steering, the message normally waits for a separate turn. If a shared chat
+rejects the correction, use `/followup <message>` to request a separate turn.
+See [Steer](/tools/steer) for the collaboration rules.
+
+A `/steer` command that completes immediately shows **Steered.** For `/redirect`,
+the chat shows **Redirecting…** while the request is in progress or **Redirected.**
+if it finishes immediately.
 
 Command failures explain what could not be done and what to try next. For example,
 `/model` shows “Couldn’t load model details. Try again.” when model details cannot
@@ -373,6 +381,8 @@ a message from the chat composer on Windows, macOS, or Linux:
 | ------------------ | ----------------------------------------------- | -------------------- |
 | **Enter**          | Enter                                           | Shift+Enter          |
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
+
+These shortcuts also apply when editing a queued message.
 
 These shortcuts apply to an ordinary draft when no suggestion menu is handling
 the key. If the agent is already working, submission follows the conversation's
@@ -1188,7 +1198,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
   </Accordion>
   <Accordion title="Voice dictation">
-    Once dictation starts, it keeps recording when you move the pointer away, switch browser tabs or applications, or minimize the browser. You can read reference material while speaking without splitting the recording. Use **Stop and keep text** to finish and keep the transcript in your draft, or **Escape** to discard it. Switching away does not send a message.
+    Once dictation starts, it keeps recording when you move the pointer away, switch browser tabs or applications, or minimize the browser. You can read reference material while speaking without splitting the recording. Use **Stop and keep text** to finish and keep the transcript in your draft, or **Escape** to discard only the recording, keeping the editor open and any text you had already typed. Switching away does not send a message.
 
     On mobile, tap the microphone to dictate, even when a reply is running. With an empty composer, **Stop generating** is at the end of the row, separate from the microphone. While you dictate, the microphone becomes **Stop and keep text**. Choose **+ → Microphone options** to select an input. If Talk is available, the same menu offers **Tap to talk**.
 
@@ -1218,7 +1228,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
   <Accordion title="Stop and abort">
     - A signed-in person can stop work they started from another browser or device while they still have permission to control that conversation. Each accepted turn keeps its initiating person, including queued follow-ups. Owning or joining a conversation does not grant Stop over another person's work. Administrator access and existing device-bound, internal-tool, and legacy cancellation rules remain unchanged; work without a retained initiating-person identity uses those existing rules.
     - **Stop** keeps your draft. On Gateways that guarantee queue preservation, it matches `/stop` for authorized sessions: both stop the turn and session sub-agents but keep accepted follow-ups. With a known run ID, **Stop** targets just that run on older Gateways, in child chats, or with Send invitation access. Older Gateways may clear the queue on `/stop` or when **Stop** targets the session because no run ID is known. An advertised queue-preserving session Stop that becomes unavailable is not silently replaced with a narrower request.
-    - Stopping a run pauses the messages waiting in the composer queue, so the next one does not start on its own. A **Queue paused** row above the queue offers **Resume**, which sends the paused messages in order, and **Clear**, which removes them. Messages you send after stopping are not paused: they go out as usual, ahead of the paused ones. Retrying, steering, or saving an edit of a paused message sends it. The pause lasts until you resume or clear it or the paused messages are gone; reloading the page or opening the conversation in another tab does not keep it. Follow-ups the Gateway already holds follow its own Stop rules.
+    - Stopping a run pauses the messages waiting in the composer queue, so the next one does not start on its own. A **Queue paused** row above the queue offers **Resume**, which sends the paused messages in order, and **Clear paused**, which removes them. Messages you send after stopping are not paused: they go out as usual, ahead of the paused ones. When both kinds are waiting, the heading counts the paused messages, and each row shows **Paused** or **Queued** so you can tell which messages will still send. **Clear paused** and **Resume paused** only affect the paused messages. Retrying, steering, or saving an edit of a paused message sends it. The pause lasts until you resume or clear it or the paused messages are gone; reloading the page or opening the conversation in another tab does not keep it. Follow-ups the Gateway already holds follow its own Stop rules.
     - Exact-run Stop cancels that parent's associated sub-agents and Swarm collectors, including their descendants. Successful cancellation prevents selected queued children from starting while running siblings stop; it leaves unrelated parent turns and session-wide queues alone.
     - If Stop reports incomplete descendant cancellation, inspect the remaining native subagent runs with `/subagents list` and ask the agent to retry their cancellation with `subagents`. Do not treat the parent's stopped state as confirmation that every child stopped or that runtime cleanup was instantaneous. See [Sub-agent stopping](/tools/subagents#stopping) for scope details.
     - While a run is active, normal follow-ups use the Gateway's effective `messages.queue` mode. `steer` injects into the running turn; other modes keep the browser's durable queued delivery. If the Gateway queues an input instead of steering it, the message appears above the composer until consumed or canceled. Reconnecting also recovers queued inputs from older history pages without changing the page you are viewing. Once the Gateway accepts input for an existing session, its database owns the approved input until it reaches the transcript. Collected messages are retired together with their combined transcript entry. At a graceful Gateway restart, accepted queued user inputs follow the session’s single resume input in FIFO order under each sender’s current authority. A sender that cannot be admitted gets an ordinary failed send that can be resent. Crash-left interrupted and ownerless queued rows stay inert and do not add notices or pending counts. An input canceled by an explicit Control UI **Stop** keeps its message without an additional cancellation notice or **Dismiss** button. Other cancelled inputs retain their individual **Dismiss** action; there is no bulk restart dismissal. Dismissing needs permission to send in the conversation and never touches queued or running work. Click **Steer** on a browser-owned queued message to inject it manually; removing a server-owned queued message requests its cancellation. A message you steer moves once from the queue to the bottom of the transcript when delivery starts. It stays there while acknowledgment and history catch up, until its saved copy replaces it. Accepted messages keep their saved transcript positions: earlier saved output stays above the steer and later output appears below it. This order survives history refreshes, reconnects, and reloading a finished run. Unsaved assistant text remains a single live tail after saved rows until its own transcript entries arrive.
@@ -1870,4 +1880,5 @@ Message width**. The preference stays in that browser's local storage. Supported
 forms include plain lengths and percentages such as `960px` or `82%`, plus
 constrained `min(...)`, `max(...)`, `clamp(...)`, `calc(...)`, and
 `fit-content(...)` width expressions supported by your browser. Invalid input
-shows an error and keeps the last saved width. Clear the field to restore the default.
+shows an error and keeps the last saved width. Select **Reset** or clear the field
+to restore the default width.

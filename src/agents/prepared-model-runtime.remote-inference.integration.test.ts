@@ -18,6 +18,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { withEnvAsync } from "../test-utils/env.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { resolveDecisionModelSetting } from "./decision-model-setting.js";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { buildAllowedModelSet } from "./model-selection.js";
 import {
   catalogInput,
@@ -37,6 +38,7 @@ import type {
   PreparedModelRuntimeInput,
   PreparedModelRuntimeLease,
 } from "./prepared-model-runtime.types.js";
+import { startCompletionServer } from "./simple-completion.test-support.js";
 import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-catalog-worker-fixture.js";
 
 const { makeTempDir } = usePreparedCatalogWorkerFixtures();
@@ -387,10 +389,31 @@ it("releases remote catalog predecessors while the current publication and its c
 
 it("relists an unchanged provider when a running Gateway adopts a hosted catalog", async () => {
   const fixture = await createCatalogFixture(makeTempDir, 0);
+  let requests = 0;
+  let unavailable = false;
+  await using server = await startCompletionServer((_req, res) => {
+    requests++;
+    if (unavailable) {
+      res.writeHead(503).end();
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ data: [{ id: "local", context_length: 524_288 }] }));
+  });
   await withEnvAsync(fixture.env, async () => {
     const config: OpenClawConfig = {
       ...fixture.config,
-      models: { catalogRefresh: { url: sourceUrl } },
+      models: {
+        catalogRefresh: { url: sourceUrl },
+        providers: {
+          custom: {
+            auth: "none",
+            api: "openai-completions",
+            baseUrl: server.baseUrl,
+            models: [modelDefinition("local")],
+          },
+        },
+      },
     };
     const input = catalogInput({ ...fixture, config });
     const hosted: { stored?: ReturnType<typeof storedCatalog> } = {};
@@ -405,6 +428,7 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
       catalogMode: "static",
     });
     await published.loadFullModelCatalog!({ refresh: true, wait: true });
+    expect(requests).toBe(1);
     const before = listings();
 
     hosted.stored = storedCatalog(100);
@@ -412,6 +436,20 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
     expect(listings()).toBe(before + 1);
     const { entries: rows } = await getPreparedModelRuntimeSnapshot(input)!.loadFullModelCatalog!();
     expect(rows.some((row) => row.id.startsWith(`proof-refresh-${before + 1}-`))).toBe(true);
+    expect(requests).toBe(1);
+    expect(rows.find((row) => row.provider === "custom")?.contextWindow).toBe(524_288);
     expect(listings()).toBe(before + 1);
+
+    unavailable = true;
+    const failed = await getPreparedModelRuntimeSnapshot(input)!.loadFullModelCatalog!({
+      refresh: true,
+      wait: true,
+      providerIds: ["custom"],
+    });
+    expect(requests).toBe(2);
+    expect(failed.providerOutcomes).toContainEqual(
+      expect.objectContaining({ provider: "custom", status: "unavailable" }),
+    );
+    expect(failed.entries.find((row) => row.provider === "custom")?.contextWindow).toBe(524_288);
   });
 });

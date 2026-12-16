@@ -2,10 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { decisionBatchV1ToV2 } from "../decisions/compatibility.js";
+import type { PrepareDecisionState } from "../decisions/execution-types.js";
 import type { DecisionProviderContextV2 } from "../decisions/provider-context.js";
 import type { DecisionProviderV1 } from "../decisions/provider-types.js";
 import type { DecisionRuntimeV2 } from "../decisions/runtime-types.js";
@@ -13,6 +15,7 @@ import {
   evaluateDecision,
   evaluateDecisionV2,
   evaluateDecisionV2InRegistry,
+  evaluateDecisionV2Operation,
 } from "../decisions/runtime.js";
 import * as legacy from "../decisions/runtime.test-support.js";
 import type { DecisionBatchResultV2, DecisionBatchV2 } from "../decisions/types-v2.js";
@@ -903,6 +906,111 @@ it("checks profiles for both callers without extending the V1 provider context",
   expect(health.reasons).toEqual({});
 });
 
+it.each([
+  ["parallel", "decisions-fast"],
+  ["openrouter", "parallel/decisions-fast"],
+  ["openrouter", "parallel/decisions-fast:free"],
+] as const)(
+  "distinguishes admitted auto reasoning from wire omission for %s/%s",
+  async (provider, modelId) => {
+    const native = provider === "parallel";
+    const root = roots.make("parallel-decision-profiles-");
+    fs.mkdirSync(path.join(root, "bundled"));
+    const cfg = harness.decisionConfig(root, `${provider}/${modelId}`, {
+      load: { paths: [fileURLToPath(new URL(`../../extensions/${provider}`, import.meta.url))] },
+      entries: { [provider]: { enabled: true } },
+    });
+    cfg.diagnostics = { enabled: true };
+    const batch: DecisionBatchV2 = {
+      state: { type: "text", text: "synthetic evidence" },
+      questions: { q: { type: "boolean", instructions: "Is this supported?" } },
+    };
+    const endpoint = native
+      ? "https://api.parallel.ai/v1/decisions"
+      : "https://openrouter.ai/api/v1/systemone";
+    const env = harness.decisionEnv(root, {
+      OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION,
+      [native ? "PARALLEL_API_KEY" : "OPENROUTER_API_KEY"]: "synthetic-decision-key",
+    });
+    await harness.withDecisionServer(
+      () => ({
+        status: 200,
+        body: {
+          ...(native
+            ? { mode: "fast", decision_id: "decisions_fixture", citations: [] }
+            : { model: modelId, provider: "Parallel", annotations: [] }),
+          answers: { q: { type: "noul", noul: 0.75 } },
+          usage: { input_tokens: 3, output_tokens: 0 },
+        },
+      }),
+      async ({ requests, mockFetch }) => {
+        mockFetch(endpoint);
+        await withEnvAsync(env, async () => {
+          const registry = await harness.activateDecisionRegistry(cfg, { env });
+          const usage = harness.trackDecisionUsage();
+          const run = (reasoning?: DecisionProviderContextV2["reasoning"]) =>
+            evaluateDecisionV2(batch, harness.decisionOptions({ agentId: "main", reasoning }));
+          const success = async (reasoning?: "auto") => {
+            const count = requests.length;
+            const dispatched = run(reasoning);
+            await expect(dispatched).resolves.toMatchObject({
+              status: "ok",
+              result: { answers: { q: { type: "boolean", probabilityTrue: 0.75 } } },
+            });
+            expect(requests).toHaveLength(count + 1);
+            expect(usage).toHaveLength(count + 1);
+            expect(requests[count]?.url).toBe(endpoint);
+            expect(requests[count]?.body).toStrictEqual({
+              ...(native ? { mode: "fast" } : { model: modelId }),
+              state: "synthetic evidence",
+              questions: { q: { type: "noul", instructions: "Is this supported?" } },
+            });
+          };
+          await success();
+          const target = { provider, modelId };
+          const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
+          const rejected = native ? (["auto", "on", "off"] as const) : (["on", "off"] as const);
+          for (const value of rejected) {
+            await expect(run(value)).resolves.toEqual(harness.unavailable("unsupported-input"));
+          }
+          expect(resolve).not.toHaveBeenCalled();
+          expect(requests).toHaveLength(1);
+          expect(usage).toHaveLength(1);
+          if (!native) {
+            await success("auto");
+            resolve.mockImplementation(decisionProfiles({ reasoning: "auto" }, target));
+            await success();
+            expect(resolve.mock.results.at(-1)?.value).toMatchObject({
+              origins: {
+                "/behavior/decision/reasoning": { profileId: "fixture/defaults", inherited: true },
+              },
+            });
+          }
+          for (const value of rejected) {
+            resolve.mockImplementation(decisionProfiles({ reasoning: value }, target));
+            const count = requests.length;
+            const pending = run();
+            await expect(pending).rejects.toThrow(
+              `does not support model profile fixture/decision reasoning "${value}"`,
+            );
+            await expect(pending).rejects.toSatisfy(isRecordedModelFallbackStop);
+            expect(requests).toHaveLength(count);
+            expect(usage).toHaveLength(count);
+            if (!native) {
+              await success("auto");
+            }
+          }
+          const host = registry.decisionProviders.find(
+            (entry) => entry.host.provider.id === provider,
+          );
+          expect(host?.host.inspect(cfg).activeRequests).toBe(0);
+        });
+      },
+      [],
+    );
+  },
+);
+
 it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID", async () => {
   const root = roots.make("decision-profiles-");
   fs.mkdirSync(path.join(root, "bundled"));
@@ -920,6 +1028,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
     entries: {
       main: { modelProfile: "openclaw/base" },
       sage: {},
+      automatic: { modelProfile: "auto" },
       router: { decisionModel: `clawrouter/${routerModel}`, modelProfile: "auto" },
     },
   };
@@ -979,6 +1088,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       result: { answers: { q: { answer: null, probabilityTrue: 0.51 } } },
     };
     await expect(run("main")).resolves.toMatchObject(abstention);
+    await expect(run("automatic")).resolves.toMatchObject(abstention);
     const resolve = vi
       .spyOn(builtIn, "resolveBuiltInModelProfile")
       .mockImplementation(
@@ -997,12 +1107,14 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       content: "synthetic evidence",
       question: { id: "q", kind: "yesno", instructions: "q" },
     };
-    expect(requests).toStrictEqual([
+    const sageRequests = [
+      { url: sage, body },
       { url: sage, body },
       { url: sage, body: { ...body, reasoning: "on" } },
       { url: sage, body: { ...body, reasoning: "off" } },
       { url: sage, body: { ...body, reasoning: "auto" } },
-    ]);
+    ];
+    expect(requests).toStrictEqual(sageRequests);
 
     resolve.mockImplementation(
       decisionProfiles(
@@ -1023,7 +1135,7 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
         { profileId: "fixture/decision", reason: "fixture/decision:missing:wireModelId" },
       ],
     });
-    expect(requests.slice(4)).toStrictEqual([
+    expect(requests.slice(sageRequests.length)).toStrictEqual([
       { url: router + "/catalog", body: undefined },
       {
         url: router + "/native/openai/v1/decisions",
@@ -1035,6 +1147,130 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       },
     ]);
   });
+});
+
+function localSystemOneBody(model: string) {
+  return {
+    model,
+    state: "synthetic evidence",
+    questions: { q: { type: "noul", instructions: null } },
+  };
+}
+
+it.each(["hosted", "custom"])("binds TypeSafe Jev facts to the %s route", async (route) => {
+  const hosted = route === "hosted";
+  const baseUrl = hosted ? "https://api.typesafe.ai/v1" : "https://systemone.fixture.invalid/v1";
+  const root = roots.make("decision-typesafe-route-");
+  fs.mkdirSync(path.join(root, "bundled"));
+  const model = "jev-1.13.0";
+  const cfg = harness.decisionConfig(root, `typesafe/${model}`, {
+    load: { paths: [fileURLToPath(new URL("../../extensions/typesafe", import.meta.url))] },
+    entries: { typesafe: { enabled: true } },
+  });
+  cfg.models = {
+    providers: { typesafe: { baseUrl, apiKey: "synthetic-typesafe-key", models: [] } },
+  };
+  await harness.withDecisionServer(
+    () => ({
+      status: 200,
+      body: {
+        model,
+        answers: { q: { type: "noul", noul: 0.37 } },
+        usage: { input_tokens: 3, output_tokens: 1 },
+      },
+    }),
+    async ({ mockFetch, requests }) => {
+      mockFetch(baseUrl + "/systemone");
+      const env = harness.decisionEnv(root, { OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION });
+      await withEnvAsync(env, async () => {
+        const registry = await harness.activateDecisionRegistry(cfg);
+        await using prepared = await harness.prepareDecisionRuntime(cfg, "typesafe", model);
+        if (hosted) {
+          expect(prepared.snapshot.modelCatalog.entries).toContainEqual(
+            expect.objectContaining({ provider: "typesafe", id: model }),
+          );
+        } else {
+          expect(prepared.snapshot.modelCatalog.entries).toStrictEqual([]);
+        }
+        const prepareState = vi.fn<PrepareDecisionState>(async () => "synthetic evidence");
+        const text = await evaluateDecisionV2Operation(
+          textBatch("placeholder"),
+          harness.decisionOptions(),
+          registry,
+          cfg,
+          undefined,
+          undefined,
+          undefined,
+          { prepareState },
+        );
+        expect(text.outcome).toMatchObject({
+          status: "ok",
+          result: { answers: { q: { type: "boolean", probabilityTrue: 0.37 } } },
+        });
+        expect(prepareState).toHaveBeenCalledWith(
+          hosted
+            ? {
+                image: {
+                  maxBytes: 4194304,
+                  mimeTypes: ["image/png", "image/jpeg"],
+                  remoteUrls: false,
+                },
+                maxRequestTokens: 64000,
+                maxStateAndQuestionTokens: 32000,
+              }
+            : undefined,
+          expect.any(AbortSignal),
+        );
+        expect(text.usageFacts?.preparedBilling).toStrictEqual({
+          provider: "typesafe",
+          model,
+          billing: hosted
+            ? {
+                unit: "tokens",
+                source: "provider-docs",
+                usdPerMillion: { input: 0.042, output: 0 },
+              }
+            : undefined,
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.url).toBe(baseUrl + "/systemone");
+        expect(requests[0]?.headers.get("authorization")).toBe("Bearer synthetic-typesafe-key");
+        const questions = { q: { type: "noul" } };
+        expect(requests[0]?.body).toStrictEqual(
+          hosted ? { model, state: "synthetic evidence", questions } : localSystemOneBody(model),
+        );
+        expect(requests[0]?.headers.has("TypeSafe-Danger-Zone-Images")).toBe(false);
+
+        const image = await evaluateDecisionV2InRegistry(
+          {
+            state: { type: "image", dataUri: "data:image/png;base64,AA==" },
+            questions: textBatch().questions,
+          },
+          harness.decisionOptions(),
+          registry,
+          cfg,
+        );
+        if (!hosted) {
+          expect(image).toEqual(harness.unavailable("unsupported-input"));
+          expect(requests).toHaveLength(1);
+          return;
+        }
+        expect(image.status).toBe("ok");
+        expect(requests).toHaveLength(2);
+        expect(requests[1]?.headers.get("TypeSafe-Danger-Zone-Images")).toBe("true");
+        const body = requests[1]?.body;
+        if (!isRecord(body) || typeof body.state !== "string") {
+          throw new Error("Expected an image reference in the System One request");
+        }
+        expect(body).toStrictEqual({
+          model,
+          state: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          questions,
+          assets: { [body.state]: { type: "image", format: "png", data_base64: "AA==" } },
+        });
+      });
+    },
+  );
 });
 
 it.each([false, true])("runs uncatalogued TypeSafe decision_evaluate (key %s)", async (withKey) => {
@@ -1107,6 +1343,8 @@ it.each([false, true])("runs uncatalogued TypeSafe decision_evaluate (key %s)", 
             url: origin + "/v1/systemone",
             body: { model, questions: { q: { type: "noul" } } },
           });
+          expect(requests[0]?.body).toStrictEqual(localSystemOneBody(model));
+          expect(requests[0]?.headers.has("TypeSafe-Danger-Zone-Images")).toBe(false);
           expect(requests[0]?.headers.get("authorization")).toBeNull();
         },
       );
@@ -1186,6 +1424,7 @@ it("runs both SDK versions through the source TypeSafe plugin, prepared auth, an
               harness.unavailable("unsupported-input"),
             );
           }
+          expect(received).toHaveLength(2);
           for (const rejection of [413, 422]) {
             status = rejection;
             expect(await evaluate()).toMatchObject(harness.unavailable("unsupported-input"));
@@ -1193,6 +1432,8 @@ it("runs both SDK versions through the source TypeSafe plugin, prepared auth, an
           expect(received).toHaveLength(4);
           for (const request of received) {
             expect(request.headers.get("authorization")).toBeNull();
+            expect(request.headers.has("TypeSafe-Danger-Zone-Images")).toBe(false);
+            expect(request.body).toStrictEqual(localSystemOneBody("kev-latest"));
             expect(request.url).toBe(baseUrl + "/v1/systemone");
             expect(request.body).toMatchObject({
               model: "kev-latest",

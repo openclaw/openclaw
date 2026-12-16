@@ -434,6 +434,14 @@ export async function prepareReplyAgentTurn<TConfigured>(
         return generationRotated;
       };
       const previousCompactionCount = activeEntry?.compactionCount ?? 0;
+      if (kind === "queued_followup" && sources.length === 1 && turn.queued.refreshQueuedMessage) {
+        const edit = await turn.queued.refreshQueuedMessage(turn.queued.prompt);
+        assertAdmissionCurrent();
+        if (edit) {
+          turn.queued.prompt = edit.prompt;
+          turn.queued.transcriptPrompt = edit.transcriptPrompt;
+        }
+      }
       const releaseInput = await prepareReplySourceAdmission({
         operation,
         followupRun: turn.queued,

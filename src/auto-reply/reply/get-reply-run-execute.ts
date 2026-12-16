@@ -75,7 +75,7 @@ import {
   prepareProviderFailurePayload,
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
-import { bindQueuedGroupHistory } from "./queue/types.js";
+import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
 import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -733,6 +733,25 @@ export async function executePreparedReplyRun(
   };
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
     bindQueuedMessageRefresh(followupRun, ctx);
+  }
+  const { readEditedBodies } = state.promptBodies;
+  if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {
+    const recorder = userTurnTranscriptRecorder;
+    const queued: InternalFollowupRun = followupRun;
+    queued.refreshQueuedMessage = async (prompt) => {
+      if (prompt !== queuedBody || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
+        return undefined;
+      }
+      const edit = await readEditedBodies();
+      if (!edit) {
+        return undefined;
+      }
+      recorder.replaceTextBeforePersistence?.(edit.text);
+      const message = await recorder.resolveMessage();
+      return message?.content === edit.text
+        ? { prompt: edit.prompt, transcriptPrompt: edit.transcriptPrompt, message }
+        : undefined;
+    };
   }
   if (!groupTurn || groupTurn.round === 1) {
     bindQueuedGroupHistory(followupRun, state.promptBodies.pendingGroupHistory);

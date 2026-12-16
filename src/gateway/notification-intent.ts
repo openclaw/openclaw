@@ -253,17 +253,17 @@ export function resolveEventNotificationIntent(
         query.set("run", runId);
       }
     }
-    const body = "A scheduled task needs attention.";
+    const body = "Check Automations in OpenClaw.";
     return {
       category: "scheduled-task-failed",
-      title: "Scheduled task failed",
+      title: "Automation failed",
       ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
       body,
       identifiedBody:
         agentId && jobName
-          ? `${jobName} failed and needs attention.`
-          : jobName
-            ? "Failed and needs attention."
+          ? `${jobName} failed. ${body}`
+          : agentId || jobName
+            ? `An automation run failed. ${body}`
             : body,
       tag: `openclaw-cron-failed-${jobTag}`,
       path: `automations${query.size ? `?${query}` : ""}`,

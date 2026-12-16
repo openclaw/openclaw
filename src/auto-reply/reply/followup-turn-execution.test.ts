@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
@@ -703,6 +704,33 @@ describe("executeFollowupTurn lifecycle", () => {
       });
       expect(fail).toHaveBeenCalledWith("run_failed", failure);
       expect(receipt.agentTurnOwner).toBe(operation);
+    },
+  );
+
+  it.each([true, false])(
+    "preserves only observed work across the generic followup rejection: %s",
+    async (meteredWorkStarted) => {
+      const failure = new Error("execution failed");
+      const { replyOperation: operation, failMock } = createMockReplyOperation();
+      mockExecution((params) => {
+        if (!params.goalUsage) {
+          throw new Error("missing private settlement target");
+        }
+        observeCandidateGoalUsage(params.goalUsage, {
+          cli: true,
+          runtime: "cli",
+          meteredWorkStarted,
+        });
+        throw failure;
+      });
+      const { execution } = await executeTestTurn({ turn: createTurn({ operation }) });
+      expect(execution.outcome.kind).toBe("rejected");
+      expect(
+        "goalUsageUnavailable" in execution.outcome
+          ? execution.outcome.goalUsageUnavailable
+          : undefined,
+      ).toBe(meteredWorkStarted ? true : undefined);
+      expect(failMock).toHaveBeenCalledWith("run_failed", failure);
     },
   );
 
