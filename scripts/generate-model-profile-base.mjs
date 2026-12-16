@@ -672,6 +672,16 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "FISH_AUDIO_SPEECH",
+    "extensions/fish-audio-speech/model-profiles/speech.yml",
+    {
+      provider: "fish-audio",
+      task: "speech-synthesis",
+      voice: false,
+      outputFormats: ["mp3", "wav"],
+    },
+  ],
+  [
     "TTS_LOCAL_CLI_SPEECH",
     "extensions/tts-local-cli/model-profiles/speech.yml",
     {
