@@ -199,8 +199,11 @@ provider documents that its refresh grant can be reused:
 | OpenAI, Anthropic, GitHub, X, MCP, Chutes, MiniMax, Radius, Twitch               | Sign-in required.                                                                                                                             |
 
 Final OAuth errors such as `invalid_grant` and `invalid_client` always require
-sign-in. xAI also treats `invalid_request` and `access_denied` as final. Invalid
-returned credentials and explicit token rejection always require sign-in. A
+sign-in. xAI also treats `invalid_request` and `access_denied` as final. For
+other providers, a 4xx carrying them requires sign-in, and a Google or Microsoft
+429/5xx carrying them keeps the sign-in. Invalid returned credentials (such as a
+missing `access_token`) and explicit token rejection require sign-in, except for
+Vertex ADC, which reports an invalid returned token as retryable. A
 transient failure puts the profile in a cooldown that starts at 30 seconds and
 grows to at most five minutes.
 
@@ -221,7 +224,8 @@ sign-in, sign in through the credential's owner:
   its account setup.
 - Twitch: reauthorize the bot account and replace its access and refresh grant
   together, including after a 429/5xx or lost response. Do not clear plugin state
-  to replay the old refresh token.
+  to replay the old refresh token. A saved completed rotation retries only
+  identity validation, not the token exchange.
 
 Vertex ADC stays under its external owner. Never copy another person's grant or
 edit SQLite rows by hand.
@@ -288,7 +292,8 @@ managed OpenAI OAuth profile exists, import keeps the profile ID and its model
 and session pins. Otherwise import creates an account-scoped profile ID; use the
 reported profile explicitly.
 
-If the declared `openai:default` profile is missing from an agent's store,
+Since 2026.9.5, native Codex login no longer supplies a runtime-only
+`openai:default` profile. If the declared `openai:default` profile is missing from an agent's store,
 `openclaw doctor --fix`, Doctor lint, and Gateway startup warn with the import
 command. The warning does not copy credentials or block the update. The
 missing-profile error is a local lookup failure, not a provider HTTP 401.
@@ -297,9 +302,10 @@ missing-profile error is a local lookup failure, not a provider HTTP 401.
 
 ## OAuth and SecretRefs
 
-SecretRefs are for static credentials only. A `type: "oauth"` credential, or an
-`auth.profiles.<id>.mode: "oauth"` profile, rejects SecretRef `keyRef`/`tokenRef`
-input with a hard error at startup, reload, and profile resolution. See the
+SecretRefs are for static credentials only. A `type: "oauth"` credential rejects
+SecretRefs in any credential field, and an `auth.profiles.<id>.mode: "oauth"`
+profile rejects SecretRef `keyRef`/`tokenRef` input. Violations are hard errors
+at startup, reload, and profile resolution. See the
 [SecretRef credential surface](/reference/secretref-credential-surface).
 
 <a id="legacy-compatible-messaging" />
