@@ -349,7 +349,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
   );
 }
 
-export const CustodianPage = defineSolidBridge<Props>(
+const CustodianPage = defineSolidBridge<Props>(
   "openclaw-custodian-page",
   CustodianPageContent,
   {
