@@ -479,6 +479,46 @@ it.each([
   },
 );
 
+it("refreshes a changed dictation route during a previously stalled warm voice refresh", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  let cfg: OpenClawConfig = {
+    talk: { transcription: { provider: "first" } },
+    plugins: { enabled: false },
+  };
+  const context = { getRuntimeConfig: () => cfg };
+  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const pending = createDeferred<boolean>();
+  const speech = vi.fn(async () => true);
+  registry.providers = [speechProvider(speech)];
+  registry.transcription = [
+    { ...providerFields(async () => true, "first"), createSession: unexpectedSession },
+    { ...providerFields(async () => true, "second"), createSession: unexpectedSession },
+  ];
+  expectCatalog(await read(), "transcription", { activeProvider: "first" });
+  speech.mockReturnValueOnce(pending.promise);
+  await vi.advanceTimersByTimeAsync(30000);
+  await read();
+  await vi.advanceTimersByTimeAsync(0);
+  cfg = { ...cfg, talk: { transcription: { provider: "second" } } };
+  try {
+    const next = read();
+    await vi.advanceTimersByTimeAsync(5001);
+    const result = await next;
+    expectCatalog(result, "transcription", { activeProvider: "second", ready: true });
+    expectCatalog(result, "speech", { providers: [{ configured: true }] });
+    cfg = { ...cfg, talk: { transcription: { provider: "first" } } };
+    const again = read();
+    await vi.advanceTimersByTimeAsync(30001);
+    expectCatalog(await again, "transcription", { activeProvider: "first", ready: true });
+    expectCatalog(await read(), "transcription", { activeProvider: "first", ready: true });
+    expect(speech).toHaveBeenCalledTimes(2);
+  } finally {
+    pending.resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expectCatalog(await read(), "transcription", { activeProvider: "first", ready: true });
+});
+
 it("reports warming rather than missing providers until changed dictation settles", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   let cfg: OpenClawConfig = {
