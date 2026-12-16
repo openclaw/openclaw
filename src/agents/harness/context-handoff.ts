@@ -11,7 +11,11 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
-import { readHandoffAnchor, type HandoffAnchor } from "../../shared/context-handoff-anchor.js";
+import {
+  isLateMedia,
+  readHandoffAnchor,
+  type HandoffAnchor,
+} from "../../shared/context-handoff-anchor.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
@@ -208,13 +212,6 @@ export function mayUseSwitchView(
     messages.some(recordsIdleHandoff) ||
     recorded?.some(recordsIdleHandoff) === true
   );
-}
-
-// An attachment that resolved after admission is recorded as its own user row; it continues the
-// admission it belongs to and never opens a request or a turn.
-function isLateMedia(message: AgentMessage): boolean {
-  const meta: unknown = Reflect.get(message, "__openclaw");
-  return typeof meta === "object" && meta !== null && Reflect.get(meta, "lateMedia") === true;
 }
 
 function admissionKey(message: AgentMessage | undefined): string | undefined {
@@ -416,10 +413,13 @@ function selectHandoff<T>(input: {
   const { items, summary, pointer } = input;
   const countOf = (item: HandoffItem<T>) => item.count ?? 1;
   const goal = items.findIndex((item) => item.role === "user");
-  const goalEntryId = items[goal]?.ids?.[0];
+  const goalEntryIds = items[goal]?.ids;
   const available = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
   const total =
-    input.anchor && input.anchor.goalEntryId === goalEntryId
+    input.anchor &&
+    goalEntryIds &&
+    input.anchor.goalEntryIds.length === goalEntryIds.length &&
+    input.anchor.goalEntryIds.every((id, index) => goalEntryIds[index] === id)
       ? Math.max(input.anchor.total, available)
       : available;
   const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
@@ -483,7 +483,9 @@ function selectHandoff<T>(input: {
   return {
     values,
     omitted,
-    ...(goalEntryId && selected.has(goal) ? { anchor: { goalEntryId, total } } : {}),
+    ...(goalEntryIds?.length && goalEntryIds.length === countOf(items[goal]!) && selected.has(goal)
+      ? { anchor: { goalEntryIds, total } }
+      : {}),
     pointer: !fitsPointer
       ? undefined
       : renderPointer(

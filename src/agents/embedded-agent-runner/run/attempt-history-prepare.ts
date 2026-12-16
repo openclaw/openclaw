@@ -469,6 +469,11 @@ export async function prepareEmbeddedAttemptHistory(
               if (entry.type === "message") {
                 entryIds.set(entry.message, entry.id);
                 entryIds.set(replayIdentity(entry.message), entry.id);
+              } else if (
+                entry.type === "custom_message" &&
+                entry.customType === "openclaw.runtime-context"
+              ) {
+                entryIds.set(`custom:${Date.parse(entry.timestamp)}`, entry.id);
               }
             }
           }

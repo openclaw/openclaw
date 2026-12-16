@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { selectSwitchView, withContextHandoff } from "../../agents/harness/context-handoff.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import * as admission from "../../infra/sqlite-database-admission.js";
@@ -36,6 +37,77 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
   await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
   return scope;
 }
+
+it("recovers the same complete switch goal on fresh and reused bounded navigation reads", () =>
+  withOpenClawTestState({ label: "handoff-navigation" }, async (state) => {
+    const scope = await seedScope(state, "handoff");
+    const manager = await SessionManager.openAsync(scope);
+    const goal = await manager.appendMessageAsync({
+      role: "user",
+      content: "original",
+      timestamp: 1,
+    });
+    assert(goal);
+    const media = await manager.appendMessageAsync(
+      Object.assign(
+        { role: "user" as const, content: "attachment", timestamp: 2 },
+        { __openclaw: { lateMedia: true } },
+      ),
+    );
+    assert(media);
+    for (let index = 0; index < 12; index++) {
+      await manager.appendMessageAsync({
+        role: "user",
+        content: `earlier ${index}`,
+        timestamp: 3 + index * 2,
+      });
+      await manager.appendMessageAsync(
+        makeAgentAssistantMessage({
+          provider: "other",
+          timestamp: 4 + index * 2,
+          content: [{ type: "text", text: "a".repeat(1600) }],
+        }),
+      );
+    }
+    const view = (session: SessionManager) => {
+      const messages = session.buildSessionContext().messages;
+      const ids = new Map(
+        session
+          .getBranch()
+          .flatMap((entry) =>
+            entry.type === "message" ? [[entry.message.timestamp, entry.id] as const] : [],
+          ),
+      );
+      return selectSwitchView({
+        messages,
+        route: "openai/test-model",
+        pendingStart: messages.length,
+        now: 32,
+        cacheLifetimeMs: () => 300000,
+        maxBytes: 4000,
+        pointer: () => ({ sessionKey: scope.sessionKey, historyTool: true }),
+        entryId: (message) => ids.get(Reflect.get(message, "timestamp")),
+      });
+    };
+    const original = view(manager);
+    assert(original?.record);
+    await manager.appendMessageAsync({ role: "user", content: "continue", timestamp: 30 });
+    await manager.appendMessageAsync(
+      withContextHandoff(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "ok" }], timestamp: 31 }),
+        original.record,
+      ),
+    );
+    for (const maxEvents of [20, 27]) {
+      const limits = { maxEvents, maxBytes: 65536 };
+      const first = readSessionTranscriptModelContext(scope, undefined, limits);
+      expect(first.events.slice(1, 3)).toMatchObject([{ id: goal }, { id: media }]);
+      expect(first.events.length).toBeLessThanOrEqual(limits.maxEvents + 1);
+      expect(readSessionTranscriptModelContext(scope, undefined, limits)).toEqual(first);
+      const opened = await SessionManager.openModelContextAsync(scope, { limits });
+      expect(view(opened)?.messages.slice(0, original.messages.length)).toEqual(original.messages);
+    }
+  }));
 
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {

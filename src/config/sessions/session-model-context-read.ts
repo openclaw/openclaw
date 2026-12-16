@@ -7,7 +7,12 @@ import {
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
-import { readHandoffAnchor } from "../../shared/context-handoff-anchor.js";
+import { createReplayAnswerPredicate } from "../../agents/embedded-agent-runner/replay-history-sanitization.js";
+import {
+  handoffRecord,
+  isLateMedia,
+  readHandoffAnchor,
+} from "../../shared/context-handoff-anchor.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type {
   SessionModelContextLimits,
@@ -56,13 +61,20 @@ function missingHandoffGoal(
   requests: readonly ModelContextRequest[],
   selected: readonly ModelContextRequest[],
   payloads: ReadonlyMap<ContextEntry, SessionTreeEntry>,
-): { group: ModelContextRequest[]; marker: number } | undefined {
+  limits: SessionModelContextLimits,
+  prefix?: ModelContextPrefix,
+): { group: ModelContextRequest[]; marker: ModelContextRequest } | undefined {
+  const boundary =
+    selected.find(({ entry }) => entry.type === "reset" || entry.type === "compaction")?.entry
+      .seq ?? -1;
   let route: string | undefined;
+  let answers: ReturnType<typeof createReplayAnswerPredicate> | undefined;
   for (let index = selected.length - 1; index >= 0; index--) {
-    const row = payloads.get(selected[index]!.entry);
-    if (row?.type === "reset" || row?.type === "compaction") {
+    const source = selected[index]!.entry;
+    if (source.seq <= boundary) {
       break;
     }
+    const row = payloads.get(source);
     if (
       row?.type !== "message" ||
       row.message.role !== "assistant" ||
@@ -71,51 +83,72 @@ function missingHandoffGoal(
       continue;
     }
     const message = row.message;
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      answers ??= createReplayAnswerPredicate(
+        selected.flatMap(({ entry }) => {
+          const payload = payloads.get(entry);
+          return payload?.type === "message" ? [payload.message] : [];
+        }),
+      );
+      if (!answers(message)) {
+        continue;
+      }
+    }
     const current = `${message.provider}/${message.model}`;
     if (route && current !== route) {
       break;
     }
     route = current;
-    const anchor = readHandoffAnchor(message);
-    if (!anchor) {
+    const record = handoffRecord(message);
+    if (!record) {
       continue;
     }
-    const start = requests.findIndex(({ entry }) => entry.id === anchor.goalEntryId);
-    const goal = requests[start];
-    if (
-      !goal ||
-      goal.entry.type !== "message" ||
-      goal.entry.message.role !== "user" ||
-      payloads.has(goal.entry) ||
-      goal.entry.seq >= selected[index]!.entry.seq
-    ) {
+    const anchor = readHandoffAnchor(message);
+    if (record.idle || !anchor || anchor.goalEntryIds.length >= limits.maxEvents) {
       break;
     }
-    const group = [goal];
-    for (let next = start + 1; next < requests.length; next++) {
-      const candidate = requests[next]!;
-      if (
-        candidate.entry.type !== "custom_message" ||
-        candidate.entry.customType !== "openclaw.runtime-context"
-      ) {
-        break;
+    const ids = anchor.goalEntryIds;
+    const byId = new Map(requests.map(({ entry }) => [entry.id, entry]));
+    const missing = ids.filter((id) => !byId.has(id));
+    if (missing.length && prefix?.resolve) {
+      for (const entry of prefix.resolve(missing)) {
+        byId.set(entry.id, entry);
       }
-      if (payloads.has(candidate.entry)) {
+    }
+    const group: ModelContextRequest[] = [];
+    let previous = -1;
+    for (const id of ids) {
+      const entry = byId.get(id);
+      if (
+        !entry ||
+        entry.seq <= previous ||
+        entry.seq >= source.seq ||
+        (group.length === 0 && payloads.has(entry)) ||
+        !(
+          (entry.type === "message" && entry.message.role === "user") ||
+          (group.length &&
+            entry.type === "custom_message" &&
+            entry.customType === "openclaw.runtime-context")
+        )
+      ) {
         return undefined;
       }
-      group.push(candidate);
+      previous = entry.seq;
+      group.push({ entry, omitCheckpoint: false });
     }
-    return { group, marker: index };
+    return { group, marker: selected[index]! };
   }
   return undefined;
 }
 
 function reserveHandoffGoal(
-  selected: ModelContextRequest[],
-  { group, marker }: { group: ModelContextRequest[]; marker: number },
+  window: ModelContextRequest[],
+  { group, marker }: { group: ModelContextRequest[]; marker: ModelContextRequest },
   readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
   limits: SessionModelContextLimits,
 ) {
+  const pinned = new Set(group.map(({ entry }) => entry));
+  const selected = window.filter(({ entry }) => !pinned.has(entry));
   const sizes = readSizes([...selected, ...group]);
   const bytes = (rows: ModelContextRequest[]) =>
     rows.reduce((sum, { entry }) => sum + sizes.get(entry)!, 0);
@@ -124,17 +157,18 @@ function reserveHandoffGoal(
   if (selected.length <= maxEvents && bytes(selected) <= maxBytes) {
     return selected;
   }
-  if (selected.length - marker > maxEvents || bytes(selected.slice(marker)) > maxBytes) {
+  const tail = selected.slice(selected.indexOf(marker));
+  if (tail.length > maxEvents || bytes(tail) > maxBytes) {
     return undefined;
   }
   const retained = selectBoundedModelRequests(selected, readSizes, { maxBytes, maxEvents });
-  return retained.includes(selected[marker]!) ? retained : undefined;
+  return retained.includes(marker) ? retained : undefined;
 }
 
 export function projectSessionModelContext(
   {
     header,
-    entries,
+    entries: branchEntries,
     readModelEntries,
     readModelEntrySizes,
     version,
@@ -151,6 +185,7 @@ export function projectSessionModelContext(
   },
   limits?: SessionModelContextLimits,
 ): SessionTranscriptModelContext {
+  let entries = branchEntries;
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
   const pendingBytes =
@@ -169,14 +204,34 @@ export function projectSessionModelContext(
       )
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
-  if (limits && !limits.toolResultOverflow && selected.length < requests.length) {
-    const pin = missingHandoffGoal(requests, selected, payloads);
+  if (
+    limits &&
+    !limits.toolResultOverflow &&
+    (selected.length < requests.length || prepared?.prefix.count)
+  ) {
+    const pin = missingHandoffGoal(requests, selected, payloads, limits, prepared?.prefix);
     if (pin) {
       const retained = reserveHandoffGoal(selected, pin, readModelEntrySizes, {
         ...limits,
         maxBytes: limits.maxBytes - pendingBytes,
       });
-      if (retained) {
+      const restored = retained && readModelEntries(pin.group);
+      if (
+        retained &&
+        restored &&
+        pin.group.every(({ entry }, index) => {
+          const row = restored.get(entry);
+          return row?.type === "message"
+            ? row.message.role === "user" && (index === 0 || isLateMedia(row.message))
+            : row?.type === "custom_message";
+        })
+      ) {
+        const extra = pin.group
+          .map(({ entry }) => entry)
+          .filter((entry) => !entries.includes(entry));
+        if (extra.length) {
+          entries = [...extra, ...entries].toSorted((a, b) => a.seq - b.seq);
+        }
         const keep = new Set(retained);
         for (const request of selected) {
           if (!keep.has(request)) {
@@ -184,7 +239,7 @@ export function projectSessionModelContext(
           }
         }
         selected = [...pin.group, ...retained];
-        for (const [entry, payload] of readModelEntries(pin.group)) {
+        for (const [entry, payload] of restored) {
           payloads.set(entry, payload);
         }
       }

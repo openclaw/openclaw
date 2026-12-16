@@ -302,6 +302,7 @@ export function readModelContextNavigationPages(params: {
       snapshot.version = { ...version };
       snapshot.through = through;
       cache.set(sessionId, snapshot);
+      const pages = snapshot.pages;
       return {
         rows: snapshot.rows,
         entries: snapshot.entries,
@@ -309,6 +310,12 @@ export function readModelContextNavigationPages(params: {
         prepared: {
           requests: snapshot.requests,
           prefix: {
+            contains: (seq: number) =>
+              Boolean(
+                pages.get(Math.floor(seq / MODEL_CONTEXT_PAGE_SIZE))?.membership?.[
+                  seq % MODEL_CONTEXT_PAGE_SIZE
+                ],
+              ),
             count: snapshot.prefixCount,
             bytes: snapshot.prefixBytes,
             hasUser: snapshot.prefixHasUser,

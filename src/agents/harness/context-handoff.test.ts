@@ -145,13 +145,14 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
   entries.push({
     type: "custom_message",
     seq: 1,
-    id: "attached",
+    id: `id-${clock}`,
     parentId: entries[0]!.id,
     timestamp: new Date(clock++).toISOString(),
     customType: "openclaw.runtime-context",
     content: "original context",
     display: false,
   });
+  push(Object.assign(userTurn("late attachment"), { __openclaw: { lateMedia: true } }));
   for (let i = 0; i < 30; i++) {
     exchange(A, i).forEach(push);
   }
@@ -173,6 +174,7 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
   const original = viewOf(reload(entries), B)!;
   expect(JSON.stringify(original.messages[1])).toContain("original goal");
   expect(JSON.stringify(original.messages[2])).toContain("original context");
+  expect(JSON.stringify(original.messages[3])).toContain("late attachment");
   push(userTurn("switch"));
   push(withContextHandoff(reply(B, "answer"), original.record!));
   for (let i = 0; i < 10; i++) {
@@ -181,7 +183,13 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
     expect(replay.messages.slice(0, original.messages.length)).toEqual(original.messages);
   }
   const rewind = entries.slice();
-  const firstKept = entries.at(-2)!;
+  push(withContextHandoff(reply(B, "after idle"), { idle: true, omitted: 10 }));
+  expect(reload(entries)).not.toContainEqual(goal);
+  entries.pop();
+  push(Object.assign(reply(A, ""), { stopReason: "error", content: [] }));
+  expect(reload(entries)).toContainEqual(goal);
+  entries.pop();
+  const firstKept = entries[0]!;
   entries.push({
     type: "compaction",
     seq: entries.length,

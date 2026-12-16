@@ -1,21 +1,29 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-export type HandoffAnchor = { goalEntryId: string; total: number };
+export type HandoffAnchor = { goalEntryIds: readonly string[]; total: number };
+
+export function handoffRecord(message: object) {
+  return asOptionalRecord(asOptionalRecord(Reflect.get(message, "__openclaw"))?.contextHandoff);
+}
 
 export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
-  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  const handoff = asOptionalRecord(meta?.contextHandoff);
-  const anchor = asOptionalRecord(handoff?.anchor);
-  const goalEntryId = anchor?.goalEntryId;
+  const anchor = asOptionalRecord(handoffRecord(message)?.anchor);
+  const ids = anchor?.goalEntryIds;
   const total = anchor?.total;
   if (
-    typeof goalEntryId === "string" &&
-    goalEntryId &&
+    Array.isArray(ids) &&
+    ids.length > 0 &&
+    ids.every((id) => typeof id === "string" && id.length > 0) &&
+    new Set(ids).size === ids.length &&
     typeof total === "number" &&
     Number.isSafeInteger(total) &&
-    total > 0
+    total >= ids.length
   ) {
-    return { goalEntryId, total };
+    return { goalEntryIds: ids, total };
   }
   return undefined;
+}
+
+export function isLateMedia(message: object): boolean {
+  return asOptionalRecord(Reflect.get(message, "__openclaw"))?.lateMedia === true;
 }
