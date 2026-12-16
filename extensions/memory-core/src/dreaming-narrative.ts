@@ -13,6 +13,7 @@ import {
   FALLBACK_NARRATIVE,
 } from "./dreaming-dreams-file.js";
 import type { NarrativePhaseData, PreparedDreamNarrative } from "./dreaming-phase-types.js";
+import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export type DreamingCompletion = Pick<PluginRuntime["subagent"], "complete">;
@@ -182,6 +183,8 @@ export type DreamNarrativeRequest = PreparedDreamNarrative & {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   nowMs?: number;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
   logger: Logger;
   runInBackground?: <T>(run: () => Promise<T>) => Promise<T>;
 };
@@ -201,13 +204,16 @@ async function generateAndAppendDreamNarrative(
     let narrative = "";
     for (const model of attemptModels) {
       try {
+        params.assertCurrent?.();
         const result = await params.subagent.complete({
           agentId: params.agentId,
           message,
           extraSystemPrompt: NARRATIVE_SYSTEM_PROMPT,
           ...(model ? { model } : {}),
           timeoutMs: params.timeoutMs,
+          signal: params.signal,
         });
+        params.assertCurrent?.();
         narrative = result.text.trim();
         break;
       } catch (error) {
@@ -249,6 +255,8 @@ async function generateAndAppendDreamNarrative(
       `memory-core: dream diary entry written for ${params.data.phase} phase [workspace=${params.workspaceDir}].`,
     );
   } catch (error) {
+    params.assertCurrent?.();
+    params.signal?.throwIfAborted();
     const requestScoped = isRequestScopedSubagentRuntimeError(error);
     if (!requestScoped) {
       params.logger.warn(
@@ -285,5 +293,9 @@ export async function runDreamNarrative(
         });
         return { status: "completed" as const };
       };
-  return await (runInBackground ? runInBackground(job) : job());
+  const run = () => {
+    rest.signal?.throwIfAborted();
+    return rest.assertCurrent ? withMemoryMutationAuthority(rest.assertCurrent, job) : job();
+  };
+  return await (runInBackground ? runInBackground(run) : run());
 }

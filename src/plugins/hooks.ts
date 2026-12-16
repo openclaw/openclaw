@@ -674,17 +674,46 @@ export function createHookRunner(
           const invokeHandler = async (): Promise<TResult | void> => {
             const reportProgress = "reportProgress" in ctx ? ctx.reportProgress : undefined;
             let handlerActive = true;
-            const handlerContext =
-              typeof reportProgress === "function"
+            const parentInvocation = "hookInvocation" in ctx ? ctx.hookInvocation : undefined;
+            const invocation = parentInvocation ? new AbortController() : undefined;
+            const signal = invocation
+              ? parentInvocation?.signal
+                ? AbortSignal.any([parentInvocation.signal, invocation.signal])
+                : invocation.signal
+              : undefined;
+            const assertActive = () => {
+              signal?.throwIfAborted();
+              parentInvocation?.assertActive();
+              admission?.assertCurrent?.();
+            };
+            const handlerContext = {
+              ...ctx,
+              ...(invocation ? {
+                hookInvocation: Object.freeze({
+                  ...parentInvocation,
+                  signal,
+                  assertActive,
+                  ...(parentInvocation?.waitFor ? {
+                    waitFor: <T>(operation: () => Promise<T>): Promise<T> =>
+                      parentInvocation.waitFor!(async () => {
+                        assertActive();
+                        const result = await operation();
+                        assertActive();
+                        return result;
+                      }),
+                  } : {}),
+                }),
+              } : {}),
+              ...(typeof reportProgress === "function"
                 ? {
-                    ...ctx,
                     reportProgress: (detail?: string) => {
                       if (handlerActive) {
                         reportProgress(detail);
                       }
                     },
                   }
-                : ctx;
+                : {}),
+            };
             try {
               const promise = selection.invoke(current, () =>
                 (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
@@ -699,6 +728,7 @@ export function createHookRunner(
               // Timed-out work can continue while the chain awaits its next handler.
               // Retire progress with the host's await, not the underlying promise.
               handlerActive = false;
+              invocation?.abort(new Error("Reply hook handler ended."));
             }
           };
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();

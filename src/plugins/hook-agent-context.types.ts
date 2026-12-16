@@ -29,6 +29,7 @@ export type PluginHookExecRequestOwner = Readonly<{
 export type PluginHookAgentContext = PluginHookContextWindow & {
   runId?: string;
   jobId?: string;
+  scheduledJob?: Readonly<{ id: string; systemDeclaration?: string }>;
   trace?: DiagnosticTraceContext;
   agentId?: string;
   sessionKey?: string;
@@ -63,6 +64,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
     assertActive(): void;
     cacheOnly?: boolean;
     signal?: AbortSignal;
+    waitFor?<T>(operation: () => Promise<T>): Promise<T>;
   }>;
   reportProgress?: (detail?: string) => void;
 };

@@ -154,7 +154,7 @@ Diary updates require valid UTF-8 and leave malformed `DREAMS.md` files unchange
 Preserve the original and convert a copy to UTF-8 before retrying. A malformed
 diary is omitted from optional context so other dreaming work can continue.
 
-Diary and consolidation completions use fresh contexts without retaining conversation sessions or delivering chat replies. The Dreaming automation waits for diary generation to finish. Failed or empty diary generation keeps a local fallback entry and fails the run with a safe error summary recorded, so consecutive errors and failure notifications follow the normal automation settings. Detailed diagnostics stay in the logs.
+Diary and consolidation completions use fresh contexts without retaining conversation sessions or delivering chat replies. The managed Dreaming automation waits for diary generation to finish, including time queued for completion capacity. Conversation-owned jobs cannot trigger the fleet sweep by copying its prompt or declaration key. Failed or empty diary generation keeps a local fallback entry and fails the run with a safe error summary recorded, so consecutive errors and failure notifications follow the normal automation settings. Detailed diagnostics stay in the logs. A failed diary does not retry the entire sweep or the parent model turn; the recurring job stays scheduled. Stop cancels pending diary work and prevents late generated or fallback entries.
 Fallback placeholders remain in the diary but are excluded from recent continuity context, leaving those slots available for useful entries.
 
 Diary generation uses the existing agent run budget, `agents.defaults.timeoutSeconds`,

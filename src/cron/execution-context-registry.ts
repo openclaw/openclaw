@@ -21,6 +21,27 @@ export function bindScheduledExecutionContext(
   };
 }
 
+export function readScheduledHookJob(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+): Readonly<{ id: string; systemDeclaration?: string }> | undefined {
+  const run = owner?.operationalRunInstance;
+  const context = run ? contextsByRun.get(run) : undefined;
+  if (!context) {
+    return undefined;
+  }
+  const systemDeclaration =
+    context.principal.kind === "operator" &&
+    context.principal.basis !== "operator-source" &&
+    context.authority.basis === "legacy" &&
+    context.placement === "detached"
+      ? context.declarationKey
+      : undefined;
+  return {
+    id: context.jobId,
+    ...(systemDeclaration ? { systemDeclaration } : {}),
+  };
+}
+
 export type ScheduledToolTargets = Readonly<{
   telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   boardSessionKey: string;

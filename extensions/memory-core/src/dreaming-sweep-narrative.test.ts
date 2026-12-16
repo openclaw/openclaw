@@ -212,6 +212,7 @@ async function createSweep(
       { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
       {
         trigger,
+        ...(trigger === "cron" ? { scheduledJob: { id: "dreaming", systemDeclaration: "memory-core:memory-dreaming-promotion" } } : {}),
         agentId: "main",
         workspaceDir,
         sessionKey,

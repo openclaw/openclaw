@@ -139,7 +139,7 @@ describe("before_agent_reply runner boundary", () => {
 
     expect(hookRunner.runBeforeAgentReply).toHaveBeenCalledWith(
       { cleanedBody: runId },
-      { ...context, trigger: "user" },
+      { ...context, trigger: "user", scheduledJob: undefined, hookInvocation: expect.objectContaining({ assertActive: expect.any(Function), signal: expect.any(AbortSignal), waitFor: expect.any(Function) }) },
     );
   });
 

@@ -17,6 +17,9 @@ import {
 import { type CronServiceLike, reconcileShortTermDreamingCronJob } from "./dreaming-cron.js";
 import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import type { DreamNarrativeRequest } from "./dreaming-narrative.js";
+import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
+import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
+import type { PluginHookAgentContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { NarrativePhaseData } from "./dreaming-phase-types.js";
 import {
   formatErrorMessage,
@@ -59,6 +62,8 @@ function formatRepairSummary(repair: {
 
 async function runShortTermDreamingPromotion(params: {
   runInBackground?: DreamNarrativeRequest["runInBackground"];
+  invocation?: PluginHookAgentContext["hookInvocation"];
+  reportFailure?: boolean;
   agentId?: string;
   workspaceDir?: string;
   cfg?: OpenClawConfig;
@@ -114,7 +119,7 @@ async function runShortTermDreamingPromotion(params: {
   let totalApplied = 0;
   let failedWorkspaces = 0;
   const narrativeErrors: string[] = [];
-  const pendingNarratives: Promise<void>[] = [];
+  const pendingNarratives = new Set<Promise<void>>();
   const pluginConfig = params.cfg ? resolveMemoryDreamingPluginConfig(params.cfg) : undefined;
   const [
     { writeDeepDreamingReport },
@@ -132,6 +137,7 @@ async function runShortTermDreamingPromotion(params: {
     import("./short-term-promotion.js"),
   ]);
   for (const { agentId, agentIds, workspaceDir } of workspaces) {
+    params.invocation?.assertActive();
     const workspaceFileMode =
       (params.cfg && agentId
         ? resolveAgentConfig(params.cfg, agentId)?.workspaceFileMode
@@ -343,6 +349,8 @@ async function runShortTermDreamingPromotion(params: {
         model: lastNarrative.model,
         logger: params.logger,
         runInBackground: params.runInBackground,
+        signal: params.invocation?.signal,
+        assertCurrent: params.invocation?.assertActive,
       })
         .then((outcome) => {
           if (outcome.status === "degraded") {
@@ -354,15 +362,21 @@ async function runShortTermDreamingPromotion(params: {
             `memory-core: dreaming narrative task failed: ${formatErrorMessage(error)}`,
           );
           narrativeErrors.push(formatDreamNarrativeFailure(error));
-        });
+        }).finally(() => { pendingNarratives.delete(narrativeTask); });
       if (params.runInBackground) {
-        pendingNarratives.push(narrativeTask);
+        pendingNarratives.add(narrativeTask);
       } else {
-        await narrativeTask;
+        await (params.invocation?.waitFor
+          ? params.invocation.waitFor(() => narrativeTask)
+          : narrativeTask);
       }
     }
   }
-  await Promise.all(pendingNarratives);
+  if (pendingNarratives.size) {
+    await (params.invocation?.waitFor
+      ? params.invocation.waitFor(() => Promise.all(pendingNarratives))
+      : Promise.all(pendingNarratives));
+  }
   const degradedNarratives = narrativeErrors.length;
   const summary = `memory-core: dreaming promotion complete (workspaces=${workspaces.length}, candidates=${totalCandidates}, applied=${totalApplied}, failed=${failedWorkspaces}, degraded=${degradedNarratives}).`;
   if (failedWorkspaces === workspaces.length || degradedNarratives > 0) {
@@ -377,7 +391,7 @@ async function runShortTermDreamingPromotion(params: {
       degradedNarratives > 0
         ? "memory-core: short-term dreaming degraded"
         : "memory-core: short-term dreaming processed",
-    ...(degradedNarratives > 0
+    ...(degradedNarratives > 0 && params.reportFailure
       ? {
           reply: {
             text: `Dream diary generation failed: ${uniqueStrings(narrativeErrors).join("; ")}`,
@@ -628,6 +642,11 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
         if (!includesSystemEventToken(event.cleanedBody, DREAMING_SYSTEM_EVENT_TEXT)) {
           return undefined;
         }
+        const managed = ctx.trigger === "cron" &&
+          ctx.scheduledJob?.systemDeclaration === MANAGED_DREAMING_DECLARATION_KEY;
+        if (ctx.trigger === "cron" && !managed) {
+          return undefined;
+        }
         const currentConfig = resolveCurrentConfig();
         const config = resolveMemoryDeepDreamingConfig({
           pluginConfig: resolveMemoryDreamingPluginConfig(currentConfig),
@@ -638,7 +657,9 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
             ? { handled: true, reason: "memory-core: short-term dreaming disabled" }
             : undefined;
         }
-        return await runShortTermDreamingPromotion({
+        const run = () => runShortTermDreamingPromotion({
+          invocation: ctx.hookInvocation,
+          reportFailure: managed,
           runInBackground: ctx.trigger === "cron" ? trackDreamingTask : undefined,
           agentId: ctx.agentId,
           workspaceDir: ctx.workspaceDir,
@@ -656,6 +677,9 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
               }
             : {}),
         });
+        return await (ctx.hookInvocation
+          ? withMemoryMutationAuthority(ctx.hookInvocation.assertActive, run)
+          : run());
       } catch (err) {
         api.logger.error(`memory-core: dreaming trigger failed: ${formatErrorMessage(err)}`);
         return undefined;

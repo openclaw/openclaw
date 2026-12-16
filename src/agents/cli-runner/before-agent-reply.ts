@@ -25,6 +25,9 @@ export async function runCliBeforeAgentReply(
           runId: params.runId,
           trigger: params.trigger,
           assertCurrent,
+          signal: params.abortSignal,
+          operationalRunInstance: params.admittedRunContext?.operationalRunInstance ??
+            params.preparedRunAdmission?.operationalRunInstance,
           event: { cleanedBody: params.prompt },
           context: {
             runId: params.runId,

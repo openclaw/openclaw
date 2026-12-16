@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { outsideExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
+import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { readScheduledHookJob } from "../cron/execution-context-registry.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { runOncePerAgentRun } from "../infra/agent-events.js";
@@ -52,6 +55,8 @@ export function runBeforeAgentReplyForTurn(params: {
   event: PluginHookBeforeAgentReplyEvent;
   context: PluginHookAgentContext;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
+  operationalRunInstance?: OperationalRunInstanceRef;
   awaitSessionDiffBaseline?: () => Promise<void>;
   onDispatch?: () => void;
   onDeclined?: () => void;
@@ -63,7 +68,11 @@ export function runBeforeAgentReplyForTurn(params: {
   if (!isPluginHookAgentTrigger(trigger)) {
     return Promise.resolve(undefined);
   }
-  const context: PluginHookAgentContext = { ...params.context, trigger };
+  const context: PluginHookAgentContext = {
+    ...params.context,
+    trigger,
+    scheduledJob: readScheduledHookJob(params),
+  };
   const inherited = readClaimingHookAdmission(context);
   const assertCurrent = params.assertCurrent
     ? () => {
@@ -141,10 +150,40 @@ export function runBeforeAgentReplyForTurn(params: {
       }
       let result: PluginHookBeforeAgentReplyResult | undefined;
       dispatchActive = true;
+      const invocation = new AbortController();
+      const signal = params.signal
+        ? AbortSignal.any([params.signal, invocation.signal])
+        : invocation.signal;
+      const assertActive = () => {
+        signal.throwIfAborted();
+        assertCurrent?.();
+      };
+      const invocationContext = { ...context, hookInvocation: Object.freeze({
+        signal,
+        assertActive,
+        async waitFor<T>(operation: () => Promise<T>): Promise<T> {
+          assertActive();
+          const wait = (progressOwner?.watchdogAttempt ?? ownedWatchdogAttempt)?.beginWait({
+            kind: "runtime_owned",
+            isCurrent: () => dispatchActive && !signal.aborted,
+          });
+          try {
+            return await outsideExecutionCapacity(async () => {
+              assertActive();
+              const result = await operation();
+              assertActive();
+              return result;
+            });
+          } finally {
+            wait?.close();
+          }
+        },
+      }) };
       try {
-        result = await hookRunner.runBeforeAgentReply(params.event, context);
+        result = await hookRunner.runBeforeAgentReply(params.event, invocationContext);
       } finally {
         dispatchActive = false;
+        invocation.abort(new Error("Reply hook invocation ended."));
         if (ownedDiagnosticOwner) {
           closeDiagnosticEmbeddedRunOwner(ownedDiagnosticOwner);
         }

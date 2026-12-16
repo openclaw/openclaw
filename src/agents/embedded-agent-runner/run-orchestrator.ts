@@ -464,6 +464,9 @@ async function runEmbeddedAgentForSession(
               const hookResult = await runBeforeAgentReplyForTurn({
                 awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
                 assertCurrent: preReplyAssertCurrent,
+                signal: laneController.laneTaskAbortController.signal,
+                operationalRunInstance: params.admittedRunContext?.operationalRunInstance ??
+                  params.preparedRunAdmission?.operationalRunInstance,
                 runId: params.runId,
                 trigger: params.trigger,
                 event: { cleanedBody: params.prompt },

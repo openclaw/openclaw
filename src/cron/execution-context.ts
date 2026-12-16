@@ -108,6 +108,7 @@ type ScheduledInferenceAccount =
 export type ScheduledExecutionFacts = Readonly<{
   version: 1;
   jobId: string;
+  declarationKey?: string;
   occurrence: Readonly<{ runId: string; executionRevision: string }>;
   principal: ScheduledPrincipal;
   placement: ScheduledPlacement;
@@ -449,6 +450,7 @@ export function buildScheduledExecutionContext(
     facts: {
       version: 1,
       jobId: job.id,
+      ...(job.declarationKey ? { declarationKey: job.declarationKey } : {}),
       occurrence: facts.occurrence,
       principal,
       placement,

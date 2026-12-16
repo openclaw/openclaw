@@ -1,15 +1,17 @@
-import fs from "node:fs/promises";
 import path from "node:path";
-import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
-import { createPluginRuntimeMock } from "../plugin-sdk/plugin-test-runtime.js";
-import { createPluginStateKeyedStoreForTests } from "../plugin-sdk/plugin-state-test-runtime.js";
-import type { OpenClawPluginApi } from "../plugins/types.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createDreamingHookFixture, DREAMING_TEST_DECLARATION } from "../test-utils/dreaming-hook.test-support.js";
 import { createHookRunnerWithRegistry } from "../plugins/hooks.test-fixtures.js";
 import { buildScheduledExecutionContext } from "../cron/execution-context.js";
 import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import { resolveCronAgentErrorClassification } from "../cron/run-error-reason.js";
+import { createCronRegressionState } from "../../test/helpers/cron/service-regression-fixtures.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { applyJobResult } from "../cron/service/timer-outcomes.js";
+import { isRunnableJob } from "../cron/service/timer-runnable.js";
+import type { DeferredCronNotifications } from "../cron/service/state.js";
+import { resolveCronRunErrorReason } from "../cron/run-error-reason.js";
+import { runPostPersistCronNotifications } from "../cron/service/store.js";
 import { resolveTransientCronRetryDecision } from "../cron/service/timer-trigger.js";
 import { buildAgentRunTerminalOutcome } from "./agent-run-terminal-outcome.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
@@ -228,33 +230,15 @@ describe("runCliAgent before_agent_reply seam", () => {
     ["429", new Error("HTTP 429 rate limit at /private/other-agent/auth.sqlite"), "unknown"],
   ] as const)("keeps real Dreaming %s failures out of model and cron retries", async (label, error, reason) => {
     await withOpenClawTestState({ label: `dreaming-${label}` }, async (state) => {
-      const day = new Date().toISOString().slice(0, 10);
-      await fs.mkdir(path.join(state.workspaceDir, "memory"), { recursive: true });
-      await fs.writeFile(path.join(state.workspaceDir, "memory", `${day}.md`), "# Memory\n\n- Keep archive backups in encrypted cold storage.\n");
-      const config = {
-        agents: { defaults: { workspace: state.workspaceDir }, entries: { main: { workspace: state.workspaceDir } } },
-        plugins: { entries: { "memory-core": { config: { dreaming: {
-          enabled: true, timezone: "UTC",
-          phases: { light: { enabled: true, lookbackDays: 2 }, rem: { enabled: false }, deep: { minScore: 1, minRecallCount: 100 } },
-        } } } } },
-      };
-      const runtime = createPluginRuntimeMock();
       const complete = vi.fn(async () => { throw error; });
-      const on = vi.fn();
-      const plugin = await loadBundledPluginFacade<{ default: { register(api: OpenClawPluginApi): void } }>({ pluginId: "memory-core", artifactBasename: "index.js" });
-      plugin.default.register(createTestPluginApi({ id: "memory-core", config, on, runtime: {
-        ...runtime,
-        state: { ...runtime.state, openKeyedStore: options => createPluginStateKeyedStoreForTests("memory-core", options) },
-        subagent: { ...runtime.subagent, complete },
-      } }));
-      const handler = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1];
-      expect(handler).toBeTypeOf("function");
-      const { runner } = createHookRunnerWithRegistry([{ hookName: "before_agent_reply", handler }]);
+      const fixture = await createDreamingHookFixture(state.workspaceDir, complete);
+      const { config } = fixture;
+      const { runner } = createHookRunnerWithRegistry([{ hookName: "before_agent_reply", handler: fixture.handler }]);
       hasHooksMock.mockImplementation((name) => name === "before_agent_reply");
       replyMock.mockImplementation(runner.runBeforeAgentReply);
       const runId = `dreaming-${label}`;
       const admission = prepareSystemAgentRunAdmission(config, runId, "main", "dreaming-test");
-      const scheduled = buildScheduledExecutionContext({ id: "dreaming", declarationKey: "memory-core:memory-dreaming-promotion", sessionTarget: "isolated", payload: { kind: "agentTurn", message: runParams.prompt } }, {
+      const scheduled = buildScheduledExecutionContext({ id: "dreaming", declarationKey: DREAMING_TEST_DECLARATION, sessionTarget: "isolated", payload: { kind: "agentTurn", message: runParams.prompt } }, {
         trigger: "cron", occurrence: { runId, executionRevision: "1" }, agentId: "main", runSessionKey: "agent:main:cron:dreaming", agentMainSessionKey: "agent:main:main", agentSandboxMode: "off",
       });
       if (scheduled.status !== "ready") { throw new Error("fixture admission failed"); }
@@ -263,14 +247,69 @@ describe("runCliAgent before_agent_reply seam", () => {
         const { runCliAgent: run } = await import("./cli-runner.js");
         const result = await run({ ...runParams, runId, config, workspaceDir: state.workspaceDir, trigger: "cron", jobId: "dreaming", preparedRunAdmission: admission });
         const outcome = resolveCronPayloadOutcome({ payloads: result.payloads ?? [], runLevelError: result.meta.error });
-        expect(outcome.hasFatalErrorPayload).toBe(true);
+        expect(complete, JSON.stringify(fixture.logger.error.mock.calls)).toHaveBeenCalledOnce();
+        expect(outcome.hasFatalErrorPayload, JSON.stringify(result)).toBe(true);
         expect(JSON.stringify(result)).not.toContain("/private/other-agent");
         expect(complete).toHaveBeenCalledOnce();
         expect(classifyEmbeddedAgentRunResultForModelFallback({ result, provider: runParams.provider, model: runParams.model })).toBeNull();
         const terminal = buildAgentRunTerminalOutcome({ status: outcome.hasFatalErrorPayload ? "error" : "ok", error: outcome.embeddedRunError, providerStarted: result.meta.providerStarted });
         const classification = resolveCronAgentErrorClassification(terminal, result.meta.error?.reason);
         expect(resolveTransientCronRetryDecision({ error: outcome.embeddedRunError, errorClassification: classification, consecutiveErrors: 1 })).toMatchObject({ retryable: false });
+        const startedAt = Date.now();
+        const enqueueSessionEvent = vi.fn();
+        const job = makeCronJob({ id: "dreaming", delivery: { mode: "none" }, schedule: { kind: "every", everyMs: 3_600_000, anchorMs: startedAt } });
+        const cron = createCronRegressionState({ storePath: path.join(state.workspaceDir, "cron-test.sqlite"), nowMs: () => startedAt + 10, enqueueSessionEvent });
+        const deferredNotifications: DeferredCronNotifications = [];
+        applyJobResult(cron, job, {
+          status: outcome.hasFatalErrorPayload ? "error" : "ok",
+          error: outcome.embeddedRunError, errorClassification: classification,
+          errorReason: resolveCronRunErrorReason(outcome.embeddedRunError, runParams.provider, classification),
+          startedAt, endedAt: startedAt + 10,
+        }, { deferredNotifications });
+        expect(job.enabled).toBe(true);
+        expect(job.state.nextRunAtMs).toBe(startedAt + 3_600_000);
+        for (const elapsed of [30_000, 60_000, 300_000, 900_000, 3_599_999]) {
+          expect(isRunnableJob({ job, nowMs: startedAt + elapsed })).toBe(false);
+        }
+        expect(isRunnableJob({ job, nowMs: startedAt + 3_600_000 })).toBe(true);
+        expect(complete).toHaveBeenCalledOnce();
+        await runPostPersistCronNotifications(cron, deferredNotifications);
+        expect(enqueueSessionEvent).toHaveBeenCalledTimes(reason === "auth" ? 1 : 0);
+        if (reason === "auth") {
+          expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain("It stays scheduled and runs again by itself once an account is signed in.");
+        }
         expect(classification).toEqual({ kind: "reason", reason });
+      } finally { unbind(); admission.close(); }
+    });
+  });
+
+  it.each(["conversation", "token only", "unbound declaration"] as const)("does not sweep for an admitted %s job", async (source) => {
+    await withOpenClawTestState({ label: "dreaming-identity" }, async (state) => {
+      const complete = vi.fn(async () => ({ text: "unexpected diary" }));
+      const fixture = await createDreamingHookFixture(state.workspaceDir, complete);
+      const { runner } = createHookRunnerWithRegistry([{ hookName: "before_agent_reply", handler: fixture.handler }]);
+      hasHooksMock.mockImplementation(name => name === "before_agent_reply");
+      replyMock.mockImplementation(runner.runBeforeAgentReply);
+      executeMock.mockResolvedValue({ text: "ordinary automation reply" });
+      const runId = `dreaming-identity-${source}`;
+      const admission = prepareSystemAgentRunAdmission(fixture.config, runId, "main", "dreaming-identity");
+      const scheduled = buildScheduledExecutionContext({
+        id: "colliding-job", declarationKey: source === "token only" ? undefined : DREAMING_TEST_DECLARATION,
+        sessionTarget: "isolated", payload: { kind: "agentTurn", message: runParams.prompt },
+        ...(source === "conversation" ? { sourceConversation: { sessionKey: "agent:main:conversation" } } : {}),
+        ...(source === "unbound declaration" ? { owner: { agentId: "main", sessionKey: "agent:main:conversation" } } : {}),
+      }, {
+        trigger: "cron", occurrence: { runId, executionRevision: "1" }, agentId: "main", runSessionKey: "agent:main:cron:colliding", agentMainSessionKey: "agent:main:main", agentSandboxMode: "off",
+        parentRow: { sessionId: "conversation", archived: false, sandboxRequired: false }, requesterCheck: { owner: true },
+      });
+      if (scheduled.status !== "ready") { throw new Error("fixture admission failed"); }
+      const unbind = bindScheduledExecutionContext(admission.operationalRunInstance, { ...scheduled.facts, assertCurrent: () => admission.assertCurrent() });
+      try {
+        const { runCliAgent: run } = await import("./cli-runner.js");
+        const result = await run({ ...runParams, runId, config: fixture.config, workspaceDir: state.workspaceDir, trigger: "cron", jobId: "colliding-job", preparedRunAdmission: admission });
+        expect(result.payloads?.[0]?.text).toBe("ordinary automation reply");
+        expect(complete).not.toHaveBeenCalled();
+        expect(await fixture.readDreams()).toBe("");
       } finally { unbind(); admission.close(); }
     });
   });

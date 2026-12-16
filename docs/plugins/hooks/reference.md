@@ -154,6 +154,19 @@ chaining, such as `ctx.reportProgress?.("indexed_batch")`, because the callback 
 not always available. It does not cancel work when a run stops; handlers still own
 their cancellation and shutdown lifecycle.
 
+The runner also supplies optional `ctx.hookInvocation`: pass its `signal` to
+pending work and call `assertActive()` before effects, including inside detached
+callbacks. The invocation ends on Stop, handler settlement, or handler timeout.
+Use `waitFor(() => pendingWork)` only while awaiting real owned work: it releases
+parent execution capacity and records a runtime-owned watchdog wait. It does not
+extend fixed deadlines or the handler timeout. Ordinary stalled hook code still
+times out.
+
+For scheduled runs, `ctx.scheduledJob` comes from the admitted operational run.
+Its optional `systemDeclaration` is supplied only for a detached system job,
+not a conversation-owned job or an ordinary caller-supplied declaration. Neither
+the prompt token nor `ctx.jobId` establishes that identity.
+
 `before_model_request` can also screen injected instructions or leaked credentials before
 they reach the provider; see
 [Screening the final model request](/gateway/security/prompt-injection#screening-the-final-model-request).
