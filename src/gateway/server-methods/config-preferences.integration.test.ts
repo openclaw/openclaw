@@ -86,6 +86,14 @@ it(
       pdfMaxPages: 30,
       bootstrapMaxChars: 5000,
       bootstrapTotalMaxChars: 18000,
+      startupContext: {
+        enabled: true,
+        applyOn: ["reset"],
+        dailyMemoryDays: 3,
+        maxFileBytes: 2048,
+        maxFileChars: 700,
+        maxTotalChars: 1500,
+      },
       blockStreamingDefault: "on",
       blockStreamingBreak: "message_end",
       blockStreamingChunk: { minChars: 100, maxChars: 800, breakPreference: "sentence" },
@@ -115,6 +123,7 @@ it(
         typingIntervalSeconds: null,
         imageQuality: null,
         pdfMaxPages: null,
+        startupContext: { enabled: false, dailyMemoryDays: null, maxFileChars: 400 },
         blockStreamingChunk: { minChars: null, maxChars: 900, breakPreference: "newline" },
         blockStreamingCoalesce: { minChars: 150, maxChars: null, idleMs: 0 },
       },
@@ -131,6 +140,13 @@ it(
     expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
     expect(getRuntimeConfig().agents?.defaults?.imageQuality).toBeUndefined();
     expect(getRuntimeConfig().agents?.defaults?.pdfMaxPages).toBeUndefined();
+    expect(getRuntimeConfig().agents?.defaults?.startupContext).toEqual({
+      enabled: false,
+      applyOn: ["reset"],
+      maxFileBytes: 2048,
+      maxFileChars: 400,
+      maxTotalChars: 1500,
+    });
     expect(getRuntimeConfig().agents?.defaults?.blockStreamingChunk).toEqual({
       maxChars: 900,
       breakPreference: "newline",

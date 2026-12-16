@@ -75,6 +75,13 @@ export function isCredentialNeutralAgentDefault(key: string): boolean {
     key === "imageQuality" ||
     key === "pdfMaxMb" ||
     key === "pdfMaxPages" ||
+    key === "startupContext" ||
+    key === "startupContext.enabled" ||
+    key === "startupContext.applyOn" ||
+    key === "startupContext.dailyMemoryDays" ||
+    key === "startupContext.maxFileBytes" ||
+    key === "startupContext.maxFileChars" ||
+    key === "startupContext.maxTotalChars" ||
     key === "blockStreamingDefault" ||
     key === "blockStreamingBreak" ||
     key === "blockStreamingChunk" ||
