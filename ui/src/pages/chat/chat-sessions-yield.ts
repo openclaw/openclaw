@@ -141,7 +141,7 @@ function spokenAcknowledgment(
   return message;
 }
 
-export type PendingSessionsYield = {
+type PendingSessionsYield = {
   timestamp: number | null;
   runId?: string;
 };
