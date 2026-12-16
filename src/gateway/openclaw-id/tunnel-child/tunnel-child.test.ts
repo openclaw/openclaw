@@ -17,10 +17,16 @@ import {
 } from "../../../../packages/openclaw-id-protocol/src/index.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../../infra/runtime-worker-url.js";
-import { TUNNEL_EXIT_UNAVAILABLE, type TunnelReadyMessage } from "../tunnel-ipc.js";
+import {
+  parseTunnelToGatewayMessage,
+  TUNNEL_EXIT_UNAVAILABLE,
+  type TunnelReadyMessage,
+} from "../tunnel-ipc.js";
 import { createTunnelSupervisor, type TunnelSupervisor } from "../tunnel-supervisor.js";
 import { loadIrohBinding, type IrohBinding } from "./addon.js";
+import { FrameReader, writeFrame } from "./frames.js";
 import { ed25519PublicKeyHex, loadOrCreateEndpointKey, stagedKeyPath } from "./keyfile.js";
+import { BROWSER_CHANNEL_ALPN_BYTES } from "./server.js";
 import { createTunnelTestClient } from "./tunnel-client.test-support.js";
 
 let binding: IrohBinding | undefined;
@@ -327,6 +333,69 @@ describe.skipIf(!binding)("tunnel child for a linked claw", () => {
     expect(fs.readdirSync(path.dirname(keyPath))).toEqual([]);
   }, 30_000);
 });
+
+it.skipIf(!binding)(
+  "keeps the parent channel ID until the admitted browser disconnects",
+  async () => {
+    const child = forkChild();
+    const endpoint = await loadIrohBinding().bind({
+      secretKey: crypto.getRandomValues(new Uint8Array(32)),
+      ipTransports: false,
+      bindAddr: "127.0.0.1:0",
+    });
+    const started = Promise.withResolvers<TunnelReadyMessage>();
+    const released = Promise.withResolvers<number>();
+    const requests: string[] = [];
+    child.on("message", (raw) => {
+      const message = parseTunnelToGatewayMessage(raw);
+      if (message?.type === "ready") {
+        started.resolve(message);
+      } else if (message?.type === "channel-hello") {
+        requests.push(`${message.type}:${message.id}`);
+        child.send({ type: "channel-challenge", id: message.id, challenge: new Uint8Array(4659) });
+      } else if (message?.type === "channel-response") {
+        requests.push(`${message.type}:${message.id}`);
+        child.send({ type: "channel-accepted", id: message.id, receipt: new Uint8Array(4627) });
+      } else if (message?.type === "channel-cancel") {
+        released.resolve(message.id);
+      }
+    });
+    try {
+      child.send({
+        type: "start",
+        browserChannel: true,
+        relayUrl: "http://127.0.0.1:9/",
+        keyPath: path.join(dir, "channel", "endpoint.key"),
+        bindAddr: "127.0.0.1:0",
+        ingress: { socketPath: path.join(dir, "ingress.sock"), proxyToken: PROXY_TOKEN },
+        forwardedProto: "https",
+      });
+      child.send({ type: "membership", seq: 1, admitted: [`iroh:${endpoint.id()}`] });
+      const info = await started.promise;
+      const conn = await endpoint.connect(info.endpointKey.slice(5), BROWSER_CHANNEL_ALPN_BYTES, {
+        directAddrs: info.directAddrs.filter((a) => a.startsWith("127.0.0.1:")),
+      });
+      const { send, recv } = await conn.openBi();
+      const reader = new FrameReader(recv);
+      await writeFrame(send, new Uint8Array(32));
+      expect((await reader.next())?.length).toBe(4659);
+      await writeFrame(send, new Uint8Array(4691));
+      await send.finish();
+      expect((await reader.next())?.length).toBe(4627);
+      expect(await reader.next()).toBeNull();
+      expect(requests).toEqual(["channel-hello:1", "channel-response:1"]);
+      conn.close(0, "done");
+      expect(await released.promise).toBe(1);
+    } finally {
+      await endpoint.close();
+      if (child.connected) {
+        const exited = once(child, "exit");
+        child.disconnect();
+        await exited;
+      }
+    }
+  },
+);
 
 function forkChild() {
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
