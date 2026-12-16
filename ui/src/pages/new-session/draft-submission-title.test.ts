@@ -239,3 +239,15 @@ it.each(["explicit worktree", "pending", "incognito", "retry", "stale"] as const
     }
   },
 );
+
+it("prepares the same complete normalized issue before the first send", async () => {
+  const request = vi.fn(async () => ({ title: null }));
+  const fixture = createDraftTitleFixture(request);
+  const link = " https://github.com/example/project/issues/123";
+  const typed = "Cafe\u0301".padEnd(1001 - link.length, "x") + link;
+  await prepareTitle(fixture, typed);
+  expect(request).toHaveBeenCalledWith(
+    "sessions.title.prepare",
+    expect.objectContaining({ message: typed.normalize("NFC") }),
+  );
+});

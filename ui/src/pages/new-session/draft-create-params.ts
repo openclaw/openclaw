@@ -57,11 +57,9 @@ export function buildSelectedSessionCreateParams(
     draft.deferInitialTurn && draft.visibility !== "incognito"
       ? truncateSessionTitleInput(draft.message.trim())
       : undefined;
-  const titleLinkChars =
-    draft.deferInitialTurn &&
-    !titleLookupText(draft.message, draft.attachments, draft.titleLinkChars)
-      ? undefined
-      : draft.titleLinkChars;
+  const titleLinkChars = draft.deferInitialTurn
+    ? titleLookupText(draft.message, draft.attachments, draft.titleLinkChars)?.length
+    : draft.titleLinkChars;
   const deviceFolder = draft.deviceFolder;
   const emptyWorkspace = !deviceFolder && draft.worktreeSource === "empty";
   const repository = deviceFolder || emptyWorkspace ? undefined : draft.repository;

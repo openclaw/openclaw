@@ -529,6 +529,7 @@ export class DraftSubmissionFlow {
               agentId: input.agentId,
               target: placementTarget,
               message: input.message,
+              titleLinkChars: input.titleLinkChars,
               mentions: input.mentions,
               attachments: input.apiAttachments,
               gatewayUrl: input.gatewayUrl,

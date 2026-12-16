@@ -101,6 +101,19 @@ describe("buildSelectedSessionCreateParams", () => {
       { message: "", titleSource: message, titleLinkChars: message.length, repository },
     );
   });
+  it("keeps a complete typed issue when NFC brings its last digit inside the deferred title budget", () => {
+    const link = " https://github.com/example/project/issues/123";
+    const typed = "Cafe\u0301".padEnd(1001 - link.length, "x") + link;
+    const message = `${typed}\n\nhttps://github.com/example/paste/issues/17`;
+    expectParams(
+      { message, repository, deferInitialTurn: true, titleLinkChars: typed.length },
+      { message: "", repository, titleSource: typed.normalize("NFC"), titleLinkChars: 1000 },
+    );
+    expectParams(
+      { message, repository, titleLinkChars: typed.length },
+      { message, repository, titleLinkChars: 1001 },
+    );
+  });
   const overrides = {
     model: "anthropic/claude-sonnet-4-6",
     contextWindow: "200k",

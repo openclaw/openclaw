@@ -141,6 +141,7 @@ export class PendingSessionPlacementRecoveryState {
     agentId: string;
     target: SessionPlacementTarget;
     message: string;
+    titleLinkChars?: number;
     mentions?: readonly HumanMention[];
     attachments?: unknown[];
     gatewayUrl: string;
@@ -165,7 +166,7 @@ export class PendingSessionPlacementRecoveryState {
       sessionKey,
       messageId: generateUUID(),
       message: params.message,
-      titleLinkChars: createParams.titleLinkChars,
+      titleLinkChars: params.titleLinkChars,
       ...(params.mentions?.length ? { mentions: params.mentions } : {}),
       attachments: params.attachments,
       target: params.target,

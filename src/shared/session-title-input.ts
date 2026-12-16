@@ -28,7 +28,7 @@ export function titleLookupText(
   if (titleLinkChars < text.length && !text.startsWith("\n\n", titleLinkChars)) {
     return undefined;
   }
-  return truncateSessionTitleInput(truncateUtf16Safe(text, titleLinkChars).normalize("NFC"));
+  return truncateSessionTitleInput(truncateUtf16Safe(text, titleLinkChars));
 }
 
 const githubSubject =
@@ -43,9 +43,10 @@ export function matchTitleIssueLink(token: string) {
 }
 
 export function truncateSessionTitleInput(
-  text: string,
+  input: string,
   limit = SESSION_TITLE_SOURCE_MAX_CHARS,
 ): string {
+  const text = input.normalize("NFC");
   const prefix = truncateUtf16Safe(text, limit);
   if (prefix.length === text.length || /[\s<>|"')\]`]/u.test(text.charAt(prefix.length))) {
     return prefix;
