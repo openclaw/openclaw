@@ -1147,10 +1147,10 @@
   min-height: 32px;
   padding: 6px 8px;
   border-radius: var(--menu-item-radius);
+}
 
-  &[role="option"] {
-    cursor: pointer;
-  }
+.slash-menu-item[role="option"] {
+  cursor: pointer;
 }
 
 .slash-menu-item--active {
