@@ -14,9 +14,8 @@ import {
   normalizeOptionalString as trimToUndefined,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MICROSOFT_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
-const DEFAULT_EDGE_VOICE = "en-US-MichelleNeural";
-const DEFAULT_EDGE_LANG = "en-US";
 const DEFAULT_EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 const DEFAULT_MICROSOFT_VOICE_LIST_TIMEOUT_MS = 30_000;
 
@@ -46,8 +45,8 @@ function normalizeMicrosoftProviderConfig(rawConfig: Record<string, unknown>) {
 function readMicrosoftProviderConfig(config: SpeechProviderConfig) {
   return {
     enabled: asBoolean(config.enabled) ?? true,
-    voice: trimToUndefined(config.voice) ?? DEFAULT_EDGE_VOICE,
-    lang: trimToUndefined(config.lang) ?? DEFAULT_EDGE_LANG,
+    voice: trimToUndefined(config.voice) ?? MICROSOFT_SPEECH_DEFAULTS.voice,
+    lang: trimToUndefined(config.lang) ?? MICROSOFT_SPEECH_DEFAULTS.language,
     outputFormat: trimToUndefined(config.outputFormat) ?? DEFAULT_EDGE_OUTPUT_FORMAT,
     pitch: trimToUndefined(config.pitch),
     rate: trimToUndefined(config.rate),
@@ -218,7 +217,11 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
           const fallbackOutputFormat =
             outputFormat !== DEFAULT_EDGE_OUTPUT_FORMAT ? DEFAULT_EDGE_OUTPUT_FORMAT : undefined;
 
-          if (!overrideVoice && voice === DEFAULT_EDGE_VOICE && isCjkDominant(req.text)) {
+          if (
+            !overrideVoice &&
+            voice === MICROSOFT_SPEECH_DEFAULTS.voice &&
+            isCjkDominant(req.text)
+          ) {
             voice = DEFAULT_CHINESE_EDGE_VOICE;
             lang = DEFAULT_CHINESE_EDGE_LANG;
           }

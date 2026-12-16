@@ -64,6 +64,7 @@ function projectPendingApproval(
         nodeId: presentation.nodeId ?? null,
         warningText: presentation.warningText ?? null,
         streamProposal: presentation.streamProposal,
+        scope: presentation.scope ?? null,
       },
     };
   }
@@ -71,9 +72,11 @@ function projectPendingApproval(
     return {
       ...common,
       kind: "plugin",
+      request: { ...common.request, scope: presentation.scope ?? null },
       pluginTitle: presentation.title,
       pluginDescription: presentation.description,
       pluginDetail: presentation.detail,
+      pluginHasReviewEvidence: presentation.hasReviewEvidence === true,
       pluginSeverity: presentation.severity,
       pluginId: presentation.pluginId ?? null,
     };

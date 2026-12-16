@@ -24,6 +24,7 @@ type PromptAuthChoiceGroupedParams = Parameters<typeof buildAuthChoiceGroups>[0]
   allowedChoices?: ReadonlySet<string>;
   additionalGroups?: readonly AuthChoiceGroup[];
   allowKeepCurrentProvider?: boolean;
+  expiredSignInProviderIds?: ReadonlySet<string>;
 };
 
 export function isKeepCurrentAuthChoice(value: unknown): value is KeepCurrentAuthChoice {
@@ -86,6 +87,9 @@ export async function promptAuthChoiceGrouped(
   const configuredProvider = params.allowKeepCurrentProvider
     ? resolveConfiguredProvider(configuredModelRef)
     : undefined;
+  const configuredSignInExpired =
+    configuredProvider !== undefined &&
+    params.expiredSignInProviderIds?.has(configuredProvider) === true;
 
   const pickMethod = async (group: AuthChoiceGroup): Promise<AuthChoiceOrBack> => {
     const keepCurrentOption = groupMatchesProvider(group, configuredProvider)
@@ -98,11 +102,13 @@ export async function promptAuthChoiceGrouped(
     if (group.options.length === 1 && !keepCurrentOption) {
       return expectDefined(group.options[0], "options entry at 0").value;
     }
+    const keepOptions = keepCurrentOption ? [keepCurrentOption] : [];
     return await params.prompter.select({
       message: group.methodMessage ?? `${group.label} auth method`,
       options: [
-        ...(keepCurrentOption ? [keepCurrentOption] : []),
+        ...(configuredSignInExpired ? [] : keepOptions),
         ...group.options,
+        ...(configuredSignInExpired ? keepOptions : []),
         { value: BACK_VALUE, label: "Back" },
       ],
     });
@@ -120,7 +126,9 @@ export async function promptAuthChoiceGrouped(
       );
       const statuses = [
         ...(detected ? ["detected"] : []),
-        ...(configured ? ["currently configured"] : []),
+        ...(configured
+          ? [configuredSignInExpired ? "sign-in expired" : "currently configured"]
+          : []),
       ];
       return {
         value: group.value,

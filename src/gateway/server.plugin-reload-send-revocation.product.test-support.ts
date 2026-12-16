@@ -65,7 +65,7 @@ const WAKE =
   "Continue the original task in this conversation. Do not repeat a completed operation.";
 const UNDELIVERED = "could not continue this conversation automatically";
 const CONTINUATION_REVOKED =
-  "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
+  "OpenClaw did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
 const ORIGIN = "https://control.revocation.example.test";
 const ADMIN = "admin@revocation.example.test";
 const ALICE = "alice@revocation.example.test";

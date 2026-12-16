@@ -126,6 +126,18 @@ describe("composer layout", () => {
         Number.parseFloat(style.paddingBottom);
       expect(f.editor().clientHeight).toBeCloseTo(expectedHeight, 0);
       expect(f.editor().scrollHeight).toBeGreaterThan(f.editor().clientHeight);
+      if (width === 390) {
+        const input = f.input().getBoundingClientRect();
+        const attach = f
+          .input()
+          .querySelector<HTMLElement>(".agent-chat__input-btn--attach")!
+          .getBoundingClientRect();
+        const send = f
+          .input()
+          .querySelector<HTMLElement>(".chat-send-btn--send")!
+          .getBoundingClientRect();
+        expect(attach.left - input.left).toBeCloseTo(input.right - send.right, 0);
+      }
     });
 
     it.each(["wrapped", "compact"] as const)(

@@ -75,11 +75,25 @@ export const StandingGrantApprovalScopeSchema = closedObject({
   expiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
 
+export const ParticipantSessionGrantApprovalScopeSchema = closedObject({
+  kind: Type.Literal("participant-session-grant"),
+  participant: Type.String({ minLength: 1, maxLength: 128 }),
+  tool: Type.String({ minLength: 1, maxLength: 128 }),
+});
+
 export const ApprovalScopeSchema = Type.Union([
   MessageSendApprovalScopeSchema,
   PaymentApprovalScopeSchema,
   ExternalPostApprovalScopeSchema,
   StandingGrantApprovalScopeSchema,
+]);
+
+export const PluginApprovalPresentationScopeSchema = Type.Union([
+  MessageSendApprovalScopeSchema,
+  PaymentApprovalScopeSchema,
+  ExternalPostApprovalScopeSchema,
+  StandingGrantApprovalScopeSchema,
+  ParticipantSessionGrantApprovalScopeSchema,
 ]);
 
 export const PluginApprovalExternalResolutionSchema = closedObject({
@@ -136,11 +150,12 @@ export const PluginApprovalPresentationSchema = closedObject({
   title: Type.String({ minLength: 1, maxLength: 80 }),
   description: Type.String({ minLength: 1, maxLength: 512 }),
   detail: Type.Optional(Type.String({ minLength: 1, maxLength: 16_384 })),
+  hasReviewEvidence: Type.Optional(Type.Boolean()),
   severity: PluginApprovalSeveritySchema,
   pluginId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   toolName: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   agentId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  scope: Type.Optional(ApprovalScopeSchema),
+  scope: Type.Optional(PluginApprovalPresentationScopeSchema),
   allowedDecisions: ApprovalAllowedDecisionsSchema,
   externalResolution: Type.Optional(PluginApprovalExternalResolutionSchema),
 });
@@ -242,11 +257,13 @@ export const TerminalApprovalSnapshotSchema = Type.Union([
 export const ApprovalGetParamsSchema = closedObject({
   id: ApprovalRecordCommonFields.id,
   includeReviewEvidence: Type.Optional(Type.Boolean()),
+  includeParticipation: Type.Optional(Type.Boolean()),
 });
 
 export const ApprovalGetResultSchema = closedObject({
   approval: ApprovalSnapshotSchema,
   reviewEvidence: Type.Optional(Type.String()),
+  canDecide: Type.Optional(Type.Boolean()),
 });
 
 export const ApprovalHistoryParamsSchema = closedObject({
@@ -341,6 +358,7 @@ export type ApprovalAllowDecision = Static<typeof ApprovalAllowDecisionSchema>;
 export type ApprovalTerminalReason = Static<typeof ApprovalTerminalReasonSchema>;
 export type PluginApprovalSeverity = Static<typeof PluginApprovalSeveritySchema>;
 export type ApprovalScope = Static<typeof ApprovalScopeSchema>;
+export type PluginApprovalPresentationScope = Static<typeof PluginApprovalPresentationScopeSchema>;
 export type PluginApprovalExternalResolution = Static<
   typeof PluginApprovalExternalResolutionSchema
 >;

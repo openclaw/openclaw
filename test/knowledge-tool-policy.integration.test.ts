@@ -38,6 +38,8 @@ import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harn
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
+import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
+import { requestParticipationToolAccess } from "../src/agents/participation-access-request.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
 import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
@@ -72,6 +74,15 @@ import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
+
+vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/agents/participation-access-request.js")>();
+  return {
+    ...actual,
+    requestParticipationToolAccess: vi.fn(actual.requestParticipationToolAccess),
+  };
+});
 
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
@@ -801,6 +812,50 @@ it("a later plugin grant cannot restore a denied snapshot through a direct pin o
   expect(
     applyEmbeddedAttemptToolsAllow(gated, [revision], { toolAliases: () => [revision] }),
   ).toEqual([]);
+});
+
+it("asks the session creator only for history operations the participant's sender policy admits", async () => {
+  const { tools, id, sequence } = await fixture();
+  const original = expectDefined(
+    tools.find((t) => t.name === history),
+    "history",
+  );
+  const [senderLimited] = applyToolPolicyPipeline({
+    tools: [original],
+    toolMeta: () => ({ pluginId: "knowledge" }),
+    warn: () => {},
+    steps: [{ label: "sender", policy: { allow: ["group:plugins"], deny: ["*_revision"] } }],
+  });
+  const ceiling = {
+    kind: "send" as const,
+    profileId: "participant",
+    sessionKey: "agent:main:held",
+    tools: ["read"],
+  };
+  const held = expectDefined(
+    resolveTurnToolSurface({
+      sessionTools: [original],
+      turnTools: [],
+      ownerOnlyDenied: new Set(),
+      outsideTurnReason: (name) => `${name} is outside the tools this run allows.`,
+      participation: {
+        toolsBeforeParticipation: [expectDefined(senderLimited, "sender-limited history")],
+        gate: (tool, admitted) => holdParticipationTool(tool, ceiling, admitted),
+      },
+    }).tools.find((tool) => tool.name === history),
+    "held history",
+  );
+  const request = vi.mocked(requestParticipationToolAccess);
+  request.mockResolvedValue({ status: "allowed", forSession: false });
+  onTestFinished(() => {
+    request.mockReset();
+  });
+  expect(JSON.stringify((await held.execute("snapshot", { sequence })).content)).toContain(
+    "No permitted knowledge_history operation accepts these fields",
+  );
+  expect(request).not.toHaveBeenCalled();
+  expect((await held.execute("list", { id })).details).toHaveProperty("entries");
+  expect(request.mock.calls.map(([call]) => call.args)).toEqual([{ id }]);
 });
 
 it("selects only granted operations, including the overlapping oldest-first since query", async () => {
