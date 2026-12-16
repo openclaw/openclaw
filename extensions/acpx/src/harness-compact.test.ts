@@ -259,6 +259,57 @@ describe("ACP native compaction", () => {
     expect(result).toMatchObject({ ok: true, compacted: false });
   });
 
+  it("invokes onCompactDispatched before streaming (including thrown stream failures) and skips it on no-ops", async () => {
+    const onCompactDispatched = vi.fn();
+    const handle = { sessionKey: "native" } as unknown as AcpRuntimeHandle;
+
+    await sendAcpCompact({
+      runtime: makeRuntime(undefined),
+      handle,
+      sessionId,
+      label: harness.label,
+      assertActive: () => {},
+      onCompactDispatched,
+    });
+    await sendAcpCompact({
+      runtime: makeRuntime("user-entry-1:acp:r1", []),
+      handle,
+      sessionId,
+      label: harness.label,
+      assertActive: () => {},
+      onCompactDispatched,
+    });
+    expect(onCompactDispatched).not.toHaveBeenCalled();
+
+    const order: string[] = [];
+    onCompactDispatched.mockImplementation(async () => {
+      order.push("dispatched");
+    });
+    streamMock.consume.mockImplementationOnce(async (params: TurnParams) => {
+      order.push("stream");
+      prompts.push(params.turn.text);
+      await params.onEvent?.({
+        type: "status",
+        text: "compacting",
+        compaction: { status: "completed" },
+      } as AcpRuntimeEvent);
+      throw new Error("stream dropped after compact");
+    });
+
+    await expect(
+      sendAcpCompact({
+        runtime: makeRuntime("user-entry-1:acp:r1"),
+        handle,
+        sessionId,
+        label: harness.label,
+        assertActive: () => {},
+        onCompactDispatched,
+      }),
+    ).rejects.toThrow("stream dropped after compact");
+    expect(onCompactDispatched).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["dispatched", "stream"]);
+  });
+
   it("continues the chat after the agent compacted it", async () => {
     await runTurn(afterCompact());
     expect(prompts).toHaveLength(1);

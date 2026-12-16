@@ -1447,6 +1447,208 @@ describe("ACP harness context-engine lifecycle", () => {
       acpSessionId: "acp-manual-2",
     });
   });
+
+  it("invalidates prior projection bindings when manual native compaction emits compaction update and then fails the stream", async () => {
+    const agentId = "main";
+    const sessionId = "sess-manual-native-compact-throw";
+    const sessionKey = `agent:${agentId}:${sessionId}`;
+    const storePath = resolveStorePath(undefined, { agentId });
+    await upsertSessionEntry({
+      agentId,
+      sessionKey,
+      storePath,
+      entry: { sessionId, updatedAt: 1 },
+    });
+    await appendSqliteSessionTranscriptEventForTest({
+      agentId,
+      sessionId,
+      sessionKey,
+      storePath,
+      event: { type: "session", id: sessionId, version: 3, cwd: state.workspaceDir },
+    });
+
+    const { store, data } = createInMemoryBindingStore();
+    const resourceKey = harnessSessionKey(agentId, "acp-opencode", sessionId);
+    let backendSeq = 0;
+    let currentBackendId = "acp-manual-throw-1";
+    let currentLastRequestId: string | undefined;
+    const sentPrompts: string[] = [];
+    const prepareFreshSession = vi.fn(async () => {
+      backendSeq += 1;
+      currentBackendId = `acp-manual-throw-${backendSeq + 1}`;
+      currentLastRequestId = undefined;
+    });
+    const runtime = {
+      ensureSession: vi.fn(async ({ sessionKey: key }: { sessionKey: string }) => ({
+        backend: "acpx",
+        runtimeSessionName: key,
+        sessionKey: key,
+        backendSessionId: currentBackendId,
+      })),
+      findSession: vi.fn(async ({ sessionKey: key }: { sessionKey: string }) => ({
+        backend: "acpx",
+        runtimeSessionName: key,
+        sessionKey: key,
+        backendSessionId: currentBackendId,
+      })),
+      getStatus: vi.fn(async () => ({
+        backendSessionId: currentBackendId,
+        lastRequestId: currentLastRequestId,
+        availableCommands: [{ name: "compact" }],
+      })),
+      getCapabilities: vi.fn(async () => ({ steer: false })),
+      advertisesHttpMcp: vi.fn(async () => false),
+      advertisesAntigravity: vi.fn(async () => false),
+      advertisesSystemPromptAppend: vi.fn(async () => false),
+      setModel: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      prepareFreshSession,
+    } as unknown as CompleteAcpRuntime;
+
+    const harness = createAcpAgentHarness({
+      agent: "opencode",
+      label: "OpenCode",
+      isEnabled: () => true,
+      shutdown: () => {},
+      api: createTestPluginApi({
+        id: "acpx",
+        pluginConfig: { agents: { opencode: { command: process.execPath } } },
+        runtime: createPluginRuntimeMock({
+          state: {
+            openKeyedStoreV2: <T>() => store as unknown as PluginStateKeyedStore<T, 2>,
+          },
+        }),
+      }),
+      getRuntime: async () => runtime,
+    });
+
+    const owningEngine = {
+      info: { id: "lossless-claw", name: "Lossless Claw", ownsCompaction: true },
+      bootstrap: vi.fn(async () => ({ bootstrapped: true, importedMessages: 0 })),
+      ingest: vi.fn(async () => ({ ingested: true })),
+      assemble: vi.fn(async () => ({
+        messages: [{ role: "user", content: "THROWN_COMPACT_REENABLE_CONTEXT", timestamp: 1 }],
+        estimatedTokens: 120,
+        systemPromptAddition: "THROWN_COMPACT_REENABLE_GUIDE",
+        contextProjection: { mode: "thread_bootstrap" as const, epoch: "epoch-1" },
+      })),
+      compact: vi.fn(async () => ({ ok: true, compacted: false })),
+    } as unknown as HarnessContextEngine;
+
+    const legacyEngine = {
+      info: { id: "legacy", name: "Legacy" },
+    } as unknown as HarnessContextEngine;
+
+    const runViaHarness = async (params: {
+      prompt: string;
+      contextEngine?: HarnessContextEngine;
+    }) => {
+      streamMock.consume.mockImplementationOnce(
+        async ({ turn }: { turn: { text: string; requestId: string } }) => {
+          sentPrompts.push(turn.text);
+          currentLastRequestId = turn.requestId;
+          return { sawOutput: true, terminalStatus: "completed" as const };
+        },
+      );
+      const input = {
+        runId: `run-manual-compact-throw-${sentPrompts.length + 1}`,
+        agentId,
+        config: {},
+        sessionId,
+        sessionKey,
+        sessionFile: pathJoin(state.workspaceDir, `${sessionId}.jsonl`),
+        workspaceDir: state.workspaceDir,
+        provider: "acp-opencode",
+        modelId: "test-model",
+        model: { id: "test-model", api: "acp", contextWindow: 128_000 },
+        contextTokenBudget: 128_000,
+        prompt: params.prompt,
+        timeoutMs: 30_000,
+        suppressNextUserMessagePersistence: true,
+        contextEngine: params.contextEngine,
+        hostCapabilities: {
+          assertActive: () => {},
+          requestApproval: vi.fn(),
+          waitForApproval: vi.fn(),
+        },
+      } as unknown as AgentHarnessAttemptParamsV2;
+      return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+        harness.runAttempt(prepared as AgentHarnessAttemptParamsV2),
+      );
+    };
+
+    const compactInput = {
+      agentId,
+      sessionId,
+      sessionKey,
+      sessionFile: pathJoin(state.workspaceDir, `${sessionId}.jsonl`),
+      workspaceDir: state.workspaceDir,
+      config: {},
+      hostCapabilities: { assertActive: () => {} },
+    };
+
+    // Turn 1: active owning engine establishes an acked epoch-1 binding.
+    const t1 = await runViaHarness({
+      prompt: "Turn 1 active engine",
+      contextEngine: owningEngine,
+    });
+    expect(t1.terminal).toEqual({ kind: "ok" });
+    expect(data.get(resourceKey)).toMatchObject({
+      engineId: "lossless-claw",
+      epoch: "epoch-1",
+      state: "acked",
+      acpSessionId: "acp-manual-throw-1",
+    });
+
+    // Dispatched manual /compact emits a compaction status update and then fails the stream.
+    streamMock.consume.mockImplementationOnce(
+      async ({
+        turn,
+        onEvent,
+      }: {
+        turn: { text: string; requestId: string };
+        onEvent?: (event: Record<string, unknown>) => Promise<void> | void;
+      }) => {
+        sentPrompts.push(turn.text);
+        currentLastRequestId = turn.requestId;
+        await onEvent?.({
+          type: "status",
+          text: "compacted",
+          compaction: { status: "completed" },
+        });
+        throw new Error("ACP turn failed before completion.");
+      },
+    );
+    await expect(harness.compact?.(compactInput as never)).rejects.toThrow(
+      "ACP turn failed before completion.",
+    );
+    expect(sentPrompts[1]).toBe("/compact");
+    expect(data.has(resourceKey)).toBe(false);
+
+    // Ordinary legacy turn overwrites the compaction-marked lastRequestId on the unchanged backend session.
+    const t2 = await runViaHarness({
+      prompt: "Turn 2 ordinary legacy turn",
+      contextEngine: legacyEngine,
+    });
+    expect(t2.terminal).toEqual({ kind: "ok" });
+    expect(prepareFreshSession).toHaveBeenCalledTimes(0);
+
+    // Re-enabling the same engine and epoch must rotate and re-project instead of matching warm-ack.
+    const t3 = await runViaHarness({
+      prompt: "Turn 3 re-enabled engine",
+      contextEngine: owningEngine,
+    });
+    expect(t3.terminal).toEqual({ kind: "ok" });
+    expect(prepareFreshSession).toHaveBeenCalledTimes(1);
+    expect(sentPrompts[3]).toContain("THROWN_COMPACT_REENABLE_CONTEXT");
+    expect(sentPrompts[3]).toContain("THROWN_COMPACT_REENABLE_GUIDE");
+    expect(data.get(resourceKey)).toMatchObject({
+      engineId: "lossless-claw",
+      epoch: "epoch-1",
+      state: "acked",
+      acpSessionId: "acp-manual-throw-2",
+    });
+  });
 });
 
 function pathJoin(dir: string, file: string): string {

@@ -650,7 +650,7 @@ export function createAcpAgentHarness(params: {
         return { ok: true, compacted: false, reason: "No chat history to compact." };
       }
       const { sendAcpCompact } = await import("./harness-compact.js");
-      const result = await sendAcpCompact({
+      return await sendAcpCompact({
         runtime,
         handle,
         sessionId: input.sessionId,
@@ -659,21 +659,10 @@ export function createAcpAgentHarness(params: {
         focus: input.customInstructions?.trim(),
         signal: timed,
         assertActive,
+        onCompactDispatched: async () => {
+          await getContextEngineBindings()?.delete(handle.sessionKey);
+        },
       });
-      const dispatchedNativeCompact =
-        result.ok &&
-        (result.compacted ||
-          result.compactionKind === "native-harness" ||
-          (typeof result.result?.details === "object" &&
-            result.result.details !== null &&
-            Reflect.get(result.result.details, "pending") === true));
-      if (
-        dispatchedNativeCompact ||
-        (!result.ok && result.failure?.reason !== "unsupported_harness_compaction")
-      ) {
-        await getContextEngineBindings()?.delete(handle.sessionKey);
-      }
-      return result;
     },
     async reset(input) {
       if (input.agentId && input.sessionId && input.sessionKey) {
