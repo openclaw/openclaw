@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
-import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
+import {
+  advanceCronActiveJobGeneration,
+  clearCronJobActive,
+  markCronJobActive,
+} from "../cron/active-jobs.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import {
@@ -17,10 +22,12 @@ import {
   createCronServiceWithStateForTest,
   writeCronStoreSnapshot,
 } from "../cron/service.test-harness.js";
+import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { onTimer } from "../cron/service/timer.test-support.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import { scheduledNoticeBatches } from "../infra/scheduled-notice.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
@@ -764,6 +771,35 @@ it("keeps FIFO order until a run-once condition fires", async () => {
   expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([a]);
 });
 
+it.each(["one-shot", "run-once watcher", "one-shot with no retry left"])(
+  "recovers unread webhooks after an interrupted %s",
+  async (kind) => {
+    const due = Date.now();
+    const job = cronTestJob({
+      ...receiver,
+      id: kind,
+      ...(kind !== "run-once watcher"
+        ? { schedule: { kind: "at" as const, at: new Date(due).toISOString() } }
+        : { trigger: { script: "return { fire: true };", once: true } }),
+      state: { runningAtMs: due, nextRunAtMs: due },
+    });
+    const adapter = gateway();
+    for (const text of ["Import finished", "Report ready"]) {
+      await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
+    }
+    resetSystemEventsForTest();
+    markInterruptedStartupRun({
+      state: createCronServiceState(cronTestDeps({ storePath: "unused" })),
+      job,
+      runningAtMs: due,
+      nowMs: due + 1,
+      restartRetryAtMs: kind === "one-shot with no retry left" ? undefined : due + 2,
+    });
+    expect(await occurrenceNotices(job, due + 2)).toEqual(["Import finished", "Report ready"]);
+    expect(await noticeStore(job.id).count()).toBe(0);
+  },
+);
+
 it.each(["read error", "second restart"])(
   "recovers only later input after the restart retry fails to read the inbox (%s)",
   async (failure) => {
@@ -778,8 +814,11 @@ it.each(["read error", "second restart"])(
           resolveSessionEventTarget: adapter.resolveCronTarget,
           runSessionEvent: async ({ sessionPreparation }) => {
             const { notices } = sessionPreparation!;
+            await scheduledNoticeBatches
+              .get(notices.assertCurrent)
+              ?.markExposure(notices.assertCurrent, "transport");
             turns.push(notices.events.map(({ text }) => text));
-            notices.start();
+            notices.settleStarted();
             return turns.length === 1
               ? { status: "error", error: STARTUP_INTERRUPTED_ERROR, interruptedByRestart: true }
               : { status: "ok" };
@@ -990,6 +1029,253 @@ it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) =
   resetSystemEventsForTest();
   expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
 });
+
+function openNoticeService(
+  nowMs: () => number,
+  onTurn: (notices: string[]) => Promise<void> | void,
+) {
+  const adapter = gateway();
+  return createCronServiceWithStateForTest(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs,
+      runSessionEvent: async ({ sessionPreparation }) => {
+        const { notices } = sessionPreparation!;
+        notices.start();
+        await onTurn(notices.events.map((event) => event.text));
+        return { status: "ok", executionStarted: true };
+      },
+    }),
+  );
+}
+
+async function sendWebhook(cron: CronService, text = "Parcel arrived") {
+  return cron.deferHookWake({
+    agentId: "main",
+    hookAction: "wake",
+    expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+    commitGuard: () => {},
+    text,
+  });
+}
+
+it("delivers a webhook at the first active slot after manual recovery shortens backoff", async () => {
+  const at = (time: string) => Date.parse(`2030-01-02T${time}Z`);
+  const turns: string[][] = [];
+  let now = at("08:59");
+  const { cron, state } = openNoticeService(
+    () => now,
+    (notices) => {
+      turns.push(notices);
+    },
+  );
+  try {
+    await cron.start();
+    const { id } = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+        activeHours: { start: "14:30", end: "16:00", timezone: "Asia/Kolkata" },
+      }),
+    );
+    vi.spyOn(state.deps, "runSessionEvent").mockResolvedValueOnce({
+      status: "error",
+      error: "429 rate limited",
+      rateLimitResetAt: at("16:00"),
+    });
+    now = at("09:00");
+    await onTimer(state);
+    expect((await cron.readJob(id))?.state.nextRunAtMs).toBe(at("16:00"));
+    now = at("09:02");
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    now = at("09:05");
+    await cron.run(id, "force");
+    now = at("10:00");
+    await onTimer(state);
+    expect(turns).toEqual([[], ["Parcel arrived"]]);
+    expect(await noticeStore(id).count()).toBe(0);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
+
+it("keeps skipped and upcoming webhook batches separate when editing to a one-shot", async () => {
+  const morning = Date.parse("2030-01-02T08:00:00Z");
+  const evening = morning + 12 * 3_600_000;
+  const schedule = { kind: "cron", expr: "0 8,20 * * *", tz: "UTC", staggerMs: 0 } as const;
+  const first = "a".repeat(1200);
+  const second = "b".repeat(1200);
+  const turns: string[][] = [];
+  let now = morning - 60_000;
+  const { cron, state } = openNoticeService(
+    () => now,
+    (notices) => {
+      turns.push(notices);
+    },
+  );
+  try {
+    await cron.start();
+    const { id } = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule,
+        activeHours: { start: "19:00", end: "21:00", timezone: "UTC" },
+      }),
+    );
+    expect(await sendWebhook(cron, first)).toMatchObject({ eventOutcome: "queued" });
+    now = morning;
+    await onTimer(state);
+    now += 60_000;
+    expect(await sendWebhook(cron, second)).toMatchObject({ eventOutcome: "queued" });
+    await cron.update(id, {
+      schedule: { kind: "at", at: new Date(evening).toISOString() },
+      deleteAfterRun: true,
+    });
+    now = evening;
+    await onTimer(state);
+    expect(turns).toEqual([[first]]);
+    expect((await cron.readJob(id))?.enabled).toBe(false);
+    now += 60_000;
+    await cron.update(id, { schedule, enabled: true });
+    now = morning + 86_400_000;
+    await onTimer(state);
+    now = evening + 86_400_000;
+    await onTimer(state);
+    expect(turns).toEqual([[first], [second]]);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
+
+it("delivers the waiting webhook when a weekly slot becomes a one-shot at the same time", async () => {
+  const start = Date.parse("2030-01-07T09:00:00Z");
+  const due = start + 3_600_000;
+  const activeHours = { start: "14:15", end: "14:45", timezone: "Asia/Kolkata" };
+  const turns: string[][] = [];
+  let now = start - 1;
+  const { cron, state } = openNoticeService(
+    () => now,
+    (notices) => {
+      turns.push(notices);
+    },
+  );
+  try {
+    await cron.start();
+    const { id } = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "cron", expr: "0 8,9,10 * * 1", tz: "UTC", staggerMs: 0 },
+        activeHours,
+      }),
+    );
+    now = start;
+    await onTimer(state);
+    now += 60_000;
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    expect((await cron.readJob(id))?.state.nextRunAtMs).toBe(due);
+    await cron.update(id, {
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      activeHours: { ...activeHours, end: "16:00" },
+    });
+    now = due;
+    await onTimer(state);
+    expect(turns).toEqual([[], ["Parcel arrived"]]);
+    expect(await noticeStore(id).count()).toBe(0);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
+
+it.each([
+  ["restart", "09:00", "10:00"],
+  ["delayed start", "09:05", "10:05"],
+  ["duplicate", "09:00", "11:00"],
+] as const)(
+  "delivers a deferred webhook once after a %s (start %s, pickup %s)",
+  async (scenario, start, pickup) => {
+    const at = (time: string) => Date.parse(`2030-01-02T${time}Z`);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pickups: string[] = [];
+    let now = at("08:00:01");
+    const openService = () =>
+      openNoticeService(
+        () => now,
+        async (notices) => {
+          for (const text of notices) {
+            pickups.push(`${new Date(now).toISOString()} ${text}`);
+          }
+          if (now === at(start)) {
+            entered.resolve();
+            await release.promise;
+          }
+        },
+      );
+    const first = openService();
+    let owner = first;
+    let running: Promise<void> | undefined;
+    try {
+      await first.cron.start();
+      const { id } = await first.cron.add(
+        cronTestInput({
+          ...receiver,
+          schedule: { kind: "every", everyMs: 3_600_000, anchorMs: at("08:00") },
+        }),
+      );
+      if (scenario === "restart") {
+        now = at("08:01");
+        await first.cron.run(id, "force");
+      }
+      now = at(start);
+      running = onTimer(first.state);
+      await awaitGateBeforeSettlement(entered.promise, running, "Reminder did not start");
+      now += 10_000;
+      expect(await sendWebhook(first.cron)).toEqual({ ok: true, eventOutcome: "queued" });
+      if (scenario === "restart") {
+        first.cron.stop();
+        advanceCronActiveJobGeneration();
+        resetSystemEventsForTest();
+        now = at("09:01");
+        owner = openService();
+        await owner.cron.start();
+        const recovered = await owner.cron.readJob(id);
+        now = at("09:01:30");
+        expect(recovered?.state).toMatchObject({
+          lastError: STARTUP_INTERRUPTED_ERROR,
+          nextRunAtMs: now,
+        });
+        await onTimer(owner.state);
+      } else {
+        if (scenario === "duplicate") {
+          now = at("10:01");
+          expect(await sendWebhook(first.cron)).toEqual({ ok: true, eventOutcome: "coalesced" });
+        } else {
+          expect(await noticeStore(id).entries()).toMatchObject([
+            { value: { notBeforeRunAtMs: at("10:00") } },
+          ]);
+        }
+        release.resolve();
+        await running;
+        if (scenario === "delayed start") {
+          now = at("10:02");
+          await owner.cron.run(id, "force");
+        }
+      }
+      now = at(pickup);
+      await onTimer(owner.state);
+      expect(pickups).toEqual([`2030-01-02T${pickup}:00.000Z Parcel arrived`]);
+    } finally {
+      release.resolve();
+      owner.cron.stop();
+      await Promise.all([running, first.cron.waitForIdle(), owner.cron.waitForIdle()]);
+    }
+  },
+);
 
 it("delivers a notice queued during an hourly run to its rescheduled one-shot", async () => {
   const adapter = gateway();

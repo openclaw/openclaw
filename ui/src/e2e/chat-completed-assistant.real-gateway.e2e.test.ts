@@ -13,6 +13,7 @@ import {
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ConfigSnapshot } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
@@ -367,12 +368,19 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const { pane } = chatControls(page);
         await pane.getByText(selected, { exact: true }).waitFor();
-        const toggleCommentary = async () => {
+        const toggleCommentary = async (persisted: boolean) => {
           await pane.locator(".chat-header-session-menu__trigger").click();
           await pane.getByRole("menuitem", { name: "View", exact: true }).hover();
           await pane.getByRole("menuitemcheckbox", { name: /Keep commentary/ }).click();
+          await expect
+            .poll(async () => {
+              const snapshot = await client.request<ConfigSnapshot>("config.get", {});
+              return asOptionalRecord(asOptionalRecord(snapshot.config?.ui)?.prefs)
+                ?.chatPersistCommentary;
+            })
+            .toBe(persisted);
         };
-        await toggleCommentary();
+        await toggleCommentary(false);
         await pane.getByText(selected, { exact: true }).waitFor({ state: "hidden" });
         await page.goto(new URL("sessions", suite.server.baseUrl).href);
         const search = page.getByRole("search", { name: "Search chats" });
@@ -401,7 +409,7 @@ suite.define(() => {
         await page.reload();
         await pane.getByText(final, { exact: true }).waitFor();
         expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(false);
-        await toggleCommentary();
+        await toggleCommentary(true);
         await pane.getByText(other, { exact: true }).waitFor();
       },
     );

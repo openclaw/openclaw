@@ -12,7 +12,7 @@ import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-
 import { readUserProfileGitHubIdentity } from "../../state/user-profile-list.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
 import { formatAgentEnvelopeTimestamp } from "../envelope.js";
-import type { GetReplyOptions } from "../get-reply-options.types.js";
+import type { GetReplyOptions, GroupHistorySnapshot } from "../get-reply-options.types.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
 import {
@@ -26,6 +26,7 @@ import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
 import {
   MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS,
+  clipHistoryPart,
   normalizePromptMetadataString,
   normalizePromptMetadataStringArray,
   sanitizePromptBody,
@@ -185,6 +186,31 @@ function formatChatWindowTimestamp(
   envelope?: EnvelopeFormatOptions,
 ): string | undefined {
   return formatConversationTimestamp(value, envelope)?.replace(/^[A-Z][a-z]{2} /, "");
+}
+
+type HistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
+
+function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
+  const bodies = parts.map(({ body }) => sanitizePromptBody(body) ?? "");
+  const length = bodies.reduce((sum, text) => sum + text.length + 1, -1);
+  let offset = 0;
+  return parts.map(({ id, timestamp, structuredContext, omission }, i) => {
+    const text = bodies[i]!;
+    const clipped = clipHistoryPart(text, offset, length);
+    offset += text.length + 1;
+    return {
+      id: sanitizeTranscriptText(id) === id ? id : undefined,
+      timestamp,
+      body: clipped.body,
+      omission: clipped.omission ?? omission,
+      structuredContext: structuredContext?.map(({ label, type, source, payload }) => ({
+        label: sanitizeTranscriptText(label) ?? "",
+        type: sanitizeTranscriptText(type),
+        source: sanitizeTranscriptText(source),
+        payload: JSON.parse(formatContextJson(payload ?? null)) as unknown,
+      })),
+    };
+  });
 }
 
 function formatChatWindowMessage(
@@ -497,7 +523,14 @@ export function buildInboundUserContext(
     const original = formatReply(replyToBody);
     blocks.push(original);
     const target = pending?.replyTarget;
-    if (replyToSender && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
+    if (
+      replyToSender &&
+      replyToId &&
+      target &&
+      (target.entry.messageId === replyToId ||
+        pending?.parts?.(target.entry)?.some((part) => part.id === replyToId)) &&
+      !metadata.is_quote
+    ) {
       replyTarget = {
         entry: target.entry,
         original,
@@ -578,7 +611,7 @@ export function buildInboundUserContext(
   const window = pending && Math.min(limit, resolvePromptHistoryLimit(pending.limit, 0));
   const pendingGroupHistory: QueuedGroupHistory | undefined =
     pending &&
-    window &&
+    window !== undefined &&
     !chatWindowCoversHistory &&
     pending.rowCount === (ctx.InboundHistory?.length ?? 0) &&
     (ctx.InboundHistory ?? []).every((entry) => pending.senders.has(entry))
@@ -587,30 +620,46 @@ export function buildInboundUserContext(
           key: pending.key,
           retainQueuedRows: pending.retainQueuedRows,
           includesSender: pending.includesSender,
+          capture: pending.capture,
           own: [],
+          ownTruncated: window > 0 && (truncated || pending.truncated) ? true : undefined,
           carried: [],
           spare: Math.max(0, window - boundedHistory.length),
         }
       : undefined;
-  if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
+  const restoredTruncated = pendingGroupHistory?.ownTruncated && pending?.truncated;
+  if ((boundedHistory.length > 0 || restoredTruncated) && !chatWindowCoversHistory) {
     const historyLines = boundedHistory.flatMap((entry, index) => {
-      const formatLine = (body: string, captionInQuote?: boolean) => {
-        const mediaTypes = [
+      const mediaType = () =>
+        [
           ...new Set(
             entry.media?.flatMap((media) => {
               const contentType = normalizePromptMetadataString(media.contentType);
               return contentType ? [contentType] : [];
             }) ?? [],
           ),
-        ];
+        ].join(", ");
+      const formatLine = (body: string, captionInQuote?: boolean) => {
+        const remainingParts = captionInQuote
+          ? pending
+              ?.parts?.(entry)
+              ?.filter((part) => part.id !== replyToId || Boolean(part.structuredContext?.length))
+          : undefined;
+        const lastRemaining = remainingParts?.at(-1);
+        const historyMessageId = remainingParts?.length ? lastRemaining?.id : entry.messageId;
+        const historyTimestamp =
+          historyMessageId === entry.messageId ? entry.timestamp : lastRemaining?.timestamp;
         const line = formatChatWindowMessage(
           {
-            message_id: entry.messageId,
+            message_id: historyMessageId,
             sender: entry.sender,
-            timestamp_ms: entry.timestamp,
+            timestamp_ms: historyTimestamp,
             body,
-            media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
-            is_reply_target: captionInQuote,
+            media_type: historyMessageId === entry.messageId ? mediaType() || undefined : undefined,
+            is_reply_target:
+              captionInQuote &&
+              !remainingParts?.some((part) => part.id !== replyToId) &&
+              historyMessageId === replyToId,
           },
           envelope,
           Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),
@@ -634,16 +683,38 @@ export function buildInboundUserContext(
         window &&
         index >= boundedHistory.length - window
       ) {
+        const senderIds = pending.senders.get(entry)!;
         pendingGroupHistory.own.push({
           line,
+          senderIds,
           ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
-          senderIds: pending.senders.get(entry)!,
+          snapshot: pending.capture
+            ? (readBody) => {
+                const body = readBody?.(entry) ?? entry.body;
+                const parts = pending.parts?.(entry) ?? [
+                  { id: entry.messageId, body, structuredContext: entry.structuredContext },
+                ];
+                return {
+                  senderIds,
+                  sender: sanitizeTranscriptText(entry.sender) ?? "unknown sender",
+                  timestamp: entry.timestamp,
+                  mediaType: sanitizeTranscriptText(mediaType()),
+                  parts: snapshotHistoryParts(parts),
+                };
+              }
+            : undefined,
         });
       }
       return line ? [line] : [];
     });
-    if (historyLines.length > 0) {
-      const historyText = [markInboundContextLabel(historyLabel), ...historyLines].join("\n");
+    if (historyLines.length > 0 || restoredTruncated) {
+      const historyText = [
+        markInboundContextLabel(historyLabel),
+        ...(restoredTruncated
+          ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+          : []),
+        ...historyLines,
+      ].join("\n");
       blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;

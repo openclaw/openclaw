@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -79,6 +82,39 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it("installs automatic request-boundary compaction on an enabled user turn", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+    input.attempt.trigger = "user";
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),
+    );
+  });
+
+  it.each([
+    { enabled: false, trigger: "user", operation: "attempt" },
+    { enabled: true, trigger: "memory", operation: "attempt" },
+    { enabled: true, trigger: "user", operation: "settled-tool-finalization" },
+  ] as const)(
+    "omits automatic compaction for $trigger with enabled=$enabled and operation=$operation",
+    async ({ enabled, trigger, operation }) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      input.prepared.sessionRuntime.agentSession.compactionEnabled = enabled;
+      input.attempt.trigger = trigger;
+      input.attempt.operation = operation;
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      expect(mocks.submitPrompt.mock.calls[0]?.[0]).not.toHaveProperty("compactBeforeRequest");
+    },
+  );
+
   it.each(["", "Required engine instructions. 中文。"])(
     "reuses assembly pressure through foreground preparation (%s)",
     async (systemPromptAddition) => {
@@ -420,6 +456,29 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     ]);
   });
 
+  it("withholds llm_input and model submission when the notice handoff fails", async () => {
+    const { input, promptState } = createFixture();
+    const { observeEmbeddedAttemptPrompt } = await vi.importActual<
+      typeof import("./attempt-prompt-support.js")
+    >("./attempt-prompt-support.js");
+    mocks.observePrompt.mockImplementationOnce(observeEmbeddedAttemptPrompt);
+    const reader = vi.fn();
+    input.prepared.sessionRuntime.agentSession.hookRunner = createHookRunner(
+      createMockPluginRegistry([{ hookName: "llm_input", handler: reader }]),
+    );
+    const failure = new Error("Notice inbox is busy");
+    await withScheduledNoticePrompt(
+      input.attempt.runId,
+      () => Promise.reject(failure),
+      () => runEmbeddedAttemptPromptPhase(input, promptState),
+    );
+    expect(mocks.handlePromptError).toHaveBeenCalledWith(
+      expect.objectContaining({ error: failure }),
+    );
+    expect(reader).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).not.toHaveBeenCalled();
+  });
+
   it("honors a tool-policy failure published during prompt assembly", async () => {
     const fixture = createFixture();
     const failure = new Error("explicit tool allowlist is empty");
@@ -436,6 +495,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(fixture.readState().promptError).toBe(failure);
     expect(fixture.readState().promptErrorSource).toBe("precheck");
     expect(mocks.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.beforeAgentRun).not.toHaveBeenCalled();
   });
 
   it("reads yield state after submission fails and publishes abort state before recovery", async () => {

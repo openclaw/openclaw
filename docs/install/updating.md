@@ -127,6 +127,11 @@ If the Gateway is already running, `gateway start` leaves it running and reports
 the old serving version and the prepared new version. Run
 `openclaw gateway restart` to apply the prepared release.
 
+After installing a newer npm package, run `openclaw update --dry-run` from
+that CLI to preview the change without restarting the Gateway. If your service
+uses the selected release, the preview shows it as current and the local
+package as the target. Use `--tag` or `--channel` to preview a different target.
+
 `openclaw update status` shows the invoking CLI, selected release, pending
 trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
@@ -547,6 +552,8 @@ keep these invariants. Implementation details and rationale are
 - **Keep database admission honest.** Preserve exclusive custody, source-change
   checks, scoped migration integrity and foreign-key checks, full recovery-image
   verification, and each store's own schema admission.
+  A running Gateway reuses its shared-state integrity admission when recording a
+  new update run. Candidate startup checks its state or reuses a current seal.
   A quick or schema-only check is not full verification, and held or
   plugin-owned stores must not be checked as active agent databases.
   Owners: `src/state/state-upgrade.ts`,

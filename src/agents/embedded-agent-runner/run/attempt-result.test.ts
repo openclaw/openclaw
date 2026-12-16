@@ -165,6 +165,19 @@ describe("attempt result projection", () => {
     expect(completeFixture(fixture).cyberAccessProgram).toBe("daybreak_blue");
   });
 
+  it.each(["fast", "standard", undefined] as const)(
+    "reports only the transport's Ultrafast fallback %s",
+    (ultrafastFallback) => {
+      const fixture = createResultFixture();
+      Object.assign(fixture.input.attempt, { fastMode: "ultrafast" });
+      Object.assign(fixture.input.prepared.sessionRuntime.transport, {
+        effectiveExtraParams: { fastMode: false },
+        ultrafastFallback,
+      });
+      expect(completeFixture(fixture).ultrafastFallback).toBe(ultrafastFallback);
+    },
+  );
+
   it.each<[string[], string, number?]>([
     [["First part.", "Second part."], "First part.\nSecond part."],
     [["NO_RE", "PLY\nFirst part.", "Second part."], "First part.\nSecond part."],

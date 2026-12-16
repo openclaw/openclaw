@@ -29,6 +29,26 @@ export function promptVerb(command: FileTransferNodeInvokeCommand): string {
   }[command];
 }
 
+/**
+ * Prompt titles show the path without the `.` and empty segments the node drops, so padding
+ * cannot push the name out of a shortened card. Backslash is a separator only on Windows
+ * nodes, where a leading `\\server` prefix is kept. A trailing `/.` keeps its separator so a
+ * root or a name ending in whitespace stays intact. Prompt bodies keep the exact spelling
+ * that allow-always saves.
+ */
+export function promptPath(path: string, platform: string | undefined): string {
+  const windows = platform?.toLowerCase().startsWith("win") === true;
+  const sep = windows ? "[\\\\/]" : "/";
+  const uncPrefix = new RegExp(`^${sep}{2}(?=[^\\\\/.])`).exec(path)?.[0] ?? "";
+  return (
+    uncPrefix +
+    path
+      .slice(uncPrefix.length)
+      .replace(new RegExp(`(${sep})(?:\\.?${sep})+`, "g"), "$1")
+      .replace(new RegExp(`(${sep})\\.$`), "$1")
+  );
+}
+
 export async function requestApproval(input: {
   ctx: OpenClawPluginNodeInvokePolicyContext;
   op: FileTransferAuditOp;
@@ -99,7 +119,7 @@ export async function requestApproval(input: {
   const verb = promptVerb(input.op);
   const subject = nodeDisplayName ?? input.ctx.nodeId;
   const approval = await approvals.request({
-    title: `${verb}: ${input.path}`,
+    title: `${verb}: ${promptPath(input.path, input.ctx.node?.platform)}`,
     description: `${
       input.op === "dir.fetch"
         ? `Allow ${verb.toLowerCase()} on ${subject}\nPath: ${input.path}\n\nThis fetch includes descendants of this directory; deny rules still apply.`

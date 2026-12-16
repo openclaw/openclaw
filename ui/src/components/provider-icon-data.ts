@@ -182,6 +182,31 @@ export function resolveProviderIconName(provider: string): string | null {
   return acpAgent ? resolveProviderIconName(acpAgent) : null;
 }
 
+// The maker of a model, read from well-known model id prefixes. Only an icon hint for a model whose provider has no
+// icon and whose catalog row has no family: it never becomes model metadata. The API type is no evidence (many vendors
+// speak Anthropic- or OpenAI-compatible APIs), so unknown ids stay without a maker.
+const MODEL_ID_MAKERS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^claude-/u, "anthropic"],
+  [/^(?:gpt-|o\d)/u, "openai"],
+  [/^gemini-/u, "google"],
+  [/^grok-/u, "xai"],
+  [/^muse-/u, "meta"],
+];
+
+/** The maker whose icon stands in for a model: its catalog family, else a guess from its id. */
+export function modelMakerIconHint(
+  model: { id?: string; family?: string } | undefined,
+): string | undefined {
+  if (!model) {
+    return undefined;
+  }
+  if (model.family) {
+    return model.family;
+  }
+  const id = model.id?.trim().toLowerCase() ?? "";
+  return MODEL_ID_MAKERS.find(([pattern]) => pattern.test(id))?.[1];
+}
+
 export function hasProviderBrandIcon(provider: string): boolean {
   return resolveProviderIconName(provider) !== null;
 }

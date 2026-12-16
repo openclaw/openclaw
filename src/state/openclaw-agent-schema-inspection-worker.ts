@@ -42,7 +42,6 @@ import type {
   StateSchemaInspection,
   StateSchemaInspectionInput,
 } from "./openclaw-state-schema-preflight.js";
-import { startStateDatabaseCheck } from "./state-database-check-progress.js";
 
 type ReaderProcess = {
   child: ReturnType<typeof fork>;
@@ -89,7 +88,6 @@ function readCachedSqliteAgentStartupInspection(
       ...(metadata.minReader !== undefined && metadata.minReader !== metadata.schemaVersion
         ? { minReader: metadata.minReader }
         : {}),
-      integrityGateOutcome: "cached",
       agentSchemaMeta: metadata,
     };
   }
@@ -348,7 +346,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
         const requestId = ++sequence;
         const response = createDeferredCore<AgentSchemaInspection | StateSchemaInspection | null>();
         let failure: Error | undefined;
-        let stopIntegrityProgress: (() => void) | undefined;
         const kill = () => {
           active.retired = true;
           active.child.kill("SIGKILL");
@@ -364,10 +361,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           if (message.requestId !== requestId) {
             failure = new Error("Invalid agent schema inspection response");
             kill();
-          } else if ("stateIntegrityCheck" in message) {
-            if (kind === "state" && active.child.pid !== undefined) {
-              stopIntegrityProgress ??= startStateDatabaseCheck(input.pathname, active.child.pid);
-            }
           } else if (!message.ok) {
             failure = restoreAgentSchemaInspectionError(message.error);
             retireReader(active);
@@ -479,7 +472,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           return result;
         } finally {
           clearTimeout(timeout);
-          stopIntegrityProgress?.();
           active.child.off("message", onMessage);
           active.child.off("close", onClose);
           signal?.removeEventListener("abort", onAbort);

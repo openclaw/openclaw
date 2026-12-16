@@ -265,6 +265,40 @@ describe("collectImplicitFallbackClobberWarnings", () => {
 });
 
 describe("deprecated configured models", () => {
+  it("warns for configured deprecated models even without a reason or replacement", async () => {
+    manifestPlugins.push({
+      id: "fixture",
+      origin: "bundled",
+      modelCatalog: {
+        providers: {
+          fixture: {
+            baseUrl: "https://models.example.com",
+            models: [
+              { id: "old", name: "Old model", status: "deprecated", replacedBy: "family/new" },
+              { id: "legacy", name: "Legacy model", status: "deprecated" },
+              { id: "unused", name: "Unused model", status: "deprecated" },
+              { id: "family/new", name: "New model" },
+            ],
+          },
+        },
+      },
+    });
+    const model = { primary: "fixture/old", fallbacks: ["fixture/legacy", "fixture/family/new"] };
+    const cfg: OpenClawConfig = { agents: { defaults: { model } } };
+    const original = structuredClone(cfg);
+    expect(await collectWarnings(cfg)).toEqual([
+      [
+        "- fixture/legacy (agents.defaults.model.fallbacks.0): This model is deprecated. Choose a replacement model.",
+        "- fixture/old (agents.defaults.model.primary): This model is deprecated. Consider fixture/family/new.",
+      ].join("\n"),
+    ]);
+    expect(cfg).toEqual(original);
+
+    noteMock.mockClear();
+    cfg.models = { providers: { fixture: { baseUrl: "https://proxy.example.com", models: [] } } };
+    expect(await collectWarnings(cfg)).toEqual([]);
+  });
+
   it("warns with the Google catalog reason and leaves configured refs unchanged", async () => {
     const manifest = JSON.parse(
       readFileSync(

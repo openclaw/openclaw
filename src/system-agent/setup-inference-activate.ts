@@ -27,6 +27,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { stripPendingPluginInstallRecords } from "../plugins/install-record-commit.js";
 import { createPluginCache } from "../plugins/plugin-cache.js";
 import type { PluginCache } from "../plugins/plugin-cache.js";
+import { ProviderAuthFailure, readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { resolveUserPath } from "../utils.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
@@ -218,6 +219,11 @@ async function withSetupInferenceErrorRedaction<T>(
         SetupInferenceOwnerDriftError,
         SetupInferenceActivationIndeterminateError,
       ].find((ErrorType) => error instanceof ErrorType) ?? Error;
+    const authFailure = RedactedError === Error ? readProviderAuthFailure(error) : undefined;
+    if (authFailure) {
+      // Retain the recovery reason without forwarding the original detail or cause.
+      throw new ProviderAuthFailure(authFailure.reason, { providerDetail: redacted });
+    }
     throw new RedactedError(redacted);
   }
 }
