@@ -751,6 +751,18 @@
   max-width: 100%;
 }
 
+/* A narrow notice wraps: its metric (such as a handoff's prompt sizes) takes its own line, without a
+   separator left dangling. */
+@container chat-conversation (max-width: 560px) {
+  .chat-notice .chat-divider__separator {
+    display: none;
+  }
+
+  .chat-notice .chat-divider__metric {
+    flex-basis: 100%;
+  }
+}
+
 .chat-notice--model-change .chat-divider__label {
   letter-spacing: normal;
   text-transform: none;

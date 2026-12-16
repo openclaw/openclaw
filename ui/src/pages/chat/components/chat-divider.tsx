@@ -63,13 +63,17 @@ function SystemLine(props: {
   children?: JSX.Element;
   metric?: string;
   title?: string;
+  /** The title repeats what the line already reads (a handoff's inline sizes); keep it out of the label. */
+  titleShown?: boolean;
 }) {
   return (
     <div
       class="chat-divider__rule"
       role="separator"
       title={props.title}
-      aria-label={[props.label, props.metric, props.title].filter(Boolean).join(", ")}
+      aria-label={[props.label, props.metric, props.titleShown ? undefined : props.title]
+        .filter(Boolean)
+        .join(", ")}
     >
       <span class="chat-divider__line" />
       <span class="chat-divider__label">
@@ -254,6 +258,7 @@ function OrdinaryNotice(props: ChatNoticeProps) {
               .join(" · ") || undefined
           }
           title={props.item.handoffDetail}
+          titleShown={Boolean(props.item.handoffMetric)}
         >
           <Show when={props.item.modelChange} fallback={props.item.label}>
             {(change) => (
