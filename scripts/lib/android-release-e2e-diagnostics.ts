@@ -52,7 +52,14 @@ export function androidReleaseCommandFacts(
   stdout: string,
   stderr: string,
 ) {
-  const output = `${stdout}\n\n${stderr}`;
+  const gradle = args.includes("scripts/run-android-gradle.mts");
+  const combined = `${stdout}\n\n${stderr}`;
+  const output = gradle
+    ? combined.replace(
+        /\bFileNotFoundException: (?=https:\/\/(?:services|downloads)\.gradle\.org\/distributions\/)/giu,
+        "Could not download ",
+      )
+    : combined;
   const httpStatus =
     /(?:status code|HTTP response code)[^\d\r\n]{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
       output,
@@ -74,9 +81,7 @@ export function androidReleaseCommandFacts(
   return {
     tool,
     operation,
-    buildResolutionStage: args.includes("scripts/run-android-gradle.mts")
-      ? gradleResolutionStage(output, httpStatus?.index)
-      : undefined,
+    buildResolutionStage: gradle ? gradleResolutionStage(output, httpStatus?.index) : undefined,
     buildFailure:
       (
         [

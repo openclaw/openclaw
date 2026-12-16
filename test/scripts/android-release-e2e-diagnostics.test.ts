@@ -153,6 +153,15 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|example|gradle-9|token|https/u);
 });
 
+it("recognizes only missing Gradle distributions without guessing HTTP status", () => {
+  const missing = (url: string) => gradle(`java.io.FileNotFoundException: ${url}`);
+  const facts = missing(distribution);
+  expect(facts.buildResolutionStage).toBe("distribution");
+  expect(facts.buildFailure).toBe("dependency-resolution");
+  expect(facts.buildHttpStatus).toBeUndefined();
+  expect(missing("https://private/example.jar").buildResolutionStage).toBeUndefined();
+});
+
 it.each(["Downloading", "Downloading from"])("ignores wrapper progress: %s", (prefix) => {
   expect(gradle("", `${prefix} ${distribution}`).buildResolutionStage).toBeUndefined();
 });
