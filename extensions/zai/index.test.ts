@@ -8,6 +8,7 @@ import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { buildZaiCatalogModels, ZAI_CODING_GLOBAL_BASE_URL } from "./model-definitions.js";
+import { ZAI_GLM_53_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-3.generated.js";
 
 function expectFields(model: unknown, fields: Record<string, unknown>) {
   expect(model).toEqual(expect.objectContaining(fields));
@@ -122,6 +123,31 @@ describe("zai provider plugin", () => {
       ],
       defaultLevel: "off",
     });
+  });
+
+  it("uses a changed GLM-5.3 profile for direct omission only on its exact IDs", async () => {
+    const levels = ZAI_GLM_53_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "low" : undefined));
+    try {
+      for (const modelId of [
+        "glm-5.3",
+        "glm-5.3-flash",
+        "glm-5.3-flashx",
+        "glm-5.3-flashx-legal",
+      ]) {
+        const direct = await createStreamCapture({ modelId }, true);
+        expect(direct().reasoning_effort).toBe("low");
+        expect(direct(undefined, { reasoning: "high" }).reasoning_effort).toBe("high");
+        const managed = await createStreamCapture({ modelId });
+        expect(managed()).not.toHaveProperty("reasoning_effort");
+      }
+      const preview = await createStreamCapture({ modelId: "glm-5.3-flash-preview" }, true);
+      expect(preview().reasoning_effort).toBe("max");
+    } finally {
+      fallback.mockRestore();
+    }
   });
 
   it("applies Z.AI effort policy to each direct completion request", async () => {
