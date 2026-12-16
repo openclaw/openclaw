@@ -1,5 +1,5 @@
 import path from "node:path";
-import { responsesDictationRecording } from "@openclaw/ai/internal/openai";
+import { modelDictationRecording } from "@openclaw/ai/internal/model-request-body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
@@ -82,13 +82,13 @@ it("retires recorded input after a successful text response before the next stee
   };
   const recorder = createUserTurnTranscriptRecorder({ message: user, target: () => undefined });
   recorder.markRuntimePersisted(user);
-  const model = { ...testModel, params: { dictationAudio: true } };
+  const model: typeof testModel = { ...testModel, catalogInput: ["text", "audio"] };
   const messages: Context["messages"] = [user, userMessage("dictated", 2, "correction")];
   const requests: boolean[] = [];
   const dictationRecording: { take?: () => string } = { take: () => "YQ==" };
   activeSession.agent.streamFn = (_, context, options) => {
     expect(options ?? {}).not.toHaveProperty("dictationAudio");
-    const recording = responsesDictationRecording.get(options);
+    const recording = modelDictationRecording.get(options);
     requests.push(Boolean(recording));
     if (recording) {
       expect(context.messages.filter(recording.matchesInput).map((m) => m.timestamp)).toEqual([1]);

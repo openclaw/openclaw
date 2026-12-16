@@ -30,6 +30,10 @@ afterEach(async () => {
   await i18n.setLocale("en");
   setCurrentThemeBranding(resolveThemeBranding(undefined));
 });
+it.each(["Transcript + audio", "Advanced Dictation"])("finds the Talk toggle by %s", (query) => {
+  expectBlocks(search(query), { routeId: "talk", hash: "#local.dictationIncludeAudio" });
+});
+
 it.each(["Code Mode", "Tool Search", "QuickJS"])(
   "finds the normal Tools settings for %s before the schema loads",
   (query) => {

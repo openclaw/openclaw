@@ -1,7 +1,7 @@
 import {
-  bindResponsesInputMessage,
-  responsesDictationRecording,
-} from "@openclaw/ai/internal/openai";
+  modelDictationRecording,
+  bindModelInputMessage,
+} from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
@@ -258,9 +258,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
             const recorded = { ...source };
             const streamOptions = { ...options };
-            responsesDictationRecording.set(streamOptions, {
+            modelDictationRecording.set(streamOptions, {
               take: recording.take,
-              matchesInput: bindResponsesInputMessage(recorded),
+              matchesInput: bindModelInputMessage(recorded),
               onCompleted: () => {
                 recording.take = undefined;
               },

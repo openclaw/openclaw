@@ -27,6 +27,7 @@ import type {
 } from "../types.js";
 import type { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
+import { prepareGoogleDictation } from "./google-dictation.js";
 import {
   projectGoogleMessages,
   requiresGoogleToolCallId,
@@ -73,6 +74,7 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
   const { stream, model, output, options } = params;
 
   try {
+    const dictation = prepareGoogleDictation(model, options);
     const client = params.createClient();
     let requestParams = params.buildParams();
     const nextParams = await awaitProviderLifecycleCallback(
@@ -81,6 +83,13 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
     );
     if (nextParams !== undefined) {
       requestParams = nextParams as GenerateContentParameters;
+    }
+    if (dictation) {
+      requestParams = dictation.attach(requestParams);
+      requestParams.config = {
+        ...requestParams.config,
+        httpOptions: { ...requestParams.config?.httpOptions, retryOptions: { attempts: 1 } },
+      };
     }
     const googleStream = await client.models.generateContentStream(requestParams);
     const googleIterator = googleStream[Symbol.asyncIterator]();
@@ -98,6 +107,7 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
       stream,
       signal: options?.signal,
       nextToolCallId: params.nextToolCallId,
+      onCompleted: dictation?.onCompleted,
     });
   } catch (error) {
     const failure = options?.signal?.aborted ? transportAbortError(options.signal) : error;

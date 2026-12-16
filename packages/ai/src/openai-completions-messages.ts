@@ -21,6 +21,7 @@ import {
   describeToolResultMediaPlaceholder,
   extractToolResultText,
 } from "./providers/tool-result-text.js";
+import { bindDictationInputPart } from "./transports/dictation.js";
 import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
 import {
   isRuntimeContextMessage,
@@ -154,6 +155,7 @@ export function convertMessages(
       if (msg.cacheCheckpoint === false) {
         options.cacheOptOutIndexes?.add(params.length);
       }
+      bindDictationInputPart(msg, userParam);
       params.push(userParam);
     } else if (msg.role === "assistant") {
       const assistantMsg: ChatCompletionAssistantMessageParam = {

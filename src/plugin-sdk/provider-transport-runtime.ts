@@ -21,6 +21,7 @@ export {
 } from "@openclaw/ai/internal/shared";
 export {
   buildGoogleGenerationConfig,
+  prepareGoogleDictation,
   buildGooglePerUserQuotaRequest,
   buildGoogleSimpleThinking,
   readGooglePlanErrorCode,

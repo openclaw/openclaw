@@ -683,15 +683,6 @@ export function Talk(props: TalkViewProps) {
             </Show>
           </SettingsDisclosure>
         </Show>
-        <SettingsSection title={t("talkPage.dictation.title")}>
-          <SettingsToggleRow
-            setting="local.dictationIncludeAudio"
-            title={t("talkPage.dictation.includeAudio")}
-            description={t("talkPage.dictation.includeAudioHint")}
-            checked={preferences().dictationIncludeAudio === true}
-            onChange={(enabled) => updatePreference("dictationIncludeAudio", enabled)}
-          />
-        </SettingsSection>
         <SettingsSection title={t("talkPage.chimesSection.title")}>
           <SettingsToggleRow
             setting="local.talkChimeStart"
@@ -715,6 +706,15 @@ export function Talk(props: TalkViewProps) {
             onChange={(enabled) => updatePreference("talkChimeReply", enabled)}
           />
         </SettingsSection>
+        <SettingsDisclosure info title={t("talkPage.dictation.title")}>
+          <SettingsToggleRow
+            setting="local.dictationIncludeAudio"
+            title={t("talkPage.dictation.includeAudio")}
+            description={t("talkPage.dictation.includeAudioHint")}
+            checked={preferences().dictationIncludeAudio === true}
+            onChange={(enabled) => updatePreference("dictationIncludeAudio", enabled)}
+          />
+        </SettingsDisclosure>
       </SettingsPage>
       <Show when={props.settingsDisclosed !== false}>
         <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>

@@ -74,6 +74,7 @@ export type GoogleSseAttemptParams = {
   request: GoogleGenerateContentRequest;
   videoSlots: Record<string, unknown>[];
   finalJson?: ReturnType<typeof prepareFinalModelRequestJson>;
+  dictationBody?: (payload: unknown) => Promise<{ body: Uint8Array<ArrayBuffer> }>;
   parentSignal?: AbortSignal;
   firstResponseTimeoutMs: number;
   errorPrefix: string;

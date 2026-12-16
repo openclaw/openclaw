@@ -415,11 +415,12 @@ describes protocol support only. A catalog model is advertised for chat when:
   route); and
 - the provider exposes a matching route for one of the transports below.
 
-Discovery reports audio input only when the selected Responses endpoint lists
-`"audio"` in `nativeCapabilities.endpoints.responses.input` (version
-`clawrouter.native-capabilities.v1`). A model-wide declaration does not grant
-that capability, and Chat Completions does not inherit it. This catalog entry
-does not enable audio attachments in chat.
+For [dictation with audio](/web/control-ui#include-dictation-audio-in-chat),
+OpenClaw reads `nativeCapabilities.endpoints.<endpoint>.input` (version
+`clawrouter.native-capabilities.v1`). The selected `responses`, `chat_completions`,
+or `stream_generate_content` endpoint must list both `text` and `audio`.
+Model-wide declarations and other endpoints do not grant this capability.
+This does not enable general audio attachments.
 
 A model can declare optional `input` modalities (`["text"]` or `["text", "image"]`).
 A valid declaration takes precedence over built-in modality inference: explicit

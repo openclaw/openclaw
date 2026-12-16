@@ -6,6 +6,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getEnvApiKey } from "../env-api-keys.js";
@@ -31,8 +32,9 @@ import {
 } from "../utils/stream-first-event-timeout.js";
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
+import { modelDictationRecording } from "./dictation.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { prepareModelRequestBody, supportsDictationAudio } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
@@ -236,6 +238,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   return (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
     if (
+      !modelDictationRecording.get(options) &&
       model.reasoning &&
       context.tools?.length &&
       supportsModelTools(model) &&
@@ -265,6 +268,66 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       completionsOptions,
       "managed",
     );
+  };
+}
+
+function prepareCompletionsBody(model: Model, options?: OpenAICompletionsOptions) {
+  const recording = modelDictationRecording.get(options);
+  if (!recording) {
+    return prepareModelRequestBody(options);
+  }
+  const encode = prepareModelRequestBody(options, (payload) => {
+    if (!supportsDictationAudio(model) || options?.cachePrewarm) {
+      throw new Error("Dictation audio is unavailable for this route. Send again as text.");
+    }
+    if (!isRecord(payload) || !Array.isArray(payload.messages)) {
+      throw new Error("Missing dictation input.");
+    }
+    const matches: unknown[] = payload.messages.filter(recording.matchesInput);
+    const source = matches[0];
+    if (matches.length !== 1 || !isRecord(source) || source.role !== "user") {
+      throw new Error("Missing or ambiguous dictation input. Send again as text.");
+    }
+    const content: unknown[] =
+      typeof source.content === "string"
+        ? [{ type: "text", text: source.content }]
+        : Array.isArray(source.content)
+          ? source.content
+          : [];
+    if (
+      !content.some(
+        (part) =>
+          isRecord(part) &&
+          part.type === "text" &&
+          typeof part.text === "string" &&
+          part.text.trim(),
+      )
+    ) {
+      throw new Error("Missing dictation text. Send again as text.");
+    }
+    const data = recording.take();
+    if (!data) {
+      throw new Error("Dictation audio cannot be replayed. Send again as text.");
+    }
+    return {
+      ...payload,
+      store: false,
+      messages: payload.messages.map((item: unknown) =>
+        item === source
+          ? {
+              ...source,
+              content: [...content, { type: "input_audio", input_audio: { data, format: "wav" } }],
+            }
+          : item,
+      ),
+    };
+  });
+  return async (payload: unknown) => {
+    const encoded = await encode(payload);
+    if (encoded.body.byteLength > 32_000_000) {
+      throw new Error("Request with audio exceeds 32 MB. Send again as text.");
+    }
+    return encoded;
   };
 }
 
@@ -418,7 +481,7 @@ export function streamOpenAICompletionsRequest(
             })();
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
-      const encodeBody = prepareModelRequestBody(options);
+      const encodeBody = prepareCompletionsBody(model, options);
       const nextParams = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
         options?.signal,
@@ -647,6 +710,13 @@ export function streamOpenAICompletionsRequest(
         output.stopReason = "stop";
       }
       directEvents?.finish(output.stopReason === "toolUse");
+      if (
+        !options?.signal?.aborted &&
+        output.stopReason !== "error" &&
+        output.stopReason !== "aborted"
+      ) {
+        modelDictationRecording.get(options)?.onCompleted();
+      }
       finalizeTransportStream({ stream, output, signal: options?.signal });
     } catch (error) {
       if (discardCandidate) {

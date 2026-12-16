@@ -25,7 +25,6 @@ export {
 } from "../provider-options.js";
 export {
   responsesPromptObserver,
-  responsesDictationRecording,
   responsesServiceTierObserver,
 } from "../transports/openai-responses-contracts.js";
 export type {
@@ -39,7 +38,7 @@ export {
   restoreCompactedResponsesDeadline,
 } from "../transports/openai-responses-input-replay.js";
 export { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
-export { bindResponsesInputMessage } from "../transports/openai-responses-replay-messages-internal.js";
+export { bindModelInputMessage as bindResponsesInputMessage } from "../transports/dictation.js";
 export {
   encodedModelRequestBodyStream,
   modelRequestBodyState,

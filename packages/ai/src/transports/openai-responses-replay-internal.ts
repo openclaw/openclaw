@@ -6,11 +6,11 @@ import type { ResponseInput } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import type { createOpenAIResponsesClient } from "../providers/openai-provider-client.js";
 import { registerSessionResourceCleanup } from "../session-resources.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelDictationRecording } from "./dictation.js";
+import { prepareModelRequestBody, supportsDictationAudio } from "./model-request-body.js";
 import {
   DEFAULT_AZURE_OPENAI_API_VERSION,
   isPreviousResponseRejection,
-  responsesDictationRecording,
   type OpenAIResponsesRequestParams,
   type ResponsesPromptObservation,
 } from "./openai-responses-contracts.js";
@@ -32,7 +32,7 @@ import { decodeSseFrames } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
 
 export function prepareResponsesBody(model: Model, options?: object) {
-  const recording = responsesDictationRecording.get(options);
+  const recording = modelDictationRecording.get(options);
   if (!recording) {
     return prepareModelRequestBody(options, undefined, "service_tier");
   }
@@ -41,7 +41,7 @@ export function prepareResponsesBody(model: Model, options?: object) {
   const encodeBody = prepareModelRequestBody(
     options,
     (payload) => {
-      if (model.params?.dictationAudio !== true) {
+      if (!supportsDictationAudio(model)) {
         throw new Error("Dictation audio is unavailable for this route. Send again as text.");
       }
       if (!isRecord(payload) || !Array.isArray(payload.input)) {

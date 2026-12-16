@@ -8,12 +8,12 @@ import {
   providerToolResultObserver,
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
+import { modelDictationRecording } from "../transports/dictation.js";
 import {
   isNativeOpenAIEndpoint,
   usesNativeOpenAICodexResponsesBackend,
 } from "../transports/openai-completions-compat.js";
 import {
-  responsesDictationRecording,
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,
 } from "../transports/openai-responses-contracts.js";
@@ -345,7 +345,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       }),
     });
     if (terminal) {
-      responsesDictationRecording.get(options)?.onCompleted();
+      modelDictationRecording.get(options)?.onCompleted();
     }
     finalizeTransportStream({ stream, output, signal: options?.signal });
   } catch (error) {

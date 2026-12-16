@@ -90,7 +90,9 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
           ...resolved,
           model: {
             ...resolved.model,
-            params: { dictationAudio: resolved.model.id !== "text-only" },
+            api: "openai-responses",
+            params: { dictationAudio: true },
+            catalogInput: resolved.model.id === "text-only" ? ["text"] : ["text", "audio"],
           },
         };
       });

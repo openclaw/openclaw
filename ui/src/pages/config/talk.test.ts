@@ -117,6 +117,22 @@ async function readyTalk(options: TalkMutationHarnessOptions = {}) {
   return harness;
 }
 
+it("keeps transcript audio off inside collapsed Advanced Dictation after the chimes", async () => {
+  const { page } = await readyTalk();
+  const audio = page.querySelector<HTMLInputElement>('[id="local.dictationIncludeAudio"] input')!;
+  const disclosure = audio.closest("details")!;
+  const summary = disclosure.querySelector("summary")!;
+  expect(rowTitle(summary)).toBe("Advanced Dictation");
+  expect(disclosure.open).toBe(false);
+  expect(
+    page.querySelector('[id="local.talkChimeReply"]')!.compareDocumentPosition(disclosure) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  summary.click();
+  expect(disclosure.open).toBe(true);
+  expect(audio.checked).toBe(false);
+});
+
 it("keeps Reply unchecked and disabled until split mode resolves without saving a preference", async () => {
   const { page: connectedPage, runtimeConfig } = createTalkMutationHarness();
   const page = mountTalkPage(connectedPage.context, {});

@@ -28,6 +28,7 @@ import {
   GOOGLE_VIDEO_SLOT_OMISSION,
   materializeGoogleVideoSlots,
   prepareFinalModelRequestJson,
+  prepareGoogleDictation,
   type GoogleVideoSlots,
   requiresGoogleToolCallId,
   convertGoogleTools,
@@ -359,7 +360,11 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
   const signal = attemptSignal?.signal ?? params.parentSignal;
   try {
     const wireJson = serializeGoogleRequest(params.request, params.videoSlots);
-    const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
+    const body = params.dictationBody
+      ? (await params.dictationBody(params.request)).body
+      : params.finalJson
+        ? await params.finalJson(wireJson)
+        : wireJson;
     if (typeof body !== "string") {
       assertGoogleRequestSize(body.byteLength);
     }
@@ -450,21 +455,21 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           : context;
         const videoSlots: GoogleVideoSlots = new Map();
         let params = buildGoogleGenerativeAiParams(model, providerContext, options, videoSlots);
-        const finalJson = prepareFinalModelRequestJson(
-          options,
-          routedContinuation
-            ? (payload) => {
-                const finalized = finalizeGoogleContinuationRequest(payload, {
-                  model: canonicalModel,
-                  url: clawRouterRequestUrl,
-                  headers: continuationHeaders,
-                  options,
-                });
-                continuation = finalized.continuation;
-                return finalized.request;
-              }
-            : undefined,
-        );
+        const dictation = prepareGoogleDictation(canonicalModel, options);
+        const finalize = routedContinuation
+          ? (payload: unknown) => {
+              const finalized = finalizeGoogleContinuationRequest(payload, {
+                model: canonicalModel,
+                url: clawRouterRequestUrl,
+                headers: continuationHeaders,
+                options,
+              });
+              continuation = finalized.continuation;
+              return finalized.request;
+            }
+          : undefined;
+        const dictationBody = dictation?.prepareBody(finalize);
+        const finalJson = dictation ? undefined : prepareFinalModelRequestJson(options, finalize);
         const nextParams = await applyProviderPayloadHook(options, params, canonicalModel);
         params = nextParams as GoogleGenerateContentRequest;
         const trustedVideoSlots: Record<string, unknown>[] = [];
@@ -566,6 +571,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             request,
             videoSlots: trustedVideoSlots,
             finalJson,
+            dictationBody,
             requireEof: routedContinuation,
           };
           const errorPrefix =
@@ -573,6 +579,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               ? "Google Vertex AI API error"
               : "Google Generative AI API error";
           const retryMs =
+            !dictation &&
             kind === "google-generative-ai" &&
             isOfficialGoogleAiStudioBaseUrl(model.baseUrl) &&
             (isGoogleGemini3ProModel(model.id) || isGoogleGemini3FlashModel(model.id))
@@ -606,14 +613,14 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             ? collectGoogleTransportApiKeys(model, options, apiKey)
             : [];
         const sse =
-          apiKeys.length > 0
+          !dictation && apiKeys.length > 0
             ? await executeWithApiKeyRotation({
                 provider: model.provider,
                 apiKeys,
                 transientRetry: providerOperationRetryConfig("read"),
                 execute: openSse,
               })
-            : await openSse(apiKey);
+            : await openSse(apiKeys[0] ?? apiKey);
         await consumeGoogleGenerateContentStream({
           chunks: continuation ? continuation.observe(sse.chunks, output) : sse.chunks,
           model: canonicalModel,
@@ -626,6 +633,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           normalizeModelId: (id) =>
             resolveGoogleModelPath(id.replace(GOOGLE_VERTEX_MODEL_RESOURCE_PREFIX, "")),
           resolveStopReason: mapStopReasonString,
+          onCompleted: dictation?.onCompleted,
         });
       } catch (error) {
         delete output.providerReplay;

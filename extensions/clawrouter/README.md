@@ -8,13 +8,11 @@ not cached in cooldown. Empty or unclassified 403 responses and key-wide failure
 (such as `proxy_key_revoked`) retain shared authentication-failure handling.
 
 Chat discovery uses the selected endpoint's versioned native capability facts
-for text/image input, context size, prompt threshold, and output ceiling. Facts
-from another endpoint do not transfer to the selected transport. Audio, video,
-and JSON input declarations do not enable those transports in chat. Control UI
-dictation can send a WAV alongside text on the verified GPT-6.3 Astra route
-when native model identity matches an eligible unified Responses offer. This
-does not enable general audio attachments. The router's
-pricing output cap still bounds the requested output; older catalogs without
+for input modalities, context size, prompt threshold, and output ceiling.
+Control UI dictation can send a WAV alongside text when the selected Responses,
+Chat Completions, or streaming GenerateContent endpoint lists both inputs.
+Facts from another endpoint do not transfer. This does not enable general
+audio attachments. The router's pricing output cap still bounds the requested output; older catalogs without
 endpoint facts retain the existing fallback behavior.
 
 Fusion is a virtual chat provider. Discovery accepts `clawrouter/fusion` at

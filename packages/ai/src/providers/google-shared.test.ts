@@ -2,6 +2,7 @@ import { FinishReason, GenerateContentResponse, type Part } from "@google/genai"
 import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
+import { bindModelInputMessage, modelDictationRecording } from "../transports/dictation.js";
 import { withProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, AssistantMessageEvent, Context, UserMessage } from "../types.js";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../utils/system-prompt-cache-boundary.js";
@@ -89,6 +90,46 @@ const usageChunk = (usageMetadata: GenerateContentResponse["usageMetadata"], ter
   ...(terminal ? finished() : {}),
   usageMetadata,
 });
+
+it.each([true, false])(
+  "sends SDK dictation once and completes only on success (%s)",
+  async (success) => {
+    const source = user("hello");
+    const options = { apiKey: "test-key", onPayload: vi.fn((_payload: unknown) => undefined) };
+    const onCompleted = vi.fn();
+    modelDictationRecording.set(options, {
+      matchesInput: bindModelInputMessage(source),
+      take: vi.fn<() => string | undefined>().mockReturnValueOnce("YQ=="),
+      onCompleted,
+    });
+    googleSdk.generateContentStream.mockClear().mockImplementationOnce(async function* () {
+      if (!success) {
+        throw new Error("send failed");
+      }
+      yield response(finished([textPart("ok")]));
+    });
+    const send = () =>
+      streamGoogle(
+        { ...model, catalogInput: ["text", "audio"] },
+        { messages: [source] },
+        options,
+      ).result();
+    expect((await send()).stopReason).toBe(success ? "stop" : "error");
+    expect(onCompleted).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(options.onPayload.mock.calls[0]?.[0]).not.toHaveProperty("contents.0.parts.1");
+    expect(googleSdk.generateContentStream.mock.calls[0]?.[0]).toMatchObject({
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: "hello" }, { inlineData: { mimeType: "audio/wav", data: "YQ==" } }],
+        },
+      ],
+      config: { httpOptions: { retryOptions: { attempts: 1 } } },
+    });
+    expect((await send()).errorMessage).toContain("cannot be replayed");
+    expect(googleSdk.generateContentStream).toHaveBeenCalledTimes(1);
+  },
+);
 
 function lookupPart(args: Record<string, unknown> = {}, thoughtSignature?: string): Part {
   return {

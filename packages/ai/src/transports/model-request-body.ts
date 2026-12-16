@@ -1,3 +1,9 @@
+export {
+  bindModelInputMessage,
+  modelDictationRecording,
+  supportsDictationAudio,
+} from "./dictation.js";
+
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 

@@ -152,6 +152,7 @@ export function buildInlineProviderModels(
               ...(normalizeProviderId(trimmed) === "omlx" && input === undefined
                 ? {}
                 : {
+                    ...(input?.includes("audio") ? { catalogInput: input } : {}),
                     input: resolveProviderModelInput({
                       provider: trimmed,
                       modelId: model.id,

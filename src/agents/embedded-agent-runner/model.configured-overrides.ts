@@ -233,9 +233,10 @@ export function mergeCatalogInlineModel(
     readModelParams(inlineModel.params),
   );
   const sameRoute = modelTransportRoutesMatch(catalogModel, inlineModel);
-  const { thinkingLevelMap, ...catalogFields } = catalogModel;
+  const { thinkingLevelMap, catalogInput, ...catalogFields } = catalogModel;
   return {
     ...catalogFields,
+    ...(sameRoute && !inlineModel.input && catalogInput ? { catalogInput } : {}),
     ...(sameRoute && thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...inlineModel,
     ...(normalizeProviderId(inlineModel.provider) === "omlx" && inlineModel.input === undefined
@@ -543,6 +544,7 @@ export function applyConfiguredProviderOverrides(params: {
   const {
     contextWindowSource,
     thinkingLevelMap: _discoveredMap,
+    catalogInput: _catalogInput,
     ...discoveredSizing
   } = discoveredModel ?? {};
   const matchingDiscovery =
@@ -583,6 +585,7 @@ export function applyConfiguredProviderOverrides(params: {
       ? catalogModel
       : undefined;
   const base = !selectedCatalogModel && matchingDiscovery ? matchingDiscovery : matchingCatalog;
+  const catalogInput = metadataOverrideModel?.input ?? base?.catalogInput;
   const inheritEfforts =
     base &&
     matchingCatalog &&
@@ -703,6 +706,9 @@ export function applyConfiguredProviderOverrides(params: {
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
           input: normalizedInput,
+          ...(catalogInput && (catalogInput.includes("audio") || !metadataOverrideModel?.input)
+            ? { catalogInput }
+            : {}),
           cost: normalizeResolvedPricing(
             mergeModelCost(
               discoveredModel?.cost ?? configuredStaticCatalogModel?.cost,

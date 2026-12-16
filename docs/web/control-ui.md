@@ -764,9 +764,16 @@ Switching the file or session cancels a pending read.
 ## Include dictation audio in chat
 
 Dictation sends text only by default. To send the original recording as well,
-turn on **Settings > Talk > Dictation > Transcript + audio**. Start with an empty draft
-in an idle, supported local chat. Send while dictating or stop and review the
-transcript first. The microphone indicator shows when audio is included.
+open **Settings > Talk > Advanced Dictation** and turn on **Transcript + audio**.
+Start with an empty draft in an idle local chat using the OpenClaw runtime.
+Send while dictating or stop and review the transcript first. The microphone
+indicator shows when audio is included.
+
+The selected model must list both text and audio **input** on a supported route:
+Responses over HTTP, Chat Completions, or Gemini GenerateContent. A model that
+only transcribes speech or produces audio does not qualify. Uploads must be
+allowed. If routing changes to an unsupported model after you send, OpenClaw
+asks you to resend as text instead of silently dropping the recording.
 
 Editing the transcript discards the clip, even if you undo the edit. Recordings
 over 30 seconds and unsupported sessions use text only. The recording can include

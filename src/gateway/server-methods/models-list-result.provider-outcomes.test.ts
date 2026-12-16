@@ -394,67 +394,80 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
   expect(evaluateEntry).toHaveBeenCalledTimes(hostEvaluations);
 });
 
-it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {
-  const provider = "clawrouter";
-  const id = "openai/fixture";
-  const metadata = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
-        id: provider,
-        providers: [provider],
-        modelCatalog: { discovery: { clawrouter: "runtime" } },
-      },
-    ],
-  });
-  const registry = ModelRegistry.fromCapturedSources(
-    AuthStorage.inMemory(),
-    "/unused/models.json",
-    {
-      modelsJsonContents: null,
-      pluginMetadataSnapshot: metadata,
-      pluginCatalogs: [
+it.each([
+  ["openai-responses", true],
+  ["openai-completions", true],
+  ["google-generative-ai", true],
+  ["anthropic-messages", false],
+] as const)(
+  "publishes discovered audio inputs without widening runtime inputs for %s",
+  async (api, supported) => {
+    const provider = "clawrouter";
+    const id = "example/unknown-audio-model";
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
         {
-          pluginId: provider,
-          contents: JSON.stringify({
-            generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-            providers: {
-              clawrouter: {
-                api: "openai-responses",
-                baseUrl: "https://router.example/v1",
-                models: [{ id, input: ["text", "image", "audio"] }],
-              },
-            },
-          }),
+          id: provider,
+          providers: [provider],
+          modelCatalog: { discovery: { clawrouter: "runtime" } },
         },
       ],
-    },
-  );
-  expect(registry.find(provider, id)?.input).toEqual(["text", "image"]);
-  const snapshot = await buildPreparedModelCatalogSnapshot({
-    config: {},
-    agentDir: "/unused",
-    authCredentials: {},
-    models: registry.getAll(),
-    metadataSnapshot: metadata,
-    includeProviderPluginAugmentation: false,
-    providerOutcomes: [{ provider, status: "ready" }],
-  });
-  const context = createModelsListTestContext({
-    metadataSnapshot: metadata,
-    catalog: snapshot.entries,
-    catalogComplete: true,
-    preparedAuthStore: modelAuthStore({
-      "clawrouter:default": { type: "api_key", provider, key: "fixture" },
-    }),
-    catalogDiagnostics: { providerOutcomes: [{ provider, status: "ready" }] },
-  });
-  const respond = await requestModelsList(context, {
-    agentId: "main",
-    provider,
-    includeDetails: true,
-    refresh: true,
-  });
-  expect(respond.mock.calls[0]?.[1]).toMatchObject({
-    models: [{ provider, id, input: ["text", "image", "audio"] }],
-  });
-});
+    });
+    const registry = ModelRegistry.fromCapturedSources(
+      AuthStorage.inMemory(),
+      "/unused/models.json",
+      {
+        modelsJsonContents: null,
+        pluginMetadataSnapshot: metadata,
+        pluginCatalogs: [
+          {
+            pluginId: provider,
+            contents: JSON.stringify({
+              generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+              providers: {
+                clawrouter: {
+                  api,
+                  baseUrl: "https://router.example/v1",
+                  models: [{ id, input: ["text", "image", "audio"] }],
+                },
+              },
+            }),
+          },
+        ],
+      },
+    );
+    expect(registry.find(provider, id)?.input).toEqual(["text", "image"]);
+    const snapshot = await buildPreparedModelCatalogSnapshot({
+      config: {},
+      agentDir: "/unused",
+      authCredentials: {},
+      models: registry.getAll(),
+      metadataSnapshot: metadata,
+      includeProviderPluginAugmentation: false,
+      providerOutcomes: [{ provider, status: "ready" }],
+    });
+    const context = createModelsListTestContext({
+      metadataSnapshot: metadata,
+      catalog: snapshot.entries,
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({
+        "clawrouter:default": { type: "api_key", provider, key: "fixture" },
+      }),
+      catalogDiagnostics: { providerOutcomes: [{ provider, status: "ready" }] },
+    });
+    const respond = await requestModelsList(context, {
+      agentId: "main",
+      provider,
+      includeDetails: true,
+      refresh: true,
+    });
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({
+      models: [{ provider, id, input: ["text", "image", "audio"] }],
+    });
+    if (supported) {
+      expect(respond.mock.calls[0]?.[1]).toHaveProperty("models.0.dictationAudio", true);
+    } else {
+      expect(respond.mock.calls[0]?.[1]).not.toHaveProperty("models.0.dictationAudio");
+    }
+  },
+);

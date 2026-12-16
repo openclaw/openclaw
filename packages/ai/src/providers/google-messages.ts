@@ -1,6 +1,7 @@
 import type { Part } from "@google/genai";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import type { ProviderContext, ProviderModel, VideoContent } from "../provider-types.js";
+import { bindDictationInputPart } from "../transports/dictation.js";
 import {
   coerceTransportToolCallArguments,
   sanitizeTransportPayloadText,
@@ -120,7 +121,9 @@ export function projectGoogleMessages(params: {
           text: "Use this context to continue responding to the user's request.",
         });
       }
-      contents.push({ role: "user", parts: visibleParts });
+      const turn = { role: "user", parts: visibleParts };
+      bindDictationInputPart(msg, turn);
+      contents.push(turn);
     } else if (msg.role === "assistant") {
       const parts: GoogleContentPart[] = [];
       let sawFunctionCall = false;

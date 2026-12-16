@@ -3,7 +3,7 @@ import type { ResponseError, ResponseErrorEvent } from "openai/resources/respons
 import { expect, it } from "vitest";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { buildBaseOptions } from "../providers/simple-options.js";
-import { responsesDictationRecording } from "./openai-responses-contracts.js";
+import { modelDictationRecording, bindModelInputMessage } from "./dictation.js";
 import {
   requestBody,
   sseResponse as sse,
@@ -12,10 +12,7 @@ import {
   createResponsesStreamWithRecovery,
   prepareResponsesBody,
 } from "./openai-responses-replay-internal.js";
-import {
-  bindResponsesInputMessage,
-  convertResponsesMessages,
-} from "./openai-responses-replay-messages-internal.js";
+import { convertResponsesMessages } from "./openai-responses-replay-messages-internal.js";
 import { nextResponsesServiceTier as nextTier } from "./openai-responses-service-tier.js";
 import { completedResponse } from "./openai-stream-cases.test-support.js";
 
@@ -225,7 +222,7 @@ it("does not replay unrelated failures", () => {
 
 it("keeps the recording only for a definitively rejected ClawRouter tier", async () => {
   const routed = makeProviderModel("openai-responses", "clawrouter", "openai/gpt-6.3-astra", {
-    params: { dictationAudio: true },
+    catalogInput: ["text", "audio"],
     compat: { retryOnServiceTierNotAllowed: true },
   });
   const bodies: Record<string, unknown>[] = [];
@@ -244,8 +241,8 @@ it("keeps the recording only for a definitively rejected ClawRouter tier", async
   });
   const source = { role: "user" as const, content: "Hello", timestamp: 1 };
   const options = {};
-  responsesDictationRecording.set(options, {
-    matchesInput: bindResponsesInputMessage(source),
+  modelDictationRecording.set(options, {
+    matchesInput: bindModelInputMessage(source),
     take: () => "YQ==",
     onCompleted() {},
   });

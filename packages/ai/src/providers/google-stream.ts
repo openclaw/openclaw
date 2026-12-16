@@ -105,6 +105,7 @@ export async function consumeGoogleGenerateContentStream(params: {
   tools?: Tool[];
   stream: WritableTransportStream;
   signal?: AbortSignal;
+  onCompleted?: () => void;
   nextToolCallId: (name: string | undefined) => string;
   profile?: "sdk" | "managed";
   normalizeModelId?: (id: string) => string;
@@ -404,6 +405,7 @@ export async function consumeGoogleGenerateContentStream(params: {
     throw new Error("An unknown error occurred");
   }
 
+  params.onCompleted?.();
   params.output.usage.contextUsage ??= { state: "unavailable" };
   params.stream.push({
     type: "done",

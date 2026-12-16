@@ -1,3 +1,4 @@
+export { prepareGoogleDictation } from "../providers/google-dictation.js";
 export {
   buildGoogleGenerationConfig,
   buildGoogleSimpleThinking,

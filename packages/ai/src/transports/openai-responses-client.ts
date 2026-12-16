@@ -14,6 +14,7 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
+import { modelDictationRecording } from "./dictation.js";
 import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
@@ -26,7 +27,6 @@ import {
 import {
   AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS,
   OpenAIResponsesWebSocketPostDispatchError,
-  responsesDictationRecording,
   responsesServiceTierObserver,
   type OpenAIResponsesOptions,
 } from "./openai-responses-contracts.js";
@@ -150,7 +150,7 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        if (responsesDictationRecording.get(options) && (websocketMode || persistent)) {
+        if (modelDictationRecording.get(options) && (websocketMode || persistent)) {
           throw new Error("Dictation audio requires a standard HTTP Responses turn.");
         }
         const encodeBody = prepareResponsesBody(model, websocketMode ? undefined : options);
@@ -627,7 +627,7 @@ function createResponsesTransportExecutor(config: {
             continuationClaim.commit(continuationBaseline, terminal, dispatchedPreviousResponseId);
           }
           if (terminal) {
-            responsesDictationRecording.get(options)?.onCompleted();
+            modelDictationRecording.get(options)?.onCompleted();
           }
         } catch (error) {
           finishWebSocket?.({ keep: false });

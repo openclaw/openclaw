@@ -167,7 +167,10 @@ function parseCatalogInput(
     (modality): modality is "text" | "image" | "audio" =>
       modality === "text" ||
       modality === "image" ||
-      (api === "openai-responses" && modality === "audio"),
+      (modality === "audio" &&
+        (api === "openai-responses" ||
+          api === "openai-completions" ||
+          api === "google-generative-ai")),
   );
   return input.length > 0 ? input : ["text"];
 }
@@ -557,14 +560,6 @@ function buildRoutedModel(
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
-      ...(id === "openai/gpt-6.3-astra" &&
-      upstream === "gpt-6.3-astra" &&
-      responsesOffer?.url === `${rootUrl}/v1/responses` &&
-      responsesOffer.model?.upstream === upstream &&
-      nativeFacts?.family === "openai" &&
-      nativeFacts.input?.includes("text")
-        ? { dictationAudio: true }
-        : {}),
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,

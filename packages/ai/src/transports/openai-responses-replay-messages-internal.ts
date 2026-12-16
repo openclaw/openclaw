@@ -26,6 +26,7 @@ import {
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
+import { bindDictationInputPart } from "./dictation.js";
 import {
   isSafeResponsesReplayItemId,
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
@@ -186,31 +187,16 @@ function orderResponsesAsyncToolResults(source: Context["messages"]): Context["m
   return ordered;
 }
 
-const responsesInputSource = Symbol("openclaw.responsesInputSource");
-
-export function bindResponsesInputMessage(
-  source: Extract<Context["messages"][number], { role: "user" }>,
-): (input: unknown) => boolean {
-  const identity = {};
-  Object.defineProperty(source, responsesInputSource, { value: identity, enumerable: true });
-  return (input) =>
-    typeof input === "object" &&
-    input !== null &&
-    Reflect.get(input, responsesInputSource) === identity;
-}
-
 export function buildResponsesInputMessage(
   role: "user" | "system" | "developer",
   content: ResponseInputMessageContentList,
   source?: Extract<Context["messages"][number], { role: "user" }>,
 ): ResponseInputItem.Message {
-  const identity = source && Reflect.get(source, responsesInputSource);
-  return {
-    type: "message",
-    role,
-    content,
-    ...(identity ? { [responsesInputSource]: identity } : {}),
-  };
+  const message: ResponseInputItem.Message = { type: "message", role, content };
+  if (source) {
+    bindDictationInputPart(source, message);
+  }
+  return message;
 }
 
 export { createAssistantOutput as createOpenAIResponsesAssistantOutput } from "./assistant-output.js";

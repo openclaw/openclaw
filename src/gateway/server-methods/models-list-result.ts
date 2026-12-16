@@ -1,3 +1,4 @@
+import { supportsDictationAudio } from "@openclaw/ai/internal/model-request-body";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
   ModelChoice,
@@ -536,7 +537,7 @@ export async function prepareModelsListResult({
           ...preparedEntry,
           ...(projectedAvailability === true &&
           runtimeId === OPENCLAW_AGENT_RUNTIME_ID &&
-          entry.params?.dictationAudio === true &&
+          supportsDictationAudio(entry) &&
           (!route || (route.api === entry.api && route.baseUrl === entry.baseUrl))
             ? { dictationAudio: true as const }
             : {}),

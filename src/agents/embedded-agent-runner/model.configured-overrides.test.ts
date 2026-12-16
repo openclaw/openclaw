@@ -89,6 +89,7 @@ it.each(["provider", "model"] as const)(
       id: "gemini-3.8-flash",
       name: "Gemini Flash",
       api: "google-interactions",
+      catalogInput: ["text", "audio"],
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     };
     const resolved = applyConfiguredProviderOverrides({
@@ -118,6 +119,7 @@ it.each(["provider", "model"] as const)(
       providerMetadataOwners,
       runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
     });
+    expect(resolved?.catalogInput ?? resolved?.input).not.toContain("audio");
     expect(resolved).toMatchObject({
       id: model.id,
       api: "google-generative-ai",
