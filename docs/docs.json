@@ -3,6 +3,86 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/plugins/codex-harness-reference",
+      "destination": "/plugins/codex-harness"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime",
+      "destination": "/plugins/codex-harness"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/supervision",
+      "destination": "/plugins/codex-harness/supervision"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/app-server-transport",
+      "destination": "/plugins/codex-harness/app-server-transport"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/approval-and-sandbox",
+      "destination": "/plugins/codex-harness/approval-and-sandbox"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/auth",
+      "destination": "/plugins/codex-harness/auth"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/dynamic-tools",
+      "destination": "/plugins/codex-harness/dynamic-tools"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/timeouts",
+      "destination": "/plugins/codex-harness/timeouts"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/model-discovery",
+      "destination": "/plugins/codex-harness/model-discovery"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/restricted-turns",
+      "destination": "/plugins/codex-harness/restricted-turns"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/workspace-bootstrap-files",
+      "destination": "/plugins/codex-harness/workspace-bootstrap-files"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/recovery",
+      "destination": "/plugins/codex-harness/recovery"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/threads",
+      "destination": "/plugins/codex-harness/threads"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/replies",
+      "destination": "/plugins/codex-harness/replies"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/hooks",
+      "destination": "/plugins/codex-harness/hooks"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/sandbox-streaming",
+      "destination": "/plugins/codex-harness/sandbox-streaming"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/v1-support-contract",
+      "destination": "/plugins/codex-harness/v1-support-contract"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/permissions",
+      "destination": "/plugins/codex-harness/permissions"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/queue-and-feedback",
+      "destination": "/plugins/codex-harness/queue-and-feedback"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/compaction",
+      "destination": "/plugins/codex-harness/compaction"
+    },
+    {
       "source": "/start/teams",
       "destination": "/start/multiplayer"
     },
@@ -1812,7 +1892,35 @@
                           "plugins/codex-harness/commands",
                           "plugins/codex-harness/runtime-behavior",
                           "plugins/codex-harness/native-features",
-                          "plugins/codex-harness/troubleshooting"
+                          "plugins/codex-harness/troubleshooting",
+                          {
+                            "group": "Harness reference",
+                            "pages": [
+                              "plugins/codex-harness/app-server-transport",
+                              "plugins/codex-harness/approval-and-sandbox",
+                              "plugins/codex-harness/auth",
+                              "plugins/codex-harness/dynamic-tools",
+                              "plugins/codex-harness/model-discovery",
+                              "plugins/codex-harness/restricted-turns",
+                              "plugins/codex-harness/supervision",
+                              "plugins/codex-harness/timeouts",
+                              "plugins/codex-harness/workspace-bootstrap-files"
+                            ]
+                          },
+                          {
+                            "group": "Harness runtime",
+                            "pages": [
+                              "plugins/codex-harness/compaction",
+                              "plugins/codex-harness/hooks",
+                              "plugins/codex-harness/permissions",
+                              "plugins/codex-harness/queue-and-feedback",
+                              "plugins/codex-harness/recovery",
+                              "plugins/codex-harness/replies",
+                              "plugins/codex-harness/sandbox-streaming",
+                              "plugins/codex-harness/threads",
+                              "plugins/codex-harness/v1-support-contract"
+                            ]
+                          }
                         ]
                       },
                       "plugins/codex-native-plugins",
@@ -3010,41 +3118,6 @@
                 "group": "RPC and API",
                 "pages": [
                   "reference/rpc"
-                ]
-              },
-              {
-                "group": "Codex runtime reference",
-                "pages": [
-                  "plugins/codex-harness-reference",
-                  {
-                    "group": "Codex harness reference",
-                    "pages": [
-                      "plugins/codex-harness-reference/supervision",
-                      "plugins/codex-harness-reference/app-server-transport",
-                      "plugins/codex-harness-reference/approval-and-sandbox",
-                      "plugins/codex-harness-reference/auth",
-                      "plugins/codex-harness-reference/dynamic-tools",
-                      "plugins/codex-harness-reference/timeouts",
-                      "plugins/codex-harness-reference/model-discovery",
-                      "plugins/codex-harness-reference/restricted-turns",
-                      "plugins/codex-harness-reference/workspace-bootstrap-files"
-                    ]
-                  },
-                  "plugins/codex-harness-runtime",
-                  {
-                    "group": "Codex harness runtime",
-                    "pages": [
-                      "plugins/codex-harness-runtime/recovery",
-                      "plugins/codex-harness-runtime/threads",
-                      "plugins/codex-harness-runtime/replies",
-                      "plugins/codex-harness-runtime/hooks",
-                      "plugins/codex-harness-runtime/sandbox-streaming",
-                      "plugins/codex-harness-runtime/v1-support-contract",
-                      "plugins/codex-harness-runtime/permissions",
-                      "plugins/codex-harness-runtime/queue-and-feedback",
-                      "plugins/codex-harness-runtime/compaction"
-                    ]
-                  }
                 ]
               },
               {

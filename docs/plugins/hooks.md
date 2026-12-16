@@ -203,7 +203,7 @@ it afterward. Policies that require final system context must reject an absent
 `systemPrompt` or use an updated worker or a supported local runner.
 Do not rely on this hook as a Codex or Copilot input gate. Native tool,
 transcript, and compaction boundaries also differ. See
-[Codex hook boundaries](/plugins/codex-harness-runtime#hook-boundaries) and
+[Codex hook boundaries](/plugins/codex-harness/hooks#hook-boundaries) and
 [Agent harness plugins](/plugins/sdk-agent-harness).
 
 ### Before durable channel ingress

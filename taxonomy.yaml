@@ -10000,7 +10000,7 @@ surfaces:
           - docs/plugins/codex-harness.md
           - docs/concepts/models.md
           - docs/concepts/oauth.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/gateway/authentication.md
         search_anchors:
           - Canonical OpenAI Model Routing
@@ -10095,8 +10095,8 @@ surfaces:
             description: "Exact coverage for turn ordering within Thread Lifecycle."
         docs:
           - docs/plugins/codex-harness.md
-          - docs/plugins/codex-harness-runtime.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/runtime-behavior.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/plugins/codex-native-plugins.md
         search_anchors:
           - Native Codex App-server Harness
@@ -11622,7 +11622,7 @@ surfaces:
           - docs/gateway/sandboxing.md
           - docs/gateway/sandbox-vs-tool-policy-vs-elevated.md
           - docs/tools/multi-agent-sandbox-tools.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/gateway/config-tools.md
         search_anchors:
           - Sandbox Backends

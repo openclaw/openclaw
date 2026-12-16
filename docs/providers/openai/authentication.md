@@ -62,7 +62,7 @@ OpenClaw does not display SIWC quota or per-app usage.
 **OpenAI-hosted plugins through Codex require a grant with connector scopes.**
 OpenClaw Codex login does not grant plugin invocation: device-code login lacks
 `api.connectors.invoke`, and its browser fallback does not request that scope. For the native Codex harness, use a
-[native Codex browser sign-in or imported credential](/plugins/codex-harness-reference/auth#auth-and-environment-isolation)
+[native Codex browser sign-in or imported credential](/plugins/codex-harness/auth#auth-and-environment-isolation)
 whose grant includes `api.connectors.invoke`, then follow
 [native plugin setup](/plugins/codex-native-plugins). You may still need to
 connect the external account and get workspace permission. SIWC model access

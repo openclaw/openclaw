@@ -847,7 +847,7 @@ delegation, regardless of these tool denies.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
   `@openai/codex` `0.177.3` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
-  [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
+  [Newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned
   app-servers must report a parseable semantic version of `0.149.0` or newer.
   Newer versions continue with a compatibility warning and normal runtime
@@ -860,7 +860,7 @@ delegation, regardless of these tool denies.
 
 For auth precedence, environment isolation, custom app-server commands,
 model discovery, and the full config field list, see
-[Codex harness reference](/plugins/codex-harness-reference).
+[Codex plugin config fields](/plugins/codex-harness/config-fields).
 
 ## Quickstart
 
@@ -967,92 +967,48 @@ continuing high-volume automation. Account balances and quota percentages are
 not per-request billing receipts; `/status` and `/codex binding` do not establish
 the service tier or charge actually applied to a completed request.
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-Every section of the single-page version now lives on this page or on one of the
-nine child pages below. The anchors from the single-page version still resolve here.
+## Harness pages
 
-### Run Codex on another machine
+### Setup and operation
 
-[Run Codex on another machine](/plugins/codex-harness/placement) — Place Codex native execution on a paired device or a cloud worker.
+- <a id="run-codex-on-a-paired-device"></a><a id="run-codex-on-a-cloud-worker"></a>[Run Codex on another machine](/plugins/codex-harness/placement) — Place Codex native execution on a paired device or a cloud worker.
+- <a id="routing-and-model-selection"></a><a id="deployment-patterns"></a><a id="basic-codex-deployment"></a><a id="mixed-provider-deployment"></a><a id="fail-closed-codex-deployment"></a>[Codex routing and deployment](/plugins/codex-harness/routing) — Choose which OpenAI routes select Codex and shape the deployment around them.
+- <a id="configuration"></a><a id="restricted-turns-and-ring-zero"></a><a id="project-instructions"></a><a id="compaction"></a><a id="direct-api-long-context"></a>[Codex harness configuration](/plugins/codex-harness/configuration) — Codex harness config map, restricted turns, project instructions, compaction, and long context.
+- <a id="app-server-policy"></a><a id="native-approval-audit-evidence"></a><a id="auth-order"></a><a id="scheduled-app-authority"></a><a id="environment-isolation"></a><a id="local-testing-env-overrides"></a>[Codex app-server policy](/plugins/codex-harness/app-server) — App-server transport, approval posture, auth order, and environment isolation.
+- <a id="commands-and-diagnostics"></a><a id="shared-fast-mode-and-codex-fast-mode"></a><a id="inspect-codex-threads-locally"></a>[Codex commands and diagnostics](/plugins/codex-harness/commands) — The /codex command surface, Fast mode controls, and local thread inspection.
+- <a id="share-threads-with-codex-desktop-and-cli"></a><a id="supervise-codex-sessions"></a><a id="native-codex-plugins"></a><a id="computer-use"></a>[Native Codex state and features](/plugins/codex-harness/native-features) — Share native Codex threads, supervise sessions, and enable native plugins and Computer Use.
+- <a id="troubleshooting"></a>[Codex harness troubleshooting](/plugins/codex-harness/troubleshooting) — Symptoms and fixes for Codex harness selection, app-server, and memory problems.
 
-- <a id="run-codex-on-a-paired-device"></a>[Run Codex on a paired device](/plugins/codex-harness/placement#run-codex-on-a-paired-device)
-- <a id="run-codex-on-a-cloud-worker"></a>[Run Codex on a cloud worker](/plugins/codex-harness/placement#run-codex-on-a-cloud-worker)
+### Reference
 
-### Codex routing and deployment
+- <a id="config-fields"></a><a id="plugin-config-surface"></a>[Codex plugin config fields](/plugins/codex-harness/config-fields) — Top-level and appServer config fields for the Codex plugin.
+- <a id="app-server-transport"></a><a id="environment-overrides"></a>[Codex app-server transport](/plugins/codex-harness/app-server-transport) — App-server transport selection, the appServer field table, and local testing env overrides.
+- <a id="approval-and-sandbox-modes"></a><a id="sandboxed-native-execution"></a>[Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox) — YOLO and guardian approval presets, and sandboxed native execution paths.
+- <a id="auth-and-environment-isolation"></a>[Codex auth and environment isolation](/plugins/codex-harness/auth) — Codex auth selection order, credential handling, and environment isolation.
+- <a id="dynamic-tools"></a>[Codex dynamic tools](/plugins/codex-harness/dynamic-tools) — How OpenClaw dynamic tools are exposed to Codex app-server turns.
+- <a id="model-discovery"></a>[Codex model discovery](/plugins/codex-harness/model-discovery) — Codex app-server model discovery, offline hints, and catalog rules.
+- <a id="restricted-turns"></a>[Codex restricted turns](/plugins/codex-harness/restricted-turns) — When a tool policy restricts the Codex native surface, and what ring zero adds.
+- <a id="supervision"></a>[Codex session catalog and supervision](/plugins/codex-harness/supervision) — Native Codex session discovery and agent-facing supervision settings.
+- <a id="timeouts"></a><a id="turn-execution-and-settlement"></a>[Codex timeouts and turn settlement](/plugins/codex-harness/timeouts) — Dynamic tool timeout order, turn execution budgets, and local settlement.
+- <a id="workspace-bootstrap-files"></a>[Codex workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files) — Which workspace bootstrap files reach a Codex turn, and how they are carried.
 
-[Codex routing and deployment](/plugins/codex-harness/routing) — Choose which OpenAI routes select Codex and shape the deployment around them.
+### Runtime
 
-- <a id="routing-and-model-selection"></a>[Routing and model selection](/plugins/codex-harness/routing#routing-and-model-selection)
-- <a id="deployment-patterns"></a>[Deployment patterns](/plugins/codex-harness/routing#deployment-patterns)
-- <a id="basic-codex-deployment"></a>[Basic Codex deployment](/plugins/codex-harness/routing#basic-codex-deployment)
-- <a id="mixed-provider-deployment"></a>[Mixed provider deployment](/plugins/codex-harness/routing#mixed-provider-deployment)
-- <a id="fail-closed-codex-deployment"></a>[Require Codex for deployment](/plugins/codex-harness/routing#fail-closed-codex-deployment)
-
-### Codex harness configuration
-
-[Codex harness configuration](/plugins/codex-harness/configuration) — Codex harness config map, restricted turns, project instructions, compaction, and long context.
-
-- <a id="configuration"></a>[Configuration](/plugins/codex-harness/configuration#configuration)
-- <a id="restricted-turns-and-ring-zero"></a>[Restricted turns and ring zero](/plugins/codex-harness/configuration#restricted-turns-and-ring-zero)
-- <a id="project-instructions"></a>[Project instructions](/plugins/codex-harness/configuration#project-instructions)
-- <a id="compaction"></a>[Compaction](/plugins/codex-harness/configuration#compaction)
-- <a id="direct-api-long-context"></a>[Direct API long context](/plugins/codex-harness/configuration#direct-api-long-context)
-
-### Codex app-server policy
-
-[Codex app-server policy](/plugins/codex-harness/app-server) — App-server transport, approval posture, auth order, and environment isolation.
-
-- <a id="app-server-policy"></a>[App-server policy](/plugins/codex-harness/app-server#app-server-policy)
-- <a id="native-approval-audit-evidence"></a>[Native approval audit evidence](/plugins/codex-harness/app-server#native-approval-audit-evidence)
-- <a id="auth-order"></a>[Auth order](/plugins/codex-harness/app-server#auth-order)
-- <a id="scheduled-app-authority"></a>[Scheduled app authority](/plugins/codex-harness/app-server#scheduled-app-authority)
-- <a id="environment-isolation"></a>[Environment isolation](/plugins/codex-harness/app-server#environment-isolation)
-- <a id="local-testing-env-overrides"></a>[Local testing env overrides](/plugins/codex-harness/app-server#local-testing-env-overrides)
-
-### Codex plugin config fields
-
-[Codex plugin config fields](/plugins/codex-harness/config-fields) — Top-level and appServer config fields for the Codex plugin.
-
-- <a id="config-fields"></a>[Config fields](/plugins/codex-harness/config-fields#config-fields)
-
-### Codex commands and diagnostics
-
-[Codex commands and diagnostics](/plugins/codex-harness/commands) — The /codex command surface, Fast mode controls, and local thread inspection.
-
-- <a id="commands-and-diagnostics"></a>[Commands and diagnostics](/plugins/codex-harness/commands#commands-and-diagnostics)
-- <a id="shared-fast-mode-and-codex-fast-mode"></a>[Shared Fast mode and Codex fast mode](/plugins/codex-harness/commands#shared-fast-mode-and-codex-fast-mode)
-- <a id="inspect-codex-threads-locally"></a>[Inspect Codex threads locally](/plugins/codex-harness/commands#inspect-codex-threads-locally)
-
-### Codex runtime behavior
-
-[Codex runtime behavior](/plugins/codex-harness/runtime-behavior) — Dynamic tools, web search, image loading, turn liveness, and runtime boundaries.
-
-- <a id="dynamic-tools-and-web-search"></a>[Dynamic tools and web search](/plugins/codex-harness/runtime-behavior#dynamic-tools-and-web-search)
-- <a id="image-loader-ownership"></a>[Image loader ownership](/plugins/codex-harness/runtime-behavior#image-loader-ownership)
-- <a id="turn-liveness-and-timeouts"></a>[Turn liveness and timeouts](/plugins/codex-harness/runtime-behavior#turn-liveness-and-timeouts)
-- <a id="parallel-chats-and-thread-ownership"></a>[Parallel chats and thread ownership](/plugins/codex-harness/runtime-behavior#parallel-chats-and-thread-ownership)
-- <a id="runtime-boundaries"></a>[Runtime boundaries](/plugins/codex-harness/runtime-behavior#runtime-boundaries)
-
-### Native Codex state and features
-
-[Native Codex state and features](/plugins/codex-harness/native-features) — Share native Codex threads, supervise sessions, and enable native plugins and Computer Use.
-
-- <a id="share-threads-with-codex-desktop-and-cli"></a>[Share threads with Codex Desktop and CLI](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli)
-- <a id="supervise-codex-sessions"></a>[Supervise Codex sessions](/plugins/codex-harness/native-features#supervise-codex-sessions)
-- <a id="native-codex-plugins"></a>[Native Codex plugins](/plugins/codex-harness/native-features#native-codex-plugins)
-- <a id="computer-use"></a>[Computer Use](/plugins/codex-harness/native-features#computer-use)
-
-### Codex harness troubleshooting
-
-[Codex harness troubleshooting](/plugins/codex-harness/troubleshooting) — Symptoms and fixes for Codex harness selection, app-server, and memory problems.
-
-- <a id="troubleshooting"></a>[Troubleshooting](/plugins/codex-harness/troubleshooting#troubleshooting)
+- <a id="dynamic-tools-and-web-search"></a><a id="image-loader-ownership"></a><a id="turn-liveness-and-timeouts"></a><a id="parallel-chats-and-thread-ownership"></a><a id="runtime-boundaries"></a><a id="overview"></a><a id="media-and-delivery"></a>[Codex runtime behavior](/plugins/codex-harness/runtime-behavior) — Dynamic tools, web search, image loading, turn liveness, and runtime boundaries.
+- <a id="compaction-and-transcript-mirror"></a>[Codex compaction and transcript mirror](/plugins/codex-harness/compaction) — Native Codex compaction, the OpenClaw transcript mirror, and continuity projection.
+- <a id="hook-boundaries"></a>[Codex hook boundaries](/plugins/codex-harness/hooks) — Which hook layer owns each Codex turn event, and what the native hook relay can do.
+- <a id="native-permissions-and-mcp-elicitations"></a>[Codex native permissions and elicitations](/plugins/codex-harness/permissions) — Native permission decisions, remembered approvals, and MCP elicitation limits.
+- <a id="queue-steering"></a><a id="codex-feedback-upload"></a>[Codex queue steering and feedback upload](/plugins/codex-harness/queue-and-feedback) — Active-run queue steering on Codex turns and the Codex feedback upload path.
+- <a id="recovery-after-a-hard-gateway-stop"></a>[Codex process recovery](/plugins/codex-harness/recovery) — Codex app-server process cleanup after discovery timeouts and hard Gateway stops.
+- <a id="visible-replies-and-heartbeats"></a><a id="final-answers-after-settled-tool-work"></a>[Codex replies and final answers](/plugins/codex-harness/replies) — Visible reply delivery, scheduled turns, and bounded final-answer recovery.
+- <a id="experimental-sandbox-process-streaming"></a>[Codex sandbox process streaming](/plugins/codex-harness/sandbox-streaming) — Experimental native sandbox execution streaming and node-backed remote exec.
+- <a id="thread-bindings-and-model-changes"></a><a id="supervision-and-safe-continuation"></a>[Codex thread bindings and supervision](/plugins/codex-harness/threads) — How OpenClaw binds native Codex threads, changes models, and continues supervised sessions.
+- <a id="v1-support-contract"></a>[Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract) — What is and is not supported in Codex runtime v1, with the reason for each boundary.
 
 ## Related
 
-- [Codex harness reference](/plugins/codex-harness-reference)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
 - [Codex supervision](/plugins/codex-supervision)
 - [Native Codex plugins](/plugins/codex-native-plugins)
 - [Codex Computer Use](/plugins/codex-computer-use)

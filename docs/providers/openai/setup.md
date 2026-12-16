@@ -275,7 +275,7 @@ choose based on model access, hosted plugins, usage tracking, and permissions.
     existing native credential; the probe's selector is `--probe-profile`.
     A standalone `codex login`
     does not itself replace an OpenClaw-managed profile; see the
-    [Codex authentication reference](/plugins/codex-harness-reference/auth#auth-and-environment-isolation)
+    [Codex authentication reference](/plugins/codex-harness/auth#auth-and-environment-isolation)
     for the separate native user-home mode.
 
     Verify the intended model with a real request. A model listing or completed

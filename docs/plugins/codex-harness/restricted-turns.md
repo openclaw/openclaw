@@ -8,7 +8,7 @@ title: "Codex restricted turns"
 sidebarTitle: "Restricted turns"
 ---
 
-Which tool policies push a Codex turn onto the restricted native surface. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+Which tool policies push a Codex turn onto the restricted native surface. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Restricted turns
 

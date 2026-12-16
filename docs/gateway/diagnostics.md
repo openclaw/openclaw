@@ -1331,5 +1331,5 @@ new configuration; disabled or uninterested diagnostics skip heap sampling.
 - [Gateway protocol](/gateway/protocol/rpc-methods#rpc-method-families)
 - [Logging](/logging)
 - [OpenTelemetry export](/gateway/opentelemetry) - separate flow for streaming diagnostics to a collector
-- [Codex harness runtime](/plugins/codex-harness-runtime) - runtime boundaries, permissions, and diagnostics for the Codex harness
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior) - runtime boundaries, permissions, and diagnostics for the Codex harness
 - [Diagnostics flags](/diagnostics/flags) - the named flags that turn on extra logging for one subsystem without raising `logging.level` globally

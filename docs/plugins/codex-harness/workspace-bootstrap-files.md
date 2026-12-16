@@ -8,7 +8,7 @@ title: "Codex workspace bootstrap files"
 sidebarTitle: "Workspace bootstrap files"
 ---
 
-How `AGENTS.md`, persona, skills, and memory files reach a native Codex turn. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+How `AGENTS.md`, persona, skills, and memory files reach a native Codex turn. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Workspace bootstrap files
 
@@ -55,7 +55,7 @@ the intended base. When Codex configuration authors `model_instructions_file` or
 Ordinary incognito turns can reuse unchanged generic policy, but changed or emptied
 policy is rejected without sending another native turn or discarding the live
 conversation. Parent-local model-request instructions remain a separate surface.
-See [Hook boundaries](/plugins/codex-harness-runtime#hook-boundaries) for recovery.
+See [Hook boundaries](/plugins/codex-harness/hooks#hook-boundaries) for recovery.
 
 Codex normally handles `AGENTS.md` itself through native project-doc discovery.
 OpenClaw does not write synthetic Codex project-doc files or depend on Codex

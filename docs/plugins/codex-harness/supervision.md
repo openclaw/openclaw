@@ -8,7 +8,7 @@ title: "Codex session catalog and supervision"
 sidebarTitle: "Supervision"
 ---
 
-Native session discovery for the sidebar and the agent-facing supervision policy. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+Native session discovery for the sidebar and the agent-facing supervision policy. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Supervision
 

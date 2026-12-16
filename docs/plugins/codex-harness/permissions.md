@@ -7,7 +7,7 @@ title: "Codex native permissions and elicitations"
 sidebarTitle: "Permissions and elicitations"
 ---
 
-How native permission requests and MCP elicitations reach the OpenClaw approval flow. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+How native permission requests and MCP elicitations reach the OpenClaw approval flow. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Native permissions and MCP elicitations
 

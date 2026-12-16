@@ -8,7 +8,7 @@ title: "Codex routing and deployment"
 sidebarTitle: "Routing and deployment"
 ---
 
-Which effective routes select the Codex runtime, and the deployment shapes built on that policy. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+Which effective routes select the Codex runtime, and the deployment shapes built on that policy. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Routing and model selection
 

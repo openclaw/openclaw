@@ -9,7 +9,7 @@ title: "Native Codex state and features"
 sidebarTitle: "Native state and features"
 ---
 
-Opt-in features that connect an OpenClaw agent to native Codex state and Codex-owned capabilities. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+Opt-in features that connect an OpenClaw agent to native Codex state and Codex-owned capabilities. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Share threads with Codex Desktop and CLI
 
@@ -189,7 +189,7 @@ and [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 These rules describe the Codex connection's authentication, not credentials used
 by shell subprocesses or separately configured OpenClaw tools. For those
 boundaries, refresh failure handling, and explicit credential imports, see
-[Codex auth and environment isolation](/plugins/codex-harness-reference/auth).
+[Codex auth and environment isolation](/plugins/codex-harness/auth).
 
 ## Supervise Codex sessions
 
@@ -283,7 +283,7 @@ skips Computer Use setup and disables the installed Computer Use plugins for the
 thread. Shell, `view_image`, and browser tools stay, and the turn is not
 restricted. A legacy managed config that pins a Computer Use plugin on makes the
 turn fail before inference. An MCP server you added under your own name is not
-affected. See [Restricted turns](/plugins/codex-harness-reference/restricted-turns).
+affected. See [Restricted turns](/plugins/codex-harness/restricted-turns).
 
 ## Rich MCP forms
 

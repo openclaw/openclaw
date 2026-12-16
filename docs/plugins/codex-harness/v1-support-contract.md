@@ -7,7 +7,7 @@ title: "Codex runtime v1 support contract"
 sidebarTitle: "V1 support contract"
 ---
 
-The supported and unsupported surfaces for Codex runtime v1. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+The supported and unsupported surfaces for Codex runtime v1. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## V1 support contract
 

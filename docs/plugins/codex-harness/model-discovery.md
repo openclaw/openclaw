@@ -8,14 +8,14 @@ title: "Codex model discovery"
 sidebarTitle: "Model discovery"
 ---
 
-How the Codex model catalog is discovered, and what happens when discovery fails. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+How the Codex model catalog is discovered, and what happens when discovery fails. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Model discovery
 
 By default, the Codex plugin asks the app-server for available models. Model
 availability is owned by Codex app-server, so the list can change when
 OpenClaw upgrades the bundled `@openai/codex` version, when OpenClaw selects a
-[newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex),
+[newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex),
 or when a deployment points `appServer.command` at a different Codex binary.
 Availability can also be account-scoped. Use `/codex models` on a running
 gateway to see the live catalog for that harness and account.
@@ -32,7 +32,7 @@ from ChatGPT counts as a failed listing, so the last listed models stay.
 GPT-6.3 Astra requires Codex `0.177.0` or newer. A Codex-harness
 turn with an older version can fail and ask you to update Codex with
 `npm i -g @openai/codex` and restart the Gateway; OpenClaw then
-[selects the newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
+[selects the newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex).
 In Control UI, **Start a new session** on that failure opens a session on the
 OpenClaw harness that asks the agent to run the update. The OpenClaw harness
 runs these models without a Codex update.
@@ -122,7 +122,7 @@ on every request. Disable native session discovery with
 `sessionCatalog.enabled: false` when no native history should be imported.
 
 A model missing from the catalog keeps the normal native tool settings. If a specific
-Responses endpoint rejects grammar-format tools, see [Direct tools for a strict endpoint](/plugins/codex-harness-reference/dynamic-tools#direct-tools-for-a-strict-endpoint).
+Responses endpoint rejects grammar-format tools, see [Direct tools for a strict endpoint](/plugins/codex-harness/dynamic-tools#direct-tools-for-a-strict-endpoint).
 
 A custom endpoint is not automatically a supported Codex route. Explicit
 `agentRuntime.id: "codex"` does not bypass prepared-route compatibility or the
