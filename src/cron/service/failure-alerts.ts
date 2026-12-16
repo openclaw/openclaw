@@ -15,7 +15,6 @@ import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import {
   operatorRefusalGuidance,
-  operatorRefusalHashInput,
   readOperatorRefusalCause,
 } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -29,6 +28,7 @@ import {
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
@@ -547,9 +547,7 @@ function failureIncident(params: {
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
   const cause =
-    params.errorReason ??
-    params.failureNotificationDetail ??
-    operatorRefusalHashInput(params.error);
+    params.errorReason ?? params.failureNotificationDetail ?? cronFailureHashInput(params.error);
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
@@ -569,9 +567,9 @@ function failureIncident(params: {
   };
 }
 
-function streakErrorHashInput(
+function cronFailureHashInput(
   error: string | undefined,
-  detail: CronFailureNotificationDetail | undefined,
+  detail?: CronFailureNotificationDetail,
 ): string | undefined {
   // The typed script incident is already stable. Preserve legacy streak inputs without
   // changing the error stored in job state or history.
@@ -583,14 +581,14 @@ function streakErrorHashInput(
       }
       const message = error.slice(prefix.length).trimEnd();
       if (message === message.trimStart()) {
-        const legacyMessage = operatorRefusalHashInput(message);
+        const legacyMessage = cronRefusalHashInput(message);
         if (legacyMessage !== undefined && legacyMessage !== message) {
           return formatCronScriptFailure(detail.source, detail.code, legacyMessage);
         }
       }
     }
   }
-  return operatorRefusalHashInput(error);
+  return cronRefusalHashInput(error);
 }
 
 function recordErrorStreak(
@@ -603,7 +601,7 @@ function recordErrorStreak(
   const [streakCause, streakStart] = streak.split("@");
   const cause = sha256Hex(
     job.state.lastErrorReason ??
-      streakErrorHashInput(result.error, result.failureNotificationDetail) ??
+      cronFailureHashInput(result.error, result.failureNotificationDetail) ??
       "",
   );
   const kept = Number(streakStart);

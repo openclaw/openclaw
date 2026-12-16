@@ -8,6 +8,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import {
+  OperatorRefusalError,
   operatorRefusalText,
   refuseMissingCronPinnedAccount,
 } from "../../gateway/operator-refusal.js";
@@ -258,6 +259,28 @@ describe.each(["trigger", "payload"] as const)("wrapped %s refusals", (source) =
   );
 });
 
+it.each(["trigger", "payload"] as const)(
+  "keeps the legacy hash for a source refusal inside a typed %s failure",
+  (source) => {
+    const { job, apply } = outcomeFixture(startedAt);
+    const legacy = new CronOperatorSourceError(
+      new Error(
+        "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
+      ),
+    ).message;
+    const current = new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message;
+    const details = cronScriptFailureMetadata(source, "internal_error");
+    const diagnostic = " | Synthetic detail";
+    const legacyError = formatCronScriptFailure(source, "internal_error", legacy + diagnostic);
+    const currentError = formatCronScriptFailure(source, "internal_error", current + diagnostic);
+    apply({ status: "error", error: legacyError, ...details });
+    const signature = job.state.failureAlertIncident?.signature;
+    apply({ status: "error", error: currentError, ...details });
+    expect(job.state.failureAlertIncident?.signature).toBe(signature);
+    expect(job.state.lastError).toBe(currentError);
+  },
+);
+
 const sandboxRefusal = operatorRefusalText(
   "automation-script-source-unsupported",
   "authorize this script",
@@ -319,8 +342,15 @@ it.each([
     metadata: cronScriptFailureMetadata("payload", "internal_error"),
   },
   {
-    name: "operator-source recovery envelope",
-    error: new CronOperatorSourceError(new Error(sandboxRefusal)).message,
+    name: "operator-source recovery envelope with an unrelated cause",
+    error: new CronOperatorSourceError(
+      new Error("OpenClaw did not start this request. Provider unavailable."),
+    ).message,
+    metadata: { errorClassification: { kind: "permanent" } as const },
+  },
+  {
+    name: "unrelated leading text before a real operator-source envelope",
+    error: "Provider failed. " + new CronOperatorSourceError(new Error(sandboxRefusal)).message,
     metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
