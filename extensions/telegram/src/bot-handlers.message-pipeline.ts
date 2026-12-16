@@ -229,10 +229,7 @@ export function createTelegramMessagePipeline({
       const text = projectChannelCommandText(
         renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
       );
-      if (
-        parts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0) ||
-        (await hasExecutableCommand(text, readConfig(), commandOptions))
-      ) {
+      if (await hasExecutableCommand(text, readConfig(), commandOptions)) {
         return entries;
       }
     }

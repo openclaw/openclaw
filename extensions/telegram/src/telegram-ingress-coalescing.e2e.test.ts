@@ -414,6 +414,7 @@ describe("Telegram durable ingress coalescing", () => {
     "forward",
     "album",
     "slash path",
+    "leading slash path",
     "shortened fragment",
   ] as const)(
     "refreshes pre-flush edits for $0 without dispatching late edits",
@@ -440,7 +441,9 @@ describe("Telegram durable ingress coalescing", () => {
         ? `${"x".repeat(3993)}fix`
         : kind === "slash path"
           ? "Check the config in /etc/openclaw"
-          : "Monday";
+          : kind === "leading slash path"
+            ? "/tmp is the working directory"
+            : "Monday";
       const original = photo
         ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
         : kind === "forward"
@@ -463,7 +466,9 @@ describe("Telegram durable ingress coalescing", () => {
                 text,
                 ...(fragment && text === editedText
                   ? { entities: [{ type: "bold" as const, offset: 3993, length: 3 }] }
-                  : {}),
+                  : kind === "leading slash path"
+                    ? { entities: [{ type: "bot_command" as const, offset: 0, length: 4 }] }
+                    : {}),
               }),
         },
       });
@@ -471,7 +476,7 @@ describe("Telegram durable ingress coalescing", () => {
       try {
         await monitor.admit({ ...original, message });
         await monitor.waitForIdle();
-        if (kind !== "single DM" && kind !== "group") {
+        if (kind !== "single DM" && kind !== "group" && kind !== "leading slash path") {
           const second = photo
             ? photoUpdate({ updateId: 702, messageId: 2, caption: "Keep this" })
             : kind === "forward"
@@ -490,7 +495,7 @@ describe("Telegram durable ingress coalescing", () => {
         const turn = await withinTest(dispatched, signal);
         await monitor.waitForDeferredClaims();
         expect(turn.RawBody).toBe(
-          kind === "single DM" || kind === "group"
+          kind === "single DM" || kind === "group" || kind === "leading slash path"
             ? editedText
             : fragment
               ? `${"x".repeat(3993)}**fix**ture`
