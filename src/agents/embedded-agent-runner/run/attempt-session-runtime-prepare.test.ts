@@ -1236,7 +1236,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   it("prepares the session runtime in ownership-safe order and keeps prompt state live", async () => {
     const fixture = createFixture();
 
+    const preparePrompt = fixture.input.prepareSystemPrompt;
+    const recordPublishedSystemPrompt = vi.fn();
+    fixture.input.prepareSystemPrompt = async (...args) => ({
+      ...(await preparePrompt(...args)),
+      recordPublishedSystemPrompt,
+    });
     const result = await fixture.prepare();
+    expect(recordPublishedSystemPrompt).toHaveBeenCalledExactlyOnceWith("runtime prompt");
 
     expect(mocks.restoreProjections).toHaveBeenCalledWith(
       fixture.promptState.toolResults,
