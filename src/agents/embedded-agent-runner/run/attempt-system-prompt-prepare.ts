@@ -622,7 +622,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           ...promptInputs,
           embeddedSystemPrompt,
         });
-        const permissionNotice = buildPermissionNotice(mode);
+        const permissionNotice = permissionChanged ? buildPermissionNotice(mode) : undefined;
         const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
@@ -636,7 +636,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             (prompt, transform) => transform(prompt),
             nextSystemPrompt.systemPrompt,
           );
-          const systemPrompt = `${composed}\n\n${permissionNotice}`;
+          const systemPrompt = permissionNotice ? `${composed}\n\n${permissionNotice}` : composed;
           reportInputs.systemPrompt = systemPrompt.trim();
           reportInputs.skillsPrompt = nextSystemPrompt.skillsPrompt;
           Object.assign(

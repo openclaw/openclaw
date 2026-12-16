@@ -799,8 +799,8 @@ describe("buildAttemptSystemPrompt", () => {
             source: "test",
             handler: async () =>
               kind === "replace"
-                ? { systemPrompt: "Hook instructions" }
-                : { appendSystemContext: "Hook instructions" },
+                ? { systemPrompt: "Hook instructions", toolsAllow: ["read"] }
+                : { appendSystemContext: "Hook instructions", toolsAllow: ["read"] },
           },
         ],
       });
@@ -818,6 +818,7 @@ describe("buildAttemptSystemPrompt", () => {
       const fresh = async (permissionMode: EmbeddedRunAttemptParams["permissionMode"]) => {
         const fixture = await preparePermissionPrompt({ attemptOverrides: { permissionMode } });
         let systemPrompt = fixture.prepared.systemPromptText;
+        let effectiveTools = fixture.effectiveTools;
         await prepareEmbeddedAttemptPromptAssembly({
           attempt: { ...fixture.attempt, prompt: "Continue", runId: randomUUID() },
           activeSession: { messages: [] },
@@ -829,15 +830,26 @@ describe("buildAttemptSystemPrompt", () => {
           isRawModelRun: false,
           systemPromptText: systemPrompt,
           hasBaselineTools: () => true,
-          applyPromptBuildToolsAllow: () => fixture.effectiveTools.map((tool) => tool.name),
+          applyPromptBuildToolsAllow: (names) => {
+            effectiveTools = fixture.effectiveTools.filter(
+              (tool) => !names || names.includes(tool.name),
+            );
+            fixture.capabilityToolNames.clear();
+            for (const tool of effectiveTools) fixture.capabilityToolNames.add(tool.name);
+            return effectiveTools.map((tool) => tool.name);
+          },
           registerSystemPromptTransform: fixture.prepared.registerSystemPromptTransform,
           prepareSystemPrompt: async (current) =>
-            (await fixture.prepared.prepareToolPrompt!(fixture.effectiveTools))(current),
+            (await fixture.prepared.prepareToolPrompt!(effectiveTools))(current),
           setActiveSessionSystemPrompt: (value) => {
             systemPrompt = value;
           },
         });
-        return { fixture, systemPrompt: publish(systemPrompt, fixture.prepared.permissionNotice) };
+        return {
+          fixture,
+          effectiveTools,
+          systemPrompt: publish(systemPrompt, fixture.prepared.permissionNotice),
+        };
       };
       const first = await fresh("workspace");
       expect(first.systemPrompt).toContain("Hook instructions");
@@ -846,7 +858,7 @@ describe("buildAttemptSystemPrompt", () => {
       expect(idle.systemPrompt).toContain("permission mode is guarded");
       expect(idle.systemPrompt).not.toContain("permission mode is workspace");
       idle.fixture.attempt.permissionMode = "workspace";
-      const refresh = await idle.fixture.prepared.prepareToolPrompt!(idle.fixture.effectiveTools, {
+      const refresh = await idle.fixture.prepared.prepareToolPrompt!(idle.effectiveTools, {
         permissionChanged: true,
       });
       const live = publish(refresh(idle.systemPrompt), refresh.permissionNotice);
