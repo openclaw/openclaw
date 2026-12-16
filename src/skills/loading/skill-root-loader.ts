@@ -416,7 +416,11 @@ export function loadWorkspaceSkillSourceEntries(
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
   const pluginOrders = new Map(roots.map((root) => [root.dir, -1]));
   const pluginFiles: RankedPluginFile[] = [];
-  const agentRoots = plan.roots.filter((root) => root.tier === "workshop");
+  const agentRoots = plan.roots.flatMap((root) =>
+    root.tier === "workshop"
+      ? [root, ...(root.otherOwnerDirs ?? []).map((dir) => ({ dir, pluginId: undefined }))]
+      : [],
+  );
   const agentIdentities = new Map(
     agentRoots.length > 1 && agentRoots.some((root) => root.pluginId === "skill-workshop")
       ? agentRoots.map((root) => {
@@ -464,7 +468,7 @@ export function loadWorkspaceSkillSourceEntries(
   };
 
   for (const [index, root] of plan.roots.entries()) {
-    const { tier, order, ...policy } = root;
+    const { tier, order, otherOwnerDirs: _otherOwnerDirs, ...policy } = root;
     const identity = agentIdentities.get(root);
     const input = {
       ...policy,

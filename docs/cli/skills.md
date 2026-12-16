@@ -414,9 +414,10 @@ change applies immediately and saves the previous version first. See
 
 Ordinary `skills list` and `skills info` include all valid direct skills in Skill
 Workshop’s own, unshared folder without a count cutoff. Grouped skills and other
-plugins’ per-agent folders keep their existing discovery limits. Per-file
-validation and eligibility requirements still apply. Deep security audit also
-includes these direct Workshop skills.
+plugins’ per-agent folders keep their existing discovery limits, including folders
+shared with a disabled installed plugin. Per-file validation and eligibility
+requirements still apply. Deep security audit also includes these direct Workshop
+skills.
 
 ```bash
 openclaw skills workshop list

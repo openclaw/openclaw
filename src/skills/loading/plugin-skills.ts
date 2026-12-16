@@ -113,24 +113,36 @@ export function capturePluginSkillContributions(params: {
 export function capturePluginAgentSkillsDirs(params: {
   config?: OpenClawConfig;
   metadataSnapshot: PluginMetadataSnapshot;
-}): { dirName: string; pluginId?: string }[] {
+}): { dirName: string; pluginId?: string; otherOwnerDirNames?: string[] }[] {
   const contributions = iteratePluginRootContributions({
     metadataSnapshot: params.metadataSnapshot,
     config: params.config ?? {},
     contribution: "agentSkillsDir",
   });
-  const directories = new Map<string, { dirName: string; pluginId?: string }>();
-  for (const { record, roots } of contributions) {
-    for (const dirName of roots) {
-      const existing = directories.get(dirName);
-      if (!existing) {
-        directories.set(dirName, { dirName, pluginId: record.id });
-      } else if (existing.pluginId !== record.id) {
-        delete existing.pluginId;
-      }
+  const activeDirs = new Set([...contributions].flatMap(({ roots }) => roots));
+  const owners = new Map<string, string | undefined>();
+  for (const record of params.metadataSnapshot.manifestRegistry.plugins) {
+    const dirName = record.agentSkillsDir;
+    if (!dirName) {
+      continue;
+    }
+    if (!owners.has(dirName)) {
+      owners.set(dirName, record.id);
+    } else if (owners.get(dirName) !== record.id) {
+      owners.set(dirName, undefined);
     }
   }
-  return [...directories.values()];
+  const otherOwnerDirNames = [...owners.keys()].filter((dirName) => !activeDirs.has(dirName));
+  return [...activeDirs].map((dirName) => {
+    const entry: ReturnType<typeof capturePluginAgentSkillsDirs>[number] = {
+      dirName,
+      pluginId: owners.get(dirName),
+    };
+    if (entry.pluginId === "skill-workshop" && otherOwnerDirNames.length) {
+      entry.otherOwnerDirNames = otherOwnerDirNames;
+    }
+    return entry;
+  });
 }
 
 export function resolvePluginAgentSkillsDirs(params: {
