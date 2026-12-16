@@ -20,7 +20,7 @@ import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
-import { readToolGrant } from "../../shared/tool-grant.js";
+import { exactToolGrant, isExactToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
 import {
   normalizeAcceptedSessionSpawnResult,
@@ -52,6 +52,7 @@ import {
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
+import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
@@ -318,6 +319,14 @@ export async function openHarnessToolLoopback(params: {
     }
     const minted = await mintCliMcpClientGrant(projection.params, agentId, {
       ...mcpGrant,
+      ...(isExactToolGrant(runtimeToolsAllowPolicy) && {
+        sessionEventSourcePolicy: {
+          toolsAllow: intersectRuntimeToolGrants(
+            runtimeToolsAllowPolicy,
+            exactToolGrant(mcpGrant.context.toolsAllow ?? []),
+          ),
+        },
+      }),
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
       preparedSandbox: projection.preparedSandbox,

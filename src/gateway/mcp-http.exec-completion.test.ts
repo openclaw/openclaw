@@ -18,6 +18,7 @@ import { setRawCliBackendForPrepareTest } from "../agents/cli-runner/prepare-mcp
 import { prepareCliRunContext } from "../agents/cli-runner/prepare.js";
 import * as preparation from "../agents/cli-runner/prepare.test-support.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
+import { openHarnessToolLoopback } from "../agents/harness/host-tool-loopback.js";
 import "../auto-reply/dispatch.js";
 import { prewarmConfigDrivenReplyRuntime } from "../auto-reply/reply/get-reply-from-config.runtime.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-batch.js";
@@ -30,6 +31,7 @@ import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
+import { exactToolGrant, projectToolGrant } from "../shared/tool-grant.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import * as testState from "../test-utils/openclaw-test-state.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
@@ -268,6 +270,72 @@ it.for<[string, string, string, string, string[] | undefined]>([
     }
   },
 );
+
+it("preserves an exact native tool grant on a background completion turn", async ({ signal }) => {
+  const sessionId = "native-exact";
+  const sessionKey = `agent:main:${sessionId}`;
+  const runId = `${sessionId}-source`;
+  sessionKeys.push(sessionKey);
+  const sessionEntry = {
+    sessionId,
+    lifecycleRevision: "original",
+    updatedAt: Date.now(),
+    sessionStartedAt: Date.now(),
+    permissionMode: "full" as const,
+  };
+  await replaceSessionEntry({ agentId: "main", sessionKey }, sessionEntry);
+  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "exec-completion-test");
+  admissions.push(admission);
+  const names = ["exec", "process", "session_status"];
+  const loopback = expectDefined(
+    await openHarnessToolLoopback({
+      attempt: {
+        agentId: "main",
+        sessionId,
+        sessionKey,
+        sessionEntry,
+        runId,
+        admittedRunContext: await admission.admit("embedded"),
+        workspaceDir: state.workspaceDir,
+        provider: "claude-cli",
+        modelId: "sonnet",
+        senderIsOwner: true,
+        ...projectToolGrant(exactToolGrant([...names])),
+      },
+      config,
+      signal,
+      assertActive: () => signal.throwIfAborted(),
+      options: { hostOwnedTools: ["exec", "process", "apply_patch"] },
+    }),
+    "native tool loopback",
+  );
+  const surfaces: ToolSurface[] = [];
+  using _ = vi.spyOn(cliExecution, "executePreparedCliRun").mockImplementation(async (wake) => {
+    wake.params.onExecutionPhase?.({ phase: "model_call_started" });
+    expect(wake.params.sessionKey).toBe(sessionKey);
+    surfaces.push(await readToolSurface(wake, signal));
+    return { text: "Completion observed." };
+  });
+  const receiptIndex = receipts.length;
+  try {
+    expect(loopback.toolNames.toSorted()).toEqual(names);
+    const response = await mcp.sendLoopbackToolCall({
+      headers: loopback.headers,
+      name: "exec",
+      args: { command: "echo exec-completion-proof", background: true },
+    });
+    expect((await mcp.readOkMcpPayload(response)).result?.isError).toBe(false);
+    await withinTest(waitForExecScope(sessionKey), signal);
+    const receipt = expectDefined(receipts[receiptIndex], "native background completion");
+    await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
+      status: "completed",
+      executionStarted: true,
+    });
+    expect(surfaces).toEqual([{ native: [], mcp: names }]);
+  } finally {
+    await loopback.close();
+  }
+});
 
 it("keeps the original request's process custody across CLI loopback callbacks", async ({
   signal,
