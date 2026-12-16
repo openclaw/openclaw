@@ -334,8 +334,10 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       const agentId = followupRun.run.agentId;
       const storePath = context.storePath;
       const toModel = fallbackTransition.selectedModelRef;
-      let recorded = false;
+      let recorded =
+        toModel !== undefined && runResult.meta.modelFallbackTranscriptToModel === toModel;
       if (
+        !recorded &&
         runId &&
         runId.length <= 4096 &&
         fromModel &&

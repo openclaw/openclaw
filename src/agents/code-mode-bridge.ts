@@ -12,6 +12,7 @@ import { parseNodeList } from "../shared/node-list-parse.js";
 import type { NodeListNode } from "../shared/node-list-types.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { getBeforeToolCallFailureDisposition } from "./agent-tools.before-tool-call.js";
 import { redactCodeModeCatalogIds, type CodeModeCatalogProjection } from "./code-mode-catalog.js";
 import {
@@ -27,6 +28,7 @@ import {
 } from "./code-mode-session-store.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
+import { participationAllowsTool } from "./participation-ceiling.js";
 import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { formatSkillInstructions } from "./skill-instruction-result.js";
@@ -239,6 +241,12 @@ export async function runBridgeRequest(params: {
     }
     return binding;
   };
+  const participationCeiling = params.ctx.pluginExecutionAuthority?.participationCeiling;
+  const requireParticipantDiscovery = (global: string, tool: string) => {
+    if (participationCeiling && !participationAllowsTool(participationCeiling, tool)) {
+      throw new ToolInputError(`${global} needs ${tool}, which this participant can't use.`);
+    }
+  };
   const callOptions = () => ({
     recoverySurface: "catalog" as const,
     parentToolCallId: params.parentToolCallId,
@@ -253,6 +261,11 @@ export async function runBridgeRequest(params: {
       case "resultSave":
       case "resultLoad":
       case "resultDelete": {
+        if (sessionStoreRequest && participationCeiling) {
+          throw new ToolInputError(
+            "Code Mode store/load is unavailable on a participant's turn; the conversation carries context instead.",
+          );
+        }
         const sessionStore = sessionStoreRequest ? params.sessionStore : undefined;
         if (sessionStoreRequest && !sessionStore) {
           throw new ToolInputError(
@@ -287,6 +300,7 @@ export async function runBridgeRequest(params: {
         break;
       }
       case "search": {
+        requireParticipantDiscovery("catalog.search", "tool_search");
         const query = values[0];
         if (typeof query !== "string") {
           throw new ToolInputError("search query must be a string.");
@@ -338,6 +352,10 @@ export async function runBridgeRequest(params: {
         break;
       }
       case "describe": {
+        requireParticipantDiscovery(
+          values[1] === "declaration" ? "API.read" : "describe",
+          "tool_describe",
+        );
         const binding = catalogBinding(values[0], "describe");
         const described = await params.runtime.describe(binding.id, {
           includeMcp: false,
@@ -446,10 +464,12 @@ export async function runBridgeRequest(params: {
         break;
       }
       case "skillsList": {
+        const skillsSearch = params.ctx.catalogRef?.current?.entries.find(
+          (entry) => entry.source === "openclaw" && entry.name === "skills_search",
+        );
         if (
-          !catalogProjection.bindings.some(
-            (entry) => entry.source === "openclaw" && entry.name === "skills_search",
-          )
+          !skillsSearch ||
+          !catalogProjection.bindings.some((entry) => entry.id === skillsSearch.id)
         ) {
           throw new ToolInputError("skills_search is not available in this run.");
         }
@@ -460,6 +480,9 @@ export async function runBridgeRequest(params: {
           throw new ToolInputError(
             formatToolExecutionGatedMessage("skills_search", params.ctx.toolExecutionAllow),
           );
+        }
+        if (!isAgentToolExecutionAvailable(skillsSearch.tool)) {
+          throw new ToolInputError("skills.list needs skills_search, which this run can't call.");
         }
         const offset = values[0] ?? 0;
         if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {

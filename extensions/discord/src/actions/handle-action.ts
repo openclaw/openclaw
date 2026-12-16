@@ -378,7 +378,10 @@ async function dispatchDiscordMessageAction(
   }
 
   if (action === "sticker") {
-    const to = readStringParam(params, "to", { required: true });
+    const to = resolveDiscordAttachedOutboundTarget({
+      to: readTarget(["to", "target"]),
+      threadId: readStringParam(params, "threadId"),
+    });
     const stickerIds =
       readStringArrayParam(params, "stickerId", {
         required: true,
