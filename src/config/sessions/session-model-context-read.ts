@@ -6,8 +6,9 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { resolveFailedAssistantReplay } from "../../../packages/ai/src/replay-turn-classification.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
-import { createReplayAnswerPredicate } from "../../agents/embedded-agent-runner/replay-history-sanitization.js";
+import { createCompletedToolCallPredicate } from "../../agents/tool-call-shared.js";
 import {
   handoffRecord,
   isLateMedia,
@@ -69,7 +70,7 @@ function missingHandoffGoal(
     selected.find(({ entry }) => entry.type === "reset" || entry.type === "compaction")?.entry
       .seq ?? -1;
   let route: string | undefined;
-  let answers: ReturnType<typeof createReplayAnswerPredicate> | undefined;
+  let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
   for (let index = selected.length - 1; index >= 0; index--) {
     const source = selected[index]!.entry;
     if (source.seq <= boundary) {
@@ -85,14 +86,22 @@ function missingHandoffGoal(
     }
     const message = row.message;
     if (message.stopReason === "error" || message.stopReason === "aborted") {
-      answers ??= createReplayAnswerPredicate(
-        selected.flatMap(({ entry }) => {
-          const payload = payloads.get(entry);
-          return payload?.type === "message" ? [payload.message] : [];
-        }),
-      );
-      if (!answers(message)) {
+      if (resolveFailedAssistantReplay(message, { pairingAware: true }) === "drop") {
         continue;
+      }
+      const calls = Array.isArray(message.content)
+        ? message.content.filter((block) => block.type === "toolCall")
+        : [];
+      if (calls.length) {
+        completed ??= createCompletedToolCallPredicate(
+          selected.flatMap(({ entry }) => {
+            const payload = payloads.get(entry);
+            return payload?.type === "message" ? [payload.message] : [];
+          }),
+        );
+        if (!calls.some(completed)) {
+          continue;
+        }
       }
     }
     const current = `${message.provider}/${message.model}`;
