@@ -60,7 +60,8 @@ export function androidReleaseCommandFacts(
     const failedDownload = /\bat org\.gradle\.wrapper\.Download\.downloadInternal\(/u.test(output);
     const wrapper = args.includes("--version") || failedDownload;
     const download = wrapper && /Downloading (?:from )?(https?:\/\/\S+)/iu.exec(output)?.[1];
-    if (failedDownload && download && distributionUrl.test(download)) {
+    const networkFailure = /\b(?:java\.net|javax\.net\.ssl)\.\w+Exception:/u.test(output);
+    if (failedDownload && networkFailure && download && distributionUrl.test(download)) {
       output += `\nCould not download ${download}`;
     }
     output = output.replace(
