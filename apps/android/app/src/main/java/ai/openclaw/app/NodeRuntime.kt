@@ -1750,7 +1750,13 @@ class NodeRuntime internal constructor(
       } catch (err: GatewayRequestRejected) {
         val error = err.gatewayError
         val reason = error.details?.reason
-        val code = if (method == "chat.send" && error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled") reason else error.code
+        val code =
+          when {
+            method != "chat.send" -> error.code
+            error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled" -> reason
+            error.code == "UNAVAILABLE" && reason == "chat-input-failed" -> reason
+            else -> error.code
+          }
         throw WearProxyGatewayException(code, error.message)
       } catch (_: GatewayRequestNotEnqueued) {
         // Only a definite pre-enqueue failure releases the watch's text for editing.

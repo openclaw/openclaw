@@ -1,4 +1,5 @@
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -222,7 +223,10 @@ export async function runEmbeddedAttemptPromptPhase(
     });
     runAbortController.signal.throwIfAborted();
     promptAssembly.assertHostActive?.();
-    if (attempt.operation !== "settled-tool-finalization") {
+    if (!skipPromptSubmission && attempt.operation !== "settled-tool-finalization") {
+      if (hookRunner?.hasHooks("before_agent_run", hookCtx)) {
+        await scheduledNoticePrompt(attempt.runId)?.();
+      }
       const block = await runBeforeAgentRunGate(
         hookRunner,
         {
@@ -299,6 +303,8 @@ export async function runEmbeddedAttemptPromptPhase(
       }
     }
 
+    const prepareNotice = scheduledNoticePrompt(attempt.runId);
+    let noticeHandoff: Promise<void> | undefined;
     const reserveTokens = settingsManager.getCompactionReserveTokens();
     const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
     let state: PromptPreflightState = {
@@ -310,7 +316,19 @@ export async function runEmbeddedAttemptPromptPhase(
         cacheTrace,
         diagnosticTrace,
         hookAgentId: sessionAgentId,
-        hookRunner,
+        hookRunner:
+          prepareNotice && hookRunner
+            ? {
+                hasHooks: hookRunner.hasHooks,
+                runLlmInput(event, context) {
+                  noticeHandoff = prepareNotice();
+                  return noticeHandoff.then(
+                    () => hookRunner.runLlmInput(event, context),
+                    () => undefined,
+                  );
+                },
+              }
+            : hookRunner,
         isRawModelRun,
         runTrace,
         streamStrategy,
@@ -329,6 +347,9 @@ export async function runEmbeddedAttemptPromptPhase(
         transcriptLeafId,
       }).skipPromptSubmission,
     };
+    if (noticeHandoff) {
+      await noticeHandoff;
+    }
     publishDispatchState(state);
 
     const fixedTokenPressure = state.skipPromptSubmission
@@ -424,6 +445,7 @@ export async function runEmbeddedAttemptPromptPhase(
           )
         : undefined;
       await submitEmbeddedAttemptPrompt({
+        beforePrompt: prepareNotice,
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
         registration: preparedStreamRuntime.stream.registration,

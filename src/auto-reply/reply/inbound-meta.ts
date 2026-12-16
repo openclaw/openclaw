@@ -523,7 +523,14 @@ export function buildInboundUserContext(
     const original = formatReply(replyToBody);
     blocks.push(original);
     const target = pending?.replyTarget;
-    if (replyToSender && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
+    if (
+      replyToSender &&
+      replyToId &&
+      target &&
+      (target.entry.messageId === replyToId ||
+        pending?.parts?.(target.entry)?.some((part) => part.id === replyToId)) &&
+      !metadata.is_quote
+    ) {
       replyTarget = {
         entry: target.entry,
         original,
@@ -633,14 +640,26 @@ export function buildInboundUserContext(
           ),
         ].join(", ");
       const formatLine = (body: string, captionInQuote?: boolean) => {
+        const remainingParts = captionInQuote
+          ? pending
+              ?.parts?.(entry)
+              ?.filter((part) => part.id !== replyToId || Boolean(part.structuredContext?.length))
+          : undefined;
+        const lastRemaining = remainingParts?.at(-1);
+        const historyMessageId = remainingParts?.length ? lastRemaining?.id : entry.messageId;
+        const historyTimestamp =
+          historyMessageId === entry.messageId ? entry.timestamp : lastRemaining?.timestamp;
         const line = formatChatWindowMessage(
           {
-            message_id: entry.messageId,
+            message_id: historyMessageId,
             sender: entry.sender,
-            timestamp_ms: entry.timestamp,
+            timestamp_ms: historyTimestamp,
             body,
-            media_type: mediaType() || undefined,
-            is_reply_target: captionInQuote,
+            media_type: historyMessageId === entry.messageId ? mediaType() || undefined : undefined,
+            is_reply_target:
+              captionInQuote &&
+              !remainingParts?.some((part) => part.id !== replyToId) &&
+              historyMessageId === replyToId,
           },
           envelope,
           Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),

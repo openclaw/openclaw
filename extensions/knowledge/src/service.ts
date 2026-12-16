@@ -23,9 +23,12 @@ import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
   assertMemoryImportPathsSelected,
+  dailyNoteClaims,
   hasMemorySourceSelection,
   importLanceDbMemories,
   listDailyMemoryPaths,
+  type PendingImportDates,
+  reconcileImportDates,
   resolveMemoryImportFile,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
@@ -421,6 +424,7 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
+            let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
             if (finishing && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
@@ -430,7 +434,7 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              await verifyMemoryImportSource(
+              source = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
@@ -438,7 +442,7 @@ export function createKnowledgeService(
               );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
-              const progress = api.runtime.state.openKeyedStoreV2<string>(
+              const progress = api.runtime.state.openKeyedStoreV2<string | PendingImportDates>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
@@ -447,7 +451,8 @@ export function createKnowledgeService(
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
+                const checkpoint = await progress.lookup(sourceKey);
+                if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
                 if (
@@ -479,24 +484,86 @@ export function createKnowledgeService(
                     };
                   }
                 }
+                const pendingKey = key(path + ":pending-dates");
+                const prior = path.startsWith("memory/")
+                  ? await progress.lookup(pendingKey)
+                  : undefined;
+                const sourceHash = source?.sha256;
+                const current =
+                  typeof prior === "object" &&
+                  (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
+                    ? prior
+                    : undefined;
+                const pending = current?.pendingDates ?? [];
+                const settled = new Set(current?.settledClaims);
                 let counts;
                 if (learning) {
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
-                  );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
-                  });
+                  const checked = dailyNoteClaims(path, learning);
+                  let results;
+                  if (checked.items.length) {
+                    const requestId = publicationRequestId(
+                      canonical(["memory-import", sourceKey, sha256, checked]),
+                    );
+                    const saved = await runtime.client.call("remember", access, {
+                      value: { ...checked, attribution: path, requestId },
+                    });
+                    if (
+                      saved.items.length !== checked.items.length ||
+                      (saved.receipt && saved.receipt.state !== "published")
+                    ) {
+                      throw new Error(
+                        `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                      );
+                    }
+                    results = saved.items;
+                    const inserted = saved.items.filter(
+                      (item) => item.status === "inserted" && !settled.has(item.id),
+                    ).length;
+                    counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                  }
                   if (
-                    saved.items.length !== learning.items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
+                    pending.length ||
+                    checked.items.length !== learning.items.length ||
+                    finishing.operation === "save"
                   ) {
-                    throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                    await reconcileImportDates(
+                      pending,
+                      learning,
+                      checked.items,
+                      results ?? [],
+                      settled,
+                      async (query) => {
+                        const found = await runtime.client.call("lookup", access, {
+                          query,
+                          kind: "page",
+                          limit: 10,
+                        });
+                        return found.outcome === "found" ? found.hits[0]!.record.id : query;
+                      },
+                      source?.offset,
                     );
                   }
-                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                }
+                if (
+                  pending.length ||
+                  (finishing.operation === "save" && path.startsWith("memory/"))
+                ) {
+                  await progress.register(pendingKey, {
+                    ...(sourceHash && { sourceHash }),
+                    pendingDates: pending,
+                    settledClaims: [...settled],
+                  });
+                } else if (prior) {
+                  await progress.delete(pendingKey);
+                }
+                if (pending.length) {
+                  return {
+                    completed: [],
+                    ...counts,
+                    unresolvedDate: true as const,
+                    nextAction:
+                      "Some items are still pending. Read the file again and resubmit the affected claims with corrected dates. Quote the relevant passage. Omit dates based only on the filename.",
+                  };
                 }
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
@@ -543,7 +610,9 @@ export function createKnowledgeService(
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             { ...result, sourceRoot, expectsLanceDb: savedMemories },
-            input.operation === "complete" ? input.file : undefined,
+            input.operation === "complete" || "unresolvedDate" in result
+              ? finishing?.file
+              : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );

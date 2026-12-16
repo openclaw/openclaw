@@ -273,7 +273,7 @@ export async function startOrResumeThread(
       changed: string,
       details?: Record<string, unknown>,
     ) => {
-      embeddedAgentLog.debug(`codex app-server ${changed} changed; starting a new thread`, {
+      embeddedAgentLog.info(`codex app-server ${changed} changed; starting a new thread`, {
         threadId: current.threadId,
         ...details,
       });

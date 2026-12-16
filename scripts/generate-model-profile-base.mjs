@@ -8,6 +8,10 @@ import {
 } from "agentprofiles";
 import JSON5 from "json5";
 import { format } from "oxfmt";
+import {
+  resolvePluginRuntimeFormat,
+  toPackageRuntimeEntry,
+} from "./lib/bundled-plugin-build-entries.mjs";
 
 const root = new URL("../", import.meta.url);
 const profileDir = "src/agents/model-profiles";
@@ -18,18 +22,59 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {import("./generate-model-profile-base.mjs").ProfileSource} ProfileSource */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
 
-// Keep the inventory explicit. Adding a YAML file alone must not publish a
-// default or expose a new built-in profile.
+const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
+const museDefault = /** @type {const} */ ({
+  provider: "meta",
+  runtime: "muse",
+  defaultThinkingLevels: [...museLevels, "max"],
+});
+
+// Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
+// order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
   ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_GPT5",
+    "extensions/openai/model-profiles/gpt-5.yml",
+    { selector: { classId: "openclaw:openai-gpt-5" } },
+  ],
+  [
+    "OPENAI",
+    "extensions/openai/model-profiles/openai.yml",
+    { selector: { classId: "openclaw:openai" } },
+  ],
+  [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis" },
+    {
+      provider: "azure-speech",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav"],
+    },
   ],
-  ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
-  ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
+  [
+    "GOOGLE_GEMINI_3_5_FLASH",
+    "extensions/google/model-profiles/gemini-3-5-flash.yml",
+    { provider: "google", canonicalModelId: "gemini-3.5-flash", defaultThinkingLevels: ["medium"] },
+  ],
+  [
+    "GOOGLE_GEMINI_3_7_FLASH",
+    "extensions/google/model-profiles/gemini-3-7-flash.yml",
+    { provider: "google", canonicalModelId: "gemini-3.7-flash", defaultThinkingLevels: ["medium"] },
+  ],
+  [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    "extensions/google/model-profiles/gemini-3-8-flash.yml",
+    { provider: "google", canonicalModelId: "gemini-3.8-flash", defaultThinkingLevels: ["medium"] },
+  ],
+  [
+    "GOOGLE_GEMINI_4_ARGON",
+    "extensions/google/model-profiles/gemini-4-argon.yml",
+    { provider: "google", canonicalModelId: "gemini-4-argon", defaultThinkingLevels: ["medium"] },
+  ],
   [
     "GOOGLE_BATCH_TRANSCRIPTION",
     "extensions/google/model-profiles/batch-transcription.yml",
@@ -38,6 +83,16 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:google-batch-transcription",
       mode: "batch",
+    },
+  ],
+  [
+    "GOOGLE_REALTIME_CONVERSATION",
+    "extensions/google/model-profiles/realtime-conversation.yml",
+    {
+      provider: "google",
+      task: "realtime",
+      classId: "openclaw:google-realtime-conversation",
+      mode: "conversation",
     },
   ],
   [
@@ -50,7 +105,26 @@ const profileSources = /** @type {const} */ ([
     "extensions/gradium/model-profiles/speech.yml",
     { provider: "gradium", task: "speech-synthesis", target: "host" },
   ],
-  ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
+  [
+    "OPENAI_GPT_LIVE_API",
+    "extensions/openai/model-profiles/gpt-live-api.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-api",
+      mode: "delegation",
+    },
+  ],
+  [
+    "OPENAI_GPT_LIVE_SUBSCRIPTION",
+    "extensions/openai/model-profiles/gpt-live-subscription.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-gpt-live-subscription",
+      mode: "delegation",
+    },
+  ],
   [
     "OPENAI_REALTIME_CONVERSATION",
     "extensions/openai/model-profiles/realtime-conversation.yml",
@@ -59,6 +133,9 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:openai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
+      createResponse: true,
+      interruptResponse: true,
     },
   ],
   [
@@ -70,7 +147,6 @@ const profileSources = /** @type {const} */ ([
       classId: "openclaw:openai-realtime-transcription",
     },
   ],
-  ["OPENAI", "extensions/openai/model-profiles/openai.yml"],
   [
     "OPENAI_BATCH_TRANSCRIPTION",
     "extensions/openai/model-profiles/batch-transcription.yml",
@@ -84,9 +160,23 @@ const profileSources = /** @type {const} */ ([
   [
     "OPENAI_SPEECH",
     "extensions/openai/model-profiles/speech.yml",
-    { provider: "openai", task: "speech-synthesis" },
+    { provider: "openai", task: "speech-synthesis", outputFormats: ["mp3", "opus", "wav"] },
   ],
-  ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
+  [
+    "ANTHROPIC_API_KEY",
+    "extensions/anthropic/model-profiles/api-key-cache.yml",
+    {
+      provider: "anthropic",
+      classId: "openclaw:anthropic-api-key-config",
+      fallback: "cacheRetention",
+      pluginOnly: true,
+    },
+  ],
+  [
+    "ANTHROPIC_OPUS_55",
+    "extensions/anthropic/model-profiles/opus-5-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5-5" } },
+  ],
   [
     "ELEVENLABS_REALTIME_TRANSCRIPTION",
     "extensions/elevenlabs/model-profiles/realtime-transcription.yml",
@@ -95,6 +185,7 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:elevenlabs-realtime-transcription",
       segmentation: "commit-strategy",
+      inputAudio: true,
     },
   ],
   [
@@ -102,11 +193,20 @@ const profileSources = /** @type {const} */ ([
     "extensions/elevenlabs/model-profiles/speech.yml",
     { provider: "elevenlabs", task: "speech-synthesis", speed: [0.7, 1.2] },
   ],
-  ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
+  [
+    "ANTHROPIC_SONNET_55",
+    "extensions/anthropic/model-profiles/sonnet-5-5.yml",
+    { selector: { classId: "openclaw:anthropic-sonnet-5-5" } },
+  ],
   [
     "XAI_SPEECH",
     "extensions/xai/model-profiles/speech.yml",
-    { provider: "xai", task: "speech-synthesis" },
+    {
+      provider: "xai",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav", "pcm", "mulaw", "alaw"],
+    },
   ],
   [
     "XAI_REALTIME_TRANSCRIPTION",
@@ -116,7 +216,13 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:xai-realtime-transcription",
       segmentation: "endpointing",
+      inputAudio: true,
     },
+  ],
+  [
+    "XAI_GROK_43",
+    "extensions/xai/model-profiles/grok-4-3.yml",
+    { provider: "xai", model: "grok-4.3", scope: "catalog" },
   ],
   [
     "MISTRAL_REALTIME_TRANSCRIPTION",
@@ -129,6 +235,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "AMAZON_BEDROCK_ERGO",
+    "extensions/amazon-bedrock/model-profiles/ergo.yml",
+    {
+      provider: "amazon-bedrock",
+      classId: "openclaw:amazon-bedrock-ergo",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "AMAZON_BEDROCK_CLAUDE",
     "extensions/amazon-bedrock/model-profiles/claude.yml",
     {
@@ -137,8 +252,26 @@ const profileSources = /** @type {const} */ ([
       fallback: "cacheRetention",
     },
   ],
-  ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
-  ["ANTHROPIC_OPUS_SONNET_5", "extensions/anthropic/model-profiles/opus-sonnet-5.yml"],
+  [
+    "MANTLE_CLAUDE",
+    "extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml",
+    {
+      provider: "amazon-bedrock-mantle",
+      classId: "openclaw:mantle-claude-effort",
+      defaultThinkingLevels: ["low", "medium", "high"],
+      pluginOnly: true,
+    },
+  ],
+  [
+    "ANTHROPIC_HAIKU_55",
+    "extensions/anthropic/model-profiles/haiku-5-5.yml",
+    { selector: { classId: "openclaw:anthropic-haiku-5-5" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_SONNET_5",
+    "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
+  ],
   [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
@@ -147,49 +280,212 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_SPEECH",
     "extensions/minimax/model-profiles/speech.yml",
-    { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
+    {
+      provider: "minimax",
+      task: "speech-synthesis",
+      speed: [0.5, 2],
+      outputFormats: ["mp3", "wav"],
+    },
   ],
-  ["VERCEL_CLAUDE_OPUS_4_6", "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml"],
-  ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
+  [
+    "VERCEL_CLAUDE_OPUS_4_6",
+    "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml",
+    { selector: { canonicalModelId: "anthropic/claude-opus-4.6" } },
+  ],
+  [
+    "MOONSHOT_KIMI_K3",
+    "extensions/moonshot/model-profiles/kimi-k3.yml",
+    { provider: "moonshot", model: "kimi-k3", scope: "catalog" },
+  ],
+  [
+    "MOONSHOT_KIMI_K3_1_PRO",
+    "extensions/moonshot/model-profiles/kimi-k3-1-pro.yml",
+    { provider: "moonshot", model: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"], scope: "catalog" },
+  ],
+  [
+    "MOONSHOT_KIMI_K2_7_CODE",
+    "extensions/moonshot/model-profiles/kimi-k2-7-code.yml",
+    {
+      provider: "moonshot",
+      model: ["kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
+      scope: "catalog",
+    },
+  ],
+  [
+    "PARTICLE_1",
+    "extensions/particle/model-profiles/particle-1.yml",
+    { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },
+  ],
+  [
+    "MINIMAX_M31_FLASH",
+    "extensions/minimax/model-profiles/m31-flash.yml",
+    { selector: { canonicalModelId: "MiniMax-M3.1-Flash" } },
+  ],
   [
     "MICROSOFT_SPEECH",
     "extensions/microsoft/model-profiles/speech.yml",
-    { provider: "microsoft", task: "speech-synthesis" },
+    { provider: "microsoft", task: "speech-synthesis", language: true },
   ],
-  ["MINIMAX_M3", "extensions/minimax/model-profiles/m3.yml"],
-  ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
+  [
+    "MINIMAX_M3",
+    "extensions/minimax/model-profiles/m3.yml",
+    { provider: "minimax", canonicalModelId: "MiniMax-M3", defaultThinkingLevels: ["adaptive"] },
+  ],
+  [
+    "KIMI_K3",
+    "extensions/kimi-coding/model-profiles/k3.yml",
+    { provider: "kimi", model: "k3", scope: "catalog" },
+  ],
+  [
+    "KIMI_K3_256K",
+    "extensions/kimi-coding/model-profiles/k3-256k.yml",
+    { provider: "kimi", model: "k3-256k", scope: "catalog" },
+  ],
+  [
+    "KIMI_K3_1_PRO",
+    "extensions/kimi-coding/model-profiles/k3-1-pro.yml",
+    { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
+  ],
+  [
+    "KIMI_CODING",
+    "extensions/kimi-coding/model-profiles/coding.yml",
+    { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
+  ],
+  [
+    "ZAI_GLM_52",
+    "extensions/zai/model-profiles/glm-5-2.yml",
+    { selector: { canonicalModelId: "glm-5.2" } },
+  ],
+  [
+    "BASETEN_DEEPSEEK_V41_FLASH",
+    "extensions/baseten/model-profiles/deepseek-v4-1-flash.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-deepseek-v4-1-flash",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "BASETEN_GLM_52",
+    "extensions/baseten/model-profiles/glm-5-2.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-glm-5-2",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "BASETEN_BINARY_TEMPLATE",
+    "extensions/baseten/model-profiles/binary-template.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-binary-template",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
   [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
   ],
   [
+    "MISTRAL_MEDIUM_3_5",
+    "extensions/mistral/model-profiles/medium-3-5.yml",
+    { provider: "mistral", model: "mistral-medium-3-5", scope: "catalog" },
+  ],
+  [
+    "MISTRAL_SMALL_4",
+    "extensions/mistral/model-profiles/small-4.yml",
+    {
+      provider: "mistral",
+      model: ["mistral-small-latest", "mistral-small-2603"],
+      scope: "catalog",
+    },
+  ],
+  [
+    "MISTRAL_LARGE_4",
+    "extensions/mistral/model-profiles/large-4.yml",
+    {
+      provider: "mistral",
+      model: ["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"],
+      scope: "catalog",
+    },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
-    { provider: "volcengine", task: "speech-synthesis" },
+    {
+      provider: "volcengine",
+      task: "speech-synthesis",
+      speed: [0.2, 3],
+      outputFormats: ["mp3", "opus"],
+    },
   ],
-  ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
+  [
+    "DEEPGRAM_REALTIME_TRANSCRIPTION",
+    "extensions/deepgram/model-profiles/realtime-transcription.yml",
+    {
+      provider: "deepgram",
+      task: "transcription",
+      classId: "openclaw:deepgram-realtime-transcription",
+      segmentation: "endpointing",
+    },
+  ],
+  [
+    "ZAI_GLM_53",
+    "extensions/zai/model-profiles/glm-5-3.yml",
+    {
+      selector: {
+        canonicalModelId: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+      },
+    },
+  ],
+  [
+    "ZAI_GLM_54",
+    "extensions/zai/model-profiles/glm-5-4.yml",
+    { provider: "zai", model: "glm-5.4", scope: "catalog" },
+  ],
   [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
-    { provider: "deepinfra", task: "speech-synthesis" },
+    {
+      provider: "deepinfra",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/deepinfra/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   [
-    "DEEPSEEK_V4_FLASH",
-    "extensions/deepseek/model-profiles/v4-flash.yml",
-    { provider: "deepseek", model: "deepseek-v4-flash" },
+    "QWEN_38_FLASH",
+    "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
+    { selector: { canonicalModelId: "qwen3.8-flash" } },
   ],
-  [
-    "DEEPSEEK_V4_PRO",
-    "extensions/deepseek/model-profiles/v4-pro.yml",
-    { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
-  ],
-  ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
+    { selector: { canonicalModelId: "deepseek-v4-pro" } },
   ],
-  ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
+  [
+    "VLLM_NEMOTRON_3_SUPER",
+    "extensions/vllm/model-profiles/nemotron-3-super.yml",
+    {
+      provider: "vllm",
+      canonicalModelId: "nemotron-3-super",
+      defaultThinkingLevels: ["off", "low"],
+    },
+  ],
+  [
+    "VLLM_REALTIME_CONVERSATION",
+    "extensions/vllm/model-profiles/realtime-conversation.yml",
+    {
+      provider: "vllm-omni-duplex",
+      task: "realtime",
+      classId: "openclaw:vllm-omni-duplex-conversation",
+      mode: "conversation",
+      audio: "pcm16-mono",
+    },
+  ],
   [
     "XAI_REALTIME_CONVERSATION",
     "extensions/xai/model-profiles/realtime-conversation.yml",
@@ -198,33 +494,175 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:xai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
     },
   ],
-  ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
-  ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
+  [
+    "QWEN_38_MAX",
+    "extensions/qwen/model-profiles/qwen-3-8-max.yml",
+    { selector: { canonicalModelId: "qwen3.8-max" } },
+  ],
+  [
+    "QWEN_TOKEN_PLAN_GLM_5_1",
+    "extensions/qwen/model-profiles/token-plan-glm-5-1.yml",
+    { selector: { canonicalModelId: "glm-5.1" } },
+  ],
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
-    { provider: "xiaomi", task: "speech-synthesis" },
+    {
+      provider: "xiaomi",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/xiaomi/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
-  ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
-  ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
-  ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
-  ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
+  [
+    "XIAOMI_MIMO_2_6_PRO",
+    "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+    { selector: { canonicalModelId: "mimo-v2.6-pro" } },
+  ],
+  [
+    "XIAOMI_MIMO_2_6_PRO_ULTRASPEED",
+    "extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml",
+    { selector: { canonicalModelId: "mimo-v2.6-pro-ultraspeed" } },
+  ],
+  [
+    "XIAOMI_MIMO_2_6_FLASH",
+    "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml",
+    { selector: { canonicalModelId: "mimo-v2.6-flash" } },
+  ],
+  [
+    "XIAOMI_MIMO_2_5",
+    "extensions/xiaomi/model-profiles/mimo-2-5.yml",
+    { selector: { canonicalModelId: "mimo-v2.5" } },
+  ],
+  [
+    "XIAOMI_MIMO_2_5_PRO",
+    "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
+    { selector: { canonicalModelId: "mimo-v2.5-pro" } },
+  ],
+  [
+    "QWEN_4_MAX",
+    "extensions/qwen/model-profiles/qwen-4-max.yml",
+    { selector: { canonicalModelId: "qwen4-max" } },
+  ],
+  [
+    "QWEN_TOKEN_PLAN_QWEN_38_MAX",
+    "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml",
+    { selector: { canonicalModelId: "qwen3.8-max" } },
+  ],
+  [
+    "QWEN_TOKEN_PLAN_QWEN_4_MAX",
+    "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml",
+    { selector: { canonicalModelId: "qwen4-max" } },
+  ],
+  [
+    "QWEN_TOKEN_PLAN_THINKING_ONLY",
+    "extensions/qwen/model-profiles/token-plan-thinking-only.yml",
+    {
+      provider: "qwen-token-plan",
+      classId: "openclaw:qwen-token-plan-thinking-only",
+      defaultThinkingLevels: ["low"],
+    },
+  ],
   [
     "INWORLD_SPEECH",
     "extensions/inworld/model-profiles/speech.yml",
     { provider: "inworld", task: "speech-synthesis" },
   ],
-  ["QWEN_TOKEN_PLAN_GLM_5", "extensions/qwen/model-profiles/token-plan-glm-5.yml"],
-  ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
-  ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
-  ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
-  ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml"],
+  [
+    "QWEN_TOKEN_PLAN_GLM_5",
+    "extensions/qwen/model-profiles/token-plan-glm-5.yml",
+    { selector: { canonicalModelId: "glm-5" } },
+  ],
+  [
+    "QWEN_TOKEN_PLAN_GLM_5_2",
+    "extensions/qwen/model-profiles/token-plan-glm-5-2.yml",
+    { selector: { canonicalModelId: "glm-5.2" } },
+  ],
+  [
+    "QWEN_TOKEN_PLAN_QWEN_38_FLASH",
+    "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml",
+    { selector: { canonicalModelId: "qwen3.8-flash" } },
+  ],
+  [
+    "META_MUSE_SPARK_1_3",
+    "extensions/meta/model-profiles/muse-spark-1.3.yml",
+    { ...museDefault, canonicalModelId: "muse-spark-1.3" },
+  ],
+  [
+    "META_MUSE_SPARK_STANDARD",
+    "extensions/meta/model-profiles/muse-spark-standard.yml",
+    {
+      ...museDefault,
+      canonicalModelId: [
+        "muse-spark-1.3-contributor",
+        "muse-spark-1.2",
+        "muse-spark-1.2-contributor",
+        "muse-spark-1.1",
+      ],
+      defaultThinkingLevels: museLevels,
+    },
+  ],
+  [
+    "META_MUSE_WONDER_1_0",
+    "extensions/meta/model-profiles/muse-wonder-1.0.yml",
+    { ...museDefault, canonicalModelId: "muse-wonder-1.0" },
+  ],
+  [
+    "OPENROUTER_DEEPSEEK_V4",
+    "extensions/openrouter/model-profiles/deepseek-v4.yml",
+    {
+      provider: "openrouter",
+      classId: "openclaw:openrouter-deepseek-v4",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "DEEPSEEK_V4_FLASH",
+    "extensions/deepseek/model-profiles/v4-flash.yml",
+    { provider: "deepseek", model: "deepseek-v4-flash" },
+  ],
+  [
+    "DEEPSEEK_V4_FLASH_VISION_EXP",
+    "extensions/deepseek/model-profiles/v4-flash-vision-exp.yml",
+    { provider: "deepseek", model: "deepseek-v4-flash-vision-exp", scope: "catalog" },
+  ],
+  [
+    "DEEPSEEK_V4_PRO",
+    "extensions/deepseek/model-profiles/v4-pro.yml",
+    { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ],
+  [
+    "TENCENT_TOKENHUB_HY4",
+    "extensions/tencent/model-profiles/tokenhub-hy4.yml",
+    { provider: "tencent-tokenhub", model: ["hy4", "hy4-flash"], scope: "catalog" },
+  ],
+  [
+    "TENCENT_TOKENPLAN_HY4",
+    "extensions/tencent/model-profiles/tokenplan-hy4.yml",
+    { provider: "tencent-tokenplan", model: ["hy4", "hy4-flash"], scope: "catalog" },
+  ],
+  [
+    "DEEPSEEK_FLASH",
+    "extensions/deepseek/model-profiles/flash.yml",
+    { provider: "deepseek", model: "deepseek-flash", scope: "catalog" },
+  ],
+  [
+    "CLAWROUTER_OPENAI_SPEECH",
+    "extensions/clawrouter/model-profiles/openai-speech.yml",
+    {
+      provider: "clawrouter",
+      task: "speech-synthesis",
+      classId: "openclaw:clawrouter-openai-speech",
+    },
+  ],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
-    { provider: "openrouter", task: "speech-synthesis" },
+    { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
   ],
 ]);
 
@@ -250,13 +688,14 @@ function audioContract(association) {
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
-function serverVadDefaults(vad, includeInterruptResponse = false) {
+function serverVadDefaults(vad, { createResponse = false, interruptResponse = false } = {}) {
   return {
     mode: "server-vad",
     threshold: vad?.threshold,
     prefixPaddingMs: vad?.prefixPaddingMs,
     silenceDurationMs: vad?.silenceDurationMs,
-    ...(includeInterruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
+    ...(createResponse ? { createResponse: vad?.createResponse } : {}),
+    ...(interruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
   };
 }
 
@@ -265,14 +704,26 @@ function serverVadDefaults(vad, includeInterruptResponse = false) {
  * @param {import("agentprofiles").ResolvedAgentProfileV2Common["behavior"]} behavior
  */
 function projectAudioDefaults(association, behavior) {
+  if (
+    "inputAudio" in association &&
+    (association.inputAudio !== true ||
+      association.task !== "transcription" ||
+      association.mode !== undefined ||
+      (association.segmentation !== "endpointing" &&
+        association.segmentation !== "commit-strategy"))
+  ) {
+    throw new Error(`Unsupported streaming audio association for ${association.provider}`);
+  }
   if (association.task === "speech-synthesis") {
     const { voice, speed, language, outputFormat } = behavior?.synthesis ?? {};
     if (association.language && (!language || language.trim() !== language)) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
     if (
-      association.outputFormats &&
-      (!outputFormat || !association.outputFormats.includes(outputFormat))
+      association.outputFormats !== undefined &&
+      (!Array.isArray(association.outputFormats) ||
+        !outputFormat ||
+        !association.outputFormats.includes(outputFormat))
     ) {
       throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
     }
@@ -300,13 +751,47 @@ function projectAudioDefaults(association, behavior) {
     }
     return { section: "synthesis", defaults: { ...defaults, speed } };
   }
+  if (association.task === "realtime" && association.mode === "delegation") {
+    const voice = behavior?.realtime?.voice;
+    if (!voice || voice.trim() !== voice) {
+      throw new Error(`Missing or invalid delegation voice for ${association.provider}`);
+    }
+    return { section: "realtime", mode: association.mode, defaults: { voice } };
+  }
   if (association.task === "realtime" && association.mode === "conversation") {
+    if (association.audio !== undefined) {
+      if (
+        association.audio !== "pcm16-mono" ||
+        association.inputTranscriptionModel !== undefined ||
+        association.createResponse !== undefined ||
+        association.interruptResponse !== undefined
+      ) {
+        throw new Error(`Unsupported realtime audio association for ${association.provider}`);
+      }
+      const { inputAudio, outputAudio } = behavior?.realtime ?? {};
+      for (const audio of [inputAudio, outputAudio]) {
+        if (
+          !audio ||
+          audio.encoding !== "pcm16" ||
+          audio.channels !== 1 ||
+          !Number.isInteger(audio.sampleRateHz) ||
+          audio.sampleRateHz < 8000 ||
+          audio.sampleRateHz > 48000
+        ) {
+          throw new Error(`Unsupported realtime audio defaults for ${association.provider}`);
+        }
+      }
+      return { section: "realtime", mode: association.mode, defaults: { inputAudio, outputAudio } };
+    }
     const { voice, inputTranscriptionModel, turnDetection } = behavior?.realtime ?? {};
     if (
       association.inputTranscriptionModel &&
       (!inputTranscriptionModel || inputTranscriptionModel.trim() !== inputTranscriptionModel)
     ) {
       throw new Error(`Missing or invalid input transcription model for ${association.provider}`);
+    }
+    if (association.createResponse && turnDetection?.createResponse === undefined) {
+      throw new Error(`Missing realtime response creation policy for ${association.provider}`);
     }
     if (association.interruptResponse && turnDetection?.interruptResponse === undefined) {
       throw new Error(`Missing realtime interruption policy for ${association.provider}`);
@@ -317,9 +802,7 @@ function projectAudioDefaults(association, behavior) {
       defaults: {
         ...(voice === undefined ? {} : { voice }),
         ...(association.inputTranscriptionModel ? { inputTranscriptionModel } : {}),
-        ...(turnDetection
-          ? { turnDetection: serverVadDefaults(turnDetection, association.interruptResponse) }
-          : {}),
+        ...(turnDetection ? { turnDetection: serverVadDefaults(turnDetection, association) } : {}),
       },
     };
   }
@@ -333,7 +816,18 @@ function projectAudioDefaults(association, behavior) {
     return { section: "transcription", mode: association.mode, defaults: { prompt: { text } } };
   }
   if (association.task === "transcription" && association.mode === undefined) {
-    const segmentation = behavior?.transcription?.segmentation;
+    const { inputAudio, segmentation } = behavior?.transcription ?? {};
+    // The relay forwards the mono telephony frames unchanged. A different profile
+    // format would label the same bytes as a different stream.
+    if (
+      (association.inputAudio ||
+        association.segmentation === "provider" ||
+        association.segmentation === undefined) &&
+      !isDeepStrictEqual(inputAudio, { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 })
+    ) {
+      throw new Error(`Unsupported audio defaults for ${association.provider}`);
+    }
+    const audio = association.inputAudio ? { inputAudio } : {};
     if (association.segmentation === "commit-strategy") {
       const mode =
         segmentation?.mode === "server-vad" || segmentation?.mode === "manual"
@@ -342,7 +836,7 @@ function projectAudioDefaults(association, behavior) {
       return {
         section: "transcription",
         mode: "streaming",
-        defaults: { segmentation: { mode } },
+        defaults: { ...audio, segmentation: { mode } },
       };
     }
     if (association.segmentation === "endpointing") {
@@ -351,10 +845,9 @@ function projectAudioDefaults(association, behavior) {
       return {
         section: "transcription",
         mode: "streaming",
-        defaults: { segmentation: { mode: "endpointing", endpointingMs } },
+        defaults: { ...audio, segmentation: { mode: "endpointing", endpointingMs } },
       };
     }
-    const inputAudio = { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 };
     if (association.segmentation === "provider") {
       return { section: "transcription", mode: "streaming", defaults: { inputAudio } };
     }
@@ -377,21 +870,22 @@ function projectAudioDefaults(association, behavior) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Resource} profile
  * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
- * @param {AudioDefaultsAssociation | ChatFallbackAssociation} association
+ * @param {AudioDefaultsAssociation | ChatFallbackAssociation | ChatDefaultAssociation} association
  */
 function resolvePluginLeaf(profile, prepared, association) {
   const { provider, classId } = association;
   const task = "task" in association ? association.task : "chat";
+  const runtime = ("runtime" in association && association.runtime) || "embedded";
   const kind = task === "chat" ? "profile fallback" : "audio profile";
   const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
   const validClass =
     classId === undefined
-      ? task === "speech-synthesis"
+      ? task === "speech-synthesis" || "defaultThinkingLevels" in association
       : classId.length > 0 && classId === classId.trim();
   const classScope = classId === undefined ? {} : { classes: [classId] };
   const applicability = {
     providers: [provider],
-    runtimes: ["embedded"],
+    runtimes: [runtime],
     tasks: [task],
     ...classScope,
   };
@@ -400,7 +894,7 @@ function resolvePluginLeaf(profile, prepared, association) {
   }
   const resolved = resolveAgentProfileV2(
     prepared,
-    { providerId: provider, runtime: "embedded", task, ...classScope },
+    { providerId: provider, runtime, task, ...classScope },
     { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
   );
   if (
@@ -450,7 +944,10 @@ function audioDefaults(resolved, association) {
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
     const path = `/behavior/${section}/${field}`;
-    return field !== "inputAudio" && field !== "prompt" && typeof value === "object"
+    return field !== "inputAudio" &&
+      field !== "outputAudio" &&
+      field !== "prompt" &&
+      typeof value === "object"
       ? Object.keys(value).map((key) => `${path}/${key}`)
       : [path];
   });
@@ -508,6 +1005,68 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
+function checkHostChatSource(profile, exportStem) {
+  const behavior = profile.spec.common?.behavior;
+  const defaults = behavior?.chat?.defaults;
+  const prompt = behavior?.chat?.prompt;
+  let chat;
+  if (exportStem === "GPT5") {
+    chat = {
+      prompt: {
+        instructions: { text: prompt?.instructions?.text },
+        sectionReplacements: {
+          interaction_style: { text: prompt?.sectionReplacements?.interaction_style?.text },
+        },
+      },
+    };
+  } else if (exportStem === "OPENAI" || exportStem === "OPENAI_GPT5") {
+    chat = {
+      defaults: {
+        tools: { parallelCalls: defaults?.tools?.parallelCalls },
+        generation: { verbosity: defaults?.generation?.verbosity },
+      },
+    };
+  } else {
+    chat = { defaults: { reasoning: { level: defaults?.reasoning?.level } } };
+  }
+  const parent = exportStem === "OPENAI_GPT5" ? "openclaw/gpt-5" : "openclaw/base";
+  if (
+    profile.extends !== parent ||
+    profile.requiredOwners?.length ||
+    !isDeepStrictEqual(behavior, { chat })
+  ) {
+    throw new Error(
+      `Unsupported built-in chat behavior or ancestry: ${profile.metadata.namespace}/${profile.metadata.name}`,
+    );
+  }
+}
+
+/** @param {ProfileSource[2]} registration @param {string} source */
+function pluginSelectors(registration, source) {
+  const binding = registration && "selector" in registration ? registration.selector : registration;
+  const classId = binding && "classId" in binding ? binding.classId : undefined;
+  const model =
+    binding && "model" in binding
+      ? binding.model
+      : binding && "canonicalModelId" in binding
+        ? binding.canonicalModelId
+        : undefined;
+  if (classId && classId.trim() === classId && model === undefined) {
+    return [{ classId }];
+  }
+  const ids = typeof model === "string" ? [model] : model;
+  if (
+    classId !== undefined ||
+    !ids?.length ||
+    ids.some((id) => !id || id.trim() !== id) ||
+    new Set(ids).size !== ids.length
+  ) {
+    throw new Error(`Invalid plugin profile binding: ${source}`);
+  }
+  return ids.map((canonicalModelId) => ({ canonicalModelId }));
+}
+
 /** @param {readonly ProfileSource[]} sources */
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
@@ -515,10 +1074,11 @@ export async function generateModelProfileModules(sources = profileSources) {
   const baseTarget = `${profileDir}/base.generated.ts`;
   const yaml = readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8");
   const base = parseAgentProfileV2Yaml(yaml);
-  const entries = sources.map(([exportStem, source, association]) => ({
+  const entries = sources.map(([exportStem, source, binding]) => ({
     exportStem,
     source,
-    association,
+    binding,
+    association: binding && "selector" in binding ? undefined : binding,
     profile: parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8")),
   }));
   const prepared = prepareAgentProfileRegistryV2({
@@ -526,7 +1086,26 @@ export async function generateModelProfileModules(sources = profileSources) {
     profiles: [base, ...entries.map((entry) => entry.profile)],
     bindings: [],
   });
+  if (sources === profileSources) {
+    if (base.extends || base.spec.common?.behavior || base.requiredOwners?.length) {
+      throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
+    }
+    for (const { exportStem, association, profile } of entries) {
+      if (
+        profile.spec["openclaw.ai"]?.embedded?.chat?.defaults?.tools?.compactToolSearch !==
+        undefined
+      ) {
+        throw new Error("Only openclaw/base can declare compact Tool Search defaults");
+      }
+      if (!association || "model" in association) {
+        checkHostChatSource(profile, exportStem);
+      }
+    }
+  }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
+  if (sources === profileSources && !tools.compactToolSearch) {
+    throw new Error("Missing compact Tool Search defaults in openclaw/base");
+  }
   outputs.set(
     baseTarget,
     await formatDefaultTable(
@@ -539,6 +1118,8 @@ export async function generateModelProfileModules(sources = profileSources) {
         "// Workers and headless tools read these tables without loading the profile registry.",
         `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
         "",
+        `export const BASE_COMPACT_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.compactToolSearch)});`,
+        "",
         `export const BASE_CODE_MODE_DEFAULTS = Object.freeze(${JSON.stringify(tools.codeMode)});`,
         "",
       ].join("\n"),
@@ -546,7 +1127,9 @@ export async function generateModelProfileModules(sources = profileSources) {
   );
 
   const manifestDefaults = [];
-  for (const { exportStem, source, association: manifestDefault, profile } of entries) {
+  const pluginImports = [];
+  const pluginBindings = [];
+  for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
     const hostTarget = `${profileDir}/${name}.generated.ts`;
     const hostScalar = manifestDefault && "target" in manifestDefault;
@@ -577,28 +1160,42 @@ export async function generateModelProfileModules(sources = profileSources) {
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
-      const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
-      if (outputs.has(target)) {
-        throw new Error(`Duplicate model profile output ${target} from ${source}`);
-      }
       const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
       const { suffix, value } = audio
         ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
-        : chatFallback(resolved, manifestDefault.fallback);
-      outputs.set(
-        target,
-        await formatDefaultTable(
+        : chatFallback(
+            resolved,
+            "fallback" in manifestDefault ? manifestDefault.fallback : "defaultThinkingLevel",
+          );
+      if (
+        "defaultThinkingLevels" in manifestDefault &&
+        !manifestDefault.defaultThinkingLevels.some((level) => level === value)
+      ) {
+        throw new Error(
+          `Unsupported default thinking level for ${resolved.profileId}: ${JSON.stringify(value)}`,
+        );
+      }
+      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly) {
+        const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
+        if (outputs.has(target)) {
+          throw new Error(`Duplicate model profile output ${target} from ${source}`);
+        }
+        outputs.set(
           target,
-          [
-            header,
-            `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
-            "",
-          ].join("\n"),
-        ),
-      );
-      // Audio consumers use only the scalar table. Chat fallbacks also need the host profile.
-      if (audio) {
-        continue;
+          await formatDefaultTable(
+            target,
+            [
+              header,
+              `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
+              "",
+            ].join("\n"),
+          ),
+        );
+        // Config, transport and audio consumers run outside model selection.
+        // Publishing their scalar as a selectable chat profile would change routing.
+        if (audio || manifestDefault.pluginOnly) {
+          continue;
+        }
       }
     }
     if (outputs.has(hostTarget)) {
@@ -616,6 +1213,15 @@ export async function generateModelProfileModules(sources = profileSources) {
         "",
       ].join("\n"),
     );
+    // The shared GPT-5 prompt class is bound by the host. Only the full inventory
+    // can replace the plugin table. Plugin-only defaults have already returned.
+    if (sources === profileSources && exportStem !== "GPT5") {
+      const symbol = `${exportStem}_MODEL_PROFILE`;
+      pluginImports.push(`import { ${symbol} } from "./${name}.generated.js";`);
+      for (const selector of pluginSelectors(binding, source)) {
+        pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
+      }
+    }
     if (!manifestDefault || !("model" in manifestDefault)) {
       continue;
     }
@@ -624,7 +1230,8 @@ export async function generateModelProfileModules(sources = profileSources) {
     const models =
       typeof manifestDefault.model === "string" ? [manifestDefault.model] : manifestDefault.model;
     const manifestPath = posix.join(posix.dirname(source), "../openclaw.plugin.json");
-    const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
+    const manifestUrl = new URL(manifestPath, root);
+    const original = outputs.get(manifestPath) ?? readFileSync(manifestUrl, "utf8");
     const manifest = JSON.parse(original);
     const { providerCatalogEntry } = manifest;
     const keys = [manifest.id, provider, ...models];
@@ -648,6 +1255,14 @@ export async function generateModelProfileModules(sources = profileSources) {
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
+    let packagedProviderCatalogEntry;
+    if (providerCatalogEntry !== undefined) {
+      const pkg = JSON.parse(readFileSync(new URL("package.json", manifestUrl), "utf8"));
+      packagedProviderCatalogEntry = toPackageRuntimeEntry(
+        providerCatalogEntry,
+        resolvePluginRuntimeFormat(pkg),
+      );
+    }
     let changed = false;
     for (const model of models) {
       const rows = catalogs[provider].models.filter(
@@ -670,6 +1285,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         profileId: `${namespace}/${name}`,
         pluginId: manifest.id,
         providerCatalogEntry,
+        packagedProviderCatalogEntry,
         provider,
         model,
         scope: manifestDefault.scope,
@@ -689,6 +1305,26 @@ export async function generateModelProfileModules(sources = profileSources) {
 
   if (sources === profileSources) {
     checkRetiredManifestDefaults(manifestDefaults);
+    const bindingsTarget = `${profileDir}/plugin-bindings.generated.ts`;
+    if (outputs.has(bindingsTarget)) {
+      throw new Error(`Duplicate model profile output ${bindingsTarget}`);
+    }
+    outputs.set(
+      bindingsTarget,
+      await formatDefaultTable(
+        bindingsTarget,
+        [
+          header,
+          "",
+          ...pluginImports.toSorted(),
+          "",
+          "export const PLUGIN_MODEL_PROFILE_BINDINGS = [",
+          ...pluginBindings,
+          "] as const;",
+          "",
+        ].join("\n"),
+      ),
+    );
   }
   const declaration = `export const PROVIDER_MANIFEST_MODEL_DEFAULTS = ${JSON.stringify(manifestDefaults)} as const;`;
   outputs.set(
