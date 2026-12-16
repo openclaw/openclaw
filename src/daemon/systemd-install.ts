@@ -356,8 +356,8 @@ async function writeSystemdUnit(
         await assertSystemdInstallAllowed(env);
       };
       const publish = async () => {
-        if (definitionTransaction?.execStartOnly && existingUnit) {
-          const edited = existingUnit.contents.toString("utf8");
+        if (definitionTransaction?.execStartOnly) {
+          const edited = existingUnit?.contents.toString("utf8") ?? "";
           const start = edited.search(/^[ \t]*ExecStart[ \t]*=(?![^]*^[ \t]*ExecStart[ \t]*=)/mu);
           const readWords = (text: string) =>
             parseSystemdExecStart(
