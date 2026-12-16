@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
@@ -1080,6 +1081,8 @@ it.each([
     const due = at(sameTimezone ? "09:15" : "14:15");
     const turns: string[][] = [];
     let now = at(sameTimezone ? "08:14" : "14:14");
+    const startedAt = now;
+    using clock = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
     const open = () => {
       const service = openNoticeService(
         () => now,
