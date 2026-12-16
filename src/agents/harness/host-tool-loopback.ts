@@ -27,7 +27,7 @@ import {
 } from "../accepted-session-spawn.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
-import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
+import { isAgentToolRunPolicyDenied, isInertAgentToolGate } from "../agent-tool-availability.js";
 import { observeToolOutcome } from "../agent-tools.before-tool-call.diagnostics.js";
 import { resolveRuntimeAuthProfileAgentDir } from "../auth-profiles/store.js";
 import { CLI_MCP_DELIVERY_DRAIN_GRACE_MS } from "../cli-runner/execute-tool-tracking.js";
@@ -283,23 +283,23 @@ export async function openHarnessToolLoopback(params: {
       resolveScopedTools: resolveMcpLoopbackScopedTools,
     });
     assertActive();
-    const tools = projection.tools.filter(
-      (tool) =>
+    const tools = projection.tools.filter((tool) => {
+      const selected =
         isSelectedTool(tool, params.selection) &&
-        !isAgentToolRunPolicyDenied(tool) &&
-        (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name)),
-    );
-    if (params.selection !== undefined) {
-      if (tools.length === 0) {
-        releaseAll();
-        return undefined;
+        (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name));
+      if (
+        isAgentToolRunPolicyDenied(tool) ||
+        isInertAgentToolGate(tool) ||
+        (params.selection !== undefined && !selected)
+      ) {
+        (context.excludedToolNames ??= []).push(tool.name);
+        return false;
       }
-      // This server presents and serves only its own selection, not the run's stable catalog.
-      const selected = new Set(tools.map((tool) => tool.name));
-      context.excludedToolNames = [
-        ...(context.excludedToolNames ?? []),
-        ...projection.tools.flatMap((tool) => (selected.has(tool.name) ? [] : [tool.name])),
-      ];
+      return selected;
+    });
+    if (params.selection !== undefined && tools.length === 0) {
+      releaseAll();
+      return undefined;
     }
     registerTurnObject("prepared_tools", tools);
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
