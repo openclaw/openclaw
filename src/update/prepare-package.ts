@@ -7,6 +7,7 @@ import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
+import { applyNpmFreshnessBypassEnv } from "../infra/npm-install-env.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { retryAsync } from "../infra/retry.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -35,6 +36,7 @@ export async function preparePackage(params: {
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
+  applyNpmFreshnessBypassEnv(env, new Date(), { npmConfigCwd: params.staging });
   const remaining = () => {
     const ms = deadline - Date.now();
     if (ms <= 0) {
@@ -218,10 +220,6 @@ export async function preparePackage(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    return {
-      ok: false,
-      reason,
-      stderrTail: formatErrorMessage(error).slice(-8192),
-    };
+    return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   }
 }
