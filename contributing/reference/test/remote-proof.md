@@ -73,7 +73,7 @@ Deadlines include hydration. The larger maximum requires an explicit workflow
 `timeout_minutes` input; Crabbox does not forward that input, and `--ttl` does
 not extend a Testbox job. Runner classes are requested labels; verify actual
 CPU and RAM before selecting a workload. See the
-[observed runner capacity](/ci/runners#blacksmith-runner-capacity).
+[observed runner capacity](https://docs.openclaw.ai/ci/runners#blacksmith-runner-capacity).
 
 Select with `--blacksmith-workflow .github/workflows/<workflow> --blacksmith-job check`
 on a fresh lease. Small profiles are opt-in qualification candidates, not proof
@@ -156,7 +156,7 @@ to Git `HEAD` in one payload, as CI does within one checkout. Separate calls can
 trigger an unintended rebuild. Do not rewrite freshness stamps to bypass this
 check.
 
-See [local commands](/reference/test/local) for focused development proof.
+See [local commands](local.md) for focused development proof.
 
 ## Untrusted AWS builds
 
@@ -257,7 +257,7 @@ for known heavy gates. The standard workflow accepts an explicit
 workflow inputs and `--ttl` does not extend a Testbox job. Do not select a larger
 runner merely for more time. Direct-provider `--class` and `--type` flags do not size Testboxes;
 workflow selection owns the runner. A profile change needs a fresh lease.
-See [runner limits](/ci/runners#testbox-spending-limits) for queue behavior.
+See [runner limits](https://docs.openclaw.ai/ci/runners#testbox-spending-limits) for queue behavior.
 
 ## Crabbox repository setup
 

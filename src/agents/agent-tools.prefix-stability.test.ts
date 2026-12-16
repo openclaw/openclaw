@@ -40,6 +40,7 @@ import { participationAllowsTool, type ParticipationCeiling } from "./participat
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
+import { buildAgentSystemPromptParts } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { withCronManagementCaller } from "./tools/cron-tool.management.test-support.js";
@@ -591,12 +592,28 @@ it("sends one tool surface and one system prompt to every source and client of a
     });
   };
   const routeKey = "anthropic/claude-test/anthropic-messages";
-  const sent = { tools: new Set<string>(), system: new Set<string>(), built: new Set<string>() };
-  const turn = async (options: ToolOptions, systemPrompt: string) => {
+  const sent = {
+    tools: new Set<string>(),
+    system: new Set<string>(),
+    environment: new Set<string | undefined>(),
+    built: new Set<string>(),
+  };
+  const turn = async (options: ToolOptions, channel: string, reasoningLevel: "on" | "off") => {
+    const rendered = buildAgentSystemPromptParts({
+      workspaceDir: "/workspace",
+      toolNames: ["read", "exec", "message"],
+      reasoningLevel,
+      runtimeInfo: {
+        agentId: "main",
+        channel,
+        capabilities: channel === "telegram" ? ["inlineButtons"] : ["markdownDetails"],
+      },
+    });
+    sent.environment.add(rendered.turnEnvironment);
     const system = prepareSessionSystemPrompt({
       state: lease.state,
       routeKey,
-      systemPrompt,
+      systemPrompt: rendered.systemPrompt,
       entries,
     });
     system.commit();
@@ -637,12 +654,12 @@ it("sends one tool surface and one system prompt to every source and client of a
   });
 
   await withGatewayToolCallerIdentity({ agentId: "main", sessionKey, operatorAuthority }, () =>
-    turn(operator, "Base.\nReasoning: on"),
+    turn(operator, "webchat", "on"),
   );
   await update(telegram);
-  await turn(channelTurn, "Base.\nReasoning: off");
+  await turn(channelTurn, "telegram", "off");
   await update(cliContext);
-  await turn({ ...operator, clientCaps: cliClient.connect.caps }, "Base.\nReasoning: on");
+  await turn({ ...operator, clientCaps: cliClient.connect.caps }, "webchat", "on");
   await updateSessionLastRoute({
     storePath: store,
     sessionKey,
@@ -659,16 +676,21 @@ it("sends one tool surface and one system prompt to every source and client of a
         sourceTool: "sessions_send",
       },
     },
-    "Base.\nReasoning: off",
+    "telegram",
+    "off",
   );
-  await turn({ ...wake, trigger: "cron", jobId: "prefix-class-wake" }, "Base.\nReasoning: off");
-  await turn(wake, "Base.\nReasoning: off");
+  await turn({ ...wake, trigger: "cron", jobId: "prefix-class-wake" }, "telegram", "off");
+  await turn(wake, "telegram", "off");
   await update(callerContext);
-  await turn(operator, "Base.\nReasoning: on");
+  await turn(operator, "webchat", "on");
 
   expect(sent.built.size).toBeGreaterThan(1);
   expect(sent.tools.size).toBe(1);
-  expect(sent.system.size).toBe(1);
+  expect(sent.system.size, "one system prompt across channels and reasoning toggles").toBe(1);
+  expect(
+    sent.environment.size,
+    "channel and reasoning travel as the turn environment, not the system prompt",
+  ).toBeGreaterThan(1);
 });
 
 it.each<[string, NonNullable<OpenClawConfig["tools"]>, boolean]>([

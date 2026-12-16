@@ -1009,21 +1009,15 @@ does not reopen its old port. Existing listener-only source configurations gain
 
 ## Talk realtime inheritance
 
-Doctor copies previously inherited Voice Call realtime provider settings into
-`talk.realtime` through its normal validated, backed-up config write. Explicit
-Talk settings win, including whole provider blocks and a sole configured Talk
-provider. SecretRefs remain references. Voice Call's own realtime and streaming
-settings stay unchanged for telephony and Talk transcription.
+Doctor fills missing `talk.realtime` settings from Voice Call with validation
+and backup. Explicit Talk settings win, including whole provider blocks and a
+sole configured provider. SecretRefs stay references. Voice Call keeps its
+telephony and Talk transcription settings.
 
-After repair, realtime Talk reads only `talk.realtime`; changing Voice Call
-settings no longer changes Talk sessions. A sole migrated provider follows Talk's
-normal single-provider selection rule. Doctor fills missing Talk provider settings
-when the Voice Call inputs remain, and repeated repair is unchanged until those
-inputs or missing destinations change. This repair also runs during updates driven
-by a published updater that invokes Doctor without `--fix`.
-Voice Call-only settings remain valid configuration. Doctor detects this pending
-inheritance repair independently of schema errors; ordinary config reads never
-copy the settings into Talk.
+Doctor detects inheritance even in valid configs. Published updaters that run
+Doctor without `--fix` also migrate. Repeating the repair only fills missing
+destinations from remaining inputs. Realtime Talk reads only `talk.realtime`.
+Ordinary config reads never copy settings.
 
 ## ACP session metadata
 
@@ -1413,7 +1407,11 @@ against the current SQLite owners before the import can rename profiles.
   <Accordion title="1. Config normalization">
     GitHub Copilot now requires explicit provider config, a saved Copilot auth profile, or `COPILOT_GITHUB_TOKEN`. Generic `GH_TOKEN` and `GITHUB_TOKEN` no longer activate it. Doctor reports this change once when only a generic GitHub token is present. Doctor removes the retired `plugins.entries.github-copilot.config.discovery.enabled` setting, including malformed values, before validating and saving the config. Ordinary config reads require the repaired config.
 
-    Doctor normalizes legacy value shapes into the current schema. Current Talk speech config is `talk.provider` + `talk.providers.<provider>`, with realtime voice config under `talk.realtime.*`. Doctor rewrites old `talk.voiceId` / `talk.voiceAliases` / `talk.modelId` / `talk.outputFormat` / `talk.apiKey` shapes into the provider map. Top-level realtime selectors are retired under the retention policy above.
+    Doctor trims Talk provider IDs. The ElevenLabs plugin fills missing speech
+    fields using `talk.provider`, the sole provider, or `elevenlabs` if none
+    exists. With several providers and no selection, Doctor leaves the old fields
+    in place. First set `talk.provider` to a key in `talk.providers`, then run
+    `openclaw doctor --fix`. Keep realtime settings under `talk.realtime.*`.
 
     Doctor also warns when `plugins.allow` is non-empty and tool policy uses wildcard or plugin-owned tool entries. `tools.allow: ["*"]` only matches tools from plugins that actually load; it does not bypass the exclusive plugin allowlist.
 
@@ -1465,7 +1463,7 @@ against the current SQLite owners before the import can rename profiles.
     | `tools.toolSearch.codeTimeoutMs` | removed (Tool Search activation is preserved) |
     | `tools.codeMode.runtime: "quickjs-wasi"` (global and per-agent)                                | `tools.codeMode.executor: "quickjs"` (an existing executor selection wins) |
     | `tools.codeMode.languages`, `agents.entries.*.tools.codeMode.languages`                         | removed (Code Mode executes JavaScript; activation and limits are preserved) |
-    | legacy `talk.voiceId`/`talk.voiceAliases`/`talk.modelId`/`talk.outputFormat`/`talk.apiKey`        | `talk.provider` + `talk.providers.<provider>`                               |
+    | legacy `talk.voiceId`/`talk.voiceAliases`/`talk.modelId`/`talk.outputFormat`/`talk.apiKey` | ElevenLabs fills missing `talk.providers.<provider>` fields |
     | `messages.tts`                                                                                  | top-level `tts`                                                              |
     | `messages.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)                             | `tts.providers.<provider>`                                                   |
     | `messages.tts.provider: "edge"` / `messages.tts.providers.edge`                                  | `tts.provider: "microsoft"` / `tts.providers.microsoft`                    |

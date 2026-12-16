@@ -925,8 +925,10 @@ agent schema version, and builds that do not know them ignore them:
 - `session_usage_tools` stores tool call counts per source, quarter-hour, and tool name.
 
 A quarter time of `-1` represents usage without timestamps. Empty provider and model strings represent missing values.
-The usage refresh writes directly to `session_usage_*` without writing `cache_entries` blobs, and legacy `cache_entries`
-usage scopes are retired on SQLite during cleanup. Pruning a disappeared file-backed transcript deletes its
+The usage refresh writes directly to `session_usage_*` without writing `cache_entries` blobs. SQLite cleanup retires
+migrated quarter blobs but keeps existing `session-cost-usage-rollup-v3` and `session-cost-usage-projection-v2` rows,
+because older builds carry spend for unreadable transcripts forward only from them and rebuild quarters from
+projections. Pruning a disappeared file-backed transcript deletes its
 `session_usage_sources` row (while deleted SQLite sessions retain their historical spend). A port skips the tables; a
 SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no usage tables yet: PostgreSQL
 admission requires the generated agent catalog, so PostgreSQL usage reports keep reading `cache_entries` partitions.
