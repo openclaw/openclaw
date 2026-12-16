@@ -320,7 +320,7 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
       changed: false,
       npm: { outcomes: [] },
     });
-    expect(result.stderr).toMatch(
+    expect(result.stderr, result.stderr).toMatch(
       /phase="manifest registry"[^\n]* includeDisabled=true pluginIdCount=1 indexPluginCount=2/u,
     );
   });

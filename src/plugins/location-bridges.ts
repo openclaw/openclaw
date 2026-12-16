@@ -75,7 +75,8 @@ export async function listPersistedBundledPluginLocationBridges(options: {
   const pluginIds = new Set(
     index.plugins
       .filter(
-        (record) => record.format === "bundle" || bridgeIds.has(normalizePluginPolicyId(record.pluginId)),
+        (record) =>
+          record.format === "bundle" || bridgeIds.has(normalizePluginPolicyId(record.pluginId)),
       )
       .map((record) => record.pluginId),
   );
