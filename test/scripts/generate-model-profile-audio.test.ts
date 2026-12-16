@@ -800,6 +800,10 @@ it("keeps an audio defaults module alongside the packaged chat manifest and priv
   const audioSource = "extensions/openai/model-profiles/defaults.yml";
   const chatSource = "extensions/openai/model-profiles/chat.yml";
   files.set(
+    new URL("extensions/openai/package.json", root).href,
+    JSON.stringify({ openclaw: { extensions: ["./index.ts"] } }),
+  );
+  files.set(
     new URL(audioSource, root).href,
     JSON.stringify(
       resource("audio-collision", {
@@ -865,6 +869,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "openclaw/synthetic-chat",
     pluginId: "openai",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "openai",
     model: "synthetic-chat",
     defaultThinkingLevel: "high",

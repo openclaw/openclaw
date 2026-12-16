@@ -8,6 +8,10 @@ import {
 } from "agentprofiles";
 import JSON5 from "json5";
 import { format } from "oxfmt";
+import {
+  resolvePluginRuntimeFormat,
+  toPackageRuntimeEntry,
+} from "./lib/bundled-plugin-build-entries.mjs";
 
 const root = new URL("../", import.meta.url);
 const profileDir = "src/agents/model-profiles";
@@ -932,7 +936,8 @@ export async function generateModelProfileModules(sources = profileSources) {
     const models =
       typeof manifestDefault.model === "string" ? [manifestDefault.model] : manifestDefault.model;
     const manifestPath = posix.join(posix.dirname(source), "../openclaw.plugin.json");
-    const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
+    const manifestUrl = new URL(manifestPath, root);
+    const original = outputs.get(manifestPath) ?? readFileSync(manifestUrl, "utf8");
     const manifest = JSON.parse(original);
     const { providerCatalogEntry } = manifest;
     const keys = [manifest.id, provider, ...models];
@@ -956,6 +961,14 @@ export async function generateModelProfileModules(sources = profileSources) {
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
+    let packagedProviderCatalogEntry;
+    if (providerCatalogEntry !== undefined) {
+      const pkg = JSON.parse(readFileSync(new URL("package.json", manifestUrl), "utf8"));
+      packagedProviderCatalogEntry = toPackageRuntimeEntry(
+        providerCatalogEntry,
+        resolvePluginRuntimeFormat(pkg),
+      );
+    }
     let changed = false;
     for (const model of models) {
       const rows = catalogs[provider].models.filter(
@@ -978,6 +991,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         profileId: `${namespace}/${name}`,
         pluginId: manifest.id,
         providerCatalogEntry,
+        packagedProviderCatalogEntry,
         provider,
         model,
         scope: manifestDefault.scope,
