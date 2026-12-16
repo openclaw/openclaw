@@ -18,7 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-const efforts: Record<string, string[] | undefined> = {
+const efforts: Record<string, [string, ...string[]] | undefined> = {
   big: undefined,
   haiku: ["high", "max", "default"],
   medium: ["off", "high"],
