@@ -1471,6 +1471,7 @@ against the current SQLite owners before the import can rename profiles.
     | `messages.tts.provider: "edge"` / `messages.tts.providers.edge`                                  | `tts.provider: "microsoft"` / `tts.providers.microsoft`                    |
     | `tools.exec.security` + `tools.exec.ask`                                                         | `tools.exec.mode`                                                            |
     | `session.idleMinutes`                                                                            | `session.reset.idleMinutes`                                                  |
+    | `threadBindings.spawnSubagentSessions` and `threadBindings.spawnAcpSessions` | Doctor keeps an explicit `spawnSessions` at each session, channel or account scope. Otherwise it uses the supplied booleans. Any `false` wins, including when the flags disagree. |
     | `messages.responsePrefix` with explicit channel blocks                                           | copied to configured channel/account `responsePrefix`; global fallback retained for implicit/custom channels |
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |

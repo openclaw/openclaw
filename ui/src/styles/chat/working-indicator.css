@@ -39,22 +39,22 @@
 
 .chat-reading-indicator--neutral {
   gap: 3px;
-}
 
-.chat-reading-indicator--neutral > span {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: chatWorkingDotPulse 1.2s ease-in-out infinite;
-}
+  & > span {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: chatWorkingDotPulse 1.2s ease-in-out infinite;
+  }
 
-.chat-reading-indicator--neutral > span:nth-child(2) {
-  animation-delay: 150ms;
-}
+  & > span:nth-child(2) {
+    animation-delay: 150ms;
+  }
 
-.chat-reading-indicator--neutral > span:nth-child(3) {
-  animation-delay: 300ms;
+  & > span:nth-child(3) {
+    animation-delay: 300ms;
+  }
 }
 
 @keyframes chatWorkingDotPulse {

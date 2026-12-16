@@ -2062,7 +2062,9 @@ button.chat-pr__diff {
   font: inherit;
 }
 
-.chat-ci__automation-retry:hover:not(:disabled) {
+.chat-ci__automation-retry:hover:not(:disabled),
+.chat-ci__job-summary:hover,
+.chat-ci__skipped > summary:hover {
   background: var(--bg-hover);
 }
 
@@ -2124,11 +2126,6 @@ openclaw-chat-ci-details {
 .chat-ci__job-summary::before,
 .chat-ci__skipped > summary::before {
   content: none;
-}
-
-.chat-ci__job-summary:hover,
-.chat-ci__skipped > summary:hover {
-  background: var(--bg-hover);
 }
 
 .chat-ci__job-summary:focus-visible,
@@ -2896,7 +2893,8 @@ openclaw-chat-ci-details {
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .chat-pane__chat-toggle,
-  .chat-pane__layout-trigger {
+  .chat-pane__layout-trigger,
+  .chat-panel-layout-menu .session-menu__item {
     min-height: 44px;
   }
 
@@ -2906,10 +2904,6 @@ openclaw-chat-ci-details {
     width: min(264px, calc(100dvw - 24px));
     overflow-y: auto;
     overscroll-behavior: contain;
-  }
-
-  .chat-panel-layout-menu .session-menu__item {
-    min-height: 44px;
   }
 
   .chat-panel-layout-menu .session-menu__text {
