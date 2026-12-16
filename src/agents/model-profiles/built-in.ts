@@ -17,8 +17,6 @@ import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "../model-selection-profile-classes.js";
-import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
-import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import {
   AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE,
   ANTHROPIC_HAIKU_55_MODEL_PROFILE,
@@ -29,11 +27,14 @@ import {
   DEEPSEEK_V4_FLASH_MODEL_PROFILE,
   DEEPSEEK_V4_PRO_MODEL_PROFILE,
   GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
+  GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE,
   GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE,
   META_MUSE_SPARK_1_3_MODEL_PROFILE,
+  META_MUSE_SPARK_STANDARD_MODEL_PROFILE,
   META_MUSE_WONDER_1_0_MODEL_PROFILE,
   MINIMAX_M3_MODEL_PROFILE,
   MINIMAX_M31_FLASH_MODEL_PROFILE,
+  MISTRAL_MEDIUM_3_5_MODEL_PROFILE,
   OPENAI_GPT5_MODEL_PROFILE,
   OPENAI_MODEL_PROFILE,
   QWEN_38_FLASH_MODEL_PROFILE,
@@ -53,6 +54,8 @@ import {
   ZAI_GLM_52_MODEL_PROFILE,
   ZAI_GLM_53_MODEL_PROFILE,
 } from "./providers.generated.js";
+import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
+import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 
 type HostBinding = readonly [
   profile: AgentProfileV2Resource,
@@ -64,6 +67,7 @@ const hostBindings: readonly HostBinding[] = [
   [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
   [OPENAI_MODEL_PROFILE, { classId: "openclaw:openai" }],
   [GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.5-flash" }],
+  [GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.8-flash" }],
   [GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE, { canonicalModelId: "gemini-4-argon" }],
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
@@ -75,6 +79,7 @@ const hostBindings: readonly HostBinding[] = [
   [MINIMAX_M3_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
+  [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
   [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
   [QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
@@ -93,6 +98,10 @@ const hostBindings: readonly HostBinding[] = [
   [QWEN_TOKEN_PLAN_GLM_5_2_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
   [META_MUSE_SPARK_1_3_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3-contributor" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
+  [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
   [DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],

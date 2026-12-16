@@ -339,6 +339,36 @@ export default defineSingleProviderPluginEntry({
           provider: buildQwenTokenPlanProvider(),
         }),
       },
+      normalizeResolvedModel: ({ phase, provider, modelId, model }) => {
+        const { compat, params } = model;
+        if (
+          phase !== "configured" ||
+          provider !== QWEN_TOKEN_PLAN_PROVIDER_ID ||
+          model.provider !== provider ||
+          model.id !== modelId ||
+          (params?.canonicalModelId !== undefined && params.canonicalModelId !== modelId) ||
+          model.api !== "openai-completions" ||
+          !model.reasoning ||
+          model.thinkingLevelMap !== undefined ||
+          compat?.supportsReasoningEffort !== undefined ||
+          compat?.supportedReasoningEfforts !== undefined ||
+          compat?.reasoningEffortMap !== undefined ||
+          compat?.thinkingFormat !== undefined ||
+          compat?.thinkingLevels !== undefined ||
+          compat?.defaultThinkingLevel !== undefined ||
+          !["deepseek-v4-pro", "glm-5", "glm-5.1", "glm-5.2"].includes(modelId)
+        ) {
+          return undefined;
+        }
+        const deepSeek = isQwenTokenPlanDeepSeekV4ModelId(modelId);
+        return {
+          ...model,
+          thinkingLevelMap: {
+            xhigh: deepSeek ? "max" : "xhigh",
+            max: deepSeek || supportsQwenTokenPlanGlmMaxThinking(modelId) ? "max" : null,
+          },
+        };
+      },
       wrapStreamFn: wrapQwenProviderStream,
       wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
       classifyFailoverReason: classifyQwenFailoverReason,
