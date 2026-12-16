@@ -9,7 +9,10 @@ import {
   getSkillCommandCompletions,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
-import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
+import {
+  clearSlashCommandCache,
+  refreshSlashCommands,
+} from "../../lib/chat/slash-command-catalog.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -78,7 +81,10 @@ const skillEntry = (name: string) => ({
   textAliases: [`/${name}`],
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
   resetComposerTestFixtures();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -266,6 +272,49 @@ describe("new-session composer keyboard submission", () => {
     },
   );
 
+  it("reuses a draft slash catalog until the menu or connection changes", async () => {
+    const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+    const request = vi
+      .spyOn(client, "request")
+      .mockResolvedValue({ commands: [skillEntry("harbor_before")] });
+    const hello = vi
+      .spyOn(client, "hello", "get")
+      .mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    const { composer } = renderComposer({ context: composerContext({ client }) });
+    const textarea = getComposerTextarea(composer);
+    const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
+    typeDraft(textarea, "/");
+    await waitForSolid(() => expect(menu()).toContain("/harbor_before"));
+    typeDraft(textarea, "/harbor");
+    expect(menu()).toContain("/harbor_before");
+    typeDraft(textarea, "/no_match");
+    typeDraft(textarea, "/no_match_either");
+    expect(request).toHaveBeenCalledOnce();
+
+    request.mockResolvedValue({ commands: [skillEntry("harbor_enabled")] });
+    typeDraft(textarea, "");
+    typeDraft(textarea, "/");
+    await waitForSolid(() => expect(menu()).toContain("/harbor_enabled"));
+    expect(menu()).not.toContain("/harbor_before");
+    expect(request).toHaveBeenCalledTimes(2);
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    request.mockResolvedValue({ commands: [skillEntry("harbor_reopened")] });
+    typeDraft(textarea, "/");
+    await waitForSolid(() => expect(menu()).toContain("/harbor_reopened"));
+    expect(menu()).not.toContain("/harbor_enabled");
+    expect(request).toHaveBeenCalledTimes(3);
+
+    hello.mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    clearSlashCommandCache(client);
+    request.mockResolvedValue({ commands: [skillEntry("harbor_reconnected")] });
+    typeDraft(textarea, "/harbor");
+    await waitForSolid(() => expect(menu()).toContain("/harbor_reconnected"));
+    expect(menu()).not.toContain("/harbor_reopened");
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
   it("requests the new project's slash catalog while the previous project's is pending", async () => {
     const first = createDeferred<CommandsListResult>();
     const second = createDeferred<CommandsListResult>();
@@ -316,6 +365,9 @@ describe("new-session composer keyboard submission", () => {
       expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/beta_only"),
     );
     expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("/alpha_only");
+    typeDraft(textarea, "/beta");
+    expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/beta_only");
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("opens skill mentions and inserts the selected skill with Enter", () => {

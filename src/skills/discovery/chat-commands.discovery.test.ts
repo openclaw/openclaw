@@ -18,6 +18,7 @@ import {
   listSkillCommandsForWorkspace,
   listSkillCommandsForAgents,
   prepareSkillCommandsForAgents,
+  prepareSkillCommandsForWorkspace,
   resolveSkillCommandInvocation,
 } from "./chat-commands.js";
 
@@ -88,6 +89,30 @@ function menuNames(cfg: OpenClawConfig, workspace: string) {
 }
 
 describe("skill command discovery through workspace loading", () => {
+  it("keeps native agent inventories empty until a local workspace exists", async () => {
+    const root = tempDirs.make("missing-agent-workspace-");
+    const workspaceDir = path.join(root, "workspace");
+    const extra = path.join(root, "extra");
+    await putSkill(extra, "independent-guide");
+    const cfg = configFor(
+      { main: { workspace: workspaceDir } },
+      { allowBundled: [], load: { extraDirs: [extra] } },
+    );
+    await withBundledDir(root, async () => {
+      const agents = { cfg, agentIds: ["main"] };
+      expect(listSkillCommandsForAgents(agents)).toEqual([]);
+      expect(await prepareSkillCommandsForAgents(agents)).toEqual([]);
+      expect(
+        skillNames(await prepareSkillCommandsForWorkspace({ cfg, agentId: "main", workspaceDir })),
+      ).toEqual(["independent-guide"]);
+      await fs.mkdir(workspaceDir);
+      expect(skillNames(listSkillCommandsForAgents(agents))).toEqual(["independent-guide"]);
+      expect(skillNames(await prepareSkillCommandsForAgents(agents))).toEqual([
+        "independent-guide",
+      ]);
+    });
+  });
+
   it("advertises agent-local aliases and omits shortcuts that select different skills", async () => {
     const root = tempDirs.make("agent-skill-command-collision-");
     const prefix = "a".repeat(31);

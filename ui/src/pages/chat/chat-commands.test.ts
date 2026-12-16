@@ -23,7 +23,7 @@ import {
 } from "../../test-helpers/gateway-methods.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { invalidateChatCommands, refreshChatCommands } from "./chat-session-commands.ts";
+import { refreshChatCommands } from "./chat-session-commands.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
 const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
@@ -123,36 +123,6 @@ describe("refreshSlashCommands", () => {
       expect(commandByName("draft_skill")).toBeDefined();
     }
     expect(commandByName("parked_private_skill")).toBeUndefined();
-  });
-
-  it("publishes background metadata only for the active command scope", async () => {
-    const { client, request, refresh } = catalogFixture();
-    const sessionKey = "agent:main:other";
-    let otherSkill = "other_skill";
-    request.mockImplementation(async (_method, params) => {
-      const key =
-        typeof params === "object" && params !== null && "sessionKey" in params
-          ? params.sessionKey
-          : undefined;
-      return commandResult(key === sessionKey ? otherSkill : "draft_skill");
-    });
-    await refresh();
-    const host = makeChatHost({ client, sessionKey, assistantAgentId: "main" }) as ChatPageHost;
-    host.chatMetadataIsPresented = () => true;
-    invalidateChatCommands(host);
-    await vi.waitFor(() =>
-      expect(
-        host.chatSessionCommandCatalog?.commands.some((command) => command.name === otherSkill),
-      ).toBe(true),
-    );
-    expect(commandByName("draft_skill")).toBeDefined();
-    expect(commandByName(otherSkill)).toBeUndefined();
-    await refreshChatCommands(host);
-    expect(commandByName(otherSkill)).toBeDefined();
-    otherSkill = "updated_skill";
-    invalidateChatCommands(host);
-    await vi.waitFor(() => expect(commandByName(otherSkill)).toBeDefined());
-    expect(commandByName("other_skill")).toBeUndefined();
   });
 
   it("retires changed session pins without canceling an unrelated foreground read", async () => {

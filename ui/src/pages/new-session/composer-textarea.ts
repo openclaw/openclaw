@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { findInlineSlashCompletion } from "../../lib/chat/commands.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
 import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
 import {
@@ -20,6 +21,7 @@ type SkillCommandScope = { agentId: string; draftOwnerKey: string; commandProjec
 export function createNewSessionComposerTextarea() {
   let textarea: HTMLTextAreaElement | null = null;
   let skillCommandClient: GatewayBrowserClient | null = null;
+  let skillCommandHello: GatewayBrowserClient["hello"] | undefined;
   let skillCommandAgentId = "";
   let skillCommandDraftOwnerKey = "";
   let skillCommandProjectId = "";
@@ -48,6 +50,12 @@ export function createNewSessionComposerTextarea() {
       }
     },
     syncDraft(message: string) {
+      if (
+        !message.startsWith("/") &&
+        !findInlineSlashCompletion(message, textarea?.selectionStart)
+      ) {
+        skillCommandHello = undefined;
+      }
       if (textarea?.isConnected && textarea.value !== message) {
         scheduleTextareaHeightAdjustment(textarea);
       }
@@ -58,6 +66,7 @@ export function createNewSessionComposerTextarea() {
         return;
       }
       skillCommandClient = client;
+      skillCommandHello = undefined;
       skillCommandAgentId = scope.agentId.trim();
       skillCommandDraftOwnerKey = scope.draftOwnerKey;
       skillCommandProjectId = scope.commandProjectId?.trim() ?? "";
@@ -75,6 +84,19 @@ export function createNewSessionComposerTextarea() {
       );
     },
     refreshSkillCommands(client: GatewayBrowserClient) {
+      const hello = client.hello;
+      const value = textarea?.value ?? "";
+      const completion = findInlineSlashCompletion(value, textarea?.selectionStart);
+      const menu = control.slashMenu.state;
+      if (
+        skillCommandHello === hello &&
+        ((completion && menu.slashMenuCompletion?.start === completion.start) ||
+          (menu.slashMenuMode === "args" &&
+            value.match(/^\/(\S+)\s/u)?.[1]?.toLowerCase() === menu.slashMenuCommand?.name))
+      ) {
+        return undefined;
+      }
+      skillCommandHello = hello;
       const scope = {
         agentId: skillCommandAgentId,
         draftOwnerKey: skillCommandDraftOwnerKey,
@@ -84,7 +106,7 @@ export function createNewSessionComposerTextarea() {
         client,
         agentId: scope.agentId,
         projectId: scope.commandProjectId,
-        shouldApply: () => control.ownsSkillCommands(client, scope),
+        shouldApply: () => client.hello === hello && control.ownsSkillCommands(client, scope),
       });
     },
     disconnect() {
@@ -94,6 +116,7 @@ export function createNewSessionComposerTextarea() {
       control.composing = false;
       control.mentionMenu.dispose();
       skillCommandClient = null;
+      skillCommandHello = undefined;
       skillCommandAgentId = "";
       skillCommandDraftOwnerKey = "";
       skillCommandProjectId = "";

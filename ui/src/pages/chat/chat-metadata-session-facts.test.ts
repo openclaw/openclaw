@@ -7,15 +7,19 @@ import {
   invalidateChatMetadataStore,
 } from "../../lib/chat/chat-metadata-cache.ts";
 import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
+import { SLASH_COMMANDS } from "../../lib/chat/commands.ts";
+import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { renderControls } from "./chat-pane-session-controls.test-support.ts";
+import { refreshChatCommands } from "./chat-session-commands.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshChatMetadata, retireChatMetadataRequests } from "./chat-state-refresh.ts";
 import { ChatPermissionPicker } from "./components/chat-permission-picker.tsx";
@@ -52,6 +56,77 @@ function metadataHost(
   onTestFinished(() => retireChatMetadataRequests(state));
   return { client, sessions, state, ...harness };
 }
+
+it("warms background commands without evicting valid catalogs on metadata replies", async () => {
+  const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
+  const commandResult = (name: string) => ({
+    commands: [
+      {
+        name,
+        textAliases: [`/${name}`],
+        description: name,
+        source: "plugin" as const,
+        scope: "text" as const,
+        acceptsArgs: false,
+      },
+    ],
+  });
+  const request = makeRequestMock({});
+  const client = createTestGatewayClient(request);
+  vi.spyOn(client, "hello", "get").mockReturnValue(
+    gatewayHelloForMethods(["commands.list", "chat.metadata", "models.list"]),
+  );
+  const refresh = () => refreshSlashCommands({ client, agentId: "main" });
+  const sessionKey = "agent:main:other";
+  let otherSkill = "other_skill";
+  request.mockImplementation(async (method, params) => {
+    if (method === "models.list") {
+      return { models: [] };
+    }
+    if (method === "chat.metadata") {
+      return typeof params === "object" && params !== null && "ifRevision" in params
+        ? { revision: "same-metadata", unchanged: true }
+        : { ...commandResult("agent_only"), revision: "same-metadata" };
+    }
+    const key =
+      typeof params === "object" && params !== null && "sessionKey" in params
+        ? params.sessionKey
+        : undefined;
+    return commandResult(key === sessionKey ? otherSkill : "draft_skill");
+  });
+  await refresh();
+  const host = makeChatHost({ client, sessionKey, assistantAgentId: "main" }) as ChatPageHost;
+  host.chatMetadataIsPresented = () => true;
+  onTestFinished(async () => {
+    retireChatMetadataRequests(host);
+    await refreshSlashCommands({ client: null });
+  });
+  await refreshChatMetadata(host);
+  await vi.waitFor(() =>
+    expect(
+      host.chatSessionCommandCatalog?.commands.some((command) => command.name === otherSkill),
+    ).toBe(true),
+  );
+  expect(commandByName("draft_skill")).toBeDefined();
+  expect(commandByName(otherSkill)).toBeUndefined();
+  await refreshChatCommands(host);
+  expect(commandByName(otherSkill)).toBeDefined();
+  const scope = { agentId: "main", sessionKey };
+  await revalidateChatMetadata(client, scope);
+  expect(commandByName(otherSkill)).toBeDefined();
+  retireChatMetadataRequests(host);
+  const rebound = refreshChatMetadata(host);
+  expect(commandByName(otherSkill)).toBeDefined();
+  await rebound;
+  await refreshChatCommands(host);
+  expect(request.mock.calls.filter(([method]) => method === "commands.list")).toHaveLength(2);
+  expect(commandByName("agent_only")).toBeUndefined();
+  otherSkill = "updated_skill";
+  invalidateChatMetadataForSessionEvent(client, { ...scope, reason: "reset" }, {});
+  await refreshChatCommands(host, { publish: false });
+  expect(commandByName(otherSkill)).toBeDefined();
+  expect(commandByName("other_skill")).toBeUndefined();
+});
 
 it("keeps unrelated chat metadata when deletion also refreshes the roster", async () => {
   const row = sessionRow("agent:work:current", { agentId: "work" });
