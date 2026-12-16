@@ -45,9 +45,8 @@ vi.mock("../../config/config.js", () => ({
     mocks.getRuntimeConfig as typeof import("../../config/config.js").getRuntimeConfig,
 }));
 
-vi.mock("../../tts/provider-registry.js", async () => ({
-  normalizeSpeechProviderId: (await import("../../tts/provider-registry-core.js"))
-    .normalizeSpeechProviderId,
+vi.mock("../../tts/provider-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tts/provider-registry.js")>()),
   canonicalizeSpeechProviderId: vi.fn(),
   getSpeechProvider: mocks.getSpeechProvider,
   listSpeechProviders: mocks.listSpeechProviders,
