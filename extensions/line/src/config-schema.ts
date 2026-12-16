@@ -5,9 +5,8 @@ import {
   buildChannelConfigSchema,
   buildGroupEntrySchema,
   buildMultiAccountChannelSchema,
-  requireOpenAllowFrom,
+  refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { requireChannelOpenAllowFrom } from "openclaw/plugin-sdk/extension-shared";
 import { z } from "zod";
 
 const ThreadBindingsSchema = z
@@ -34,8 +33,8 @@ const LineCommonConfigSchemaBase = z.object({
   name: z.string().optional(),
   allowFrom: z.array(z.union([z.string(), z.number()])).optional(),
   groupAllowFrom: z.array(z.union([z.string(), z.number()])).optional(),
-  dmPolicy: DmPolicySchema.optional().default("pairing"),
-  groupPolicy: GroupPolicySchema.optional().default("allowlist"),
+  dmPolicy: DmPolicySchema.optional(),
+  groupPolicy: GroupPolicySchema.optional(),
   responsePrefix: z.string().optional(),
   replyToMode: LineReplyToModeSchema.optional(),
   streaming: ChannelDeliveryStreamingConfigSchema.optional(),
@@ -53,17 +52,20 @@ export const LineAccountConfigSchema = LineCommonConfigSchemaBase.extend({
   groups: z.record(z.string(), LineGroupConfigSchema.optional()).optional(),
 }).strict();
 
-export const LineConfigSchema = buildMultiAccountChannelSchema(LineAccountConfigSchema, {
-  optionalAccount: true,
-  refine: (value, ctx) => {
-    requireChannelOpenAllowFrom({
-      channel: "line",
-      policy: value.dmPolicy,
-      allowFrom: value.allowFrom,
-      ctx,
-      requireOpenAllowFrom,
-    });
+export const LineConfigSchema = buildMultiAccountChannelSchema(
+  LineAccountConfigSchema.extend({
+    dmPolicy: LineAccountConfigSchema.shape.dmPolicy.default("pairing"),
+    groupPolicy: LineAccountConfigSchema.shape.groupPolicy.default("allowlist"),
+  }),
+  {
+    accountSchema: LineAccountConfigSchema,
+    optionalAccount: true,
   },
+).superRefine((value, ctx) => {
+  refineChannelDmPolicy({ channelId: "line", value, ctx });
+  for (const accountId of Object.keys(value.accounts ?? {})) {
+    refineChannelDmPolicy({ channelId: "line", value, accountId, ctx });
+  }
 });
 
 export const LineChannelConfigSchema = buildChannelConfigSchema(LineConfigSchema, {
