@@ -469,6 +469,27 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect(await bindings().entries()).toEqual([]);
   });
 
+  it("keeps in-flight signatures and the next rotation deadline across rapid restarts", async () => {
+    await current!.start();
+    const key = "refresh:" + bindingId;
+    const oldSecret = secret;
+    await runSchedule(key, true);
+    const currentSecret = secret;
+    expect(currentSecret).not.toBe(oldSecret);
+    const rotateAt = scheduled(key).atMs;
+
+    now += 5_000;
+    await restart();
+    now += 5_000;
+    await restart();
+
+    await expectEvent(200, "in-flight", oldSecret);
+    expect(secret).toBe(currentSecret);
+    expect(scheduled(key).atMs).toBe(rotateAt);
+    await runSchedule(key, true);
+    expect(secret).not.toBe(currentSecret);
+  });
+
   it("preserves a failed renewal's retry deadline across restart", async () => {
     await current!.start();
     const key = "refresh:" + bindingId;

@@ -139,10 +139,11 @@ without discarding already accepted events.
 Subscriptions outlive the chat turn or app view that created them. When the
 Gateway restarts, it renews active subscriptions using the saved cursor and
 callback URL so it can unsubscribe if you pause or remove the automation.
-A failed renewal keeps its retry deadline across restarts. An unavailable
-source keeps retrying with backoff capped at
-five minutes while its automation remains enabled; pausing or removing the
-automation cancels that recovery work.
+If the renewal runs early, the Gateway keeps the current signing key and
+does not postpone the next scheduled rotation. A failed renewal keeps its
+retry deadline across restarts. An unavailable source retries with backoff
+capped at five minutes while its automation remains enabled. Pausing or
+removing the automation cancels that recovery work.
 
 Pausing, removing, or replacing a source prevents new event runs from the retired
 source generation. Late requests cannot reactivate it. Remote unsubscribe uses
