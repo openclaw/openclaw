@@ -3,6 +3,7 @@ import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-pr
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import * as ui from "./session-management.compact.test-support.ts";
 import {
@@ -233,9 +234,22 @@ suite.define(() => {
           await waitForList(researchMatch, readsBeforeEvent);
           await ui.visible(rowFor(newRow.key));
 
+          const coldPager = operation === "rename" && filter === "Active";
+          let interrupted = false;
+          if (coldPager) {
+            await page.route(
+              controlUiE2eBuiltModuleRequest("ui/src/components/app-sidebar-session-paging.ts"),
+              async (route) => {
+                interrupted = true;
+                await route.abort("connectionrefused");
+              },
+              { times: 1 },
+            );
+          }
           await loadMore.click();
           await waitForList({ agentId: "research", offset: pageSize });
           await ui.visible(rowFor(researchRows[2]!.key));
+          expect(interrupted).toBe(coldPager);
 
           await ui.switchAgent(sidebar, "Main");
           if (operation === "rename") {

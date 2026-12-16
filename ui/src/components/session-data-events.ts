@@ -1,6 +1,7 @@
 import { lazyModule } from "solid-js";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { AgentCapability } from "../lib/agents/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -30,7 +31,9 @@ export type SidebarContinuation = {
   dispose(): void;
 };
 
-export const loadSidebarPagination = lazyModule(() => import("./app-sidebar-session-paging.ts"));
+export const loadSidebarPagination = lazyModule(() =>
+  retryControlUiImport(() => import("./app-sidebar-session-paging.ts")),
+);
 
 export function subscribeSessionCatalogBrowserEvents(
   onContinued: EventListener,
