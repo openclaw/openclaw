@@ -29,6 +29,8 @@ export async function preparePluginUpdateConfigMigration(params: {
   installRecords: Record<string, PluginInstallRecord>;
   installOwners: readonly string[];
   assertCurrent: () => void;
+  /** Keep the plugins that migrated and return the others' warnings instead of throwing. */
+  keepMigratedOnWarning?: boolean;
 }) {
   params.assertCurrent();
   const pending = await readDeferredPluginMigrationsAsync();
@@ -84,8 +86,9 @@ export async function preparePluginUpdateConfigMigration(params: {
       const migrated = contracts.applyCompatibilityMigrations(params.config, {
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
-      if (migrated.warnings?.length) {
-        throw new Error(migrated.warnings.join("\n"));
+      const warnings = migrated.warnings ?? [];
+      if (warnings.length > 0 && !params.keepMigratedOnWarning) {
+        throw new Error(warnings.join("\n"));
       }
       const unavailable = metadata.plugins.filter(
         (plugin) =>
@@ -99,20 +102,21 @@ export async function preparePluginUpdateConfigMigration(params: {
         );
       }
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
-        return { config: params.config, selectedIds, selectedPending, inspected };
+        return { config: params.config, selectedIds, selectedPending, inspected, warnings };
       }
       const config = restoreDoctorConfigReferences(
         contracts,
         migrated.config,
         prepareDoctorConfigReferenceSource(params.snapshot),
       );
-      return { config, selectedIds, selectedPending, inspected };
+      return { config, selectedIds, selectedPending, inspected, warnings };
     });
     params.assertCurrent();
-    const { config, selectedIds, selectedPending, inspected } = prepared;
+    const { config, selectedIds, selectedPending, inspected, warnings } = prepared;
     let activationWarning: string | undefined;
     return {
       config,
+      warnings,
       deferredPluginMigrations: pending,
       changed: selectedPending.length > 0 || !isDeepStrictEqual(config, params.config),
       get activationWarning() {

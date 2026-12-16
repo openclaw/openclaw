@@ -456,33 +456,28 @@ it.for([
         configPersistence: "caller",
       });
 
-      // A failed pass keeps the caller's settings unchanged.
+      // The first plugin's failed migration keeps its settings; the others still migrate.
       const migrated = { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
       const kept = { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
-      expect(result.config.plugins?.entries).toEqual(
-        fails
-          ? cfg.plugins.entries
-          : {
-              broken: { enabled: true, config: migrated },
-              current: { enabled: true, config: kept },
-              renamed: { enabled: true, config: migrated },
-              updated: { enabled: true, config: migrated },
-            },
-      );
-      expect(result.configChanges).toEqual(
-        fails ? [] : ["Updated plugin settings for the new plugin versions."],
-      );
+      expect(result.config.plugins?.entries).toEqual({
+        broken: { enabled: true, config: fails ? kept : migrated },
+        current: { enabled: true, config: kept },
+        renamed: { enabled: true, config: migrated },
+        updated: { enabled: true, config: migrated },
+      });
+      expect(result.configChanges).toEqual([
+        "Updated plugin settings for the new plugin versions.",
+      ]);
       expect(result.warnings).toEqual(
         fails
-          ? ["broken", "renamed", "updated"].map((pluginId) =>
+          ? [
               expect.objectContaining({
                 kind: "load",
-                pluginId,
                 message: expect.stringMatching(
-                  /fixture migration refused.*openclaw doctor --fix.*openclaw config validate/,
+                  /Plugin "broken" config repair failed: fixture migration refused.*openclaw doctor --fix/,
                 ),
               }),
-            )
+            ]
           : [],
       );
       expect(result.errored).toBe(false);
