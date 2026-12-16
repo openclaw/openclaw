@@ -77,6 +77,10 @@ function resolveInworldApiKey(primary?: string, fallback?: string): string | und
   return resolveSpeechProviderApiKey(primary, fallback, process.env.INWORLD_API_KEY);
 }
 
+const resolveModelOverride: NonNullable<SpeechProviderPlugin["resolveModelOverride"]> = (
+  overrides,
+) => trimToUndefined(overrides?.modelId ?? overrides?.model);
+
 async function synthesizeInworld(req: InworldSynthesisRequest): Promise<Buffer> {
   const config = readInworldProviderConfig(req.providerConfig);
   const overrides = req.providerOverrides;
@@ -90,7 +94,7 @@ async function synthesizeInworld(req: InworldSynthesisRequest): Promise<Buffer> 
     apiKey,
     baseUrl: config.baseUrl,
     voiceId: trimToUndefined(overrides?.voiceId ?? overrides?.voice) ?? config.voiceId,
-    modelId: trimToUndefined(overrides?.modelId ?? overrides?.model) ?? config.modelId,
+    modelId: resolveModelOverride(overrides) ?? config.modelId,
     audioEncoding: req.audioEncoding,
     ...(req.sampleRateHertz === undefined ? {} : { sampleRateHertz: req.sampleRateHertz }),
     temperature: normalizeInworldTemperature(overrides?.temperature) ?? config.temperature,
@@ -152,6 +156,7 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_INWORLD_MODEL_ID,
     models: INWORLD_TTS_MODELS,
     resolveConfig: ({ rawConfig }) => normalizeInworldProviderConfig(rawConfig),
+    resolveModelOverride,
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeInworldProviderConfig(baseTtsConfig);

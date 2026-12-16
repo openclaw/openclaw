@@ -49,6 +49,7 @@ import type {
 import type {
   SpeechDirectiveTokenParseResult,
   SpeechProviderConfig,
+  SpeechProviderOverrides,
   SpeechProviderPreparedSynthesis,
   SpeechProviderId,
   SpeechVoiceOption,
@@ -483,6 +484,7 @@ export type SpeechProviderPlugin = {
   models?: readonly string[];
   voices?: readonly string[];
   resolveConfig?: (ctx: SpeechProviderResolveConfigContext) => SpeechProviderConfig;
+  resolveModelOverride?: (overrides: SpeechProviderOverrides | undefined) => string | undefined;
   parseDirectiveToken?: (ctx: SpeechDirectiveTokenParseContext) => SpeechDirectiveTokenParseResult;
   resolveTalkConfig?: (ctx: SpeechProviderResolveTalkConfigContext) => SpeechProviderConfig;
   resolveTalkOverrides?: (

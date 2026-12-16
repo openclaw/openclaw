@@ -66,6 +66,17 @@ Register each capability inside `register(api)` alongside your existing
     `readProviderResponseErrorText(response, limitBytes, headers)` helper
     from the same SDK entrypoint.
 
+    If your speech provider accepts request model aliases that differ from its
+    resolved config keys, implement `resolveModelOverride(overrides)`. Reuse the
+    same pure, synchronous resolver in synthesis: return the non-empty model
+    selected from the request, or `undefined` when the request does not override
+    the configured model. Preserve your alias precedence and blank-value rules;
+    do not perform I/O or inspect credentials in this hook. The retry loop uses
+    this decision before readiness and synthesis preparation to keep a displaced
+    configured fallback available, even when the pin names the same model.
+    Without the hook, a non-empty request `model` or `modelId` counts as an
+    override only when the resolved config has a non-empty value at that key.
+
   </Tab>
   <Tab title="Realtime transcription">
     Consumers can pass candidate provider IDs as the optional second argument

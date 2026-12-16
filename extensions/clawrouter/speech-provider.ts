@@ -22,6 +22,10 @@ const VOICES = OPENAI_TTS_VOICES;
 const GRADIUM_FORMATS = new Set(["wav", "opus"]);
 const FORMATS = new Set(["mp3", "opus", "aac", "flac", "wav", "pcm"]);
 
+const resolveModelOverride: NonNullable<SpeechProviderPlugin["resolveModelOverride"]> = (
+  overrides,
+) => normalizeOptionalString(overrides?.model ?? overrides?.modelId);
+
 function readVoice(raw: Record<string, unknown>) {
   return [raw.speakerVoice, raw.speakerVoiceId, raw.voice, raw.voiceId]
     .map(normalizeOptionalString)
@@ -156,7 +160,7 @@ export function buildClawRouterSpeechProvider(
     const overrides = req.providerOverrides ?? {};
     const config = {
       ...base,
-      model: normalizeOptionalString(overrides.model ?? overrides.modelId) ?? base.model,
+      model: resolveModelOverride(overrides) ?? base.model,
       voice: readVoice(overrides) ?? base.voice,
       speed: overrides.speed ?? base.speed,
     };
@@ -324,6 +328,7 @@ export function buildClawRouterSpeechProvider(
     models: [MODEL],
     voices: VOICES,
     resolveConfig: ({ rawConfig }) => ttsConfig(rawConfig),
+    resolveModelOverride,
     parseDirectiveToken: createSpeechDirectiveParser({
       voice: ["allowVoice", ["voice"]],
       model: ["allowModelId", ["model"]],
