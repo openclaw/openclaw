@@ -46,6 +46,7 @@ import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-token-plan-q
 import { QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-3-8-max.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_THINKING_ONLY_MODEL_PROFILE } from "./qwen-token-plan-thinking-only.generated.js";
+import { VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE } from "./vercel-claude-opus-4-6.generated.js";
 import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
@@ -66,6 +67,7 @@ const hostBindings: readonly HostBinding[] = [
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
   [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
+  [VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE, { canonicalModelId: "anthropic/claude-opus-4.6" }],
   [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
   [MINIMAX_M3_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],

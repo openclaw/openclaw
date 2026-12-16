@@ -283,6 +283,28 @@ describe("executeAgentTurn: authentication failures", () => {
     }
   });
 
+  it("reports a rate-limited saved login without offering to sign in again", async () => {
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("Auth profile failover exhausted", {
+        reason: "rate_limit",
+        provider: "claude-cli",
+        authProfileFailure: { allInCooldown: true },
+      }),
+    );
+
+    const executeAgentTurn = await getExecuteAgentTurnForTest();
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams());
+
+    expect(result.kind).toBe("final");
+    if (result.kind === "final") {
+      expect(result.payload.isError).toBe(true);
+      expect(result.payload.text).toBe(
+        "Claude CLI is limiting requests. Wait a moment and try again.",
+      );
+      expect(result.payload.presentation).toBeUndefined();
+    }
+  });
+
   it("renders bounded recovery when the selected auth profile is unavailable", async () => {
     state.isInternalMessageChannelMock.mockReturnValue(true);
     state.runEmbeddedAgentMock.mockRejectedValueOnce(

@@ -295,7 +295,7 @@ export function createSessionRosterObservations(
         observeReadRow(row, issuedRevision, agentId);
       }
     }
-    const offered = [...indexRows(rows, agentId).values()];
+    const offered = registeredRows.size ? [...indexRows(rows, agentId).values()] : [];
     const keys = new Set(rows.map((row) => normalizeSessionKeyForUiComparison(row.key)));
     const qualified = [...keys].every((key) => key.startsWith("agent:"));
     return stageManagedResults(
@@ -512,7 +512,6 @@ export function createSessionRosterObservations(
     accept(
       result: SessionsListResult | null,
       previous: ReturnType<typeof host.readState>,
-      primary: SessionsListResult | null,
       agentId?: string | null,
     ) {
       const presented = reconcileRosterPresentationMetadata(
@@ -520,15 +519,10 @@ export function createSessionRosterObservations(
         previous.resultCached ? null : previous.result,
       );
       observations.inherit(presented, result, agentId);
-      const previousRows = previous.result?.sessions ?? [];
-      let accepted = merge(
+      return projectSessionResultRows(
         presented,
-        previous.resultCached ? previousRows.filter(provenance.hasObservation) : previousRows,
-        agentId,
-        previous.agentId,
+        observations.projectRows(presented?.sessions ?? []),
       );
-      accepted = merge(accepted, primary?.sessions ?? [], agentId, host.readState().agentId);
-      return projectSessionResultRows(accepted, observations.projectRows(accepted?.sessions ?? []));
     },
     inherit(
       result: SessionsListResult | null,

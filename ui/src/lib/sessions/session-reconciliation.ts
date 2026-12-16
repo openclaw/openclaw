@@ -491,6 +491,7 @@ export function createSessionReconciliation(host: Host) {
         eventObservation.revision,
         ownerAgentId,
         descriptorLinks ? "all" : undefined,
+        rowInfo.snapshotAt,
       );
       roster.observations.observeClears(source, fields, descriptorLinks ? undefined : previousRow);
       const projected = projection.projectFields(source, ownerAgentId);

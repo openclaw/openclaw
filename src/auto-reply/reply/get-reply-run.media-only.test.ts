@@ -1274,7 +1274,7 @@ describe("runPreparedReply media-only handling", () => {
     });
 
     expect(result).toEqual({
-      text: "I didn't receive any text in your message. Please resend or add a caption.",
+      text: "OpenClaw received no text. Send a message with text or add a caption.",
     });
     expect(vi.mocked(runReplyAgent)).not.toHaveBeenCalled();
   });
@@ -1284,6 +1284,24 @@ describe("runPreparedReply media-only handling", () => {
     OriginatingTo: "webchat:local",
     ChatType: "direct",
   };
+
+  it.each([
+    { label: "message text", text: "A typed message", images: undefined },
+    {
+      label: "an image caption",
+      text: "A typed caption",
+      images: [{ type: "image" as const, data: "AAAA", mimeType: "image/png" }],
+    },
+  ])("prepares a reply when the next message contains $label", async ({ text, images }) => {
+    const result = await runPrepared({
+      ...turn(text, {}, { ...webchatRoute, Provider: "webchat" }),
+      opts: { images },
+    });
+
+    expect(result).toEqual({ text: "ok" });
+    expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
+    expectTurnText(requireRunReplyAgentCall(), text);
+  });
 
   it("allows webchat pure-image turns when image content is carried outside MediaPath", async () => {
     mockInboundUserContext(
