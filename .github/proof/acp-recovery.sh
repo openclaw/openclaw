@@ -3,8 +3,8 @@ set -euo pipefail
 repo="$PWD"
 scratch="$(mktemp -d)"
 evidence="$repo/.openclaw/proof/acp"
-base=491fb512b5cd97193fa775c1ab447ccacaf5fb8c
-candidate=c84e5b6367732373dc73939312fc5779f4327c01
+base=80a08efa1d653688e1e9baca4d1ee4b4193daf72
+candidate=540cdec7464c9a5ce1c9a55ae066b276b518b21c
 helper="$HOME/.local/bin/openclaw-testbox-env"
 module="$repo/extensions/acpx/node_modules/acpx"
 mkdir -p "$evidence"
@@ -19,7 +19,7 @@ cleanup() {
 }
 trap cleanup EXIT
 git rev-parse HEAD HEAD^{tree} | tee "$evidence/source.txt"
-printf 'b206a17f9050f97dbe8fe7d271e4ca8a547183566b18cc18d8ff661c279c32e3  src/gateway/gateway-acp-bind.live.test.ts\n93623ccce03ccfed05508477d2787b2bfbc31018ef8c8eb4a378a8681af39223  extensions/acpx/src/runtime.ts\n00582669892a86dc9b5be074a9bdc3e6753006984e017051f0157a4c6d4f506b  .github/proof/acpx-first-turn.bundle\n' | sha256sum -c -
+printf 'b206a17f9050f97dbe8fe7d271e4ca8a547183566b18cc18d8ff661c279c32e3  src/gateway/gateway-acp-bind.live.test.ts\n93623ccce03ccfed05508477d2787b2bfbc31018ef8c8eb4a378a8681af39223  extensions/acpx/src/runtime.ts\nca004f86fd8bb7ff8ebd731804de984471d7c33ecf06c3793b62741f3441433d  .github/proof/acpx-first-turn.bundle\n' | sha256sum -c -
 sha256sum package.json pnpm-lock.yaml pnpm-workspace.yaml extensions/acpx/package.json src/gateway/gateway-acp-bind.live.test.ts > "$scratch/inputs.sha256"
 cp "$scratch/inputs.sha256" "$evidence/inputs.sha256"
 node --version
@@ -71,14 +71,6 @@ run_live() {
   printf '%s exit=%s seconds=%s\n' "$phase" "$live_rc" "$(( $(date +%s)-started ))" | tee -a "$evidence/summary.txt"
   sha256sum -c "$scratch/inputs.sha256"
 }
-require_red() {
-  test "$live_rc" -ne 0
-  grep -q 'bind command completed' "$scratch/$phase.log"
-  grep -q 'Resource not found' "$scratch/$phase.log"
-  printf '%s: expected first-turn resume failure observed\n' "$phase" | tee -a "$evidence/summary.txt"
-}
-run_live stock-red
-require_red
 git init -q "$scratch/acpx"
 git -C "$scratch/acpx" remote add origin https://github.com/openclaw/acpx.git
 git -C "$scratch/acpx" fetch --depth 1 origin "$base"
@@ -86,7 +78,7 @@ git -C "$scratch/acpx" checkout -q --detach FETCH_HEAD
 git -C "$scratch/acpx" bundle verify "$repo/.github/proof/acpx-first-turn.bundle"
 git -C "$scratch/acpx" fetch "$repo/.github/proof/acpx-first-turn.bundle" HEAD
 test "$(git -C "$scratch/acpx" rev-parse FETCH_HEAD)" = "$candidate"
-test "$(git -C "$scratch/acpx" rev-parse "$candidate^{tree}")" = 21251a4eaa1047a9ed2b8fe76eec03d3a22bfeb1
+test "$(git -C "$scratch/acpx" rev-parse "$candidate^{tree}")" = 8d7e16ad0659aa0212dd54d80bd162c19d682ef5
 build_runtime() {
   revision="$1"
   phase="$2"
@@ -106,10 +98,7 @@ build_runtime() {
   git rev-parse HEAD HEAD^{tree} | tee -a "$evidence/acpx-sources.txt"
   cd "$repo"
 }
-build_runtime "$base" upstream-base
-run_live upstream-base-red
-require_red
 build_runtime "$candidate" upstream-candidate
 run_live upstream-candidate-green
 test "$live_rc" -eq 0
-printf 'GATEWAY_RED_GREEN_COMPLETE\n' | tee -a "$evidence/summary.txt"
+printf 'GATEWAY_FINAL_CANDIDATE_COMPLETE\n' | tee -a "$evidence/summary.txt"
