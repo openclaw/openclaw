@@ -30,6 +30,9 @@ final class CommandSessionsMutationUITests: XCTestCase {
         setup.tap()
         setup.typeText(setupCode)
         app.buttons["Apply"].tap()
+        let connect = app.buttons["Onboarding.SetupLink.Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        connect.tap()
         XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
         app.buttons["Go to Chat"].tap()
         self.openSessions(in: app)
