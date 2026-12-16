@@ -63,6 +63,40 @@ afterEach(async () => {
   }
 });
 
+it.each([
+  { reason: "unsupported-package-target", dryRun: true, expectedStatus: "skipped" },
+  { reason: "invalid-dev-target", dryRun: true, expectedStatus: "skipped" },
+  { reason: "unsupported_git_channel", dryRun: true, expectedStatus: "skipped" },
+  { reason: "missing-tool", dryRun: true, expectedStatus: "failed" },
+] as const)(
+  "records refused dry-run target $reason as $expectedStatus",
+  async ({ reason, dryRun, expectedStatus }) => {
+    const { root } = await packageFixture(base);
+    const env = packageEnv(base);
+    const run = { runId: createUpdateRun({ trigger: "cli" }, { env }).runId, env };
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    try {
+      const terminal = await reportPreMutationUpdateResult({
+        root,
+        mode: "npm",
+        installKind: "package",
+        opts: { json: true, dryRun, run },
+        controlPlaneUpdateSentinelMeta: null,
+        reason,
+        message: "The requested update target was refused.",
+      }).catch((error: unknown) => error);
+      expect(terminal).toBeInstanceOf(UpdateCommandFailure);
+      expect(getUpdateRun(run.runId, { env })).toMatchObject({
+        status: expectedStatus,
+        reason,
+      });
+    } finally {
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
+
 const activationHooks = {
   validateCandidate: async () => [],
   beforeActivate: async () => {},

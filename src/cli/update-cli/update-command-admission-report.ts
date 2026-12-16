@@ -397,8 +397,16 @@ export async function reportUnreportedUpdateAdmissionOutcome(
 export async function reportPreMutationUpdateResult(
   params: UpdateAdmissionReportParams & { status?: "error" | "skipped" },
 ): Promise<never> {
+  const status =
+    params.status ??
+    (params.opts.dryRun === true &&
+    ["unsupported-package-target", "invalid-dev-target", "unsupported_git_channel"].includes(
+      params.reason,
+    )
+      ? "skipped"
+      : "error");
   const result = await publishPreMutationUpdateOutcome(params, async () => ({
-    status: params.status ?? "error",
+    status,
     ...(params.opts.dryRun !== true && params.status !== "skipped"
       ? {
           recovery: await (params.installKind === "git"

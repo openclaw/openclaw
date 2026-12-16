@@ -160,21 +160,11 @@ describe("update-cli", () => {
 
     const result = lastWriteJsonCall() as UpdateRunResult | undefined;
     expect(result).toMatchObject({
-      status: "error",
+      status: "skipped",
       reason: "unsupported-package-target",
-      steps: [
-        expect.objectContaining({
-          name: "unsupported-package-target",
-          exitCode: 1,
-          failureFacts: [
-            expect.objectContaining({
-              check: "unsupported-package-target",
-              code: "unsupported-package-target",
-            }),
-          ],
-        }),
-      ],
+      steps: [],
     });
+    expect(result?.failedStep).toBeUndefined();
     expect(packageInstallCommandCall()?.[0]).toBeUndefined();
     expectNoSideEffects(resolveGlobalManager, replaceConfigFile, updateGitRelease);
     expect(defaultRuntime.exit).not.toHaveBeenCalled();

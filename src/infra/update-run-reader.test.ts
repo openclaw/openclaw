@@ -411,7 +411,7 @@ describe("update run history reads", () => {
     const preview = createUpdateRun({ trigger: "cli", preview: true }, options);
     finishUpdateRun(
       preview.runId,
-      { status: "skipped", reason: "container-image-install" },
+      { status: "skipped", reason: "unsupported-package-target" },
       options,
     );
 
@@ -420,7 +420,7 @@ describe("update run history reads", () => {
       status: "succeeded",
     });
     expect(listUpdateRuns({}, options).map((run) => run.reason)).toEqual([
-      "container-image-install",
+      "unsupported-package-target",
       "update-running",
       null,
     ]);

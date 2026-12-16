@@ -16,8 +16,31 @@ export function pathLikeToString(pathname: unknown): string {
 }
 
 export function mockSystemAccountHome(): void {
-  const account = os.userInfo();
-  const homedir = () => process.env.HOME ?? account.homedir;
+  let account: ReturnType<typeof os.userInfo>;
+  try {
+    account = os.userInfo();
+  } catch (error) {
+    const home = process.env.HOME;
+    if (
+      !home ||
+      !(error instanceof Error) ||
+      !("syscall" in error) ||
+      error.syscall !== "uv_os_get_passwd"
+    ) {
+      throw error;
+    }
+    account = {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      username: process.env.USER ?? "openclaw-test",
+      homedir: home,
+      shell: process.env.SHELL ?? "",
+    };
+  }
+  const homedir = () => {
+    const home = process.env.HOME ?? account.homedir;
+    return typeof home === "string" ? home : home.toString();
+  };
   vi.spyOn(os, "homedir").mockImplementation(homedir);
   vi.spyOn(os, "userInfo").mockImplementation(() => ({ ...account, homedir: homedir() }));
 }
