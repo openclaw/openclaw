@@ -52,11 +52,9 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
 
   topic ??= await getTopicMetadata(chatId, threadId, scope);
-  const legacyDmPlaceholder = msg.chat.type === "private" && topic?.name === "New Thread";
   return {
     topicName: topic?.name,
-    implicitName:
-      topic?.implicitName ?? (legacyDmPlaceholder ? true : historicalImplicit ? false : undefined),
+    implicitName: topic?.implicitName ?? (historicalImplicit ? false : undefined),
     creatorUserId: topic?.creatorUserId,
   };
 }
