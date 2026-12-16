@@ -342,7 +342,10 @@ export class PreparedModelRuntimeAuthPublicationOwner {
           }
           if (error instanceof PreparedModelRuntimeInputSupersededError) {
             const queued = new Set(this.#events.flat());
-            if (componentOwners.every((owner) => queued.has(owner))) {
+            if (
+              componentOwners.every((owner) => queued.has(owner)) ||
+              owners.some((owner) => queued.has(owner) && owner.input.agentDir === error.agentDir)
+            ) {
               this.#events.push(componentOwners);
               continue;
             }

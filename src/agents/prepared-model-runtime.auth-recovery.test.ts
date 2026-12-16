@@ -519,8 +519,8 @@ describe("auth publication generation recovery", () => {
     }
   });
 
-  it.for(["before", "after"] as const)(
-    "publishes the latest credentials when another update arrives %s the first workspace reads auth",
+  it.for(["before", "after", "worker-only"] as const)(
+    "keeps workspace plugins and publishes current credentials across overlapping updates (%s)",
     async (phase, { signal }) => {
       const agents = ["default", "worker"];
       const config = {};
@@ -544,7 +544,14 @@ describe("auth publication generation recovery", () => {
       try {
         await withinTest(capture.entered, signal);
         mocks.authStorage.getAll.mockReturnValue(latest);
-        mutate();
+        if (phase === "worker-only") {
+          mocks.mutationListener?.({
+            agentDir: fixture.state.agentDir("worker"),
+            affectsInheritedStores: false,
+          });
+        } else {
+          mutate();
+        }
       } finally {
         capture.release();
       }
