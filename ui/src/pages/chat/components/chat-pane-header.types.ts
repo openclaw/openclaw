@@ -12,7 +12,6 @@ import type { ChatMobilePeople } from "../chat-mobile-people.ts";
 import type { PaneHeaderPresence, PaneSubagentStop } from "../chat-pane-header-view.tsx";
 import type { ChatDetailsViewProps } from "./chat-details.tsx";
 import type { ChatDashboardMenu, ChatPaneLayoutMenuProps } from "./chat-header-panel-actions.tsx";
-import type { HeaderMenuProps } from "./chat-header-session-menu.tsx";
 import type { ChatPanePlacement } from "./chat-pane-placement.tsx";
 import type {
   ChatSessionSharingProps,
@@ -82,7 +81,7 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   onMobilePlacementMove?: (presentation: SessionPlacementPresentation) => Promise<void>;
   placementControl?: Parameters<typeof ChatPanePlacement>[0];
   sessionMenuView?: Pick<
-    HeaderMenuProps,
+    HTMLElementTagNameMap["openclaw-chat-header-session-menu"],
     | "session"
     | "onboarding"
     | "preferencesBrowserOnly"
