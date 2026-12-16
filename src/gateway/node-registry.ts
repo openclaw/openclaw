@@ -27,6 +27,7 @@ import {
   removeRemoteNodeSkills,
   replaceRemoteNodeSkills,
 } from "../skills/runtime/remote-skills.js";
+import { HostStatsHistory } from "./host-stats-history.js";
 import {
   resolveNodeCommandAllowlist,
   retainFulfilledNodeCapabilities,
@@ -149,6 +150,7 @@ export type CompletionPushConsent = {
 
 export class NodeRegistry {
   readonly agentFinishedPushVersions = new Map<string, CompletionPushConsent>();
+  readonly hostStatsHistory = new HostStatsHistory();
   private nodesById = new Map<string, PairingBoundNodeSession>();
   private nodesByConn = new Map<string, string>();
   private eventTransportsByConn = new Map<string, NodeEventTransport>();
@@ -742,6 +744,7 @@ export class NodeRegistry {
       return null;
     }
     node.hostStats = { ...params.stats, updatedAtMs: params.observedAtMs ?? Date.now() };
+    this.hostStatsHistory.recordNode(node.nodeId, params.stats, node.hostStats.updatedAtMs);
     invalidateNodeCatalog(this);
     this.hostStatsCheckpoints.record(node);
     return node.hostStats;

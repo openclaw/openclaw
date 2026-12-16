@@ -127,6 +127,11 @@ If the Gateway is already running, `gateway start` leaves it running and reports
 the old serving version and the prepared new version. Run
 `openclaw gateway restart` to apply the prepared release.
 
+After installing a newer npm package, run `openclaw update --dry-run` from
+that CLI to preview the change without restarting the Gateway. If your service
+uses the selected release, the preview shows it as current and the local
+package as the target. Use `--tag` or `--channel` to preview a different target.
+
 `openclaw update status` shows the invoking CLI, selected release, pending
 trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
@@ -134,7 +139,12 @@ not a current health check.
 
 An update requested in a chat can send one completion notice when the successor
 Gateway is ready. A run that finishes while the Gateway watches it can also send
-its completion notice. Startup does not send notices for older finished runs.
+its completion notice. Startup does not send notices for older finished runs. The
+notice gives the outcome. It includes a link only when more details are useful
+and the app has a usable address. Clean successes omit the link. In external
+channels, it reads **Open Updates**; in Control UI Chat, it points to
+**Settings → Updates**. Run `openclaw update status` on the Gateway host for
+terminal diagnostics.
 If no route is available, the result remains in `openclaw update status` and the
 Control UI; no notice retry is added.
 
@@ -542,6 +552,8 @@ keep these invariants. Implementation details and rationale are
 - **Keep database admission honest.** Preserve exclusive custody, source-change
   checks, scoped migration integrity and foreign-key checks, full recovery-image
   verification, and each store's own schema admission.
+  A running Gateway reuses its shared-state integrity admission when recording a
+  new update run. Candidate startup checks its state or reuses a current seal.
   A quick or schema-only check is not full verification, and held or
   plugin-owned stores must not be checked as active agent databases.
   Owners: `src/state/state-upgrade.ts`,
@@ -2214,8 +2226,8 @@ current authorization checks; they don’t choose a host-specific procedure.
 
 The new version is checked while the old Gateway serves. An already-current
 update restarts a running Gateway when plugins change or its service points at a
-different installation. Update runs can send these notices in that chat as the
-Gateway observes the recorded milestones:
+different installation. In chats that receive update notices, the Gateway can
+send a message at each milestone:
 
 1. An acknowledgement when the update is accepted.
 2. `⏳ Preparing to restart OpenClaw… The update is not complete yet.` before the managed Gateway stops.
@@ -2241,15 +2253,14 @@ Managed systemd or launchd updates can stop the Gateway before an intermediate
 notice is delivered. The complete four-message sequence is not guaranteed for
 those installations; the durable run report remains available after reconnect.
 
-For updates requested from a Control UI or desktop conversation, the app shows
-progress and the result in a persistent top-right notification instead of
-appending update messages to the conversation. The notification reconnects to the
-existing run after a Gateway restart. Dismiss the result or open Settings → Updates
-for the full report. Native mobile and other chat clients keep their current delivery.
+If you send `/update` in chat or ask an agent there to update OpenClaw, the
+Gateway sends notices only to the requesting conversation. This also works on
+mobile clients that do not have an Updates screen.
 
-Other runs with an internal origin session receive these notices in that session’s
-transcript. Passing only `sessionKey` is enough; the caller does not need to
-supply `deliveryContext`.
+Starting an update from Settings or a terminal does not post to any chat,
+even if a conversation is open. Follow the result in Settings → Updates or in
+the terminal. A session key alone does not request chat delivery.
+
 Before stopping the managed service, the updater waits for the serving Gateway
 to finish its restart notice attempt. That wait is capped at 10 seconds so a
 stalled notice cannot block activation.

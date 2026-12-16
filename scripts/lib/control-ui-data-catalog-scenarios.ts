@@ -14,6 +14,7 @@ import {
   waitForControlUiRoute,
 } from "../../ui/src/test-helpers/control-ui-e2e.ts";
 import {
+  frames,
   openNavigationDrawer,
   prepareInteractionNavigation,
 } from "./control-ui-interaction-navigation.ts";
@@ -243,15 +244,6 @@ function createDataCatalogFixture(revision = 1): InteractionFixtureOverrides {
       },
     },
   };
-}
-
-async function frames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
 }
 
 async function countRows(page: Page, selector: string, expected: number) {

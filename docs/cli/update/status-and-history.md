@@ -284,6 +284,13 @@ keep a finished campaign busy or clear a different active campaign.
 
 Retained dry-run previews remain available through history queries but do not
 replace `lastRun`, so a preview cannot hide the last real update failure.
+Requests that end before the update starts without a failure also stay in
+history but do not replace `lastRun`: a request refused because another update
+is already running (`update-running`), and a request skipped before it started,
+such as a refused preview, a cancelled confirmation or an installation that
+must be updated another way. The update that actually ran remains the last
+recorded result. Failures before the update starts, such as a missing tool or an
+unreachable registry, still replace it.
 If history cannot be read or classified, status still shows update availability
 and runtime findings. Human output explains that run status is unavailable;
 JSON includes `runStatusError` and omits the run fields. This does not mean

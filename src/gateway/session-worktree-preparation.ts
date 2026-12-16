@@ -23,7 +23,12 @@ import {
   namesRemoteDefault,
   resolveWorktreeBase,
 } from "../agents/worktrees/base-ref.js";
-import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
+import {
+  SessionWorktreeSourceChangedError,
+  WorktreePendingContentionError,
+  WorktreeSlotLimitError,
+  type WorktreeCapacityRefusal,
+} from "../agents/worktrees/errors.js";
 import { insideGitCheckout } from "../agents/worktrees/git.js";
 import {
   captureWorktreeRegistryReadGuard,
@@ -123,6 +128,10 @@ export function canRunSessionWorktreeSetup(
   return !requiredProfile && scopes?.includes(ADMIN_SCOPE) === true;
 }
 
+type SessionWorktreePreparationResult =
+  | { ok: true; value: PreparedGatewaySessionLifecycle }
+  | { ok: false; error: ErrorShape; capacityRefusal?: WorktreeCapacityRefusal };
+
 export async function prepareSessionWorktree(params: {
   cfg: OpenClawConfig;
   target: Parameters<PrepareGatewaySessionLifecycle>[0];
@@ -141,7 +150,7 @@ export async function prepareSessionWorktree(params: {
   onProgress?: CreateManagedWorktreeParams["onProgress"];
   prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
-}): ReturnType<PrepareGatewaySessionLifecycle> {
+}): Promise<SessionWorktreePreparationResult> {
   const { target, commitGuard } = params;
   const waitBudget = params.waitBudget ?? { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
   const context = captureWorktreeRunEndContext(process.env);
@@ -407,12 +416,20 @@ export async function prepareSessionWorktree(params: {
     }
     const invalidRequest =
       error instanceof WorktreeRepositoryError || error instanceof InvalidWorktreeBaseRefError;
-    return err(
-      errorShape(
+    const capacityRefusal =
+      error instanceof WorktreeSlotLimitError
+        ? error.reason
+        : error instanceof WorktreePendingContentionError
+          ? "capacity-pending"
+          : undefined;
+    return {
+      ok: false,
+      error: errorShape(
         invalidRequest ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE,
         formatErrorMessage(error),
       ),
-    );
+      ...(capacityRefusal ? { capacityRefusal } : {}),
+    };
   }
 }
 

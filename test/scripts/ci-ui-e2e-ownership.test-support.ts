@@ -17,7 +17,7 @@ import {
   uiE2eRuntimeBudgetTestFile,
   uiE2eSerialTestFiles,
 } from "../vitest/vitest.ui-e2e.config.ts";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 
 export function assertControlUiE2eOwnership(
   makeTempDirectory: (prefix: string) => string,
@@ -104,12 +104,14 @@ export function assertControlUiE2eOwnership(
   });
 
   expect(privateServerFiles).toEqual(uiE2ePrivateServerTestFiles);
-  expect(uiE2eRealGatewayTestFiles).toEqual(
+  expect(getUiE2eRealGatewayTestFiles()).toEqual(
     expect.arrayContaining(
       trackedUiE2eFiles.filter((file) => file.endsWith(".real-gateway.e2e.test.ts")),
     ),
   );
-  expect(uiE2eRealGatewayTestFiles.every((file) => uiE2eSerialTestFiles.includes(file))).toBe(true);
+  expect(getUiE2eRealGatewayTestFiles().every((file) => uiE2eSerialTestFiles.includes(file))).toBe(
+    true,
+  );
   expect(uiE2eSerialTestFiles).toContain(uiE2eRuntimeBudgetTestFile);
 
   const config = createUiE2eVitestConfig({}, []);
@@ -151,14 +153,14 @@ export function assertControlUiE2eOwnership(
   }
   for (const project of projects.slice(2)) {
     expect(project.test).toMatchObject({
-      exclude: expect.not.arrayContaining(uiE2eRealGatewayTestFiles),
+      exclude: expect.not.arrayContaining(getUiE2eRealGatewayTestFiles()),
       fileParallelism: false,
       maxWorkers: 1,
       sequence: { groupOrder: 1 },
     });
   }
   expect(projects[0]?.test.exclude).toEqual(expect.arrayContaining(uiE2eSerialTestFiles));
-  const realGateway = new Set(uiE2eRealGatewayTestFiles);
+  const realGateway = new Set(getUiE2eRealGatewayTestFiles());
   const ordinary = trackedUiE2eFiles.filter((file) => !realGateway.has(file));
   const serial = new Set(uiE2eSerialTestFiles);
   const assertPartition = (selection: string[][], files: string[]) => {

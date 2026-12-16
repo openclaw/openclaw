@@ -742,6 +742,18 @@ it("never reports recovery success after a failed post-check", async () => {
   expect(service.restart).not.toHaveBeenCalled();
 });
 
+it("includes retained service warnings in JSON uninstall output", async () => {
+  missingService();
+  const message = "The old service is still running.";
+  service.uninstall.mockImplementationOnce(async ({ warn }) => warn?.(message));
+  await runServiceUninstall({
+    ...createServiceRunArgs(),
+    stopBeforeUninstall: true,
+    assertNotLoadedAfterUninstall: true,
+  });
+  expect(readJsonLog()).toMatchObject({ result: "uninstalled", warnings: [message] });
+});
+
 const failureHint = "Run openclaw gateway status --deep to inspect the service, then retry.";
 function failureRunArgs(json: boolean) {
   return {
