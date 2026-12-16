@@ -59,6 +59,7 @@ import { XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE } from "./xiaomi-mimo-2-6-flash.gen
 import { XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-6-pro.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
+import { ZAI_GLM_54_MODEL_PROFILE } from "./zai-glm-5-4.generated.js";
 
 type HostBinding = readonly [
   profile: AgentProfileV2Resource,
@@ -86,6 +87,7 @@ const hostBindings: readonly HostBinding[] = [
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
   [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
+  [ZAI_GLM_54_MODEL_PROFILE, { canonicalModelId: "glm-5.4" }],
   [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
   [QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
   [VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE, { canonicalModelId: "nemotron-3-super" }],

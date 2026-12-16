@@ -212,6 +212,11 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
+    "ZAI_GLM_54",
+    "extensions/zai/model-profiles/glm-5-4.yml",
+    { provider: "zai", model: "glm-5.4", scope: "catalog" },
+  ],
+  [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
     {

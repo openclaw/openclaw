@@ -26,6 +26,14 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     defaultThinkingLevel: "off",
   },
   {
+    profileId: "openclaw/zai-glm-5-4",
+    pluginId: "zai",
+    provider: "zai",
+    model: "glm-5.4",
+    scope: "catalog",
+    defaultThinkingLevel: "max",
+  },
+  {
     profileId: "openclaw/deepseek-v4-flash",
     pluginId: "deepseek",
     providerCatalogEntry: "./provider-discovery.ts",

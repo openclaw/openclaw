@@ -331,6 +331,7 @@ describe("OpenClaw model profiles", () => {
   it.each([
     { modelId: "glm-5.2", profileId: "openclaw/zai-glm-5-2", level: "off" },
     { modelId: "glm-5.3", profileId: "openclaw/zai-glm-5-3", level: "max" },
+    { modelId: "glm-5.4", profileId: "openclaw/zai-glm-5-4", level: "max" },
   ])(
     "binds the authored $modelId default only to its exact Z.AI model",
     ({ modelId, profileId, level }) => {
@@ -356,7 +357,7 @@ describe("OpenClaw model profiles", () => {
       for (const other of [
         { ...context, canonicalModelId: `${modelId}-flash` },
         { ...context, canonicalModelId: `${modelId}-preview` },
-        { ...context, canonicalModelId: "glm-5.4" },
+        { ...context, canonicalModelId: "glm-5.5" },
         { ...context, providerId: "openrouter" },
         { ...context, runtime: "native-fixture" },
       ]) {
