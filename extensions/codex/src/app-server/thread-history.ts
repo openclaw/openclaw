@@ -15,15 +15,18 @@ async function* pages<T>(request: (cursor?: string) => Promise<CodexCursorPage<T
     if (!Array.isArray(data) || data.length > PAGE_SIZE) {
       throw new Error("Invalid Codex history page");
     }
+    if (nextCursor != null) {
+      if (typeof nextCursor !== "string" || !nextCursor.trim() || seen.has(nextCursor)) {
+        throw new Error("Invalid or repeated Codex history cursor");
+      }
+      seen.add(nextCursor);
+    }
+    // The consumer can stop at its budget without resuming this generator.
     yield data;
     if (nextCursor == null) {
       return;
     }
-    if (typeof nextCursor !== "string" || !nextCursor.trim() || seen.has(nextCursor)) {
-      throw new Error("Invalid or repeated Codex history cursor");
-    }
     cursor = nextCursor;
-    seen.add(cursor);
   }
   throw new Error("Codex history exceeded the page limit");
 }

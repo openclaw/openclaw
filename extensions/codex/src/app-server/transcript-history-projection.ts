@@ -136,7 +136,17 @@ function selectTurnsThroughBoundary(
   return turns.slice(0, boundaryIndex + 1);
 }
 
+function isTerminalHistoryAnswer(item: CodexTurn["items"][number]) {
+  return (
+    item.type === "agentMessage" &&
+    item.phase !== "commentary" &&
+    item.delivery !== "async" &&
+    Boolean(normalizeOptionalString(item.text))
+  );
+}
+
 function projectCodexThreadHistory(params: {
+  partialTurn?: boolean;
   thread: CodexThread;
   turns: CodexTurn[];
   importedAt: number;
@@ -197,7 +207,7 @@ function projectCodexThreadHistory(params: {
       const phase =
         item.phase === "commentary" || item.phase === "final_answer" ? item.phase : undefined;
       const asyncDelivery = item.delivery === "async";
-      const terminalAssistant = role === "assistant" && phase !== "commentary" && !asyncDelivery;
+      const terminalAssistant = isTerminalHistoryAnswer(item);
       hasAssistantMessage ||= terminalAssistant;
       const questions = asyncDelivery ? readCodexAsyncQuestions(item.questions) : undefined;
       const message =
@@ -231,7 +241,12 @@ function projectCodexThreadHistory(params: {
           : attachCodexMirrorIdentity({ role, content: text, timestamp }, identity);
       projected.push(projectCodexHistoryMessage(message, text));
     }
-    if (!hasAssistantMessage && turn.status === "failed" && turn.error?.message) {
+    if (
+      !params.partialTurn &&
+      !hasAssistantMessage &&
+      turn.status === "failed" &&
+      turn.error?.message
+    ) {
       const timestamp = (turn.completedAt ?? turn.startedAt ?? threadTimestamp / 1000) * 1000;
       const text = normalizeImportedHistoryText(turn.error.message) ?? "Codex turn failed.";
       const message: AssistantMessage = attachCodexMirrorIdentity(
@@ -288,8 +303,8 @@ function selectBoundedCodexHistoryTail(
 export function createCodexHistoryTailReader(thread: CodexThread) {
   const budget = createHistoryTailBudget();
   const importedAt = Date.now();
-  const take = (turn: CodexTurn) => {
-    const messages = projectCodexThreadHistory({ thread, turns: [turn], importedAt });
+  const take = (turn: CodexTurn, partialTurn: boolean) => {
+    const messages = projectCodexThreadHistory({ thread, turns: [turn], importedAt, partialTurn });
     return messages.toReversed().every(budget.take) && !budget.full;
   };
   return async (
@@ -300,32 +315,38 @@ export function createCodexHistoryTailReader(thread: CodexThread) {
     const items: CodexTurn["items"] = [];
     let userMessageCount = 0;
     let more = true;
-    // A failed turn synthesizes one error only when no page contains a final answer.
-    // Project it as a unit so a page break cannot add an extra failure.
-    const deferFailure = turn.status === "failed" && Boolean(turn.error?.message);
+    // A failed turn gets a synthetic error only if no page has a terminal answer.
+    // Beyond a full tail, keep only the first such answer to suppress that error.
+    let missingAnswer =
+      options.importing && turn.status === "failed" && Boolean(turn.error?.message);
     for await (const page of pages) {
       if (options.baseline) {
         userMessageCount += page.filter((item) => item.type === "userMessage").length;
       }
-      if (!options.importing || !more) {
-        continue;
-      }
-      const visible = page.filter(
-        (item) => item.type === "userMessage" || item.type === "agentMessage",
-      );
-      items.push(...visible);
-      if (!deferFailure) {
-        more = take({ ...turn, items: visible.toReversed() });
-        if (!more && !options.baseline) {
-          break;
+      if (missingAnswer) {
+        const answer = page.find(isTerminalHistoryAnswer);
+        if (answer) {
+          missingAnswer = false;
+          if (!more) {
+            items.push(answer);
+          }
         }
       }
+      if (options.importing && more) {
+        const visible = page.filter(
+          (item) => item.type === "userMessage" || item.type === "agentMessage",
+        );
+        items.push(...visible);
+        more = take({ ...turn, items: visible.toReversed() }, true);
+      }
+      if (!more && !missingAnswer && !options.baseline) {
+        break;
+      }
     }
-    const ordered = items.toReversed();
-    if (options.importing && deferFailure) {
-      more = take({ ...turn, items: ordered });
+    if (missingAnswer && more) {
+      more = take({ ...turn, items: [] }, false);
     }
-    return { items: ordered, userMessageCount, more };
+    return { items: items.toReversed(), userMessageCount, more };
   };
 }
 

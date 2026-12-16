@@ -1247,6 +1247,82 @@ describe("paged supervised history", () => {
     expect(listItemPage).toHaveBeenCalledOnce();
   });
 
+  it("rejects a repeated cursor before the duplicate page can fill the tail", async () => {
+    const frozen = turn(
+      "repeated",
+      Array.from({ length: 100 }, (_, index) => userItem(String(index), String(index))),
+    );
+    const listItemPage = vi.fn(async () => ({
+      data: frozen.items.map((item) => ({ turnId: frozen.id, item })),
+      nextCursor: "repeated",
+    }));
+    await expect(
+      readCodexSupervisionHistory({ ...fromTurns([frozen]), listItemPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow("repeated Codex history cursor");
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops at the byte budget when the newest failed page already has an answer", async () => {
+    const failed = turn(
+      "failed",
+      [
+        ...Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536))),
+        historyItem("reply", "final reply", { phase: "final_answer" }),
+      ],
+      { status: "failed", error: { message: "failure" } },
+    );
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      if (cursor) {
+        throw new Error("unnecessary older page");
+      }
+      return {
+        data: failed.items.toReversed().map((item) => ({ turnId: failed.id, item })),
+        nextCursor: "older",
+      };
+    });
+    const { thread } = await readCodexSupervisionHistory(
+      { ...fromTurns([failed]), listItemPage },
+      threadId,
+      { throughTurnId: failed.id },
+    );
+    expect(project(thread, failed.id)).toEqual(project([failed]));
+    expect(listItemPage).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])(
+    "bounds a full tail while looking for an older answer (%s)",
+    async (answered) => {
+      const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
+      const failed = turn(
+        "failed",
+        [
+          ...(answered ? [historyItem("reply", "final reply")] : []),
+          historyItem("comment", "comment", { phase: "commentary" }),
+          userItem("early", "early prompt"),
+          ...visible,
+        ],
+        { status: "failed", error: { message: "failure" } },
+      );
+      const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+        data: (cursor ? failed.items.slice(0, -8) : visible)
+          .toReversed()
+          .map((item) => ({ turnId: failed.id, item })),
+        nextCursor: cursor ? null : "older",
+      }));
+      const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+        { ...fromTurns([failed]), listItemPage },
+        threadId,
+        "continue",
+      );
+      expect(project(thread, failed.id).responseItems).toEqual(project([failed]).responseItems);
+      expect(thread.turns?.[0]?.items.map((item) => item.id)).not.toContain("early");
+      expect(latestUserMessageCount).toBe(9);
+      expect(listItemPage).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("counts older steer items without keeping their payload once the tail is full", async () => {
     const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
     const latest = turn("large", visible);
