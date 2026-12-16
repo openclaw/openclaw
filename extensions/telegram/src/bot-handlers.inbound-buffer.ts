@@ -85,6 +85,7 @@ export function createTelegramInboundBuffers({
     releaseDispatchDedupeClaims,
     settleSpooledReplayParticipants,
     processMessageWithReplyChain,
+    refreshBufferedMessage,
     resolveMediaRuntime,
   } = message;
   const readConfig = createRuntimeConfigReader(cfg);
@@ -189,7 +190,8 @@ export function createTelegramInboundBuffers({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
-            const entries = await hydrateBufferedMedia(bufferedEntries, participants);
+            const refreshed = await Promise.all(bufferedEntries.map(refreshBufferedMessage));
+            const entries = await hydrateBufferedMedia(refreshed, participants);
             const first = entries[0];
             const last = entries.at(-1);
             if (!first || !last) {

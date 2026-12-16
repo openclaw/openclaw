@@ -1,5 +1,7 @@
 import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
+import { shouldComputeCommandAuthorized } from "openclaw/plugin-sdk/command-detection";
+import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -16,6 +18,7 @@ import { isTelegramCloudApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import { TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB } from "./bot-handlers.media.js";
 import {
+  buildSyntheticContext,
   createTelegramMessageContextRuntime,
   createTelegramMessageSessionRuntime,
   type TelegramPromptContextMessageSelection,
@@ -170,6 +173,50 @@ export function createTelegramMessagePipeline({
     opts,
     telegramCfg,
   });
+  const readMessageEdit = async (msg: Message): Promise<Message | undefined> => {
+    if (!msg.from) {
+      return undefined;
+    }
+    const node = await getCachedMessage(msg.chat.id, String(msg.message_id));
+    if (node?.editUpdateId === undefined || node.senderId !== String(msg.from.id)) {
+      return undefined;
+    }
+    if (
+      resolveTelegramPrimaryMedia(msg)?.fileRef.file_unique_id !==
+      resolveTelegramPrimaryMedia(node.sourceMessage)?.fileRef.file_unique_id
+    ) {
+      return msg;
+    }
+    return {
+      ...msg,
+      text: node.sourceMessage.text,
+      entities: node.sourceMessage.entities,
+      caption: node.sourceMessage.caption,
+      caption_entities: node.sourceMessage.caption_entities,
+    };
+  };
+  const refreshBufferedMessage = async <T extends { ctx: TelegramContext; msg: Message }>(
+    entry: T,
+  ): Promise<T> => {
+    const msg = await readMessageEdit(entry.msg);
+    if (!msg || msg === entry.msg) {
+      return entry;
+    }
+    const commandOptions = { botUsername: entry.ctx.me?.username };
+    if (
+      [entry.msg, msg].some((source) => {
+        const { text, entities } = getTelegramTextParts(source);
+        return (
+          entities.some((entity) => entity.type === "bot_command" && entity.offset === 0) ||
+          shouldComputeCommandAuthorized(text, readConfig(), commandOptions) ||
+          isAbortRequestText(text, commandOptions)
+        );
+      })
+    ) {
+      return entry;
+    }
+    return { ...entry, msg, ctx: buildSyntheticContext(entry.ctx, msg) };
+  };
   const replayGuard = createTelegramMessageDispatchReplayGuard({
     onDiskError: (error) => {
       runtime.error?.(danger(`[telegram] message dispatch dedupe store failed: ${String(error)}`));
@@ -630,14 +677,11 @@ export function createTelegramMessagePipeline({
         !msg.media_group_id &&
         !params.options.bufferedMessages
           ? async () => {
-              const node = await getCachedMessage(msg.chat.id, String(msg.message_id));
-              if (node?.editUpdateId === undefined || node.senderId !== String(msg.from?.id)) {
+              const edited = await readMessageEdit(msg);
+              if (!edited) {
                 return undefined;
               }
-              const sameFile =
-                resolveTelegramPrimaryMedia(msg)?.fileRef.file_unique_id ===
-                resolveTelegramPrimaryMedia(node.sourceMessage)?.fileRef.file_unique_id;
-              const { text, entities } = getTelegramTextParts(sameFile ? node.sourceMessage : msg);
+              const { text, entities } = getTelegramTextParts(edited);
               return renderTelegramTextEntities(text, entities).trim();
             }
           : undefined;
@@ -689,6 +733,7 @@ export function createTelegramMessagePipeline({
   };
 
   return {
+    refreshBufferedMessage,
     resolveMediaRuntime,
     mergeDispatchDedupeClaims,
     releaseDispatchDedupeClaims,

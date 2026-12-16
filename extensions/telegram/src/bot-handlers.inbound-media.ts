@@ -146,6 +146,7 @@ export function createTelegramInboundMedia({
     settleSpooledReplayParticipants,
     resolveTelegramSessionState,
     processMessageWithReplyChain,
+    refreshBufferedMessage,
   } = message;
   const timeoutMs =
     typeof opts.testTimings?.mediaGroupFlushMs === "number" &&
@@ -333,6 +334,7 @@ export function createTelegramInboundMedia({
   const processMediaGroup = async (entry: BufferedMediaGroupEntry) => {
     try {
       const finalIngressMessageId = entry.messages.at(-1)?.msg.message_id;
+      entry.messages = await Promise.all(entry.messages.map(refreshBufferedMessage));
       entry.messages.sort((a, b) => a.msg.message_id - b.msg.message_id);
       let primary =
         entry.messages.find((item) => item.msg.caption || item.msg.text) ?? entry.messages[0];

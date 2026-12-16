@@ -407,6 +407,161 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it.for(["single DM", "combined text", "group", "forward", "album"] as const)(
+    "refreshes pre-flush edits for $0 without dispatching late edits",
+    async (kind, { signal }) => {
+      const { monitor } = await createMonitor({
+        config: {
+          messages: { groupChat: { visibleReplies: "automatic" } },
+          channels: {
+            telegram: {
+              dmPolicy: "allowlist",
+              allowFrom: ["111"],
+              groupPolicy: "allowlist",
+              groupAllowFrom: ["111"],
+              groups: { "*": { requireMention: false } },
+            },
+          },
+        },
+      });
+      useIngressTimers();
+      const photo = kind === "album";
+      const original = photo
+        ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
+        : kind === "forward"
+          ? forwardedTextUpdate({ updateId: 701, messageId: 1, text: "Friday" })
+          : textUpdate({ updateId: 701, messageId: 1, text: "Friday" });
+      const message = {
+        ...original.message,
+        ...(kind === "group"
+          ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
+          : {}),
+      };
+      const edit = (update_id: number, text: string) => ({
+        update_id,
+        edited_message: {
+          ...message,
+          edit_date: message.date,
+          ...(photo ? { caption: text } : { text }),
+        },
+      });
+      monitor.start();
+      try {
+        await monitor.admit({ ...original, message });
+        await monitor.waitForIdle();
+        if (kind === "combined text" || kind === "forward" || photo) {
+          const second = photo
+            ? photoUpdate({ updateId: 702, messageId: 2, caption: "Keep this" })
+            : kind === "forward"
+              ? forwardedTextUpdate({ updateId: 702, messageId: 2, text: "Keep this" })
+              : textUpdate({ updateId: 702, messageId: 2, text: "Keep this" });
+          await monitor.admit(second);
+          await monitor.waitForIdle();
+        }
+        await monitor.admit(edit(704, "Monday"));
+        await monitor.waitForIdle();
+        await monitor.admit(edit(703, "Sunday"));
+        await monitor.waitForIdle();
+        expect(downstreamTurns).not.toHaveBeenCalled();
+        const dispatched = captureNextDownstreamTurn();
+        await vi.advanceTimersByTimeAsync(kind === "forward" ? 1_000 : 300);
+        const turn = await withinTest(dispatched, signal);
+        await monitor.waitForDeferredClaims();
+        expect(turn.RawBody).toBe(
+          kind === "single DM" || kind === "group" ? "Monday" : "Monday\nKeep this",
+        );
+        if (photo) {
+          expect(turn.media).toHaveLength(2);
+        }
+        await monitor.admit(edit(705, "Tuesday"));
+        await monitor.waitForIdle();
+        expect(downstreamTurns).toHaveBeenCalledOnce();
+        expect(turn.RawBody).not.toContain("Tuesday");
+        expect(runtimeErrors).toEqual([]);
+      } finally {
+        await monitor.stop();
+      }
+    },
+  );
+
+  it.for(["command", "unauthorized sender"] as const)(
+    "keeps the buffered original for a pre-flush $0 edit",
+    async (kind, { signal }) => {
+      const { monitor } = await createMonitor({
+        config: {
+          channels: { telegram: { dmPolicy: "allowlist", allowFrom: ["111"] } },
+        },
+      });
+      useIngressTimers();
+      const original = textUpdate({ updateId: 711, messageId: 1, text: "Friday" });
+      monitor.start();
+      try {
+        await monitor.admit(original);
+        await monitor.waitForIdle();
+        await monitor.admit({
+          update_id: 712,
+          edited_message: {
+            ...original.message,
+            edit_date: original.message.date,
+            text: kind === "command" ? "/reset" : "Monday",
+            ...(kind === "command"
+              ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
+              : { from: { id: 222, is_bot: false, first_name: "Other" } }),
+          },
+        });
+        await monitor.waitForIdle();
+        const dispatched = captureNextDownstreamTurn();
+        await vi.advanceTimersByTimeAsync(300);
+        const turn = await withinTest(dispatched, signal);
+        await monitor.waitForDeferredClaims();
+        expect(turn.RawBody).toBe("Friday");
+        expect(turn.CommandSource).toBeUndefined();
+        expect(downstreamTurns).toHaveBeenCalledOnce();
+        expect(runtimeErrors).toEqual([]);
+      } finally {
+        await monitor.stop();
+      }
+    },
+  );
+
+  it("keeps an album retryable when its media is replaced before hydration", async ({ signal }) => {
+    const failed = createDeferred<unknown>();
+    const { monitor } = await createMonitor({
+      onRuntimeError: (error) => failed.resolve(error),
+    });
+    const timers = holdTelegramMediaTimeouts(40);
+    const original = photoUpdate({ updateId: 721, messageId: 1, caption: "Friday" });
+    const queue = openTelegramIngressQueue({ stateDir });
+    monitor.start();
+    try {
+      await monitor.admit(original);
+      await monitor.waitForIdle();
+      await monitor.admit({
+        update_id: 722,
+        edited_message: {
+          ...original.message,
+          edit_date: original.message.date,
+          caption: "Monday",
+          photo: photoUpdate({ updateId: 722, messageId: 2 }).message.photo,
+        },
+      });
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(timers, 40);
+      expect(String(await withinTest(failed.promise, signal))).toContain(
+        "media changed during resolution",
+      );
+      await monitor.waitForDeferredClaims();
+      await monitor.pause();
+      expect(downstreamTurns).not.toHaveBeenCalled();
+      expect(await queue.listPending({ limit: "all" })).toMatchObject([
+        { id: telegramQueueEventId(721) },
+      ]);
+    } finally {
+      timers.mockRestore();
+      await monitor.stop();
+    }
+  });
+
   it("applies the latest same-second DM caption edit only to the original photo", async ({
     signal,
   }) => {
