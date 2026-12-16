@@ -764,7 +764,7 @@ Switching the file or session cancels a pending read.
 ## Include dictation audio in chat
 
 Dictation sends text only by default. To send the original recording as well,
-open **Settings > Talk > Advanced Dictation** and turn on **Transcript + audio**.
+open **Settings > Talk > Advanced** and turn on **Transcript + audio**.
 Start with an empty draft in an idle local chat using the OpenClaw runtime.
 Send while dictating or stop and review the transcript first. The microphone
 indicator shows when audio is included.

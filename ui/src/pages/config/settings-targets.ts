@@ -196,7 +196,7 @@ export const SETTINGS_SEARCH_TARGETS = {
     routeId: "talk",
     labelKey: "talkPage.dictation.includeAudio",
     hash: "#local.dictationIncludeAudio",
-    searchKeys: ["talkPage.dictation.title"],
+    searchKeys: ["talkPage.revamp.advanced", "chat.composer.dictationCapability"],
   },
   deviceTalk: {
     routeId: "talk",

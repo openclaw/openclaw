@@ -117,21 +117,34 @@ async function readyTalk(options: TalkMutationHarnessOptions = {}) {
   return harness;
 }
 
-it("keeps transcript audio off inside collapsed Advanced Dictation after the chimes", async () => {
-  const { page } = await readyTalk();
-  const audio = page.querySelector<HTMLInputElement>('[id="local.dictationIncludeAudio"] input')!;
-  const disclosure = audio.closest("details")!;
-  const summary = disclosure.querySelector("summary")!;
-  expect(rowTitle(summary)).toBe("Advanced Dictation");
-  expect(disclosure.open).toBe(false);
-  expect(
-    page.querySelector('[id="local.talkChimeReply"]')!.compareDocumentPosition(disclosure) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  summary.click();
-  expect(disclosure.open).toBe(true);
-  expect(audio.checked).toBe(false);
-});
+it.each([true, false])(
+  "keeps transcript audio in the only Advanced section (config access %s)",
+  async (settingsDisclosed) => {
+    const { page: owner } = await readyTalk();
+    const page = mountTalkPage(owner.context, {}, undefined, {
+      settingsDisclosed,
+      buildEditor: () => "Gateway editor",
+    });
+    const advanced = [...page.querySelectorAll("summary")].filter((row) =>
+      rowTitle(row)?.startsWith("Advanced"),
+    );
+    expect(advanced.map(rowTitle)).toEqual(["Advanced"]);
+    const disclosure = advanced[0]!.closest("details")!;
+    expect(disclosure.open).toBe(false);
+    expect(
+      page.querySelector('[id="local.talkChimeReply"]')!.compareDocumentPosition(disclosure) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    advanced[0]!.click();
+    expect(disclosure.open).toBe(true);
+    const audio = disclosure.querySelector<HTMLInputElement>(
+      '[id="local.dictationIncludeAudio"] input',
+    )!;
+    expect(audio.closest("details")).toBe(disclosure);
+    expect(audio.checked).toBe(false);
+    expect(disclosure.textContent?.includes("Gateway editor")).toBe(settingsDisclosed);
+  },
+);
 
 it("keeps Reply unchecked and disabled until split mode resolves without saving a preference", async () => {
   const { page: connectedPage, runtimeConfig } = createTalkMutationHarness();

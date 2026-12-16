@@ -13,6 +13,7 @@ import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
+  SettingsGroup,
   SettingsPage,
   SettingsRow,
   SettingsSection,
@@ -706,7 +707,9 @@ export function Talk(props: TalkViewProps) {
             onChange={(enabled) => updatePreference("talkChimeReply", enabled)}
           />
         </SettingsSection>
-        <SettingsDisclosure info title={t("talkPage.dictation.title")}>
+      </SettingsPage>
+      <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
+        <SettingsGroup>
           <SettingsToggleRow
             setting="local.dictationIncludeAudio"
             title={t("talkPage.dictation.includeAudio")}
@@ -714,13 +717,9 @@ export function Talk(props: TalkViewProps) {
             checked={preferences().dictationIncludeAudio === true}
             onChange={(enabled) => updatePreference("dictationIncludeAudio", enabled)}
           />
-        </SettingsDisclosure>
-      </SettingsPage>
-      <Show when={props.settingsDisclosed !== false}>
-        <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
-          {props.editor}
-        </SettingsDisclosure>
-      </Show>
+        </SettingsGroup>
+        <Show when={props.settingsDisclosed !== false}>{props.editor}</Show>
+      </SettingsDisclosure>
     </section>
   );
 }

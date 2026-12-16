@@ -18,7 +18,7 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { completeConfigContext } from "./config-page.test-support.ts";
 import type { ConfigPageId, ConfigPageRouteData } from "./config-page.tsx";
 import { pages } from "./route.ts";
-import { TalkSettingsPage } from "./talk-page.tsx";
+import { TalkSettingsPage, type TalkSettingsPageProps } from "./talk-page.tsx";
 
 export type TalkPageElement = HTMLElement & {
   context: ApplicationContext;
@@ -95,6 +95,7 @@ export function mountTalkPage(
   context: ApplicationContext,
   initialConfig: Record<string, unknown>,
   schema?: unknown,
+  options: Pick<TalkSettingsPageProps, "settingsDisclosed" | "buildEditor"> = {},
 ) {
   const page: TalkPageElement = Object.assign(document.createElement("div"), {
     context,
@@ -122,6 +123,7 @@ export function mountTalkPage(
   const view = mountSolid(
     () => (
       <TalkSettingsPage
+        {...options}
         configObject={config()}
         schema={schema}
         presentationRetired={() => retired}
