@@ -223,10 +223,10 @@ function projectGroupSessionPatch(
   return patch;
 }
 
-function projectDeliveryChange(
+export function projectSessionDeliveryChange(
   existing: SessionMetaSource | undefined,
   delivery: NonNullable<SessionEntry["delivery"]>,
-): Partial<SessionEntry> {
+): Pick<SessionEntry, "delivery" | "topicNameRoute"> {
   if (existing?.topicName && existing.topicNameRoute === undefined) {
     const owner = sessionThreadTitleRoute(existing);
     if (owner !== sessionThreadTitleRoute({ delivery })) {
@@ -376,7 +376,7 @@ export function projectSessionMetaPatch(params: {
         : deliveryContextFromSession(params.existing),
       origin: mergedOrigin,
     });
-    return { ...projectDeliveryChange(params.existing, delivery), ...patch };
+    return { ...projectSessionDeliveryChange(params.existing, delivery), ...patch };
   }
 
   return Object.keys(patch).length > 0 ? patch : null;
@@ -442,7 +442,7 @@ export function projectLastRoutePatch(params: {
     context: mergeDeliveryContext(mergedInput, fallbackContext),
     origin: fallbackOrigin,
   });
-  const basePatch = projectDeliveryChange(existing, delivery);
+  const basePatch = projectSessionDeliveryChange(existing, delivery);
   const metaPatch = params.metadata
     ? projectSessionMetaPatch({
         prepared: params.metadata,
