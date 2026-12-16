@@ -53,6 +53,10 @@ export const MINIMAX_M3_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"minimax-m3","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/5f191cd91b4090b3be535a5941b11ae69f34035b/extensions/minimax/thinking.ts","revision":"5f191cd91b4090b3be535a5941b11ae69f34035b"}]},"extends":"openclaw/base","appliesTo":{"providers":["minimax"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"adaptive"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+export const KIMI_K3_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k3","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/0aaab52dd90e5eae107dd292978b06cff787e780/extensions/kimi-coding/openclaw.plugin.json","revision":"0aaab52dd90e5eae107dd292978b06cff787e780"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 export const ZAI_GLM_52_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"zai-glm-5-2","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/50e99b6834ee1170fdea18a986351b5a31f1b2cf/extensions/zai/provider-policy-api.ts","revision":"50e99b6834ee1170fdea18a986351b5a31f1b2cf"}]},"extends":"openclaw/base","appliesTo":{"providers":["zai"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"off"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -75,6 +79,10 @@ export const DEEPSEEK_V4_FLASH_MODEL_PROFILE = JSON.parse(
 
 export const DEEPSEEK_V4_PRO_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"deepseek-v4-pro","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/deepseek/openclaw.plugin.json","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["deepseek"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+export const DEEPSEEK_FLASH_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"deepseek-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/deepseek/openclaw.plugin.json","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["deepseek"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 export const QWEN_38_FLASH_MODEL_PROFILE = JSON.parse(
