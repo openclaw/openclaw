@@ -31,6 +31,10 @@ function buildModelAliasLines(owner: ConfiguredAgentSystemPromptParams["prepared
     .map(({ alias, provider, model }) => `- ${alias}: ${provider}/${model}`);
 }
 
+export function callableAgentToolNames(tools: readonly { name: string }[]): string[] {
+  return tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
+}
+
 export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSystemPromptParams) {
   const {
     config,
