@@ -638,7 +638,10 @@ describe("Telegram registered action authority and input contracts", () => {
     resetTelegramTopicNameCacheForTest();
     delete cfg.channels!.telegram!.direct;
     const enabled = await prepareTelegramThreadListing(input);
-    expect(enabled.entries.map(({ id }) => id).toSorted()).toEqual(["456:topic:77", "456:topic:78"]);
+    expect(enabled.entries.map(({ id }) => id).toSorted()).toEqual([
+      "456:topic:77",
+      "456:topic:78",
+    ]);
     await enabled.onRegistered?.();
     expect((await prepareTelegramThreadListing(input)).entries).toEqual([]);
   });

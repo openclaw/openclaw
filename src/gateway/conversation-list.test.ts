@@ -337,12 +337,13 @@ describe("runGatewayConversationList", () => {
       },
       async ({ target }) => outboundRoute("reef", target),
     );
-    const acknowledge = () => fixture.run({
-      config,
-      readCurrentConfig: () => current,
-      operatorId: "op",
-      threads: { parent: "chat", accountId: "default", notice: "acknowledge" },
-    });
+    const acknowledge = () =>
+      fixture.run({
+        config,
+        readCurrentConfig: () => current,
+        operatorId: "op",
+        threads: { parent: "chat", accountId: "default", notice: "acknowledge" },
+      });
     await expect(acknowledge()).rejects.toThrow(/directory changed/);
     expect(saved).toBe(false);
     current = config;
