@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { API } from "typescript/sync";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { toLine } from "./lib/ts-guard-utils.mts";
 
@@ -120,12 +121,21 @@ function collectViolations(filePath: string, sourceFile: ts.SourceFile) {
 }
 
 function scanViolations() {
-  using parser = createNativeTypeScriptParser({ cwd: repoRoot });
+  using parser: { api?: API; [Symbol.dispose](): void } = {
+    [Symbol.dispose]() {
+      this.api?.close();
+    },
+  };
   const files = SCAN_ROOTS.flatMap((root) => walk(path.join(repoRoot, root)));
-  const sourceFiles = parser.parseSourceFiles(
-    files.map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") })),
-  );
-  return sourceFiles.flatMap((sourceFile) => collectViolations(sourceFile.fileName, sourceFile));
+  const violations: Violation[] = [];
+  for (const fileName of files) {
+    using source = (parser.api ??= new API({
+      cwd: repoRoot,
+      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    })).createSourceFile(fileName, fs.readFileSync(fileName, "utf8"));
+    violations.push(...collectViolations(fileName, source.sourceFile));
+  }
+  return violations;
 }
 
 const violations = scanViolations();
