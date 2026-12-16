@@ -38,11 +38,13 @@ changes that would release it without trying fallback models. Wait for that work
 to finish or stop it before retrying. The original thread and its configuration
 remain available.
 
-Each time OpenClaw replaces a native thread because its configuration changed,
-the Gateway logs an info record such as
-`codex app-server context-engine binding changed; starting a new thread`. The new
-thread starts without the previous prompt cache. To diagnose a blocked reply after
-context refresh, read that record. It includes `backgroundRetentionReason`: `retained`, `client-mismatch`,
+When a changed runtime identity, tool catalog, MCP, web search, network proxy,
+plugin app or context-engine configuration requires a new native thread, the
+Gateway logs an info record such as
+`codex app-server context-engine binding changed; starting a new thread` before
+the replacement. The new thread starts without the previous prompt cache. To
+diagnose a blocked reply after context refresh, read the context-engine record. It
+includes `backgroundRetentionReason`: `retained`, `client-mismatch`,
 `engine-policy-mismatch`, `tool-mismatch`, `not-background-only`,
 `plugin-policy-mismatch`, or `immutable-config-mismatch`. It reports the first
 failed check; later checks have not run. `retained` means preparation qualified,
