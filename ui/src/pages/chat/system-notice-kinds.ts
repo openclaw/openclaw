@@ -19,7 +19,8 @@ function failure(text: string, description: string): Notice {
 }
 
 export function automationAlert(text: string, jobId?: unknown): Notice {
-  const first = text.split("\n", 1)[0]?.replace(/^⚠️\s*/u, "") ?? "";
+  const [headline = "", ...details] = text.split("\n");
+  const first = headline.replace(/^⚠️\s*/u, "");
   const match =
     /^Automation ["“](.+?)["”] ((?:failed|skipped|couldn’t complete|was auto-disabled|is paused|finished|delivery failed|did not start|could not run)\b.*)$/u.exec(
       first,
@@ -76,22 +77,29 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
             ? "chat.systemNotice.automationSkipped"
             : "chat.systemNotice.automationFailed",
         );
-  if (
-    signIn ||
-    text.includes("couldn’t sign in") ||
-    text.includes("under Models") ||
-    text.includes("needs a new login")
-  ) {
-    return failure(title, t("chat.systemNotice.modelSignIn"));
+  const guidance = new Set<string>();
+  if (signIn) {
+    guidance.add(t("chat.systemNotice.modelSignIn"));
   }
-  const next = text.includes("couldn't confirm whether a message")
-    ? "checkDelivery"
-    : text.includes("wasn't delivered") || text.includes("No message from this run reached")
-      ? "noDelivery"
-      : text.includes("This run sent a message")
-        ? "alreadyDelivered"
-        : "reviewAutomation";
-  return failure(title, t(`chat.systemNotice.${next}`));
+  for (const line of details) {
+    if (/^(?:Cause|Last error|Skip reason|Run started):/u.test(line)) {
+      continue;
+    }
+    if (
+      line.includes("couldn’t sign in") ||
+      line.includes("under Models") ||
+      line.includes("needs a new login")
+    ) {
+      guidance.add(t("chat.systemNotice.modelSignIn"));
+    } else if (line.startsWith("OpenClaw couldn't confirm whether a message")) {
+      guidance.add(t("chat.systemNotice.checkDelivery"));
+    } else if (line.startsWith("This run sent a message")) {
+      guidance.add(t("chat.systemNotice.alreadyDelivered"));
+    } else if (line && !/\bGateway\b|\bopenclaw |\/login |\bAPI key\b/u.test(line)) {
+      guidance.add(line);
+    }
+  }
+  return failure(title, [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"));
 }
 
 export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {

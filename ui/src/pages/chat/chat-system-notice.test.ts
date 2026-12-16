@@ -274,6 +274,18 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       description: expect.stringContaining("confirm delivery"),
     },
   ]);
+  const billing = {
+    ...alert,
+    content:
+      'Automation "Daily digest" failed\nThe model provider reported a billing problem.\nAsk the provider account owner to check billing.\nThe scheduled message wasn\'t delivered.',
+  };
+  expect(render([billing], [])).toMatchObject([
+    {
+      description: expect.stringContaining(
+        "check billing. The scheduled message wasn't delivered.",
+      ),
+    },
+  ]);
   const incomplete = {
     ...alert,
     content: 'Automation "Daily digest" couldn’t complete these checks: replies_internal.',
@@ -313,7 +325,7 @@ it("recognizes saved restart and automation notices in delivery mirrors", () => 
       '⚠️ Automation "Health check" was auto-disabled after 3 consecutive schedule errors.\nRun `openclaw automations enable private-id`.',
     ),
     automation(
-      'Automation "Health check" failed\nOpenClaw couldn’t sign in to the model provider.',
+      'Automation "Health check" failed\nOpenClaw couldn’t sign in to the model provider.\nThis one-time run has ended.',
     ),
   ];
   const rows = render(messages, []);
@@ -323,7 +335,7 @@ it("recognizes saved restart and automation notices in delivery mirrors", () => 
     {
       kind: "notice",
       failure: true,
-      description: expect.stringContaining("Models"),
+      description: expect.stringContaining("Models. This one-time run has ended."),
     },
   ]);
 });
