@@ -761,27 +761,6 @@ Text files with unsaved editor changes attach the current edited text without
 saving the file. Existing upload permissions and attachment size limits apply.
 Switching the file or session cancels a pending read.
 
-## Include dictation audio in chat
-
-Dictation sends text only by default. To send the original recording as well,
-open **Settings > Talk > Advanced** and turn on **Transcript + audio**.
-Start with an empty draft in an idle local chat using the OpenClaw runtime.
-Send while dictating or stop and review the transcript first. After the model
-provider confirms a request with audio, a small waveform appears beside the
-sent transcript. Hover over it, focus it, or tap it to see what was sent.
-The waveform is a receipt, not a saved recording or a playback control.
-
-The selected model must list both text and audio **input** on a supported route:
-Responses over HTTP, Chat Completions, or Gemini GenerateContent. A model that
-only transcribes speech or produces audio does not qualify. Uploads must be
-allowed. If routing changes to an unsupported model after you send, OpenClaw
-asks you to resend as text instead of silently dropping the recording.
-
-Editing the transcript discards the clip, even if you undo the edit. Recordings
-over 30 seconds and unsupported sessions use text only. The recording can include
-background sounds and words missing from the transcript. OpenClaw doesn’t save
-it with the draft or replay it on later turns. Keyboard and operating system dictation supply text only.
-
 ## Take a photo in chat
 
 Choose **Add attachment → Take photo** in chat or New Session to open a camera
@@ -952,6 +931,7 @@ is absent from the window, its agent's most recent session supplies the preview.
 - [Connect and pair](/web/control-ui/connect-and-pair) — pair a browser or phone, reach the UI over Tailscale, and fix a blank page.
 - [Sessions and sidebar](/web/control-ui/sessions-and-sidebar) — sidebar zones, session menus, and the New session page.
 - [Systems workspace](/web/control-ui/sessions-and-sidebar#systems-workspace) — contextual machine navigation, a fleet command center, and per-machine charts.
+- <a id="include-dictation-audio-in-chat" />[Include dictation audio in chat](/nodes/talk/client-ui#include-dictation-audio-in-chat)
 - [Chat](/web/control-ui/chat) — composer controls, the session rail, transcript rendering, and hosted embeds.
 - [Panels and docks](/web/control-ui/panels) — Ask OpenClaw, the Home dock, the operator terminal, and the browser panel.
 - [Settings](/web/control-ui/settings) — identity, appearance, plugins, updates, MCP, activity, and meetings.

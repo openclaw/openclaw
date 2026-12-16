@@ -415,7 +415,7 @@ describes protocol support only. A catalog model is advertised for chat when:
   route); and
 - the provider exposes a matching route for one of the transports below.
 
-For [dictation with audio](/web/control-ui#include-dictation-audio-in-chat),
+For [dictation with audio](/nodes/talk/client-ui#include-dictation-audio-in-chat),
 OpenClaw reads `nativeCapabilities.endpoints.<endpoint>.input` (version
 `clawrouter.native-capabilities.v1`). The selected `responses`, `chat_completions`,
 or `stream_generate_content` endpoint must list both `text` and `audio`.

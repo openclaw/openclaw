@@ -1,12 +1,34 @@
 ---
-summary: "Talk controls and behavior in the macOS, Apple Watch, and Android clients"
+summary: "Dictation in the Control UI and Talk controls on macOS, iOS, Apple Watch, and Android"
 read_when:
+  - Sending the original recording with a dictated transcript in chat
   - Using Talk from the macOS menu bar or overlay
   - Setting up standalone voice on Apple Watch
   - Using dictation, voice notes, or Talk on Android
 title: "Talk client UI"
 sidebarTitle: "Client UI"
 ---
+
+## Include dictation audio in chat
+
+Dictation sends text only by default. To send the original recording as well,
+open **Settings > Talk > Advanced** and turn on **Transcript + audio**.
+Start with an empty draft in an existing, idle local chat using the OpenClaw runtime.
+Send while dictating or stop and review the transcript first. After the model
+provider confirms a request with audio, a small waveform appears beside the
+sent transcript. Hover over it, focus it, or tap it to see what was sent.
+The waveform is a receipt, not a saved recording or a playback control.
+
+The selected model must list both text and audio **input** on a supported route:
+Responses over HTTP, Chat Completions, or Gemini GenerateContent. A model that
+only transcribes speech or produces audio does not qualify. Uploads must be
+allowed. Persistent reasoning sends text only. If routing changes to an unsupported model after you send, OpenClaw
+asks you to resend as text instead of silently dropping the recording.
+
+Editing the transcript discards the clip, even if you undo the edit. Recordings
+over 30 seconds and unsupported sessions use text only. The recording can include
+background sounds and words missing from the transcript. OpenClaw doesn’t save
+it with the draft or replay it on later turns. Keyboard and operating system dictation supply text only.
 
 ## macOS UI
 
