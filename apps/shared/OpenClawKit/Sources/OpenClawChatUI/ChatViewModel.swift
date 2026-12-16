@@ -1,3 +1,6 @@
+#if os(iOS)
+import Combine
+#endif
 import Foundation
 import Observation
 import OpenClawKit
@@ -22,6 +25,7 @@ public final class OpenClawChatViewModel {
 
     #if os(iOS)
     let inlineVideos = ChatInlineVideos()
+    let forwardedSharingChanges = PassthroughSubject<String?, Never>()
     final class PendingRewind {
         var inFlight = 0
         var historyRevision: String?
@@ -172,6 +176,10 @@ public final class OpenClawChatViewModel {
     var hasActiveSessionRunWithoutChatSnapshot = false
     var activeSessionRunIDs: [String] = []
     @ObservationIgnored var liveRunStateStorage: [String: ChatLiveRunState] = [:]
+    /// Runs stopped without output this client saw; their lifecycle stop says whether they had started.
+    @ObservationIgnored var unconfirmedStopRunIDs = Set<String>()
+    /// Runs whose settled tool steps stay until history records their calls.
+    @ObservationIgnored var stoppedToolRunIDs = Set<String>()
     var narration = ChatNarration() {
         didSet { self.narratedTranscript = nil }
     }
@@ -1480,6 +1488,8 @@ extension OpenClawChatViewModel {
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
         self.clearLiveRunStates()
+        self.unconfirmedStopRunIDs.removeAll()
+        self.stoppedToolRunIDs.removeAll()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

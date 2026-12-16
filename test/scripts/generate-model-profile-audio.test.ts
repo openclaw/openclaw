@@ -1,3 +1,5 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import JSON5 from "json5";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
@@ -30,6 +32,11 @@ const sources = [
     },
   ],
 ] as const satisfies readonly ProfileSource[];
+const boundedSpeech = [
+  "OPENAI_SPEECH",
+  speechSource,
+  { ...sources[0][2], speed: [0.5, 2] },
+] as const satisfies ProfileSource;
 const talk = [
   "TALK",
   "extensions/studio/model-profiles/talk.yml",
@@ -45,6 +52,28 @@ const stt = [
     segmentation: "endpointing",
   },
 ] as const satisfies ProfileSource;
+const batch = [
+  "BATCH",
+  "extensions/studio/model-profiles/batch.yml",
+  {
+    provider: "file-listener",
+    task: "transcription",
+    classId: "openclaw:file-transcription",
+    mode: "batch",
+  },
+] as const satisfies ProfileSource;
+const commit = [
+  "COMMIT",
+  "extensions/studio/model-profiles/commit.yml",
+  {
+    provider: "live-listener",
+    task: "transcription",
+    classId: "openclaw:live-transcription",
+    segmentation: "commit-strategy",
+  },
+] as const satisfies ProfileSource;
+const batchPrompt = { mode: "batch", prompt: { text: "Transcribe the complete recording." } };
+const commitStrategy = { mode: "streaming", segmentation: { mode: "server-vad" } };
 const baseSpec = {
   "openclaw.ai": {
     schemaVersion: 1,
@@ -76,6 +105,10 @@ function resource(name: string, overrides: Record<string, unknown>) {
     metadata: { namespace: "openclaw", name },
     ...overrides,
   };
+}
+
+function speechSpec(settings: Record<string, unknown>) {
+  return { common: { behavior: { synthesis: settings } } };
 }
 
 function generateAudio(
@@ -117,7 +150,7 @@ function generateAudio(
 }
 
 function generateStream(
-  source: typeof talk | typeof stt,
+  source: typeof talk | typeof stt | typeof batch | typeof commit,
   settings: Record<string, unknown>,
   options: {
     parent?: Record<string, unknown>;
@@ -151,7 +184,8 @@ function generateStream(
       id: "studio",
       contracts: options.contracts ?? {
         realtimeVoiceProviders: ["speaker"],
-        realtimeTranscriptionProviders: ["listener"],
+        realtimeTranscriptionProviders: ["listener", "live-listener"],
+        mediaUnderstandingProviders: ["file-listener"],
       },
     }),
   );
@@ -254,6 +288,83 @@ it.each([undefined, ["other-route"], ["openclaw:openai-realtime-transcription", 
     ).rejects.toThrow("audio profile applicability");
   },
 );
+
+it.each([0.5, 1.25, 2])("emits speech speed %s within inclusive limits", async (speed) => {
+  const outputs = await generateAudio({ speech: { spec: speechSpec({ voice: "jade", speed }) } }, [
+    boundedSpeech,
+  ]);
+  expect(outputs.get("extensions/openai/model-profiles/speech.generated.ts")).toContain(
+    `export const OPENAI_SPEECH_DEFAULTS = { voice: "jade", speed: ${speed} } as const;`,
+  );
+});
+
+it("requires the voice and speed to originate in the consuming leaf", async () => {
+  await expect(
+    generateAudio({ speech: { spec: speechSpec({ speed: 1 }) } }, [boundedSpeech]),
+  ).rejects.toThrow("Unsupported audio defaults");
+  for (const leaf of [synthesis, { speed: 1 }]) {
+    await expect(
+      generateAudio(
+        {
+          base: { spec: { ...baseSpec, ...speechSpec({ voice: "jade", speed: 1 }) } },
+          speech: { spec: speechSpec(leaf) },
+        },
+        [boundedSpeech],
+      ),
+    ).rejects.toThrow("non-leaf origin");
+  }
+});
+
+it.each([undefined, 0.49, 2.01])("rejects missing or out-of-range speed %s", async (speed) => {
+  await expect(
+    generateAudio({ speech: { spec: speechSpec({ ...synthesis, speed }) } }, [boundedSpeech]),
+  ).rejects.toThrow("Missing or out-of-range speech speed");
+});
+
+it.each([0, "1"])("rejects malformed speed %j through the schema", async (speed) => {
+  await expect(
+    generateAudio({ speech: { spec: speechSpec({ ...synthesis, speed }) } }, [boundedSpeech]),
+  ).rejects.toThrow("Invalid Agent Profile v2");
+});
+
+it("checks the declared speed range independently of the selected speed", async () => {
+  const speech = { spec: speechSpec({ ...synthesis, speed: 1 }) };
+  const invalidRanges = [
+    [0, 2],
+    [2, 1],
+    [Number.NaN, 2],
+    [0.5, Infinity],
+  ] as const;
+  for (const speed of invalidRanges) {
+    await expect(
+      generateAudio({ speech }, [["SPEECH", speechSource, { ...sources[0][2], speed }]]),
+    ).rejects.toThrow("Invalid speech speed range");
+  }
+  const narrow = ["SPEECH", speechSource, { ...sources[0][2], speed: [1.1, 2] }] as const;
+  await expect(generateAudio({ speech }, [narrow])).rejects.toThrow("out-of-range speech speed");
+});
+
+it("requires exactly the speech class declared by the consumer", async () => {
+  const classId = "openclaw:upstream";
+  const scoped = ["SPEECH", speechSource, { ...sources[0][2], classId }] as const;
+  const appliesTo = { providers: ["openai"], runtimes: ["embedded"], tasks: ["speech-synthesis"] };
+  const profile = (classes?: string[]) => ({ speech: { appliesTo: { ...appliesTo, classes } } });
+  const outputs = await generateAudio(profile([classId]), [scoped]);
+  expect(outputs.get("extensions/openai/model-profiles/speech.generated.ts")).toContain(
+    'export const SPEECH_DEFAULTS = { voice: "ember" } as const;',
+  );
+  for (const classes of [undefined, ["other"], [classId, "other"]]) {
+    await expect(generateAudio(profile(classes), [scoped])).rejects.toThrow(
+      "audio profile applicability",
+    );
+  }
+  await expect(generateAudio(profile([classId]), [sources[0]])).rejects.toThrow(
+    "audio profile applicability",
+  );
+  const padded = ` ${classId} `;
+  const paddedScope = ["SPEECH", speechSource, { ...sources[0][2], classId: padded }] as const;
+  await expect(generateAudio(profile([padded]), [paddedScope])).rejects.toThrow();
+});
 
 it.each([
   { voice: "ember", speed: 1.2 },
@@ -420,6 +531,8 @@ it("requires canonical resolved modes and valid numeric bounds", async () => {
 it.each([
   { source: talk, settings: realtime },
   { source: stt, settings: endpointing },
+  { source: batch, settings: batchPrompt },
+  { source: commit, settings: commitStrategy },
 ])("checks manifest ownership, route and ancestry for case %#", async ({ source, settings }) => {
   const { provider, task } = source[2];
   const appliesTo = { providers: [provider], runtimes: ["embedded"], tasks: [task] };
@@ -565,4 +678,176 @@ it("rejects distinct namespaced profiles targeting the same chat module", async 
   await expect(generateAudio({}, entries)).rejects.toThrow(
     "Duplicate model profile output src/agents/model-profiles/chat.generated.ts from extensions/second/model-profiles/chat.yml",
   );
+});
+
+function projectedDefaults(outputs: Map<string, string>, source: ProfileSource): unknown {
+  const target = source[1].replace(/\.yml$/u, ".generated.ts");
+  const generated = expectDefined(outputs.get(target), target);
+  const prefix =
+    "// Generated by node scripts/generate-model-profile-base.mjs.\nexport const " +
+    source[0] +
+    "_DEFAULTS = ";
+  const suffix = " as const;\n";
+  expect(generated.startsWith(prefix)).toBe(true);
+  expect(generated.endsWith(suffix)).toBe(true);
+  return JSON5.parse(generated.slice(prefix.length, -suffix.length));
+}
+
+it.each([
+  'Keep punctuation and quoted words: "exact".',
+  "First line.\n\nSecond line:\tkeep \\slashes and café.",
+])("projects the complete batch prompt without mode or routing metadata: %j", async (text) => {
+  const outputs = await generateStream(
+    batch,
+    { mode: "batch", prompt: { text } },
+    { contracts: { mediaUnderstandingProviders: [batch[2].provider] } },
+  );
+  expect(projectedDefaults(outputs, batch)).toEqual({ prompt: { text } });
+  expect([...outputs.keys()].toSorted()).toEqual([
+    "extensions/studio/model-profiles/batch.generated.ts",
+    "src/agents/model-profiles/base.generated.ts",
+    "src/plugins/provider-manifest-defaults.generated.ts",
+  ]);
+});
+
+it.each(["server-vad", "manual"])(
+  "projects only the streaming commit strategy %s",
+  async (mode) => {
+    const outputs = await generateStream(
+      commit,
+      { mode: "streaming", segmentation: { mode } },
+      { contracts: { realtimeTranscriptionProviders: [commit[2].provider] } },
+    );
+    expect(projectedDefaults(outputs, commit)).toEqual({ segmentation: { mode } });
+    expect([...outputs.keys()].toSorted()).toEqual([
+      "extensions/studio/model-profiles/commit.generated.ts",
+      "src/agents/model-profiles/base.generated.ts",
+      "src/plugins/provider-manifest-defaults.generated.ts",
+    ]);
+  },
+);
+
+it.each([
+  {
+    source: batch,
+    settings: batchPrompt,
+    contract: "realtimeTranscriptionProviders",
+  },
+  {
+    source: commit,
+    settings: commitStrategy,
+    contract: "mediaUnderstandingProviders",
+  },
+])(
+  "rejects a transcription provider registered only for the wrong contract: %#",
+  async (fixture) => {
+    await expect(
+      generateStream(fixture.source, fixture.settings, {
+        contracts: { [fixture.contract]: [fixture.source[2].provider] },
+      }),
+    ).rejects.toThrow("audio profile owner");
+  },
+);
+
+it.each([
+  { source: batch, settings: batchPrompt },
+  { source: commit, settings: commitStrategy },
+])("omits an unassociated transcription profile file: %#", async ({ source, settings }) => {
+  const outputs = await generateStream(source, settings, { inventory: [] });
+  expect([...outputs.keys()].toSorted()).toEqual([
+    "src/agents/model-profiles/base.generated.ts",
+    "src/plugins/provider-manifest-defaults.generated.ts",
+  ]);
+});
+
+it.each([
+  { mode: "batch" },
+  { prompt: batchPrompt.prompt },
+  { ...batchPrompt, mode: "streaming" },
+  { ...batchPrompt, prompt: null },
+  { ...batchPrompt, prompt: { text: "" } },
+  { ...batchPrompt, prompt: { text: "Words", file: { path: "prompt.md" } } },
+  { ...batchPrompt, language: "en" },
+  { ...batchPrompt, inputAudio: transcription.inputAudio },
+  { ...batchPrompt, segmentation: { mode: "manual" } },
+  { ...batchPrompt, requirements: { route: { protocols: ["openai"] } } },
+])("rejects incomplete or unconsumed batch transcription fields: %j", async (settings) => {
+  await expect(generateStream(batch, settings)).rejects.toThrow();
+});
+
+it("rejects a file-backed batch prompt even when the file exists", async () => {
+  files.set(
+    new URL("extensions/studio/model-profiles/prompts/transcription.md", root).href,
+    "Transcribe this recording.",
+  );
+  await expect(
+    generateStream(batch, {
+      mode: "batch",
+      prompt: { file: { path: "prompts/transcription.md" } },
+    }),
+  ).rejects.toThrow("Unsupported audio defaults");
+});
+
+it.each([
+  { mode: "streaming" },
+  { segmentation: commitStrategy.segmentation },
+  { ...commitStrategy, mode: "batch" },
+  { mode: "streaming", segmentation: { mode: "endpointing", endpointingMs: 0 } },
+  { mode: "streaming", segmentation: null },
+  { mode: "streaming", segmentation: { mode: "server-vad", threshold: 0 } },
+  { mode: "streaming", segmentation: { mode: "server-vad", prefixPaddingMs: 0 } },
+  { mode: "streaming", segmentation: { mode: "server-vad", silenceDurationMs: 0 } },
+  { mode: "streaming", segmentation: { mode: "manual", endpointingMs: 0 } },
+  { ...commitStrategy, inputAudio: transcription.inputAudio },
+  { ...commitStrategy, language: "en" },
+  { ...commitStrategy, prompt: { text: "Unconsumed" } },
+])("rejects fields outside the streaming commit-strategy contract: %j", async (settings) => {
+  await expect(generateStream(commit, settings)).rejects.toThrow();
+});
+
+it.each([
+  { source: batch, settings: batchPrompt, metadata: { segmentation: "commit-strategy" } },
+  { source: batch, settings: batchPrompt, metadata: { mode: "streaming" } },
+  { source: batch, settings: batchPrompt, metadata: { mode: "unknown" } },
+  { source: batch, settings: batchPrompt, metadata: { classId: undefined } },
+  { source: commit, settings: commitStrategy, metadata: { mode: "batch" } },
+  { source: commit, settings: commitStrategy, metadata: { segmentation: "unknown" } },
+  { source: commit, settings: commitStrategy, metadata: { classId: "" } },
+])("rejects conflicting or incomplete transcription association metadata: %#", async (fixture) => {
+  const { source, settings, metadata } = fixture;
+  const association = { ...source[2] };
+  Object.assign(association, metadata);
+  const inventory = [[source[0], source[1], association]] as const;
+  await expect(generateStream(source, settings, { inventory })).rejects.toThrow();
+});
+
+it("requires batch mode and the complete atomic prompt to originate in the leaf", async () => {
+  for (const leaf of [{ mode: "batch" }, { prompt: batchPrompt.prompt }]) {
+    await expect(generateStream(batch, leaf, { parent: batchPrompt })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
+  const prompt = { text: "Leaf replacement.\nKeep every word." };
+  const outputs = await generateStream(
+    batch,
+    { mode: "batch", prompt },
+    { parent: { mode: "batch", prompt: { file: { path: "parent-only.md" } } } },
+  );
+  expect(projectedDefaults(outputs, batch)).toEqual({ prompt });
+});
+
+it("requires streaming mode and segmentation mode to originate in the leaf", async () => {
+  for (const leaf of [
+    { mode: "streaming" },
+    { segmentation: commitStrategy.segmentation },
+    { mode: "streaming", segmentation: {} },
+  ]) {
+    await expect(generateStream(commit, leaf, { parent: commitStrategy })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
+  const outputs = await generateStream(commit, commitStrategy, { parent: commitStrategy });
+  expect(projectedDefaults(outputs, commit)).toEqual({
+    segmentation: { mode: "server-vad" },
+  });
 });

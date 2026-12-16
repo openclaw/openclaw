@@ -586,6 +586,47 @@ describe("idle return", () => {
     expect(idleView([...history, userTurn("hi")], history.length, later)).toBeUndefined();
   });
 
+  it.each(["small prompt", "warm cache"] as const)(
+    "keeps a same-model history with a %s without classifying its earlier answers",
+    (reason) => {
+      const history = session();
+      if (reason === "small prompt") {
+        large(history.at(-1)!, 120_000);
+      }
+      let contentReads = 0;
+      const recorded = history.map((message) =>
+        message.role === "assistant"
+          ? {
+              ...message,
+              get content() {
+                contentReads++;
+                return message.content;
+              },
+            }
+          : message,
+      );
+      const now = clock + 30 * MINUTE;
+      expect(
+        selectView({
+          messages: [...history, userTurn("quick follow-up")],
+          recorded,
+          pendingStart: history.length,
+          route: A,
+          maxBytes: 20_000,
+          now,
+          cacheLifetimeMs: lifetime,
+          entryId: () => undefined,
+          pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+          idleReturn: {
+            minPromptTokens: 150_000,
+            cacheExpiresAt: reason === "warm cache" ? now + MINUTE : undefined,
+          },
+        }),
+      ).toBeUndefined();
+      expect(contentReads).toBe(0);
+    },
+  );
+
   it("keeps the full history when the last turn waits on its tools", () => {
     const history = [...session(), userTurn("spawn the workers")];
     history.push(large(reply(A, "spawning", "call-1")));
