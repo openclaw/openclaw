@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { deriveDurableFinalDeliveryRequirements } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { unlinkIfExists as unlinkIfExistsType } from "openclaw/plugin-sdk/media-runtime";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchSmsInboundEvent, type SmsChannelRuntime } from "./inbound.js";
 import type { sendSmsViaTwilio as sendSmsViaTwilioType } from "./twilio.js";
@@ -161,6 +163,33 @@ function expectCleanedMedia() {
 describe("dispatchSmsInboundEvent", () => {
   beforeEach(() => {
     unlinkIfExistsMock.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("keeps a final picture reply on the durable media path when it targets the inbound text", async () => {
+    const { turn } = await resolveAuthorizedSmsTurn({
+      body: "draw me a picture",
+      messageSid: "SM1",
+    });
+    const { delivery } = turn as unknown as {
+      delivery: {
+        preparePayload?: (payload: ReplyPayload, info: { kind: "final" }) => ReplyPayload;
+        durable: (payload: ReplyPayload, info: { kind: "final" }) => { replyToId?: string | null };
+      };
+    };
+    const info = { kind: "final" } as const;
+    const reply: ReplyPayload = {
+      text: "Here it is",
+      mediaUrl: "/tmp/picture.png",
+      replyToId: "SM1",
+    };
+    const payload = delivery.preparePayload?.(reply, info) ?? reply;
+    const route = delivery.durable(payload, info);
+
+    expect(payload).toEqual({ text: "Here it is", mediaUrl: "/tmp/picture.png" });
+    expect(route.replyToId).toBeNull();
+    expect(deriveDurableFinalDeliveryRequirements({ payload, replyToId: route.replyToId })).toEqual(
+      { text: true, media: true, messageSendingHooks: true },
+    );
   });
 
   it("creates and sends a pairing challenge for first-time SMS senders", async () => {

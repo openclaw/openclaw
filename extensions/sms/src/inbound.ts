@@ -2,6 +2,7 @@ import type { ChannelIngressContextBinding } from "openclaw/plugin-sdk/channel-i
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { looksLikeSmsPhoneNumber, normalizeSmsPhoneNumber } from "./phone.js";
 import { sendSmsTextChunks } from "./send.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
@@ -17,6 +18,14 @@ export type SmsChannelRuntime = Pick<
   PluginRuntime["channel"],
   "commands" | "inbound" | "media" | "pairing" | "reply" | "routing" | "session"
 >;
+
+function withoutReplyTarget(payload: ReplyPayload): ReplyPayload {
+  if (payload.replyToId == null) {
+    return payload;
+  }
+  const { replyToId: _replyToId, ...rest } = payload;
+  return rest;
+}
 
 export async function dispatchSmsInboundEvent(params: {
   cfg: OpenClawConfig;
@@ -260,8 +269,10 @@ export async function dispatchSmsInboundEvent(params: {
             route: { agentId: route.agentId, sessionKey },
             ctxPayload,
             delivery: {
+              preparePayload: withoutReplyTarget,
               durable: () => ({
                 to: from,
+                replyToId: null,
               }),
               deliver: async (payload) => {
                 const text = payload.text;
