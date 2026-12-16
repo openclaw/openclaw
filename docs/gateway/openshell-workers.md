@@ -1,5 +1,5 @@
 ---
-summary: "Run worker-local inference with OpenShell-brokered credentials without OCE or Kubernetes"
+summary: "Run an OpenShell-sandboxed device node for OpenClaw sessions without OCE or Kubernetes"
 title: "OpenShell worker inference"
 read_when:
   - Running native worker inference with an OpenShell credential broker
@@ -9,10 +9,13 @@ read_when:
 # OpenShell worker inference
 
 <Warning>
-OpenClaw sessions no longer run on worker-local inference. `worker configure`
-now writes a Gateway-inference profile, and refuses an existing profile with
-`settings.inference: "worker"`; see
+OpenClaw sessions no longer run on worker-local inference: model calls and
+model credentials stay on the Gateway, and the node runs commands and files.
+`worker configure` writes a Gateway-inference profile and refuses an existing
+`settings.inference: "worker"` profile; see
 [Worker-local inference](/gateway/cloud-workers/native-inference) to migrate it.
+The broker and `worker.model` setup below only bootstraps the node; configure
+the session model and its credentials on the Gateway.
 </Warning>
 
 The OpenShell plugin can prepare and run a dedicated node for
@@ -271,9 +274,9 @@ openclaw openshell worker configure native-worker --worker-profile openshell-nat
 
 `configure` uses the read-only `openclaw node identity --json` inside the
 configured sandbox state directory. Optional `--device <id>` asserts an expected
-identity and rejects a mismatch. The canonical config writer saves the existing
-`provider: "device"` and `settings.inference: "worker"` profile. No new pairing
-owner or inference transport is introduced; conflicting profiles are not replaced.
+identity and rejects a mismatch. The canonical config writer saves a
+`provider: "device"` profile with Gateway inference. No new pairing owner is
+introduced; conflicting or worker-inference profiles are not replaced.
 
 `--worker-profile` selects the worker profile. OpenClaw's global `--profile` flag
 selects a configuration profile and is not a worker selector.
@@ -283,11 +286,10 @@ block turns. Omit it for optional administrator-selected dispatch. No config is
 written without `--apply`; other required destinations and unrelated settings
 are preserved. Existing placement snapshots do not change.
 
-Select the same model reference and the OpenClaw runtime in the Gateway agent
-configuration. A custom model needs matching **non-secret catalog metadata**,
-not node endpoints or credentials. Follow
-[model configuration and dispatch](/gateway/cloud-workers/native-inference#select-the-placement-on-the-gateway).
-Worker inference errors never switch that turn to Gateway inference.
+Select the model and the OpenClaw runtime in the Gateway agent configuration,
+with its provider credentials on the Gateway: the Gateway makes every model call
+for these sessions. A required profile blocks turns until that model is
+available on the Gateway.
 
 ## Restart, rotate, and retire
 

@@ -580,8 +580,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           warnings.push(foregroundFallbackWarning);
         }
 
-        const usePty = params.pty === true && (!sandbox || placed);
-        if (params.pty === true && sandbox && !placed) {
+        const usePty = params.pty === true && !sandbox;
+        if (params.pty === true && sandbox) {
           warnings.push(
             "Warning: PTY is unavailable in sandbox mode; running without a PTY. Use a noninteractive command.",
           );
