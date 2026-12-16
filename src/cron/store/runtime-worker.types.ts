@@ -146,9 +146,8 @@ export type CronRuntimeMutationInputs = {
     jobId: string;
     runAtMs: number | undefined;
     alertAtMs: number | undefined;
-    transportAtMs?: number;
     notificationId: string | undefined;
-    outcome: CronFailureNotificationDelivery;
+    outcome: CronFailureNotificationDelivery | { fallbackAtMs: number };
   };
 };
 

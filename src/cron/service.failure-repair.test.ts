@@ -269,13 +269,16 @@ describe("CronService failure repair", () => {
       await vi.waitFor(() => expectNotifications(f, 2, 3, 1));
       expectAlertTextContaining(f.sendCronFailureAlert, "posts");
       expect(alertCallArg(f.sendCronFailureAlert).text).not.toContain("replies");
+      const brokenPosts = {
+        ...partial,
+        checks: [{ id: "posts", requestRepair: "Posts unavailable" }],
+      };
+      f.runIsolatedAgentJob.mockResolvedValue(brokenPosts);
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 2, 3, 1);
       await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
         delivered: true,
         status: "delivered",
-      });
-      f.runIsolatedAgentJob.mockResolvedValueOnce({
-        ...partial,
-        checks: [{ id: "posts", requestRepair: "Posts unavailable" }],
       });
       await f.cron.run(job.id, "force");
       expectNotifications(f, 2, 3, 1);

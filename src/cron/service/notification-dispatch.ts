@@ -61,15 +61,21 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
-    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
-    const unresolved = current?.checkFailures?.filter(
-      ({ notice }) => notice && notice.notificationId === cycle.notificationId,
-    );
-    if (
-      current &&
-      current.lastFailureNotificationId !== cycle.notificationId &&
-      !unresolved?.length
-    ) {
+    const current = () => state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    const pending = () =>
+      current()?.checkFailures?.filter(
+        ({ notice }) => notice && notice.notificationId === cycle.notificationId,
+      );
+    let unresolved = pending();
+    if (unresolved?.length) {
+      const result = await recordFailureAlertOutcome(state, cycle, {
+        fallbackAtMs: state.deps.nowMs(),
+      });
+      unresolved = pending();
+      if (result === "stale" || !unresolved?.length) {
+        return;
+      }
+    } else if (current()?.lastFailureNotificationId !== cycle.notificationId) {
       return;
     }
     await dispatchCronNotification(state, {
@@ -114,8 +120,7 @@ type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
-  outcome: CronFailureNotificationDelivery,
-  transportAtMs?: number,
+  outcome: CronFailureNotificationDelivery | { fallbackAtMs: number },
 ): Promise<FailureAlertRecordResult> {
   let ownsCycle: boolean | undefined;
   try {
@@ -134,14 +139,17 @@ async function recordFailureAlertOutcome(
           jobId: cycle.jobId,
           runAtMs: cycle.runAtMs,
           alertAtMs: cycle.alertAtMs,
-          transportAtMs,
           notificationId: cycle.notificationId,
-          outcome: {
-            ...outcome,
-            error: outcome.error
-              ? truncateUtf16Safe(formatErrorMessage(outcome.error), FAILURE_ALERT_ERROR_MAX_LENGTH)
-              : undefined,
-          },
+          outcome:
+            "error" in outcome && outcome.error
+              ? {
+                  ...outcome,
+                  error: truncateUtf16Safe(
+                    formatErrorMessage(outcome.error),
+                    FAILURE_ALERT_ERROR_MAX_LENGTH,
+                  ),
+                }
+              : outcome,
         },
         assertCurrent() {
           if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {
@@ -206,7 +214,6 @@ async function transportFailureAlert(
           state,
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
-          state.deps.nowMs(),
         );
         if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
           await enqueueCronNotification(state, params, routing, { failedTransport: true });

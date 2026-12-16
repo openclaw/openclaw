@@ -178,7 +178,9 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
+      const { outcome } = input;
       const ownsCycle =
+        !("fallbackAtMs" in outcome) &&
         job !== undefined &&
         job.state.lastRunAtMs === input.runAtMs &&
         job.state.lastFailureAlertAtMs === input.alertAtMs &&
@@ -187,15 +189,18 @@ export function recordCronFailureAlertOutcomeInWorker(
       let settledCheck = false;
       for (const { notice } of job?.state.checkFailures ?? []) {
         if (notice && notice.notificationId === input.notificationId && !notice.delivery) {
-          notice.delivery = input.outcome.status;
-          notice.alertedAtMs ??= input.transportAtMs;
+          if ("fallbackAtMs" in outcome) {
+            notice.alertedAtMs = outcome.fallbackAtMs;
+          } else {
+            notice.delivery = outcome.status;
+          }
           settledCheck = true;
         }
       }
       if (job && ownsCycle) {
-        job.state.lastFailureNotificationDelivered = input.outcome.delivered;
-        job.state.lastFailureNotificationDeliveryStatus = input.outcome.status;
-        job.state.lastFailureNotificationDeliveryError = input.outcome.error;
+        job.state.lastFailureNotificationDelivered = outcome.delivered;
+        job.state.lastFailureNotificationDeliveryStatus = outcome.status;
+        job.state.lastFailureNotificationDeliveryError = outcome.error;
       }
       if (job && row && (ownsCycle || settledCheck)) {
         updateCronRuntimeRow(db, input.storeKey, job);
