@@ -687,12 +687,71 @@ describe("Codex supervision compatibility tools", () => {
     expect(calls.map((call) => call.method)).toEqual(["thread/read"]);
   });
 
+  it.each(["legacy", "paginated"])(
+    "reads active %s turn IDs without requesting transcript items",
+    async (historyMode) => {
+      const calls: RecordedRequest[] = [];
+      const request = createEndpointRequest((_endpoint, method, params) => {
+        calls.push({ method, params });
+        if (method === "thread/read") {
+          return { thread: { id: "thread-1", status: { type: "active" }, historyMode, turns: [] } };
+        }
+        if (method === "thread/turns/list") {
+          return {
+            data: [
+              { id: "newest", status: "inProgress" },
+              { id: "older", status: "inProgress" },
+            ],
+            nextCursor: "older-page",
+          };
+        }
+        return {};
+      });
+      const tools = createTools(request);
+      await toolByName(tools, "codex_session_send").execute("steer", {
+        ...sessionParams,
+        text: "continue",
+      });
+      expect(calls).toEqual([
+        { method: "thread/read", params: { threadId: "thread-1", includeTurns: false } },
+        {
+          method: "thread/turns/list",
+          params: {
+            threadId: "thread-1",
+            limit: 10,
+            sortDirection: "desc",
+            itemsView: "notLoaded",
+          },
+        },
+        { method: "turn/steer", params: expect.objectContaining({ expectedTurnId: "newest" }) },
+      ]);
+    },
+  );
+
+  it("does not send a control when the active turn cannot be read", async () => {
+    const calls: string[] = [];
+    const request = createEndpointRequest((_endpoint, method) => {
+      calls.push(method);
+      if (method === "thread/read") {
+        return { thread: { id: "thread-1", status: { type: "active" }, historyMode: "paginated" } };
+      }
+      throw new Error("unavailable");
+    });
+    await expect(
+      toolByName(createTools(request), "codex_session_interrupt").execute(
+        "interrupt",
+        sessionParams,
+      ),
+    ).rejects.toThrow("no readable in-progress turn");
+    expect(calls).toEqual(["thread/read", "thread/turns/list"]);
+  });
+
   it("steers and interrupts only after a passive active-turn read", async () => {
     const { calls, request } = createRequest(activeThread());
     const tools = createTools(request);
     const readCall = {
       method: "thread/read",
-      params: { threadId: "thread-1", includeTurns: true },
+      params: { threadId: "thread-1", includeTurns: false },
     };
 
     await toolByName(tools, "codex_session_send").execute("steer", {

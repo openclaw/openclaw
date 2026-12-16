@@ -79,7 +79,7 @@ The same Gateway context exposes personal connection operations through
 The arguments are unchanged. The legacy methods retain their synchronous
 `boolean` and `void` results and commit before returning; the async methods
 resolve after the worker commits and installs the connection facts. They share
-the publication family's deprecation warning and removal window below.
+the publication family's warning policy and removal window below.
 
 The V2 request methods require the host's `GitHubPublicationRequesterV2`;
 personal methods require `PersonalGitHubSessionActionV2`. Prepare them through
@@ -161,13 +161,15 @@ without source reservations. A checkpoint becoming available or a session being
 restored after the check may require a new publication request; the original
 content and recorded GitHub effects remain intact.
 
-Deprecated publication methods retain their TypeScript signatures to make the
-migration discoverable, but fail explicitly at invocation. Actual legacy use emits
-one warning per plugin and the `github-publication` family per Gateway process,
-through the shared SDK warning helper. The warning states that the method no
-longer performs publication work and names its replacement. Unknown direct SDK consumers share one
-bounded family warning. These methods will be **removed in an announced later stable release**. Personal OAuth compatibility methods described above retain their existing
-completion behavior. No schema, stored-data, retention, or update migration is required.
+Deprecated publication methods keep their TypeScript signatures but fail when
+called. Each method in the `github-publication` family emits one warning per
+plugin per Gateway process. Unscoped callers share one warning per method.
+The warning names the replacement and explains that the old publication method
+no longer performs work.
+
+The OAuth compatibility methods above still complete synchronously.
+See the [SQLite compatibility timeline](/plugins/sdk-migration/removal-timeline)
+for the removal policy. No stored data or schema changes are required.
 
 ## Replace native SQLite runtime writes
 
