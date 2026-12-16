@@ -19,12 +19,19 @@ import type {
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
+import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
   getAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { createSessionVisibilityDecisionChecker } from "../../plugin-sdk/session-visibility-internal.js";
+import {
+  createAgentToAgentPolicy,
+  resolveEffectiveSessionToolsVisibility,
+} from "../../plugin-sdk/session-visibility.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
   isCronExecutionInputProvenance,
@@ -46,6 +53,8 @@ import { abortChatRunById, registerChatAbortController } from "../chat-abort.js"
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
+import { resolveSessionResourceToolPolicy } from "../session-resource-tool-policy.js";
+import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
@@ -620,6 +629,67 @@ export async function prepareAgentRunDispatch(
           }
         : undefined;
     capturedOperator = await retainAgentTurnOperatorRun({ ...operatorRun, systemTurn });
+    const caller = params.client?.internal?.agentToolCaller;
+    const worker = caller?.orchestratorWorker;
+    const owner = capturedOperator.authority;
+    if (params.privateCompletion && worker) {
+      if (
+        !activeRunAbort.entry ||
+        !caller?.assertCurrent ||
+        caller.sessionKey !== params.resolvedSessionKey ||
+        caller.agentId !== params.activeSessionAgentId ||
+        !context?.isSessionOrchestrator?.(caller.agentId) ||
+        !owner?.grant.owner ||
+        owner.participationCeiling ||
+        params.inputProvenance?.kind !== "inter_session" ||
+        params.inputProvenance.sourceTool !== "subagent_announce" ||
+        params.inputProvenance.sourceSessionKey !== worker.sessionKey
+      ) {
+        throw new Error("Worker completion no longer belongs to the authorized conversation.");
+      }
+      caller.assertCurrent();
+      const config = context.getRuntimeConfig();
+      const projection = requireSessionRowProjection(context);
+      const current = projection.sharingTarget({ key: caller.sessionKey, agentId: caller.agentId });
+      if (
+        !current ||
+        !matchesSessionGeneration(
+          {
+            sessionId: params.getAdmittedSessionId(),
+            lifecycleRevision: params.sessionEntry?.lifecycleRevision,
+            exact: "transcript",
+          },
+          current.entry,
+        )
+      ) {
+        throw new Error("Worker completion requires the original coordinator conversation.");
+      }
+      const { sandboxed } = resolveSessionResourceToolPolicy({
+        config,
+        client: params.client,
+        current,
+        readPreparedSessionEntry: (query) => projection.sharingTarget(query)?.entry,
+        toolName: "sessions_history",
+      });
+      const access = createSessionVisibilityDecisionChecker({
+        action: "history",
+        requesterSessionKey: caller.sessionKey,
+        requesterAgentId: caller.agentId,
+        mainSessionKey: resolveAgentMainSessionKey({ cfg: config, agentId: caller.agentId }),
+        visibility: resolveEffectiveSessionToolsVisibility({ cfg: config, sandboxed }),
+        a2aPolicy: createAgentToAgentPolicy(config, { sandboxed }),
+      }).check({ key: worker.sessionKey, agentId: worker.agentId });
+      if (sandboxed || !access.allowed) {
+        throw new Error("The coordinator no longer has access to the worker conversation.");
+      }
+      activeRunAbort.entry.adapter.workerContinuation = {
+        worker,
+        coordinatorSessionId: current.entry.sessionId,
+        coordinatorLifecycleRevision: current.entry.lifecycleRevision,
+        profileId: owner.profileId,
+        assertCurrent: caller.assertCurrent,
+      };
+    }
   } catch (error) {
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, error));
   }

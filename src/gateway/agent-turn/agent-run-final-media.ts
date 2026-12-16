@@ -16,7 +16,10 @@ import {
   attachManagedOutgoingMediaToMessage,
   removeManagedOutgoingMediaBlocks,
 } from "../managed-image-attachments.js";
-import { hasAssistantDisplayMediaContent } from "../server-methods/chat-assistant-content.js";
+import {
+  hasAssistantDisplayMediaContent,
+  hasManagedOutgoingAssistantContent,
+} from "../server-methods/chat-assistant-content.js";
 import {
   captureWebchatReplyMediaAuthority,
   prepareWebchatReplyMediaForDisplay,
@@ -33,6 +36,11 @@ import {
   prepareSessionPlacementRead,
 } from "../worker-environments/placement-turn-authority.js";
 
+export type AppendReviewedMedia = (
+  displayContent: Array<Record<string, unknown>>,
+  assertMediaCurrent: () => void,
+) => Promise<string>;
+
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
@@ -41,7 +49,8 @@ export async function finalizeAgentRunMedia(
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
   >,
   candidates: OutboundPayloadPlan[],
-): Promise<void> {
+  appendReview?: AppendReviewedMedia,
+): Promise<boolean> {
   const { options, session } = params;
   const visible = new Set(
     selectSourceDeliverablePayloads(
@@ -51,7 +60,7 @@ export async function finalizeAgentRunMedia(
   );
   const plan = candidates.filter((entry) => visible.has(entry.payload));
   if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-    return;
+    return false;
   }
   const runId = params.getRunId();
   const assertCurrent = () => {
@@ -65,7 +74,7 @@ export async function finalizeAgentRunMedia(
   let predicate: ReturnType<typeof retainPreparedSessionEntryPredicate> | undefined;
   let releaseSource: (() => void) | undefined;
   let releasePlacement: (() => void) | undefined;
-  let work: Promise<void> | undefined;
+  let work: Promise<boolean> | undefined;
   const release = () => {
     active = false;
     predicate?.release();
@@ -169,9 +178,10 @@ export async function finalizeAgentRunMedia(
         ),
       );
       prepared.assertCurrent();
+      const alreadyVisible = committedSourceContent.some(hasManagedOutgoingAssistantContent);
       const uncommitted = plan.filter((_, index) => !committedSourceContent[index]);
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
-        return;
+        return alreadyVisible;
       }
       const { persistedAssistantContent: content, mediaBySource } =
         await prepareWebchatReplyMediaForDisplay({
@@ -187,21 +197,23 @@ export async function finalizeAgentRunMedia(
       }
       let retained = false;
       try {
-        const rewritten = await withSessionTranscriptWriteAssertion(
-          scope,
-          prepared.assertCurrent,
-          () =>
-            enrichAssistantTranscriptMediaForRun({
-              scope,
-              readSource: prepared.readSource,
-              runId,
-              expectedLifecycleRevision: reply.lifecycleRevision ?? null,
-              content,
-              mediaBySource,
-              mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
-            }),
-        );
-        if (!rewritten) {
+        const rewritten = appendReview
+          ? undefined
+          : await withSessionTranscriptWriteAssertion(scope, prepared.assertCurrent, () =>
+              enrichAssistantTranscriptMediaForRun({
+                scope,
+                readSource: prepared.readSource,
+                runId,
+                expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+                content,
+                mediaBySource,
+                mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
+              }),
+            );
+        const messageId = appendReview
+          ? await appendReview(content, prepared.assertCurrent)
+          : rewritten?.messageId;
+        if (!messageId) {
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
         retained = true;
@@ -214,17 +226,20 @@ export async function finalizeAgentRunMedia(
               block.type === "attachment",
           ) &&
           !(await attachManagedOutgoingMediaToMessage({
-            messageId: rewritten.messageId,
+            messageId,
             blocks: content,
           }))
         ) {
           throw new Error("WebChat final media ownership could not be persisted");
         }
-        await publishAssistantTranscriptRewrite({
-          scope,
-          readSource: prepared.readSource,
-          rewritten: [rewritten],
-        });
+        if (rewritten) {
+          await publishAssistantTranscriptRewrite({
+            scope,
+            readSource: prepared.readSource,
+            rewritten: [rewritten],
+          });
+        }
+        return alreadyVisible || hasManagedOutgoingAssistantContent(content);
       } catch (error) {
         retained ||= hasSqliteWorkerOutcomeUnknown(error);
         throw error;
@@ -234,7 +249,7 @@ export async function finalizeAgentRunMedia(
         }
       }
     })();
-    await work;
+    return await work;
   } finally {
     release();
   }

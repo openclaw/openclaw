@@ -638,7 +638,7 @@ export async function handleChatSendWithStorage(
           !source.sandbox &&
           !source.incognito
         ) {
-          admission.sourceRef.adapter.workerMessageOwner = {
+          admission.sourceRef.adapter.createSessionsAsUser = {
             profileId: owner.profileId,
             assertCurrent: composeSessionSourceAssertion([
               admission.assertWorkAdmissionCurrent,

@@ -103,25 +103,25 @@ export function dispatchAgentRunWithMedia(
     return {
       run: commentary.run,
       prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
-      finalize: async (reply) => {
+      finalize: async (reply, appendReview) => {
         if (
           !reply ||
           mediaParams.incognito ||
-          ingressOpts.privateCompletion ||
+          (ingressOpts.privateCompletion && !appendReview) ||
           ingressOpts.sessionEffects === "internal" ||
           ingressOpts.deliver === true ||
           !isInternalMessageChannel(ingressOpts.channel ?? ingressOpts.messageChannel)
         ) {
-          return;
+          return false;
         }
         const plan = createOutboundPayloadPlan(reply.payloads).filter(
           ({ payload }) => payload.sensitiveMedia !== true,
         );
         if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-          return;
+          return false;
         }
         const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
-        await finalizeAgentRunMedia(mediaParams, reply, plan);
+        return finalizeAgentRunMedia(mediaParams, reply, plan, appendReview);
       },
     };
   };

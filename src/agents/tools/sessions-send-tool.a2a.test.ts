@@ -265,6 +265,52 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   });
 
   it.each([
+    [
+      "silent",
+      { status: "ok", terminalReply: { disposition: "silent" }, replyText: "stale visible result" },
+      "without a visible answer",
+    ],
+    [
+      "empty",
+      { status: "ok", terminalReply: { disposition: "empty" } },
+      "without a visible answer",
+    ],
+    [
+      "visible command",
+      { status: "ok", terminalReply: { disposition: "empty" }, workerReplyVisible: true },
+      "Worker turn finished.",
+    ],
+    [
+      "delivered",
+      { status: "ok", terminalReply: { disposition: "silent" }, sourceReplyDelivered: true },
+      "Worker turn finished.",
+    ],
+    ["visible", visibleReply("unrelated later answer"), "Worker turn finished."],
+    ["failure", { status: "error", error: "private failure details" }, "stopped before completion"],
+  ] as const)("returns only a status for a %s worker turn", async (_kind, reply, status) => {
+    const deliverRequesterReply = vi.fn();
+    const targetSessionKey = "agent:main:dashboard:worker";
+    await runFlow({
+      requesterSessionKey: "agent:research:main",
+      requester: {
+        agentId: "research",
+        sessionKey: "agent:research:main",
+        orchestratorWorker: { agentId: "main", sessionKey: targetSessionKey, sessionId: "worker" },
+      },
+      targetSessionKey,
+      deliverRequesterReply,
+      reply,
+    });
+    expect(deliverRequesterReply).toHaveBeenCalledExactlyOnceWith({
+      message: expect.stringContaining(status),
+    });
+    expect(JSON.stringify(deliverRequesterReply.mock.calls)).not.toMatch(
+      /stale visible result|unrelated later answer|private failure details/,
+    );
+    expectNoSend();
+  });
+
+  it.each([
     { terminalReply: { disposition: "silent" as const }, replyText: "stale visible result" },
     {
       terminalReply: { disposition: "visible" as const, text: "HEARTBEAT_OK" },

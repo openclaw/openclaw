@@ -5,7 +5,12 @@ import {
   mergeAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
+import {
+  normalizeAgentRunTerminalReceipt,
+  terminalReceiptForRun,
+} from "../../agents/agent-run-terminal-receipt.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
@@ -181,6 +186,7 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
+  let execWake: SessionEventOutcome["execWake"];
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
@@ -317,6 +323,9 @@ export function enqueueSessionEventForHost(
     }
     input.configPolicy.start();
     startedAtMs = Date.now();
+    if (options.source === "exec" && runId) {
+      options.onExecStarted?.(runId);
+    }
     accept(source);
     const progress = options.restartProgress;
     if (!progress || options.source !== "restart" || !runId) {
@@ -491,6 +500,7 @@ export function enqueueSessionEventForHost(
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
+        ...(execWake ? { execWake } : {}),
         previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
@@ -804,6 +814,21 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            if (options.source === "exec" && outcome === "completed") {
+              const receipt = normalizeAgentRunTerminalReceipt(
+                deliveryEvidence?.meta?.agentMeta?.terminalReceipt,
+              );
+              const delivered =
+                (deliveryEvidence && hasCompletedSourceReplyDeliveryEvidence(deliveryEvidence)) ||
+                terminalReceiptForRun(receipt, runId)?.sourceReplyDelivered === true;
+              execWake = deliveryEvidence?.meta?.yielded
+                ? { yieldedRunId: runId, ...(delivered ? { silent: false } : {}) }
+                : {
+                    silent:
+                      !delivered &&
+                      deliveryEvidence?.meta?.terminalReply?.disposition !== "visible",
+                  };
+            }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({

@@ -6,6 +6,7 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
 export type FollowupReply = AgentWaitResult & {
   replyText?: string;
+  workerReplyVisible?: true;
   preparedReply?: {
     chat: ChatRef;
     sessionId: string;
@@ -28,6 +29,7 @@ export type FollowupRequesterAuthority = {
   run<T>(runId: string, run: () => Promise<T>): Promise<T>;
 };
 export type FollowupRequest = {
+  workerRequester?: import("../../admitted-run-context.js").OperationalRunInstanceRef;
   runId: string;
   requesterSessionKey: string;
   requesterSessionId: string;
@@ -38,11 +40,18 @@ export type FollowupRequest = {
   requesterAuthority?: FollowupRequesterAuthority | undefined;
   completion?: FollowupCompletionOwner<FollowupRequest>;
 };
-export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
+export type FollowupCompletionRequest = Pick<
+  FollowupRequest,
+  "runId" | "targetSessionKey" | "workerRequester"
+> & {
   custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
   getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
 };
-export type FollowupCohort = { entries: readonly SubagentRunRecord[]; generation: number };
+export type FollowupCohort = {
+  entries: readonly SubagentRunRecord[];
+  generation: number;
+  requesterRunId: string;
+};
 export type FollowupSuccessor = {
   owner: FollowupCompletionOwner;
   cohort: FollowupCohort;
@@ -63,6 +72,7 @@ export interface FollowupCompletionOwner<
   ownsExecution(runId: string): boolean;
   assertExecutionCurrent(runId: string): void;
   promoteYield(runId: string, entries: readonly SubagentRunRecord[], generation: number): void;
+  retireWorkerYield(requesterRunId: string, generation: number | undefined, error: string): void;
   successor(
     entries: readonly SubagentRunRecord[],
     runId: string,

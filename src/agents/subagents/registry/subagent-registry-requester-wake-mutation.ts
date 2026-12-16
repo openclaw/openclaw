@@ -152,7 +152,9 @@ export async function settleLastRequesterWake(
     return undefined;
   }
   const completion = getFollowupForCohort(batch);
-  if (completion?.ownsExecution(runId)) {
+  if (completion?.request.workerRequester) {
+    completion.retireWorkerYield(runId, wake.rearmGeneration, error);
+  } else if (completion?.ownsExecution(runId)) {
     await completion.settle(runId, { status: "error", error });
     completion.finishExecution(runId);
   }

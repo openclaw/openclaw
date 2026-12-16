@@ -4,6 +4,7 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionSendDeliveryEndpoint } from "../../gateway/session-send-delivery.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import type { GatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -99,14 +100,18 @@ export function startSessionsSendReplyFlow(
                 idempotencyKey,
                 inputProvenance,
                 deliver: false,
-                sourceReplyDeliveryMode: "message_tool_only",
+                sourceReplyDeliveryMode: params.requester?.orchestratorWorker
+                  ? "automatic"
+                  : "message_tool_only",
                 channel: params.requesterOrigin?.channel ?? INTERNAL_MESSAGE_CHANNEL,
                 accountId: params.requesterOrigin?.accountId,
                 to: params.requesterOrigin?.to,
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
-              agentToolCaller: params.requester ?? readRetainedRequesterToolCaller(),
+              agentToolCaller: params.requester?.orchestratorWorker
+                ? { ...params.requester, assertCurrent: () => request.custody.assertCurrent() }
+                : (params.requester ?? readRetainedRequesterToolCaller()),
               expectFinal: true,
               onAccepted: (payload) => {
                 const receipt = asOptionalRecord(payload);
@@ -221,6 +226,7 @@ type SessionsSendReplyContext = Omit<
 >;
 
 export function prepareSessionsSendReplyContext(params: {
+  orchestratorWorker?: SessionSendDeliveryEndpoint;
   callerOwnsCompletion: boolean;
   requesterIsSubagent: boolean;
   ownedTask: boolean;
@@ -245,6 +251,7 @@ export function prepareSessionsSendReplyContext(params: {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
           runtimePolicySessionKey: caller.runtimePolicySessionKey,
+          ...(params.orchestratorWorker ? { orchestratorWorker: params.orchestratorWorker } : {}),
           requesterOrigin,
         }
       : undefined;
@@ -281,7 +288,7 @@ export function prepareSessionsSendReplyContext(params: {
     requesterDeliveryGeneration,
     replyMode: taskOwned
       ? undefined
-      : params.targetIsSubagent
+      : params.targetIsSubagent || requester?.orchestratorWorker
         ? "one-way"
         : params.sameSession
           ? "self"
@@ -290,6 +297,7 @@ export function prepareSessionsSendReplyContext(params: {
 }
 
 export async function finishSessionsSendReply(params: {
+  workerWaitUnavailable?: "history" | "locked";
   start: SessionsSendStart;
   completion?: FollowupRequest["completion"];
   registryCompletion: boolean;
@@ -370,6 +378,17 @@ export async function finishSessionsSendReply(params: {
       sessionKey: replyContext.displayKey,
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
+      ...(params.workerWaitUnavailable && start.targetDisposition === "queued"
+        ? {
+            replyWait: {
+              status: "unavailable",
+              reason:
+                params.workerWaitUnavailable === "locked"
+                  ? "The worker received the message. This session's locked model selection prevents a detached reply. Do not resend. Read sessions_history if permitted. For future requests, set timeoutSeconds above zero to wait inline."
+                  : "The worker received the message, but you cannot read its history. Do not resend. For future requests, set timeoutSeconds above zero to wait for a reply inline.",
+            },
+          }
+        : {}),
     });
   const startReplyFlow = (
     notifyRequesterOnWaitFailure: boolean,

@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventTarget,
+  SessionEventOutcome,
+} from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import type { ExecRequestOwner } from "../infra/exec-request-context.js";
@@ -91,7 +94,7 @@ export interface ProcessSession {
   exitWakeAfterYield?: true;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
-  yieldWakeListeners?: Set<(adopted: boolean) => void>;
+  execWakeRunId?: string;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -164,6 +167,10 @@ const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
 const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
+const yieldOwners = new WeakMap<
+  ProcessSession,
+  { signal: AbortSignal; selfSend: boolean; settle(session: ProcessSession): void }
+>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
@@ -292,44 +299,106 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function waitForExecYieldWake(runId: string, sessionKey: string, signal: AbortSignal) {
-  const sessions = yieldWaiters.get(runId);
-  if (
-    signal.aborted ||
-    !sessions ||
-    !Array.from(sessions.values()).every((target) => target === sessionKey)
-  ) {
+export function canAwaitWorkerCommand(
+  session: ProcessSession,
+  scope?:
+    | "observer"
+    | { signal: AbortSignal; acceptsLaunch?: (launcher: string | undefined) => boolean },
+) {
+  const owner = yieldOwners.get(session);
+  if (owner) {
+    return scope === "observer" ? owner.selfSend : owner.signal === scope?.signal;
+  }
+  return scope === "observer" || (scope?.acceptsLaunch?.(session.startedByRunId) ?? true);
+}
+
+export function waitForExecYieldWake(
+  runId: string,
+  sessionKey: string,
+  signal: AbortSignal,
+  mode: "first" | "all" | "reserve" = "first",
+  selfSend = false,
+) {
+  if (signal.aborted) {
     return undefined;
   }
-  const listenerSets: Set<(adopted: boolean) => void>[] = [];
-  const wake = createDeferredCore<boolean>();
-  let pending = sessions.size;
-  const finish = (adopted: boolean) => {
+  const pending = new Set<ProcessSession>();
+  const reservation = { signal, selfSend, mode, settle };
+  function addRun(id: string) {
+    const sessions = yieldWaiters.get(id);
+    if (!sessions || !Array.from(sessions.values()).every((key) => key === sessionKey)) {
+      return;
+    }
+    for (const session of sessions.keys()) {
+      if (!yieldOwners.has(session)) {
+        yieldOwners.set(session, reservation);
+        pending.add(session);
+      }
+    }
+  }
+  addRun(runId);
+  if (!pending.size) {
+    return undefined;
+  }
+  const wake = createDeferredCore<boolean | "silent">();
+  const childHandoffs = new Set<string>();
+  let allDelivered = true;
+  let visible = false;
+  const finish = (outcome: boolean | "silent") => {
     abortListener[Symbol.dispose]();
-    for (const listeners of listenerSets) {
-      listeners.delete(settled);
+    for (const session of pending) {
+      yieldOwners.delete(session);
     }
-    wake.resolve(adopted);
-  };
-  const settled = (adopted: boolean) => {
-    if (adopted || --pending === 0) {
-      finish(adopted);
-    }
+    pending.clear();
+    wake.resolve(outcome);
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  for (const session of sessions.keys()) {
-    const listeners = (session.yieldWakeListeners ??= new Set());
-    listeners.add(settled);
-    listenerSets.push(listeners);
+  function settle(session: ProcessSession) {
+    pending.delete(session);
+    const adopted = adoptedExitNotices.has(session);
+    if (reservation.mode === "first") {
+      if (adopted || !pending.size) {
+        finish(adopted);
+      }
+      return;
+    }
+    const exit = adoptedExitNotices.get(session);
+    allDelivered &&= hasDeliveredExit(session);
+    visible ||= adopted && (!exit || exit.silent === false);
+    if (exit?.yieldedRunId) {
+      addRun(exit.yieldedRunId);
+      allDelivered &&= pending.size > 0 || childHandoffs.has(exit.yieldedRunId);
+    }
+    if (!pending.size) {
+      finish(reservation.mode === "reserve" ? "silent" : allDelivered && (visible || "silent"));
+    }
   }
-  return wake.promise;
+  return {
+    settled: wake.promise,
+    resume(id: string, nextMode: typeof mode) {
+      reservation.mode = nextMode;
+      addRun(id);
+    },
+    hasWake(matches: (runId: string) => boolean) {
+      for (const session of pending) {
+        if (session.execWakeRunId && matches(session.execWakeRunId)) {
+          return true;
+        }
+      }
+      return false;
+    },
+    recordChildYield(id: string) {
+      childHandoffs.add(id);
+    },
+  };
 }
 
 function releaseYieldWaiter(session: ProcessSession) {
   detachYieldWaiter(session);
-  if (session.yieldWakeListeners) {
-    notifyListeners(session.yieldWakeListeners, adoptedExitNotices.has(session));
-    delete session.yieldWakeListeners;
+  const owner = yieldOwners.get(session);
+  if (owner) {
+    yieldOwners.delete(session);
+    owner.settle(session);
   }
 }
 
@@ -347,6 +416,9 @@ function detachYieldWaiter(session: ProcessSession) {
 }
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
+  if (yieldOwners.has(session)) {
+    return undefined;
+  }
   detachYieldWaiter(session);
   if (runId) {
     const waiters = yieldWaiters.get(runId) ?? new Map<ProcessSession, string | undefined>();
@@ -833,10 +905,13 @@ export function listFinishedSessions() {
   return Array.from(finishedSessions.values());
 }
 
-const adoptedExitNotices = new WeakSet<ProcessSession>();
+const adoptedExitNotices = new WeakMap<ProcessSession, SessionEventOutcome["execWake"]>();
 
-export function markExitNoticeAdopted(session: ProcessSession): void {
-  adoptedExitNotices.add(session);
+export function markExitNoticeAdopted(
+  session: ProcessSession,
+  wake?: SessionEventOutcome["execWake"],
+): void {
+  adoptedExitNotices.set(session, wake);
 }
 
 export function hasDeliveredExit(session: ProcessSession): boolean {

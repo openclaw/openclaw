@@ -142,8 +142,7 @@ export function prepareSessionCreateOpening(params: {
     }),
   );
   if (
-    spawn &&
-    creation.createdIndependently &&
+    params.agentCreated &&
     toolCaller?.workerMessageOwner &&
     toolCaller.workerMessageOwner === client?.internal?.operatorRunAuthority?.profileId
   ) {

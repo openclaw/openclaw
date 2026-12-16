@@ -1,6 +1,7 @@
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
+import type { SessionSendDeliveryEndpoint } from "../gateway/session-send-delivery.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { Deferred } from "../shared/deferred.js";
@@ -24,7 +25,14 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
-  workerMessageOwner?: { profileId: string; assertCurrent: () => void };
+  createSessionsAsUser?: { profileId: string; assertCurrent: () => void };
+  workerContinuation?: {
+    coordinatorSessionId: string;
+    coordinatorLifecycleRevision?: string;
+    worker: SessionSendDeliveryEndpoint;
+    profileId: string;
+    assertCurrent: () => void;
+  };
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;

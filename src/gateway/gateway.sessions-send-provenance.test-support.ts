@@ -79,7 +79,9 @@ type Outbound = { to: string; text: string; accountId?: string };
 export type RunResult = { runId?: string; status?: string; error?: unknown };
 type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
-  input: unknown;
+  sessionCreateParameters?: unknown;
+  modelInput: string;
+  privateFinal: boolean;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -276,17 +278,26 @@ async function startProviderAndSink() {
         respond(response, undefined, "REPLY_SKIP");
         return;
       }
+      let sessionCreateParameters: unknown;
       const modelRequest = {
         output: toolOutput(body),
-        tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) =>
-          isRecord(tool) && typeof tool.name === "string" ? [tool.name] : [],
-        ),
+        tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) => {
+          if (!isRecord(tool) || typeof tool.name !== "string") {
+            return [];
+          }
+          if (tool.name === "sessions_create") {
+            sessionCreateParameters = tool.parameters;
+          }
+          return [tool.name];
+        }),
       };
       const script = modelScripts.find((candidate) => prompt.includes(candidate.marker));
       if (script) {
         const reply = await script.respond({
           ...modelRequest,
-          input: body.input,
+          sessionCreateParameters,
+          modelInput: lastUserText(body, true),
+          privateFinal: JSON.stringify(body).includes("This turn's final text is private"),
           prompt,
           result: toolResult(body),
         });
@@ -374,7 +385,13 @@ async function startProviderAndSink() {
 
 let sessionOrchestrator: string | undefined;
 
-export function enableProofSessionOrchestrator(agentId: string) {
+let sendOnlyWorker: string | undefined;
+
+export function enableProofSessionOrchestrator(
+  agentId: string,
+  options?: { sendOnlyWorker: string },
+) {
+  sendOnlyWorker = options?.sendOnlyWorker;
   sessionOrchestrator = agentId;
 }
 
@@ -431,8 +448,15 @@ beforeAll(async () => {
         models: { [provider.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
       },
       entries: {
-        main: {},
-        research: { tools: { deny: ["message"] } },
+        main: sessionOrchestrator
+          ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
+          : {},
+        research: {
+          tools: {
+            deny: ["message"],
+            ...(sendOnlyWorker ? { agentToAgent: { send: [sendOnlyWorker] } } : {}),
+          },
+        },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },
       },
@@ -469,7 +493,7 @@ beforeAll(async () => {
       toolSearch: false,
       codeMode: false,
       toolsBySender: { "id:guest": { deny: ["message"] } },
-      sessions: { visibility: "all" },
+      sessions: { visibility: sendOnlyWorker ? "tree" : "all" },
       agentToAgent: { enabled: true, allow: ["main", "research", "deployment"] },
     },
   };

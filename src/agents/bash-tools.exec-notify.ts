@@ -397,7 +397,7 @@ export function wakeOwedExec(
   options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
   onWake?: (cancel: () => boolean) => void,
   storedRetries?: 0 | 1,
-  onCompleted?: () => void,
+  onCompleted?: (wake: SessionEventOutcome["execWake"]) => void,
 ): Promise<void> {
   const wakeAgain =
     storedRetries === 1
@@ -422,7 +422,7 @@ export function wakeOwedExec(
   onWake?.(receipt.cancel);
   return receipt.settled.then((outcome) => {
     if (outcome.status === "completed") {
-      onCompleted?.();
+      onCompleted?.(outcome.execWake);
     }
     return settleOwedExecWake(owed, outcome, wakeAgain);
   });
@@ -552,10 +552,13 @@ async function notifyOnExit(
             {
               ...eventOptions,
               expectedTarget: admitted?.target ?? target,
+              onExecStarted: (runId) => {
+                session.execWakeRunId = runId;
+              },
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
-            () => markExitNoticeAdopted(session),
+            (wake) => markExitNoticeAdopted(session, wake),
           ).finally(() => {
             settleNotifyOnExit(session);
             release?.();

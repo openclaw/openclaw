@@ -384,7 +384,7 @@ src/agents/prepared-model-runtime.plugin-generation.ts	2
 src/agents/prepared-model-runtime.plugin-lifetime.ts	1
 src/agents/run-session-target.ts	7
 src/agents/run-session-target.types.ts	2
-src/agents/run-wait.ts	4
+src/agents/run-wait.ts	2
 src/agents/sandbox/persistent-exec-retirement.ts	1
 src/agents/session-fork-run.ts	5
 src/agents/session-maintenance/run.ts	6
@@ -422,7 +422,7 @@ src/agents/subagents/announce/subagent-announce-result.ts	1
 src/agents/subagents/announce/subagent-announce.requester-settle-state.ts	4
 src/agents/subagents/announce/subagent-announce.requester-settle-wake.ts	4
 src/agents/subagents/announce/subagent-announce.ts	2
-src/agents/subagents/completion/session-followup-completion.ts	21
+src/agents/subagents/completion/session-followup-completion.ts	17
 src/agents/subagents/completion/subagent-completion-admission.store.ts	17
 src/agents/subagents/completion/subagent-completion-admission.worker.ts	13
 src/agents/subagents/completion/subagent-completion-delivery.ts	6

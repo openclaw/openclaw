@@ -47,15 +47,19 @@ export function normalizeAgentRunRouteChange(value: unknown): string | undefined
   return normalized ? truncateUtf16Safe(normalized, AGENT_RUN_ROUTE_CHANGE_MAX_CHARS) : undefined;
 }
 
-export function formatAgentRunRouteChange(
+export function terminalReceiptForRun(
   receipt: AgentRunTerminalReceipt | undefined,
   expectedRunId: string,
+): AgentRunTerminalReceipt | undefined {
+  return receipt?.runId === expectedRunId ? receipt : undefined;
+}
+
+export function formatAgentRunRouteChange(
+  candidate: AgentRunTerminalReceipt | undefined,
+  expectedRunId: string,
 ): string | undefined {
-  if (
-    receipt?.runId !== expectedRunId ||
-    !receipt.rerouted ||
-    receipt.terminalDisposition !== "visible"
-  ) {
+  const receipt = terminalReceiptForRun(candidate, expectedRunId);
+  if (!receipt || !receipt.rerouted || receipt.terminalDisposition !== "visible") {
     return undefined;
   }
   const requested = formatAgentRunModelRef(receipt.requested);
