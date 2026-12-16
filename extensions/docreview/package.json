@@ -25,6 +25,10 @@
         {
           "source": "./src/ui/editor.js",
           "output": "./src/ui/editor.js"
+        },
+        {
+          "source": "./src/ui/editor.js",
+          "output": "./editor.js"
         }
       ]
     }
