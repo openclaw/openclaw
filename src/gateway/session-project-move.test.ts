@@ -428,7 +428,9 @@ it.each([
                   att1 &&
                   att2,
               );
-              expect(parsed.attachmentError).toEqual(expect.stringContaining("Attach them again"));
+              expect(parsed.attachmentError).toEqual(
+                expect.stringContaining("Attach any missing files again"),
+              );
               expect(parsed.attachments).toHaveLength(3);
               expect([att0.previousPath, att1.previousPath, att2.previousPath]).toEqual([
                 first.path,
@@ -616,7 +618,7 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
     expect(expired.moved).toMatchObject({
       status: "moved",
       projectId: project.id,
-      attachmentError: expect.stringContaining("Attach them again"),
+      attachmentError: expect.stringContaining("Attach any missing files again"),
     });
     expect(expired.moved.attachments).toBeUndefined();
   });

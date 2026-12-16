@@ -264,7 +264,7 @@ export async function moveSessionIntoProject(params: {
         });
         emitSessionsChanged(context, { ...target, reason: "project" });
         const attachmentErrorText =
-          "The conversation moved to the project, but the current request's attachments could not be transferred into the new workspace. Attach them again if they are still needed.";
+          "The conversation moved to the project, but one or more attachments from the current request could not be transferred into the new workspace (any listed under attachments were). Attach any missing files again if they are still needed.";
         const transferInputs =
           params.inputs?.filter((fact) => fact.url?.startsWith("media://inbound/")) ?? [];
         let attachments: { fileName?: string; path: string; previousPath?: string }[] | undefined;
