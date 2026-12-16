@@ -47,7 +47,7 @@ import {
   resolveSessionSystemPromptSeries,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
+import { retirePromptUpdates } from "../session-prompt-update.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -339,7 +339,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           if (forkPin) {
             return {
               systemPrompt: forkPin.prefix,
-              update: undefined,
               restart: false,
               seriesStatus: "pinned" as const,
               commit: () => {},
@@ -383,9 +382,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               .filter(isPromptUpdate).length;
           }
           if (resources.session) {
-            resources.session.agent.state.messages = retireUserRowPromptUpdates(
+            resources.session.agent.state.messages = retirePromptUpdates(
               resources.session.agent.state.messages,
-              series.entries,
               prepared.restart,
             );
           }

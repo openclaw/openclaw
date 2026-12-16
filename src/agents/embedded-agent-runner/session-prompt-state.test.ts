@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
+import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../harness/tool-surface-bridge.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
@@ -19,6 +20,7 @@ import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
 import { log } from "./logger.js";
+import { buildAttemptSystemPrompt } from "./run/attempt-system-prompt.js";
 import { prepareMemoryFlushPrefix } from "./run/memory-flush-prefix.js";
 import { selectSessionToolPolicyDigest } from "./run/participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
@@ -38,7 +40,7 @@ import {
   readSessionToolReservations,
   retireSessionSystemPrompt,
 } from "./session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "./session-prompt-update.js";
+import { retirePromptUpdates } from "./session-prompt-update.js";
 import {
   readToolSurfaceCheckpoint,
   resolveSessionToolPolicyDigest,
@@ -133,24 +135,6 @@ function promptFixture(id: string, routeKey: string) {
   };
 }
 
-function appendUpdate(
-  entries: SessionEntry[],
-  update: NonNullable<ReturnType<typeof prepareSessionSystemPrompt>["update"]>,
-  id: string,
-) {
-  const { customType, content, details } = update;
-  entries.push({
-    type: "custom_message",
-    id,
-    timestamp: "2026-10-01T00:00:01Z",
-    parentId: entries[0]!.id,
-    customType,
-    content,
-    details,
-    display: false,
-  });
-}
-
 function checkpointWriter(entries: SessionEntry[]) {
   return (customType: string, data: unknown) => {
     entries.push({
@@ -236,54 +220,121 @@ describe("system prompt series", () => {
     result.commit();
     return result;
   }
+  function settledLegacyTurn(checkpoint: SessionEntry): SessionEntry[] {
+    return [
+      {
+        ...entryMetadata,
+        type: "custom_message",
+        id: "legacy-update",
+        customType: "openclaw.system-update",
+        content: `${updateHeading}## Changed\nNew.`,
+        details: { kind: "prompt-update", turnScoped: false },
+        display: false,
+      },
+      { ...checkpoint, parentId: "legacy-update" },
+    ];
+  }
+  function legacyUpdate(entries: SessionEntry[], id: string) {
+    entries.push({
+      type: "custom_message",
+      id,
+      timestamp: "2026-10-01T00:00:01Z",
+      parentId: entries[0]!.id,
+      customType: "openclaw.system-update",
+      content: `${updateHeading}## Changed\nNew.`,
+      details: { kind: "prompt-update", turnScoped: false },
+      display: false,
+    });
+  }
 
-  it("pins stable bytes and emits only changed, added, and removed sections", () => {
+  it("keeps unchanged bytes and replaces an edited, removed, or reordered prompt", () => {
     const first = project(base);
-    expect(first.update).toBeUndefined();
+    expect(first).toMatchObject({ restart: true, seriesStatus: "restarted:new" });
+    const pool = vi.spyOn(promptPool, "shareSystemPromptPrefix");
+    const same = project(base);
+    expect(pool).not.toHaveBeenCalled();
+    pool.mockRestore();
+    expect(same).toMatchObject({ restart: false, seriesStatus: "pinned" });
+    expect(same.systemPrompt).toBe(first.systemPrompt);
+    expect(same).not.toHaveProperty("update");
+
     const next = project(changed);
-    expect(next.systemPrompt).toBe(first.systemPrompt);
-    expect(next.update?.content).toBe(
-      `${updateHeading}## Changed\nNew.\n\n\n## Added\nAdd this.\n\n## Removed\n(removed)`,
-    );
-    expect(project(changed).update).toBeUndefined();
-    expect(project(base).update?.content).toContain("## Added\n(removed)");
-    const temporal = project(`${base}${SYSTEM_PROMPT_CACHE_BOUNDARY}## Temporal Context\nday-1`);
-    expect(temporal.update?.content).toContain("day-1");
-    expect(temporal.update?.content).not.toContain("OPENCLAW_CACHE_BOUNDARY");
+    expect(next).toMatchObject({
+      restart: true,
+      seriesStatus: "restarted:prompt-change",
+      systemPrompt: changed.trimEnd(),
+    });
+    expect(next.systemPrompt).not.toContain("Retire this.");
+    expect(project(changed).restart).toBe(false);
+
+    const reordered = "Opening instructions.\n## Added\nAdd this.\n## Stable\nKeep this.";
+    expect(project(reordered)).toMatchObject({ restart: true, systemPrompt: reordered });
+    const surrogate = `${reordered}\n\ud800`;
+    expect(project(surrogate).systemPrompt).toBe(surrogate);
+    expect(project(`${reordered}\n\ud801`).systemPrompt).toBe(`${reordered}\n\ud801`);
   });
 
-  it.each([
-    {
-      name: "distinct headings",
-      before:
-        "## Lake depot\nDispatch card: LINE-ALDER.\n\n## Hill depot\nDispatch card: LINE-BIRCH.\n\n",
-      after:
-        "## Hill depot\nDispatch card: LINE-BIRCH.\n\n## Lake depot\nDispatch card: LINE-ALDER.\n\n",
-    },
-    {
-      name: "interleaved duplicate headings",
-      before: "## Lake depot\nFirst.\n\n## Hill depot\nSecond.\n\n## Lake depot\nThird.\n\n",
-      after: "## Lake depot\nFirst.\n\n## Lake depot\nThird.\n\n## Hill depot\nSecond.\n\n",
-    },
-  ])("appends reordered $name while retaining the saved prefix", async ({ before, after }) => {
-    const opening = "# Runbook\nThe section order is the priority order.\n\n";
-    const ending = "## End of queue\nCheck the departure board.";
-    const entries: SessionEntry[] = [];
-    const first = project(opening + before + ending);
-    await persist(entries);
-    fixture.reload();
+  it("sends current workspace files and keeps unchanged bytes", async () => {
+    const render = async (
+      contextFiles: EmbeddedContextFile[],
+      bootstrap: { bootstrapTruncationNotice?: string; bootstrapCompleted?: boolean } = {},
+    ) =>
+      (
+        await buildAttemptSystemPrompt({
+          isRawModelRun: false,
+          embeddedSystemPrompt: {
+            workspaceDir: "/workspace",
+            tools: [],
+            contextFiles,
+            ...bootstrap,
+          },
+          transformSystemPrompt: (value) => value,
+        })
+      ).systemPrompt;
+    const agents = (content: string) => ({ path: "/workspace/AGENTS.md", content });
+    const personal = (content: string) => ({ path: "/workspace/USER.md", content });
 
-    const current = opening + after + ending;
-    const next = project(current, entries);
-    expect(next.systemPrompt).toBe(first.systemPrompt);
-    expect(next.restart).toBe(false);
-    expect(next.update?.content).toContain(current);
-    appendUpdate(entries, next.update!, "reordered");
-    await persist(entries);
-    fixture.reload();
-    const unchanged = project(current, entries);
-    expect(unchanged.systemPrompt).toBe(first.systemPrompt);
-    expect(unchanged.update).toBeUndefined();
+    const sent = await render([agents("Be brief."), personal("Person A notes.")]);
+    expect(sent).toContain(SYSTEM_PROMPT_CACHE_BOUNDARY);
+    project(sent);
+    const unchanged = project(await render([agents("Be brief."), personal("Person A notes.")]));
+    expect(unchanged).toMatchObject({ restart: false, systemPrompt: sent.trimEnd() });
+
+    const edited = project(await render([agents("Be verbose."), personal("Person A notes.")]));
+    expect(edited.restart).toBe(true);
+    expect(edited.systemPrompt).toContain("Be verbose.");
+    expect(edited.systemPrompt).not.toContain("Be brief.");
+
+    const deleted = project(await render([personal("Person A notes.")]));
+    expect(deleted.restart).toBe(true);
+    expect(deleted.systemPrompt).not.toContain("Be verbose.");
+
+    const otherProfile = project(
+      await render([agents("Be brief."), personal("Person B notes.")]),
+      [],
+      "other profile route",
+    );
+    expect(otherProfile.systemPrompt).toContain("Person B notes.");
+    expect(otherProfile.systemPrompt).not.toContain("Person A notes.");
+
+    project(
+      await render([
+        agents("Be brief."),
+        { path: "/workspace/BOOTSTRAP.md", content: "Finish setup." },
+      ]),
+    );
+    const completed = project(await render([agents("Be brief.")], { bootstrapCompleted: true }));
+    expect(completed.restart).toBe(true);
+    expect(completed.systemPrompt).not.toContain("Finish setup.");
+
+    const notice = "AGENTS.md was truncated; read the file for the rest.";
+    const truncated = project(
+      await render([agents("Be brief.")], { bootstrapTruncationNotice: notice }),
+    );
+    expect(truncated.systemPrompt).toContain(notice);
+    expect(
+      project(await render([agents("Be brief.")], { bootstrapTruncationNotice: notice })),
+    ).toMatchObject({ restart: false, systemPrompt: truncated.systemPrompt });
   });
 
   it.each([false, true])(
@@ -316,30 +367,13 @@ describe("system prompt series", () => {
       const currentRoute = buildSystemPromptRouteKey(route);
       expect(parseSystemPromptRouteKey(storedRoute)).toMatchObject(route);
       expect(parseSystemPromptRouteKey(currentRoute)).toMatchObject(route);
-      const next = project(changed, entries, currentRoute);
-      expect(next).toMatchObject({
+      expect(project(base, entries, currentRoute)).toMatchObject({
         restart: false,
         seriesStatus: "pinned",
         systemPrompt: first.systemPrompt,
       });
-      expect(next.update?.content).toContain("## Changed\nNew.");
     },
   );
-
-  it("preserves large prompt revisions, including distinct lone surrogates", () => {
-    const stable = "## Stable\n" + "Keep these instructions.\n".repeat(100);
-    const first = `${stable}## Changed\n\ud800`;
-    const second = `${stable}## Changed\n\ud801`;
-    expect(project(first).systemPrompt).toBe(first);
-    const updated = project(second);
-    expect(updated.systemPrompt).toBe(first);
-    expect(updated.update?.content).toBe(`${updateHeading}## Changed\n\ud801`);
-    const pool = vi.spyOn(promptPool, "shareSystemPromptPrefix");
-    expect(project(second).update).toBeUndefined();
-    expect(pool).not.toHaveBeenCalled();
-    pool.mockRestore();
-    expect(project(second, [], "other-route").systemPrompt).toBe(second);
-  });
 
   it.each(["compaction", "reset"] as const)(
     "restarts on a new %s, but not when its payload enters or leaves a bounded window",
@@ -351,7 +385,7 @@ describe("system prompt series", () => {
           routeKey,
           entries,
           historyBoundaryCount,
-          systemPrompt: entries.length ? changed : base,
+          systemPrompt: base,
         });
         result.commit();
         return result;
@@ -359,140 +393,186 @@ describe("system prompt series", () => {
       const first = projectBoundary([], 1);
       expect(projectBoundary([historyEntry(kind, "old")], 1).systemPrompt).toBe(first.systemPrompt);
       const compacted = projectBoundary([historyEntry(kind, "new")], 2);
-      expect(compacted.restart).toBe(true);
-      expect(compacted.systemPrompt).toBe(changed);
-      expect(projectBoundary([], 2).systemPrompt).toBe(compacted.systemPrompt);
+      expect(compacted).toMatchObject({ restart: true, seriesStatus: "restarted:history" });
+      expect(projectBoundary([], 2).restart).toBe(false);
       beginSessionSystemPrompt(state);
       expect(projectBoundary([historyEntry(kind, "different-branch")], 2).restart).toBe(true);
     },
   );
 
-  it("replaces duplicate-heading groups without ambiguous partial removals", () => {
-    project("First.\n## File\nOne.\n## File\nTwo.");
-    const next = project("Second.\n## File\nChanged.\n## File\nTwo.");
-    expect(next.update?.content).toContain("Second.\n");
-    expect(next.update?.content).toContain("## File\nChanged.\n## File\nTwo.");
-    const partial = project("Second.\n## File\nTwo.");
-    expect(partial.update?.content).toBe(`${updateHeading}## File\nTwo.`);
-    expect(project("Second.\n## File\nTwo.").update).toBeUndefined();
-    expect(project("Second.").update?.content.match(/## File\n\(removed\)/g)).toEqual([
-      "## File\n(removed)",
-    ]);
-  });
-
-  it("checkpoints permission-only changes across restored turns without repeating them", async () => {
+  it("sends a permission notice in the system prefix once and keeps it on later turns", async () => {
     const entries: SessionEntry[] = [];
-    const systemPrompt = `${base}\n<!-- openclaw:attempt:PERMISSION -->\nexample\n<!-- /openclaw:attempt:PERMISSION -->`;
+    const notice = "## Permission change\nThe workspace is now read-only.";
     const projectNotice = (permissionNotice?: string) => {
       const result = prepareSessionSystemPrompt({
         state: fixture.state,
         routeKey,
         entries,
-        systemPrompt,
+        systemPrompt: permissionNotice ? `${base}\n\n${permissionNotice}` : base,
         permissionNotice,
       });
       result.commit();
       return result;
     };
-    const first = projectNotice();
-    expect(first.systemPrompt).toBe(systemPrompt);
-    expect(first.update).toBeUndefined();
+    projectNotice();
     await persist(entries);
-    const notice = "## Permission change\nThe workspace is now read-only.";
-    for (const permissionNotice of [notice, undefined, notice]) {
+    const announced = projectNotice(notice);
+    expect(announced).toMatchObject({ restart: true, seriesStatus: "restarted:prompt-change" });
+    expect(announced.systemPrompt.split(notice)).toHaveLength(2);
+    await persist(entries);
+    for (const permissionNotice of [notice, undefined]) {
       fixture.reload();
-      const prepared = projectNotice(permissionNotice);
-      expect(prepared.systemPrompt).toBe(first.systemPrompt);
-      expect(prepared.update?.content).toBe(
-        permissionNotice ? `${updateHeading}${notice}` : undefined,
-      );
       const checkpoints = entries.length;
+      const later = projectNotice(permissionNotice);
+      expect(later).toMatchObject({ restart: false, systemPrompt: announced.systemPrompt });
       await persist(entries);
-      expect(entries).toHaveLength(checkpoints + 1);
-      fixture.reload();
-      expect(projectNotice(permissionNotice).update).toBeUndefined();
-      await persist(entries);
-      expect(entries).toHaveLength(checkpoints + 1);
+      expect(entries).toHaveLength(checkpoints);
     }
+    const another = "## Permission change\nThe workspace is now writable.";
+    const replaced = projectNotice(another);
+    expect(replaced.restart).toBe(true);
+    expect(replaced.systemPrompt).not.toContain(notice);
   });
 
-  it("retries an unpersisted update after cancellation or a failed checkpoint write", async () => {
+  it("retries an unpersisted replacement after cancellation or a failed checkpoint write", async () => {
     const entries: SessionEntry[] = [];
     project(base);
     await persist(entries);
     const state = fixture.state;
-    const first = project(changed, entries);
+    expect(project(changed, entries).restart).toBe(true);
     beginSessionSystemPrompt(state);
     const retry = project(changed, entries);
-    expect(retry.update?.content).toBe(first.update?.content);
+    expect(retry).toMatchObject({ restart: true, systemPrompt: changed.trimEnd() });
     await expect(
       persistSessionSystemPrompt(state, () => {
         throw new Error("write rejected");
       }),
     ).rejects.toThrow("write rejected");
-    const sameAttempt = project(changed, entries);
-    expect(sameAttempt.restart).toBe(false);
-    expect(sameAttempt.update).toBeUndefined();
+    expect(project(changed, entries)).toMatchObject({
+      restart: false,
+      systemPrompt: changed.trimEnd(),
+    });
     await persist(entries);
-    expect(project(changed, entries).update).toBeUndefined();
+    expect(entries.at(-1)).toMatchObject({ data: { prefix: changed.trimEnd() } });
+    fixture.reload();
+    expect(project(changed, entries).restart).toBe(false);
   });
 
   it("reconciles a durable checkpoint after its acknowledgment fails", async () => {
     const entries: SessionEntry[] = [];
     project(base);
     await persist(entries);
-    const update = project(changed, entries).update!;
-    appendUpdate(entries, update, "durable-update");
+    project(changed, entries);
     const state = fixture.state;
     await expect(
       persistSessionSystemPrompt(state, (customType, data) => {
         checkpointWriter(entries)(customType, data);
-        Object.assign(entries.at(-1)!, {
-          id: "durable-checkpoint",
-          parentId: "durable-update",
-          timestamp: "2026-10-01T00:00:02Z",
-        });
         throw new Error("checkpoint acknowledgment rejected");
       }),
     ).rejects.toThrow("checkpoint acknowledgment rejected");
-    expect(entries.at(-1)).toMatchObject({ data: { renderedPrefix: changed.trimEnd() } });
+    expect(entries.at(-1)).toMatchObject({
+      data: { prefix: changed.trimEnd(), renderedPrefix: changed.trimEnd() },
+    });
 
     beginSessionSystemPrompt(state);
-    const restored = project(base, entries);
-    expect(restored.restart).toBe(false);
-    expect(restored.systemPrompt).toBe(base.trimEnd());
-    expect(restored.update?.content).toContain("## Changed\nOld.");
-    await persist(entries);
-    expect(entries.at(-1)).toMatchObject({
-      data: { restart: false, renderedPrefix: base.trimEnd() },
+    expect(project(changed, entries)).toMatchObject({
+      restart: false,
+      systemPrompt: changed.trimEnd(),
     });
   });
 
   it.each([false, true])(
-    "re-pins an override persisted without its checkpoint (processRestart=%s)",
+    "replaces a legacy update persisted without its checkpoint (processRestart=%s)",
     async (processRestart) => {
       const entries: SessionEntry[] = [];
       project(base);
       await persist(entries);
-      const update = project(changed, entries).update!;
-      appendUpdate(entries, update, "orphan-update");
-      expect(project(changed, entries).restart).toBe(false);
+      legacyUpdate(entries, "orphan-update");
       if (processRestart) {
         fixture.reload();
       }
-      const state = fixture.state;
-      beginSessionSystemPrompt(state);
+      beginSessionSystemPrompt(fixture.state);
       const recovered = project(base, entries);
-      expect(recovered.restart).toBe(true);
-      expect(recovered.update).toBeUndefined();
+      expect(recovered).toMatchObject({ restart: true, systemPrompt: base.trimEnd() });
       await persist(entries);
-      expect(entries.at(-1)).toMatchObject({
-        type: "custom",
-        data: { restart: true, renderedPrefix: base.trimEnd() },
-      });
+      expect(entries.at(-1)).toMatchObject({ type: "custom", data: { restart: true } });
       expect(project(base, entries).restart).toBe(false);
     },
   );
+
+  it("rebuilds a legacy checkpoint whose rendered prompt moved past its pinned prefix", () => {
+    const legacy: SessionEntry = {
+      ...entryMetadata,
+      type: "custom",
+      id: "legacy-checkpoint",
+      customType: "openclaw.system-prompt",
+      data: {
+        prefix: base.trimEnd(),
+        hash: sha256Hex(base.trimEnd()),
+        renderedPrefix: changed.trimEnd(),
+        routeKey,
+        historyId: null,
+        restart: false,
+      },
+    };
+    const entries = settledLegacyTurn(legacy);
+    for (const current of [base, changed]) {
+      fixture.reload();
+      expect(fixture.prepare(current.trimEnd(), entries)).toMatchObject({
+        restart: true,
+        seriesStatus: "restarted:prompt-change",
+        systemPrompt: current.trimEnd(),
+      });
+    }
+  });
+
+  it("sends current workspace files after a cold restart from a divergent legacy checkpoint", async () => {
+    const render = async (contextFiles: EmbeddedContextFile[]) =>
+      (
+        await buildAttemptSystemPrompt({
+          isRawModelRun: false,
+          embeddedSystemPrompt: { workspaceDir: "/workspace", tools: [], contextFiles },
+          transformSystemPrompt: (value) => value,
+        })
+      ).systemPrompt;
+    const original = await render([
+      { path: "/workspace/AGENTS.md", content: "# AGENTS\nOld rule." },
+    ]);
+    const edited = await render([
+      { path: "/workspace/AGENTS.md", content: "# AGENTS\nEdited rule." },
+    ]);
+    const entries = settledLegacyTurn({
+      ...entryMetadata,
+      type: "custom",
+      id: "legacy-checkpoint",
+      customType: "openclaw.system-prompt",
+      data: {
+        prefix: original,
+        hash: sha256Hex(original),
+        renderedPrefix: edited,
+        routeKey,
+        historyId: null,
+        restart: false,
+      },
+    });
+    fixture.reload();
+    const restore = (systemPrompt: string) => {
+      const result = prepareSessionSystemPrompt({
+        state: fixture.state,
+        routeKey,
+        systemPrompt,
+        entries,
+      });
+      result.commit();
+      return result;
+    };
+
+    const first = restore(edited);
+    expect(first).toMatchObject({ restart: true, systemPrompt: edited });
+    await persist(entries);
+    fixture.reload();
+    expect(restore(edited)).toMatchObject({ restart: false, systemPrompt: edited });
+  });
 
   it("publishes a restart marker once when preparation and admission accept the same projection", async () => {
     const entries: SessionEntry[] = [];
@@ -513,41 +593,36 @@ describe("system prompt series", () => {
       }
       const notice =
         "## Permission change\nThe operator changed workspace permissions to read-only.";
+      const systemPrompt = `${changed}${SYSTEM_PROMPT_CACHE_BOUNDARY}dynamic\n\n${notice}`;
       const input = {
         state: fixture.state,
         routeKey: reason === "route" ? "other route" : routeKey,
-        systemPrompt: `${changed}${SYSTEM_PROMPT_CACHE_BOUNDARY}dynamic`,
+        systemPrompt,
         permissionNotice: notice,
         entries: reason === "compaction" || reason === "reset" ? [historyEntry(reason)] : [],
       };
       const prepared = prepareSessionSystemPrompt(input);
-      expect(prepared.restart).toBe(true);
-      expect(prepared.systemPrompt).toBe(`${changed}${SYSTEM_PROMPT_CACHE_BOUNDARY}dynamic`);
-      expect(prepared.update).toMatchObject({
-        content: notice,
-        details: { kind: "prompt-update", turnScoped: false },
-      });
+      expect(prepared).toMatchObject({ restart: true, systemPrompt });
       prepared.commit();
-      expect(prepareSessionSystemPrompt(input).update).toBeUndefined();
+      expect(prepareSessionSystemPrompt(input).restart).toBe(false);
     },
   );
 
-  it("restores the pinned series and delivers intervening changes", async () => {
+  it("restores the latest pinned series after a reload", async () => {
     const entries: SessionEntry[] = [];
-    const first = project(base);
+    project(base);
     await persist(entries);
     project(changed, entries);
     await persist(entries);
     await persist(entries);
     expect(entries).toHaveLength(2);
     fixture.reload();
-    const resumed = project(changed, entries);
-    expect(resumed.restart).toBe(false);
-    expect(resumed.update).toBeUndefined();
-    expect(resumed.systemPrompt).toBe(first.systemPrompt);
+    expect(project(changed, entries)).toMatchObject({
+      restart: false,
+      systemPrompt: changed.trimEnd(),
+    });
     await persist(entries);
     expect(entries).toHaveLength(2);
-    expect(project(base, entries).update?.content).toContain("## Changed\nOld.");
   });
 });
 
@@ -582,7 +657,6 @@ describe("prompt history identity across bounded windows", () => {
       seriesStatus: "restarted:history",
       systemPrompt: refreshed,
     });
-    expect(next.update).toBeUndefined();
   });
 
   it.each([0, undefined])(
@@ -592,9 +666,8 @@ describe("prompt history identity across bounded windows", () => {
       prepareCounted("Base.", entries, writtenCount);
       await fixture.persist(entries);
       fixture.reload();
-      const next = prepareCounted(refreshed, entries, 0);
+      const next = prepareCounted("Base.", entries, 0);
       expect(next).toMatchObject({ restart: false, seriesStatus: "pinned", systemPrompt: "Base." });
-      expect(next.update?.content).toContain("New rule.");
     },
   );
 });
@@ -971,10 +1044,9 @@ describe("session tool surface", () => {
     prepareWindow("Base.", entries).commit();
     await fixture.persist(entries);
     fixture.reload();
-    const prepared = prepareWindow("Base.\n## AGENTS.md\nNew rule.", entries.slice(1));
+    const prepared = prepareWindow("Base.", entries.slice(1));
     expect(prepared.restart).toBe(false);
     expect(prepared.systemPrompt).toBe("Base.");
-    expect(prepared.update?.content).toContain("New rule.");
   });
 
   it("retires the pin at compaction instead of carrying it into the new history", async () => {
@@ -1293,7 +1365,6 @@ describe("session tool surface", () => {
         seriesStatus: "pinned",
         systemPrompt: stored.data.prefix,
       });
-      expect(prompt.update).toBeUndefined();
       prompt.commit();
     };
     const persistBoth = () =>
@@ -1392,7 +1463,6 @@ describe("session tool surface", () => {
         expect(definitions(surface(built, entries, route, policy))).toEqual(directTools);
         const prompt = fixture.prepare(stored.data.prefix, entries, route);
         expect(prompt).toMatchObject({ restart: false, systemPrompt: stored.data.prefix });
-        expect(prompt.update).toBeUndefined();
         prompt.commit();
         await persistSessionSystemPrompt(fixture.state, async (type, data) => {
           checkpointWriter(entries)(type, data);
@@ -1758,22 +1828,14 @@ describe("embedded session active project keys", () => {
   });
 });
 
-it("retires user-row prompt deltas sent before the newest rebuild", () => {
-  const row = (text: string, timestamp: string, projection?: string) => ({
+it("drops prompt-update messages on rebuild and keeps user rows verbatim", () => {
+  const notes = `Summarize these notes\n\n${updateHeading}## Renewals\nKeep the April renewal.`;
+  const pasted = {
     role: "user" as const,
-    content: [{ type: "text" as const, text }],
-    timestamp: Date.parse(timestamp),
-    ...(projection
-      ? { __openclaw: { modelPromptProjection: { version: 1, text: projection } } }
-      : {}),
-  });
-  const plain = row("before", "2026-10-01T00:00:01Z", `before\n\n${updateHeading}rule A`);
-  const hooked = row(
-    "hooked",
-    "2026-10-01T00:00:02Z",
-    `recalled memory\n\nhooked\n\n${updateHeading}rule B`,
-  );
-  const recent = row("after", "2026-10-01T00:00:04Z", `after\n\n${updateHeading}rule C`);
+    content: [{ type: "text" as const, text: "Summarize these notes" }],
+    timestamp: Date.parse("2026-10-01T00:00:01Z"),
+    __openclaw: { modelPromptProjection: { version: 1, text: notes } },
+  };
   const update = {
     role: "custom" as const,
     customType: "openclaw.system-update",
@@ -1782,24 +1844,8 @@ it("retires user-row prompt deltas sent before the newest rebuild", () => {
     details: { kind: "prompt-update", turnScoped: false },
     timestamp: Date.parse("2026-10-01T00:00:05Z"),
   };
-  const rebuild: SessionEntry = {
-    ...entryMetadata,
-    timestamp: "2026-10-01T00:00:03Z",
-    id: "rebuild",
-    type: "custom",
-    customType: "openclaw.system-prompt",
-    data: { restart: true },
-  };
-  const messages = [plain, hooked, recent, update];
-  expect(retireUserRowPromptUpdates(messages, [], false)).toBe(messages);
-  const retained = retireUserRowPromptUpdates(messages, [rebuild], false);
-  expect(retained.slice(2)).toEqual([recent, update]);
-  expect(retained[0]).not.toHaveProperty("__openclaw.modelPromptProjection");
-  expect(retained[1]).toHaveProperty(
-    "__openclaw.modelPromptProjection.text",
-    "recalled memory\n\nhooked",
-  );
-  const rebuilding = retireUserRowPromptUpdates(messages, [], true);
-  expect(rebuilding).toHaveLength(3);
-  expect(rebuilding[2]).not.toHaveProperty("__openclaw.modelPromptProjection");
+  const messages = [pasted, update];
+  expect(retirePromptUpdates(messages, false)).toBe(messages);
+  expect(retirePromptUpdates(messages, true)).toEqual([pasted]);
+  expect(retirePromptUpdates([pasted], true)[0]).toBe(pasted);
 });
