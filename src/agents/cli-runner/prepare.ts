@@ -755,6 +755,10 @@ async function prepareCliRunContextWithinReadFence(
             requireExplicitMessageTarget,
             agentId: sessionAgentId,
             runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            explicitToolsAllow: inputParams.toolsAllow,
+            forceMessageTool: messageToolOwnsVisibleReply({
+              sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
+            }),
             modelProvider,
             modelId,
           }),

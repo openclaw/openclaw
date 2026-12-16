@@ -46,6 +46,7 @@ import {
 import {
   AWS_SECRET_ACCESS_KEY_FIELD_KEYS,
   AWS_SECRET_ACCESS_KEY_MATCHER,
+  BARE_PASS_ASSIGNMENT_MATCHER,
   createBackendRedactPatterns,
   DEFAULT_REDACT_PATTERNS,
   FORM_BODY_KEY_INVISIBLE_CHARS,
@@ -741,17 +742,22 @@ export function redactDiagnosticSupportBundleFile(
     return { ...file, content: redactToolPayloadText(file.content) };
   }
   const { patterns } = resolveRedactOptions(resolveToolPayloadRedaction());
+  const valuePatterns = patterns.filter((pattern) => pattern === BARE_PASS_ASSIGNMENT_MATCHER);
+  const recordPatterns = patterns.filter((pattern) => pattern !== BARE_PASS_ASSIGNMENT_MATCHER);
   return {
     ...file,
     content: redactJsonRecord(
       file.content,
       { value: { structured: false, primitiveMask: false }, children: new Map() },
-      [[], [{ patterns, visitMatches: visitTextPatternMatches }]],
+      [
+        [{ patterns: valuePatterns, visitMatches: visitTextPatternMatches }],
+        [{ patterns: recordPatterns, visitMatches: visitTextPatternMatches }],
+      ],
       prepareRedactionCapture,
       () => [],
       () => [],
       (field) => getTextRecordEdits(field, "tools", false),
-      () => true,
+      () => false,
     ),
   };
 }
