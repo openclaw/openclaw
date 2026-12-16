@@ -1,14 +1,14 @@
 ---
-summary: "App-server transport selection, the appServer field table, and local testing env overrides"
+summary: "App-server transport selection, binary selection, and local testing env overrides"
 read_when:
   - You are choosing a Codex app-server transport
-  - You need an appServer field default
+  - You are connecting to a remote WebSocket app-server
   - You are overriding the app-server binary for local testing
 title: "Codex app-server transport"
 sidebarTitle: "App-server transport"
 ---
 
-How OpenClaw starts and reaches the Codex app-server, and every `appServer` field. Part of the [Codex harness](/plugins/codex-harness) guide.
+How OpenClaw starts and reaches the Codex app-server. Field defaults are in [Codex plugin config fields](/plugins/codex-harness/config-fields). Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## App-server transport
 

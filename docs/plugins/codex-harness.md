@@ -984,7 +984,7 @@ the service tier or charge actually applied to a completed request.
 ### Reference
 
 - <a id="config-fields"></a><a id="plugin-config-surface"></a>[Codex plugin config fields](/plugins/codex-harness/config-fields) — Top-level and appServer config fields for the Codex plugin.
-- <a id="app-server-transport"></a><a id="environment-overrides"></a>[Codex app-server transport](/plugins/codex-harness/app-server-transport) — App-server transport selection, the appServer field table, and local testing env overrides.
+- <a id="app-server-transport"></a><a id="environment-overrides"></a>[Codex app-server transport](/plugins/codex-harness/app-server-transport) — App-server transport selection, binary selection, and local testing env overrides.
 - <a id="approval-and-sandbox-modes"></a><a id="sandboxed-native-execution"></a>[Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox) — YOLO and guardian approval presets, and sandboxed native execution paths.
 - <a id="auth-and-environment-isolation"></a>[Codex auth and environment isolation](/plugins/codex-harness/auth) — Codex auth selection order, credential handling, and environment isolation.
 - <a id="dynamic-tools"></a>[Codex dynamic tools](/plugins/codex-harness/dynamic-tools) — How OpenClaw dynamic tools are exposed to Codex app-server turns.
