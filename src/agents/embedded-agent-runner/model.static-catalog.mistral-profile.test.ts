@@ -278,7 +278,8 @@ it.each(profiles)("resolves $modelId aliases and reselects on model changes", (t
     { modelId: alias },
     { modelId: modelId.toUpperCase() },
     { modelId: "mistral-large-latest-preview" },
-    { modelId: "zai-glm-5-4" },
+    { modelId: "zai-glm-5-4-preview" },
+    { modelId: "deepseek-v4-1-flash-1017-preview" },
     { provider: "other" },
   ]) {
     const candidate = prepareCandidateModelProfile({
@@ -290,6 +291,56 @@ it.each(profiles)("resolves $modelId aliases and reselects on model changes", (t
     expect(candidate.modelProfile.resolved.profileId).toBe("openclaw/base");
   }
 });
+
+it.each(["zai-glm-5-4", "deepseek-v4-1-flash-1017"])(
+  "selects Mistral policy without owning the catalog for %s",
+  async (modelId) => {
+    const { owner, registered } = await registerMistral(installColdManifest());
+    const identity = { provider, modelId, wireModelId: modelId };
+    const prepared = prepareCandidateModelProfile({ ...identity, runtime: "openclaw" });
+    expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/mistral-api-reasoning");
+    const row = expectDefined(
+      registered.find((entry) => entry.id === modelId),
+      "registered model",
+    );
+    expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
+    const params = {
+      provider,
+      model: modelId,
+      cfg: {},
+      agentRuntime: "openclaw",
+      catalog: registered,
+      providerPolicySource: { providers: [{ provider: owner }] },
+    };
+    expect(resolveThinkingSelectionCore(params)).toStrictEqual({
+      requestedLevel: "high",
+      level: "high",
+      supported: true,
+    });
+    for (const [preparedModelProfile, level] of [
+      [prepared, "high"],
+      [prepareThinkingProfileFixture({ ...identity, level: "low" }), "low"],
+    ] as const) {
+      expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile })).toStrictEqual({
+        requestedLevel: level,
+        level,
+        supported: true,
+        requestedProfileDefault: true,
+      });
+    }
+    expect(
+      resolveThinkingSelectionCore({ ...params, preparedModelProfile: prepared, level: "max" }),
+    ).toStrictEqual({ requestedLevel: "max", level: "max", supported: true });
+    const restricted = { ...row, thinkingLevelMap: { ...row.thinkingLevelMap, high: null } };
+    expect(
+      resolveThinkingSelectionCore({
+        ...params,
+        preparedModelProfile: prepared,
+        catalog: [restricted],
+      }),
+    ).toStrictEqual({ requestedLevel: "max", level: "max", supported: true });
+  },
+);
 
 it.each(profiles)("sends $modelId effort from cold, static and live catalogs", async (target) => {
   const { modelId, profileId, route, identity, defaultLevel } = target;

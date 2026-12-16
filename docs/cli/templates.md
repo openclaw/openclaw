@@ -106,20 +106,17 @@ investigating an unsuccessful import.
 
 ## Create with an agent
 
-Ask the agent, “create a new template from this agent.” The bundled
-`create-template` skill prepares a request-specific private draft and opens
-review in that same conversation. No sidebar setup or special command is
-required. The agent proposes portable behavior with an input, job, output, and
-authority boundary; it does not publish, return a review link, or create or
-fork a session. Review requires Templates availability, an active administrator
-Control UI connection, and a workspace on the Gateway host. If review is unavailable,
-the proposal stays private.
+Choose **Create template** from an agent’s sidebar menu, or ask the agent to save itself as a template. OpenClaw prepares a private draft in the same conversation. Review requires an administrator connection and a workspace on the Gateway host.
 
-The agent tells you when it starts, then checks its instructions, avatar, skills,
-plugins, and active scheduled automations together. Paused routines stay on the source agent. You'll see short messages as it
-chooses which skills and plugins to include and which routines belong in the
-Template. It writes the instructions a new owner needs, then opens the private
-review card. Nothing is published unless you choose **Publish**.
+The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files. Public templates list scripts separately under **Optional scripts**. Recipients review and turn on each script in Agent Files. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files. The agent’s portrait goes through the existing image review described below. Check the copied text for personal details before publishing.
+
+Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries carry names for the recipient to fill in. Connections that require HTTP headers are skipped with a warning. OpenClaw warns when it skips a connection with an unsupported name or argument, a local script, a package without an exact version, or plain HTTP outside the local computer. Use a standalone command or an exact package version for a portable connection.
+
+**Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it leaves out delivery or can’t preserve a schedule, a run condition or a specific chat. For example, it skips routines with active hours, an idle-only requirement, an empty-scratch check, a per-job tool limit or a custom delay.
+
+Templates use five-field cron schedules. A leading seconds field of `0` can be removed without changing the clock time. The draft records the schedule’s time zone, falling back to the source host’s zone. **Add** uses the adding device’s time zone when available. A 9 a.m. routine runs at 9 a.m. there.
+
+For an allowlist of `*` or a Coding, Messaging or Full profile without an explicit allowlist, **Create template** lists the built-in tools by name. The copy keeps denials and workspace-only file access. It includes extra tools when the agent specifies a profile. If the agent inherits its profile, the copy omits the extra tools and warns you. The receiving host still applies its own tool policy.
 
 You can also describe a Template that is not this agent, for example “create a
 new template that uses a video plugin and, each morning at 3am, makes a short
@@ -134,10 +131,6 @@ adds it, such as a repository or their time zone, are asked by its first-run
 [`BOOTSTRAP.md`](/cli/templates#author-locally), which updates the declared automation and
 enables it after they agree.
 
-The optional **Create Template** action in the agent's left-sidebar row menu
-still invokes the same skill in that agent's existing main chat. Pinned agents
-keep this action in a focused row menu.
-
 The draft appears as a compact card in chat. Select **Preview** to inspect the
 exact archive files and declared skill, plugin, MCP, and automation requirements
 in the same review dialog used for imports. Open an item to inspect it, or use
@@ -145,14 +138,11 @@ in the same review dialog used for imports. Open an item to inspect it, or use
 description, file, or requirement, ask the agent to revise its private proposal
 in the same conversation, then inspect the fresh review. The agent's display
 name, ClawHub package slug, and authenticated publisher are separate identities.
-The package includes only newly authored proposal contents; it does not copy the
-source workspace, memories, or raw conversations. Known private paths and
+A described Template includes the files authored for that proposal. Known private paths and
 credential-like text are rejected. Review the remaining text for personal facts
 and private context.
 
-The agent's avatar is the one exception to authored text. A proposal may name a
-single image in the agent's workspace, and review then shows that image on the
-card in place of the generic artwork. The image file itself is not copied.
+Review shows the agent’s local or embedded portrait on the card. OpenClaw never fetches a remote portrait. The original image stays on the source computer.
 OpenClaw decodes it and writes a new PNG, at most 512 pixels on its longer side
 and 512 KiB, so metadata stored in the original file is not published. That PNG
 is the package's `assets/icon.png`, which ClawHub uses as the Template's listing
