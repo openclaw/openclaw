@@ -176,11 +176,14 @@ export async function resolveTelegramInboundBody(params: {
     includeDmAllowForGroupCommands: false,
   });
   const commandAuthorized = commandGate.authorized;
-  const nativeCommandBody = resolveTelegramNativeCommandBody({
-    msg,
-    nativeCommandNames: params.nativeCommandNames,
-    botUsername,
-  });
+  // A joined forward burst drops forward_origin, so the burst check applies here too.
+  const nativeCommandBody = isForwarded
+    ? undefined
+    : resolveTelegramNativeCommandBody({
+        msg,
+        nativeCommandNames: params.nativeCommandNames,
+        botUsername,
+      });
   const commandSource =
     options?.commandSource ??
     (nativeCommandBody !== undefined
