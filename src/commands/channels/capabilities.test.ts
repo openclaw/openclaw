@@ -134,6 +134,11 @@ describe("channelsCapabilitiesCommand", () => {
     },
     { actions: ["thread-reply"], expected: { reply: "thread-reply" } },
     {
+      actions: ["thread-create", "thread-reply"],
+      routes: { create: undefined, reply: undefined },
+      expected: { create: "thread-create", reply: "thread-reply" },
+    },
+    {
       actions: ["thread-close", "thread-reopen", "thread-hide", "thread-unhide"],
       expected: {
         close: "thread-close",
