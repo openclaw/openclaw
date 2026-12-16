@@ -18,6 +18,14 @@ export type ProfileSource = readonly [
       }
     | {
         provider: string;
+        canonicalModelId: string | readonly string[];
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        fallback: "defaultThinkingLevel";
+        classId?: never;
+        pluginOnly?: never;
+      }
+    | {
+        provider: string;
         classId: string;
         fallback: "cacheRetention" | "defaultThinkingLevel";
         pluginOnly?: true;

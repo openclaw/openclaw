@@ -38,7 +38,7 @@ const STEP_OF: Partial<Record<string, Step>> = {
 } satisfies Partial<Record<UpdateRunPhase, Step>>;
 const stepOf = (phase: string) => STEP_OF[phase];
 
-export type TimedUpdateRun = {
+type TimedUpdateRun = {
   run: UpdateRunRecord;
   totalMs?: number;
   downtimeMs?: number;

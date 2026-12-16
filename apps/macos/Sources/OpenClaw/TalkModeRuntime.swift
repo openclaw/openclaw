@@ -976,6 +976,7 @@ extension TalkModeRuntime {
         let cleanedText: String
         let directive: TalkDirective?
         let apiKey: String?
+        let baseUrl: String?
         let voiceId: String?
         let voicePreset: String?
         let language: String?
@@ -1013,6 +1014,7 @@ extension TalkModeRuntime {
         }
 
         let apiKey = self.config?.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseUrl = self.config?.snapshot.providerConfig?["baseUrl"]?.stringValue
         let preferredVoice = resolvedVoice ?? self.currentVoiceId
         let voicePreset = preferredVoice
         let provider = self.config?.snapshot.activeProvider ?? Self.defaultTalkProvider
@@ -1020,7 +1022,7 @@ extension TalkModeRuntime {
         let language = ElevenLabsTTSClient.validatedLanguage(directive?.language)
 
         let voiceId: String? = if provider == Self.defaultTalkProvider, let apiKey, !apiKey.isEmpty {
-            await self.resolveVoiceId(preferred: preferredVoice, apiKey: apiKey)
+            await self.resolveVoiceId(preferred: preferredVoice, apiKey: apiKey, baseUrl: baseUrl)
         } else if provider == Self.mlxTalkProvider || provider == Self.systemTalkProvider {
             nil
         } else {
@@ -1049,6 +1051,7 @@ extension TalkModeRuntime {
             cleanedText: cleaned,
             directive: directive,
             apiKey: apiKey,
+            baseUrl: baseUrl,
             voiceId: voiceId,
             voicePreset: voicePreset,
             language: language,
@@ -1083,7 +1086,7 @@ extension TalkModeRuntime {
 
         let request = makeRequest(outputFormat: outputFormat)
         self.ttsLogger.info("talk TTS synth timeout=\(input.synthTimeoutSeconds, privacy: .public)s")
-        let client = ElevenLabsTTSClient(apiKey: apiKey)
+        let client = try ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: input.baseUrl)
         let stream = client.streamSynthesize(voiceId: voiceId, request: request)
         guard self.isCurrent(input.generation) else { return }
 
@@ -1249,7 +1252,7 @@ extension TalkModeRuntime {
         return true
     }
 
-    private func resolveVoiceId(preferred: String?, apiKey: String) async -> String? {
+    private func resolveVoiceId(preferred: String?, apiKey: String, baseUrl: String?) async -> String? {
         let trimmed = preferred?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty {
             if let resolved = TalkVoiceAliases.resolve(trimmed, aliases: self.config?.snapshot.voiceAliases ?? [:]) {
@@ -1262,7 +1265,7 @@ extension TalkModeRuntime {
         }
 
         do {
-            let voices = try await ElevenLabsTTSClient(apiKey: apiKey).listVoices()
+            let voices = try await ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: baseUrl).listVoices()
             guard let first = voices.first else {
                 self.ttsLogger.error("elevenlabs voices list empty")
                 return nil
@@ -1449,6 +1452,11 @@ extension TalkModeRuntime {
     }
 
     func commitTalkConfig(_ cfg: TalkModeGatewayConfigState) {
+        let previousBaseUrl = self.config?.snapshot.providerConfig?["baseUrl"]?.stringValue
+        let baseUrl = cfg.snapshot.providerConfig?["baseUrl"]?.stringValue
+        if self.config?.apiKey != cfg.apiKey || previousBaseUrl != baseUrl {
+            self.fallbackVoiceId = nil
+        }
         self.config = cfg
         if !self.voiceOverrideActive {
             self.currentVoiceId = cfg.voiceId

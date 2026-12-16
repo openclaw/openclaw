@@ -794,6 +794,42 @@ it("increments from the durable byte offset and rebuilds after truncation", asyn
   });
 });
 
+it("keeps p95 latency exact when an append extends a quarter with stored latency", async () => {
+  const root = tempDirs.make("openclaw-usage-worker-append-p95-");
+  const sessionFile = path.join(await sessionsDirectory(root), "sess-append-p95.jsonl");
+  const reply = (timestamp: string, durationMs?: number, content = "") => {
+    const entry = assistantEntry(1, { timestamp, cost: 0.001, content });
+    return JSON.stringify({ ...entry, message: { ...entry.message, durationMs } });
+  };
+  const prefix = Array.from({ length: 200 }, (_, index) =>
+    reply(`2026-02-05T11:${String(Math.floor(index / 4)).padStart(2, "0")}:00.000Z`),
+  );
+  const quarter = Array.from({ length: 20 }, (_, index) =>
+    reply(
+      `2026-02-05T12:00:${String(index).padStart(2, "0")}.000Z`,
+      index === 19 ? 1000 : 100,
+      index === 10 ? "🦞".repeat(64 * 1024) : "",
+    ),
+  );
+  await fs.writeFile(sessionFile, [...prefix, ...quarter].join("\n"), "utf-8");
+
+  const probe = await observeUsageWorkerReads(root, [sessionFile]);
+  const latency = async () =>
+    (await loadSessionCostSummary({ sessionFile, agentId: "main" }))?.latency;
+  await probe.run(async () => {
+    expect(await latency()).toMatchObject({ count: 20, p95Ms: 100 });
+    const appendedAt = (await fs.stat(sessionFile)).size;
+    await probe.clear();
+    await fs.appendFile(sessionFile, `\n${reply("2026-02-05T12:00:20.000Z", 1000)}`, "utf-8");
+    expect(await latency()).toMatchObject({ count: 21, p95Ms: 1000 });
+    expect(
+      (await probe.read()).flatMap((entry) =>
+        entry.kind === "transcript" && entry.method === "createReadStream" ? [entry.start] : [],
+      ),
+    ).toEqual([appendedAt, Buffer.byteLength(`${prefix.slice(0, -1).join("\n")}\n`)]);
+  });
+});
+
 it("loads multiple session summaries and fractional model costs from one durable cache snapshot", async () => {
   const root = tempDirs.make("openclaw-usage-worker-selection-");
   const sessionsDir = await sessionsDirectory(root);

@@ -52,6 +52,7 @@ export const CHECKPOINT_SECTIONS = [
 
 export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
 
+const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`).join("\n");
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
@@ -208,7 +209,7 @@ function buildCheckpointInstruction(params: {
     `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
-      ...CHECKPOINT_SECTIONS.map((section) => `## ${section}`),
+      CHECKPOINT_HEADINGS,
     ].join("\n"),
     [
       "Rules:",
@@ -244,6 +245,10 @@ function buildCheckpointInstruction(params: {
   return parts.join("\n\n");
 }
 
+function checkpointReplyLimit(budgetTokens: number) {
+  return Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+}
+
 function validateCheckpoint(
   text: string,
   refs: ReadonlySet<number>,
@@ -266,7 +271,7 @@ function validateCheckpoint(
     );
   }
   const tokens = estimateTokens(text);
-  const oversized = tokens > Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+  const oversized = tokens > checkpointReplyLimit(budgetTokens);
   if (oversized) {
     problems.push(
       `the checkpoint is about ${tokens} tokens; keep it within the ${budgetTokens}-token budget`,
@@ -568,6 +573,7 @@ export async function runCheckpointCompaction(params: {
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
+  signal.throwIfAborted();
   const previous =
     source.previousSummary === undefined
       ? undefined
@@ -610,6 +616,13 @@ export async function runCheckpointCompaction(params: {
     summaryContentBudget === undefined
       ? CHECKPOINT_BUDGET_TOKENS
       : Math.min(CHECKPOINT_BUDGET_TOKENS, Math.floor(summaryContentBudget / CHECKPOINT_TOLERANCE));
+  // Even a rewrite must include every heading. Both request paths use the same reply limit.
+  if (checkpointReplyLimit(budgetTokens) < estimateTokens(CHECKPOINT_HEADINGS)) {
+    throw new CheckpointSummaryError(
+      "The checkpoint headings cannot fit in the remaining context. Shorten the request or select a larger context window.",
+      false,
+    );
+  }
   const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
   const instruction = buildCheckpointInstruction({
     index,

@@ -1,10 +1,12 @@
-import {
-  isSubagentSessionRow,
-  isSystemCreatedSessionRow,
-} from "../../../../src/shared/session-list-visibility.ts";
-import type { AgentIdentityResult, AgentsListResult, GatewaySessionRow } from "../../api/types.ts";
+import type {
+  AgentIdentityResult,
+  AgentsListResult,
+  GatewaySessionRow,
+  SessionsListResult,
+} from "../../api/types.ts";
 import { resolveAgentAvatarUrl } from "../avatar.ts";
 import { isSessionWorking } from "../session-run-state.ts";
+import { rosterReply } from "../sessions/navigation.ts";
 import {
   resolveUiConversationIdentity,
   resolveUiSessionRowAgentId,
@@ -15,6 +17,8 @@ export function agentRosterCards(
   roster: AgentsListResult | undefined,
   rows: readonly GatewaySessionRow[],
   identityFor: (id: string) => AgentIdentityResult | null = () => null,
+  activity?: SessionsListResult["agentActivity"],
+  excludedActivityKeys?: Iterable<string>,
 ) {
   if (!roster) {
     return [];
@@ -23,37 +27,53 @@ export function agentRosterCards(
   if (agents.length === 0) {
     return [];
   }
-  const sessionsByAgent = new Map<string, GatewaySessionRow[]>();
-  rows.forEach((row) => {
-    const agentId = resolveUiSessionRowAgentId(row, roster.defaultId);
-    const sessions = sessionsByAgent.get(agentId) ?? [];
-    sessions.push(row);
-    sessionsByAgent.set(agentId, sessions);
-  });
-  return agents.map((agent) => {
-    const identity = identityFor(agent.id);
-    const name = normalizeAgentLabel(agent, identity);
+  const summaries = new Map(activity?.map((item) => [item.agentId, item]));
+  const loaded = new Set(excludedActivityKeys);
+  type Facts = {
+    mainKey: string;
+    main?: GatewaySessionRow;
+    recent?: GatewaySessionRow;
+    reply?: GatewaySessionRow["lastAssistantMessage"];
+    working?: boolean;
+  };
+  const facts = new Map<string, Facts>();
+  for (const { id } of agents) {
     const mainKey = resolveUiConversationIdentity(
       { agentsList: roster },
       roster.mainKey,
-      agent.id,
+      id,
     ).sessionKey;
-    const sessions = sessionsByAgent.get(agent.id) ?? [];
-    const recent = sessions.reduce<GatewaySessionRow | undefined>(
-      (latest, row) => (!latest || (row.updatedAt ?? 0) > (latest.updatedAt ?? 0) ? row : latest),
-      undefined,
-    );
-    const lastAssistantMessage = sessions.reduce<GatewaySessionRow["lastAssistantMessage"]>(
-      (latest, row) =>
-        row.lastAssistantMessage &&
-        !isSubagentSessionRow(row.key, row) &&
-        !isSystemCreatedSessionRow(row) &&
-        (!latest || row.lastAssistantMessage.timestamp > latest.timestamp)
-          ? row.lastAssistantMessage
-          : latest,
-      undefined,
-    );
-    const main = sessions.find((row) => row.key === mainKey) ?? sessions.find((row) => row.isMain);
+    facts.set(id, { mainKey });
+  }
+  for (const row of rows) {
+    if (activity) {
+      loaded.add(row.key);
+    }
+    if (row.archived) {
+      continue;
+    }
+    const item = facts.get(resolveUiSessionRowAgentId(row, roster.defaultId));
+    if (!item) {
+      continue;
+    }
+    item.working ||= isSessionWorking(row);
+    if (row.key === item.mainKey || (!item.main && row.isMain)) {
+      item.main = row;
+    }
+    if (!item.recent || (row.updatedAt ?? 0) > (item.recent.updatedAt ?? 0)) {
+      item.recent = row;
+    }
+    const message = rosterReply(row);
+    if (message && (!item.reply || message.timestamp > item.reply.timestamp)) {
+      item.reply = message;
+    }
+  }
+  return agents.map((agent) => {
+    const summary = summaries.get(agent.id);
+    const reply = summary?.reply;
+    const identity = identityFor(agent.id);
+    const name = normalizeAgentLabel(agent, identity);
+    const { mainKey, main, recent, reply: lastAssistantMessage, working } = facts.get(agent.id)!;
     return {
       id: agent.id,
       name,
@@ -62,10 +82,15 @@ export function agentRosterCards(
       avatar: resolveAgentAvatarUrl(agent, identity),
       textAvatar: resolveAgentTextAvatar(agent, identity),
       mainKey,
-      activeNow: sessions.some(isSessionWorking),
+      activeNow: working || Boolean(summary?.activeKeys?.some((key) => !loaded.has(key))),
       lastActiveAt: recent?.updatedAt ?? 0,
       preview: (main ?? recent)?.lastMessagePreview,
-      assistantPreview: lastAssistantMessage?.text,
+      assistantPreview:
+        reply &&
+        !loaded.has(reply.key) &&
+        (!lastAssistantMessage || reply.timestamp > lastAssistantMessage.timestamp)
+          ? reply.text
+          : lastAssistantMessage?.text,
     };
   });
 }
