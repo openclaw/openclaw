@@ -233,16 +233,20 @@ function resolveCompletionsPolicy(endpoint: { provider?: string; baseUrl?: strin
   return isNativeOpenAIEndpoint(endpoint) ? nativeCompletionsPolicy : undefined;
 }
 
+function resolveCompletionsApi(model: Model, hasTools = true) {
+  return model.reasoning &&
+    hasTools &&
+    supportsModelTools(model) &&
+    resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
+    ? "openai-responses"
+    : "openai-completions";
+}
+
 export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
   const stream: StreamFn = (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
-    if (
-      model.reasoning &&
-      context.tools?.length &&
-      supportsModelTools(model) &&
-      resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
-    ) {
+    if (resolveCompletionsApi(model, Boolean(context.tools?.length)) === "openai-responses") {
       const toolChoice = completionsOptions?.toolChoice;
       const responsesOptions: SimpleStreamOptions &
         Pick<OpenAIResponsesOptions, "reasoningEffort" | "toolChoice"> = {
@@ -268,7 +272,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       "managed",
     );
   };
-  return registerAudioInputStream(stream, "openai-completions");
+  return registerAudioInputStream(stream, resolveCompletionsApi);
 }
 
 function withoutToolFields(payload: unknown) {

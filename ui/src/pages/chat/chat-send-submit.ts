@@ -86,6 +86,7 @@ import {
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import {
   activeQueuedMessageEdit,
+  cancelQueuedMessageEdit,
   isQueuedMessageBeingEdited,
   retireEditedQueuedMessageSource,
 } from "./queued-message-edit.ts";
@@ -199,6 +200,16 @@ export async function handleSendChat(
   const inlineEdit = requestedEditId ? activeQueuedMessageEdit(host) : null;
   if (requestedEditId != null && inlineEdit?.id !== requestedEditId) {
     return undefined;
+  }
+  if (
+    inlineEdit &&
+    inlineEdit.revision === 0 &&
+    rawMessage === inlineEdit.source.text &&
+    !attachmentsToSend.length &&
+    !draftMentions?.length &&
+    chatOutboxOwner(host).admissions.recording(inlineEdit.id)?.pending
+  ) {
+    return cancelQueuedMessageEdit(host);
   }
   const editRevision = inlineEdit?.revision;
   const editIsCurrent = () =>

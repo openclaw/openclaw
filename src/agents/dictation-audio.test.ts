@@ -1,5 +1,6 @@
 import { text } from "node:stream/consumers";
 import {
+  inheritAudioInputStream,
   modelRequestBodyState,
   resolveAudioInputApi,
 } from "@openclaw/ai/internal/model-request-body";
@@ -154,7 +155,12 @@ it.each(routes)(
           );
         };
         await withDictationAudio(turn, async (delivery) => {
-          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
+          await prepareDictationRoute(
+            run,
+            "main",
+            resolveAudioInputApi(streamFn, model),
+            undefined,
+          );
           expect(delivery.confirmed).toBe(false);
           const input = createBaseInput();
           await submitEmbeddedAttemptPrompt({
@@ -308,7 +314,7 @@ it("compacts before dictation and after a settled tool, then answers without rep
           await prepareDictationRoute(
             { ...run, ...resumed },
             "main",
-            resolveAudioInputApi(streamFn),
+            resolveAudioInputApi(streamFn, model),
             undefined,
           );
           await submitEmbeddedAttemptPrompt({
@@ -375,7 +381,7 @@ it("compacts before dictation and after a settled tool, then answers without rep
         expect(requests[1]).toContain("tool answer");
         expect(requests[1]).not.toContain(turn.wavBase64);
         await expect(
-          prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined),
+          prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn, model), undefined),
         ).rejects.toThrow(/again as text/);
       });
     },
@@ -403,7 +409,12 @@ it("enforces Google's exclusive byte limit after adding dictation audio", async 
           effectiveContextTokenBudget: 16000,
         });
         return withDictationAudio(turn, async (delivery) => {
-          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
+          await prepareDictationRoute(
+            run,
+            "main",
+            resolveAudioInputApi(streamFn, model),
+            undefined,
+          );
           const result = await withDictationRequest(turn, model, transcript, async () =>
             (
               await stream(
@@ -428,6 +439,31 @@ it("enforces Google's exclusive byte limit after adding dictation audio", async 
       expect(received.slice(1)).toEqual([19_999_999]);
     },
   );
+});
+it.each([
+  { host: "api.openai.com", reasoning: true, supportsTools: true, supported: false },
+  { host: "eu.api.openai.com", reasoning: true, supportsTools: undefined, supported: false },
+  { host: "api.openai.com", reasoning: true, supportsTools: false, supported: true },
+  { host: "api.openai.com", reasoning: false, supportsTools: true, supported: true },
+  { host: "fixture.example", reasoning: true, supportsTools: true, supported: true },
+])(
+  "checks Completions audio before delegation on $host (reasoning=$reasoning, tools=$supportsTools)",
+  async ({ host, reasoning, supportsTools, supported }) => {
+    const { cfg, row } = fixture("openai-completions", `https://${host}/v1`);
+    row.reasoning = reasoning;
+    row.compat = { supportsTools };
+    expect(await supportsDictationAudio({ cfg, agentId: "main", ...turn })).toBe(supported);
+  },
+);
+it("keeps the effective Completions route through wrappers as tools change", () => {
+  const { model } = fixture("openai-completions", "https://api.openai.com/v1");
+  model.reasoning = true;
+  const stream = createOpenAICompletionsTransportStreamFn();
+  const wrapped = inheritAudioInputStream((...args) => stream(...args), stream);
+  expect(resolveAudioInputApi(wrapped, model, false)).toBe("openai-completions");
+  expect(resolveAudioInputApi(wrapped, model, true)).toBe("openai-responses");
+  model.compat = { supportsTools: false };
+  expect(resolveAudioInputApi(wrapped, model, true)).toBe("openai-completions");
 });
 it("recognizes a provider delegating to the Google transport", async () => {
   const { cfg } = fixture("google-generative-ai", "https://fixture.example/v1beta");
@@ -503,7 +539,12 @@ it.each(["rejected", "interrupted", "rewritten"])(
           effectiveContextTokenBudget: 16000,
         });
         await withDictationAudio(turn, async (delivery) => {
-          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
+          await prepareDictationRoute(
+            run,
+            "main",
+            resolveAudioInputApi(streamFn, model),
+            undefined,
+          );
           const result = await (
             await withDictationRequest(turn, model, "transcript", () =>
               stream(
@@ -559,7 +600,7 @@ it("refuses changed, unavailable and custom routes before starting the stream", 
       { audioInputApi: model.api },
     );
     await expect(
-      prepareDictationRoute(run, "main", resolveAudioInputApi(custom), undefined),
+      prepareDictationRoute(run, "main", resolveAudioInputApi(custom, model), undefined),
     ).rejects.toThrow(/again as text/);
     await expect(
       prepareDictationRoute(run, "main", "openai-responses", "websocket"),

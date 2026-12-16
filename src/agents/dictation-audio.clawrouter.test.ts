@@ -196,7 +196,7 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
             await prepareDictationRoute(
               { ...turn, model, config: cfg },
               agentId,
-              resolveAudioInputApi(streamFn),
+              resolveAudioInputApi(streamFn, model),
               undefined,
             );
             await send();

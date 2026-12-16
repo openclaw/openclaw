@@ -287,7 +287,7 @@ export async function supportsDictationAudio(
     const stream =
       registerProviderStreamForModel({ model, cfg, agentDir, workspaceDir }) ??
       createBoundaryAwareStreamFnForModel(model, { cfg, agentDir, workspaceDir });
-    return resolveAudioInputApi(stream) === model.api;
+    return resolveAudioInputApi(stream, model) === model.api;
   } catch {
     return false;
   }

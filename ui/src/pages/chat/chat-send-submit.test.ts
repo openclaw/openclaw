@@ -315,35 +315,44 @@ it.each([false, true])(
   },
 );
 
-describe.each(["before", "after"])("support resolves %s queued edit cancellation", (order) => {
-  it.each(["changed", "identical", "untouched", "unsupported"])(
-    "sends the original transcript once: %s",
-    async (mode) => {
-      const pending = await holdDictationPreflight();
-      const { host, item, send, dictationAudio, release } = pending;
-      expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
-      if (mode === "changed" || mode === "identical") {
-        expect(updateQueuedMessageEdit(host, mode === "identical" ? item.text : "Changed")).toBe(
-          true,
+describe.each(["cancel", "submit"])("queued editor %s", (action) => {
+  describe.each(["before", "after"])("support resolves %s editor closes", (order) => {
+    it.each(["changed", "identical", "untouched", "unsupported"])(
+      "sends the selected transcript once: %s",
+      async (mode) => {
+        const pending = await holdDictationPreflight();
+        const { host, item, send, dictationAudio, release } = pending;
+        expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+        if (mode === "changed" || mode === "identical") {
+          expect(updateQueuedMessageEdit(host, mode === "identical" ? item.text : "Changed")).toBe(
+            true,
+          );
+          expect(dictationAudio.available).toBe(false);
+        }
+        const supported = mode !== "unsupported";
+        const settled = order === "before" ? release(supported) : undefined;
+        await afterMicrotasks();
+        await resumeStoredChatOutboxes(host);
+        expect(send).not.toHaveBeenCalled();
+        const edited = action === "submit" && mode === "changed";
+        if (action === "cancel") {
+          expect(cancelQueuedMessageEdit(host)).toBe(true);
+        } else {
+          await handleSendChat(host, edited ? "Changed" : item.text, {
+            resumeQueuedMessageEditId: item.id,
+          });
+        }
+        await (settled ?? release(supported));
+        await resumeStoredChatOutboxes(host);
+        await expectRetiredDictation(pending);
+        const payload = findChatSendPayload(host);
+        expect(payload.message).toBe(edited ? "Changed" : item.text);
+        expect(payload.dictationAudio).toEqual(
+          mode === "untouched" ? { wavBase64: "clip" } : undefined,
         );
-        expect(dictationAudio.available).toBe(false);
-      }
-      const supported = mode !== "unsupported";
-      const settled = order === "before" ? release(supported) : undefined;
-      await afterMicrotasks();
-      await resumeStoredChatOutboxes(host);
-      expect(send).not.toHaveBeenCalled();
-      expect(cancelQueuedMessageEdit(host)).toBe(true);
-      await (settled ?? release(supported));
-      await resumeStoredChatOutboxes(host);
-      await expectRetiredDictation(pending);
-      const payload = findChatSendPayload(host);
-      expect(payload.message).toBe(item.text);
-      expect(payload.dictationAudio).toEqual(
-        mode === "untouched" ? { wavBase64: "clip" } : undefined,
-      );
-    },
-  );
+      },
+    );
+  });
 });
 
 it.each(["pending", "supported", "unsupported", "edited", "revoked"])(

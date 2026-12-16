@@ -1,22 +1,32 @@
-import type { StreamFn } from "@openclaw/llm-core";
+import type { Model, StreamFn } from "@openclaw/llm-core";
 
 export type AudioInputApi = "openai-responses" | "openai-completions" | "google-generative-ai";
+type AudioInputRoute = AudioInputApi | ((model: Model, hasTools?: boolean) => AudioInputApi);
 const audioStreamsKey = Symbol.for("openclaw.ai.audioInputStreams");
-const store: typeof globalThis & { [audioStreamsKey]?: WeakMap<object, AudioInputApi> } =
+const store: typeof globalThis & { [audioStreamsKey]?: WeakMap<object, AudioInputRoute> } =
   globalThis;
 
-export function registerAudioInputStream(stream: StreamFn, api: AudioInputApi): StreamFn {
-  (store[audioStreamsKey] ??= new WeakMap()).set(stream, api);
+export function registerAudioInputStream(stream: StreamFn, route: AudioInputRoute): StreamFn {
+  (store[audioStreamsKey] ??= new WeakMap()).set(stream, route);
   return stream;
 }
 
-export function resolveAudioInputApi(stream: object | undefined): AudioInputApi | undefined {
-  return stream && store[audioStreamsKey]?.get(stream);
+export function resolveAudioInputApi(
+  stream: object | undefined,
+  model: Model,
+  hasTools?: boolean,
+): AudioInputApi | undefined {
+  const route = stream && store[audioStreamsKey]?.get(stream);
+  return typeof route === "function" ? route(model, hasTools) : route;
 }
 
 export function inheritAudioInputStream(wrapper: StreamFn, source: object | undefined): StreamFn {
-  const api = resolveAudioInputApi(source);
-  return api && !resolveAudioInputApi(wrapper) ? registerAudioInputStream(wrapper, api) : wrapper;
+  const streams = store[audioStreamsKey];
+  const route = source && streams?.get(source);
+  if (route && !streams?.has(wrapper)) {
+    registerAudioInputStream(wrapper, route);
+  }
+  return wrapper;
 }
 
 const REQUEST_BODY = Symbol("modelRequestBody");

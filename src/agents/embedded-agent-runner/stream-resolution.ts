@@ -73,6 +73,7 @@ export async function resolveEmbeddedAgentApiKey(params: {
 
 type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
   providerStreamFn?: StreamFn;
+  hasTools?: boolean;
   sessionId: string;
   promptCacheKey?: string;
   signal?: AbortSignal;
@@ -123,7 +124,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     options: Parameters<typeof wrapEmbeddedAgentStreamFn>[1],
     strategy: string,
   ) => ({
-    audioInputApi: resolveAudioInputApi(streamFn),
+    audioInputApi: resolveAudioInputApi(streamFn, params.model, params.hasTools),
     streamFn: wrapEmbeddedAgentStreamFn(streamFn, options),
     strategy,
     wrapApiKey: wrapRunApiKey,
