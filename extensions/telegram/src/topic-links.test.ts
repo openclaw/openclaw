@@ -16,7 +16,11 @@ describe("Telegram topic links", () => {
   });
 
   it.each([
-    "0", "01", "4.2", "42:topic:7", "9007199254740992",
+    "0",
+    "01",
+    "4.2",
+    "42:topic:7",
+    "9007199254740992",
     "https://t.me/c/12345678900/42",
     "t.me/anotherforum/42",
     "https://t.me/c/12345678901/42/99?thread=72",
@@ -31,6 +35,8 @@ describe("Telegram topic links", () => {
 
   it("accepts only IDs for private bot chats", () => {
     expect(parseTelegramTopicImport("42", "123")).toBe(42);
-    expect(parseTelegramTopicImport("https://t.me/publicforum/42", "123", "PublicForum")).toBeUndefined();
+    expect(
+      parseTelegramTopicImport("https://t.me/publicforum/42", "123", "PublicForum"),
+    ).toBeUndefined();
   });
 });

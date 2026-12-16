@@ -139,8 +139,15 @@ export async function resolveTelegramThreadParent(
   if (chat.type === "private" && !chatId.startsWith("-")) {
     return { scope: "dm" as const, username: undefined };
   }
-  if (!chatId.startsWith("-") || chat.type !== "supergroup" || (!chat.is_direct_messages && !chat.is_forum)) {
+  if (
+    !chatId.startsWith("-") ||
+    chat.type !== "supergroup" ||
+    (!chat.is_direct_messages && !chat.is_forum)
+  ) {
     return undefined;
   }
-  return { scope: chat.is_direct_messages ? "direct-messages" as const : "forum" as const, username: chat.username };
+  return {
+    scope: chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const),
+    username: chat.username,
+  };
 }

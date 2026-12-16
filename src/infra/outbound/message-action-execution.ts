@@ -182,10 +182,17 @@ export async function executeGatewayAction(
   const executionMode =
     channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
     "local";
-  if (ctx.input.threadImport && (executionMode !== "gateway" ||
-      params.action !== "thread-list" || !channelPlugin.directory?.prepareThreadListing ||
-      !channelPlugin.actions?.handleAction || ctx.input.conversationReadOrigin !== "direct-operator")) {
-    throw new Error("Import requires a Gateway, a supported thread directory and a direct operator request.");
+  if (
+    ctx.input.threadImport &&
+    (executionMode !== "gateway" ||
+      params.action !== "thread-list" ||
+      !channelPlugin.directory?.prepareThreadListing ||
+      !channelPlugin.actions?.handleAction ||
+      ctx.input.conversationReadOrigin !== "direct-operator")
+  ) {
+    throw new Error(
+      "Import requires a Gateway, a supported thread directory and a direct operator request.",
+    );
   }
   const sourceSend =
     params.action === "send" &&
