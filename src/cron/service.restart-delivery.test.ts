@@ -305,6 +305,8 @@ it.for([
   ["manual before retry", 0, 3],
   ["provider backoff", 0, 3],
   ["cold provider backoff", 3, 3],
+  ["paused provider backoff", 0, 3],
+  ["cold paused provider backoff", 3, 3],
 ] as const)(
   "bounds one-shot restart recovery: %s",
   async ([scenario, coldAt, expectedRuns], { signal }) => {
@@ -406,6 +408,13 @@ it.for([
               enabled: true,
               state: { nextRunAtMs: pending },
             });
+          }
+          if (attempt === 1 && scenario.includes("paused provider backoff")) {
+            const retry = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
+            expect(retry).toBeGreaterThan(clock.clock.now());
+            await current.cron.update(job.id, { enabled: false });
+            const resumed = await current.cron.update(job.id, { enabled: true });
+            expect(resumed.state.nextRunAtMs).toBe(retry);
           }
           if (attempt === 0 && scenario === "manual before retry") {
             const pending = await current.cron.readJob(job.id);
