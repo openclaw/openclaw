@@ -1,14 +1,19 @@
+import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { AgentsListResult } from "../../api/types.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createTestDraft } from "./draft-controller.test-support.ts";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 
-afterEach(resetSubmissionMocks);
+afterEach(() => {
+  resetSubmissionMocks();
+  replaceSlashCommands(buildFallbackSlashCommands());
+});
 
 it.each([false, true])(
   "reconciles workspace defaults without replacing the agent or draft (retry: %s)",
@@ -57,9 +62,38 @@ it.each([false, true])(
       draft.place.selectAgentId("research");
       draft.submission.setMessage("Keep my selected agent", []);
       expect(draft.place.folder).toBe("/research");
+      const composer = draft.submission.composerTextarea;
+      composer.syncSkillCommandOwner(source.gateway.snapshot.client, {
+        agentId: "research",
+        draftOwnerKey: "draft",
+      });
+      replaceSlashCommands([
+        {
+          key: "private_skill",
+          name: "private_skill",
+          description: "Private procedure",
+          source: "skill",
+        },
+      ]);
+      composer.slashMenu.update("/", {
+        paneId: "new-session",
+        getDraft: () => "/",
+        commitDraft: () => {},
+        getTextarea: () => null,
+        resolveArgOptions: () => [],
+        runCommand: () => {},
+        canRun: () => true,
+      });
+      flush();
+      expect(composer.slashMenu.state.slashMenuItems.map((command) => command.name)).toContain(
+        "private_skill",
+      );
 
       source.publish({ ...source.gateway.snapshot, phase: "reconnecting", hello: null });
       draft.gateway.synchronize(source.gateway);
+      flush();
+      expect(composer.slashMenu.state.slashMenuOpen).toBe(false);
+      expect(composer.slashMenu.state.slashMenuItems).toEqual([]);
       source.publish({ ...source.gateway.snapshot, phase: "connected", hello });
       draft.gateway.synchronize(source.gateway);
       draft.synchronizeSelections();

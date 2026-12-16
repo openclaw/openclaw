@@ -1,6 +1,4 @@
-import type { ChatMetadataResult } from "../../lib/chat/chat-metadata-cache.ts";
 import {
-  applyRemoteSlashCommandsResult,
   invalidateSessionSlashCommands,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
@@ -55,13 +53,8 @@ export async function refreshChatCommands(host: ChatPageHost) {
   });
 }
 
-export function applyChatMetadataCommands(host: ChatPageHost, result: ChatMetadataResult) {
-  if (!resolveSessionSkillScope(host) || !host.client) {
-    pendingRefreshes.delete(host);
-    host.chatSessionCommandCatalog = {
-      scope: commandScope(host),
-      commands: applyRemoteSlashCommandsResult(result),
-    };
+export function invalidateChatCommands(host: ChatPageHost) {
+  if (!host.client) {
     return;
   }
   invalidateSessionSlashCommands(host.client, {
