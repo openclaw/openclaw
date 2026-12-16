@@ -5865,6 +5865,9 @@ class NodeRuntime internal constructor(
     handleExecApprovalGatewayEvent(event = event, payloadJson = payloadJson)
     micCapture.handleGatewayEvent(event, payloadJson)
     talkMode.handleGatewayEvent(event, payloadJson)
+    if (event == "config.changed" && voiceReplySpeakerLazy.isInitialized()) {
+      voiceReplySpeaker.handleGatewayEvent(event, payloadJson)
+    }
     if (wearRealtimeTalkControllerLazy.isInitialized()) {
       wearRealtimeTalkController.handleGatewayEvent(event, payloadJson)
     }

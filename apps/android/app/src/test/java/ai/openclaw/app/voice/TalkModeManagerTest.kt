@@ -10,11 +10,9 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
-import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewaySessionRouting
-import ai.openclaw.app.gateway.RpcResult
 import ai.openclaw.app.gateway.testDeviceIdentityStore
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.NativeText
@@ -2357,37 +2355,11 @@ class TalkModeManagerTest {
 
   @Test
   fun retainsVoiceAcrossRepliesExceptOnceAndClearsItForAnotherGateway() =
-    runTest {
-      val requests = mutableListOf<JsonObject>()
-      val synthesizer =
-        TalkSpeakClient { _, params, _ ->
-          requests += Json.parseToJsonElement(params).jsonObject
-          if (requests.last()["voiceId"] == JsonPrimitive("rejected")) {
-            return@TalkSpeakClient RpcResult(
-              ok = false,
-              payloadJson = null,
-              error =
-                ErrorShape(
-                  code = "UNAVAILABLE",
-                  message = "Voice unavailable",
-                  details =
-                    GatewayErrorDetails(
-                      code = null,
-                      canRetryWithDeviceToken = false,
-                      recommendedNextStep = null,
-                      reason = "synthesis_failed",
-                    ),
-                ),
-            )
-          }
-          RpcResult(
-            ok = true,
-            payloadJson = """{"provider":"elevenlabs","outputFormat":"mp3_44100_128","audioBase64":"AQIDBA=="}""",
-            error = null,
-          )
-        }
-      val player = FakeTalkAudioPlayer().apply { finished.complete(Unit) }
-      val manager = createManager(talkSpeakClient = synthesizer, talkAudioPlayer = player, scope = this)
+    runBlocking {
+      installSpeechRecognitionService()
+      val provider = AtomicReference("elevenlabs")
+      val failNextConfig = AtomicBoolean(false)
+      val requests = ConcurrentLinkedQueue<JsonObject>()
       val replies =
         listOf(
           "{\"voice\":\"temporary\",\"once\":true}\nOne reply only.",
@@ -2399,15 +2371,69 @@ class TalkModeManagerTest {
           "{\"voice\":\"rejected\"}\nTry an unavailable voice.",
           "Keep the last accepted voice.",
         )
-      withMain(cleanup = { manager.stopAllCapture() }) {
-        for (reply in replies) {
-          manager.speakAssistantReply(reply)
+      withStartedTalk(
+        responseForRequest = { request, _ ->
+          if (request.getValue("method").jsonPrimitive.content == "talk.config") {
+            """{"config":{"talk":{"provider":"${provider.get()}","resolved":{"provider":"${provider.get()}","config":{}},"realtime":{"mode":"stt-tts"}}}}"""
+          } else {
+            null
+          }
+        },
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content == "talk.config" && failNextConfig.compareAndSet(true, false)) {
+            socket.send("""{"type":"res","id":${request.getValue("id")},"ok":false,"error":{"code":"UNAVAILABLE","message":"Config unavailable"}}""")
+            true
+          } else if (request.getValue("method").jsonPrimitive.content != "talk.speak") {
+            false
+          } else {
+            val params = request.getValue("params").jsonObject
+            requests.add(params)
+            val response =
+              if (params["voiceId"] == JsonPrimitive("rejected")) {
+                """"ok":false,"error":{"code":"UNAVAILABLE","message":"Voice unavailable","details":{"reason":"synthesis_failed"}}"""
+              } else {
+                """"ok":true,"payload":{"provider":"${provider.get()}","outputFormat":"mp3_44100_128","audioBase64":"AQIDBA=="}"""
+              }
+            socket.send("""{"type":"res","id":${request.getValue("id")},$response}""")
+            true
+          }
+        },
+      ) { proof ->
+        val manager =
+          TalkModeManager(
+            RuntimeEnvironment.getApplication(),
+            proof.scope,
+            proof.session,
+            isConnected = { true },
+            talkAudioPlayer = FakeTalkAudioPlayer().apply { finished.complete(Unit) },
+          )
+
+        suspend fun speak(reply: String) {
+          val speech = proof.scope.async { manager.speakAssistantReply(reply) }
+          awaitTalkWork(proof) { speech.isCompleted }
+          speech.await()
         }
-        manager.onGatewayScopeChanging()
-        manager.speakAssistantReply("Use the new Gateway configured voice.")
+        try {
+          for (reply in replies) speak(reply)
+          failNextConfig.set(true)
+          manager.handleGatewayEvent("config.changed", null)
+          speak("{\"voice\":\"recovered\"}\nAccept a voice while configuration is unavailable.")
+          speak("Keep the voice when configuration recovers.")
+          manager.handleGatewayEvent("config.changed", null)
+          speak("Keep the voice after an unrelated config refresh.")
+          provider.set("openai")
+          manager.handleGatewayEvent("config.changed", null)
+          speak("Use the new provider configured voice.")
+          speak("{\"voice\":\"coral\"}\nSelect a voice for the new provider.")
+          speak("Keep the new provider voice.")
+          manager.onGatewayScopeChanging()
+          speak("Use the new Gateway configured voice.")
+        } finally {
+          manager.stopAllCapture()
+        }
       }
       assertEquals(
-        listOf("temporary", null, "retained", "retained", "temporary", "retained", "rejected", "retained", null),
+        listOf("temporary", null, "retained", "retained", "temporary", "retained", "rejected", "retained", "recovered", "recovered", "recovered", null, "coral", "coral", null),
         requests.map { it["voiceId"]?.jsonPrimitive?.content },
       )
     }
@@ -4157,6 +4183,7 @@ class TalkModeManagerTest {
     synthesizer.result.complete(
       TalkSpeakResult.Success(
         TalkSpeakAudio(byteArrayOf(1, 2, 3), "mp3_44100_128", "audio/mpeg", ".mp3"),
+        provider = "elevenlabs",
       ),
     )
   }
