@@ -277,6 +277,32 @@ describe("runMessageAction core send routing", () => {
       params: { target: "-1001234567890:topic:42", threadId: "99", name: "Renamed" },
       denied: true,
     },
+    {
+      name: "a rename of another topic through the chat id",
+      action: "topic-edit",
+      params: { name: "Renamed", threadId: "99" },
+      denied: true,
+    },
+    // A turn bound to the chat itself may rename any topic in it, but none in another chat.
+    {
+      name: "a rename of a topic in the chat its turn is bound to",
+      action: "topic-edit",
+      params: { name: "Renamed", threadId: "99" },
+      boundToChat: true,
+    },
+    {
+      name: "a rename through a topic target in the chat its turn is bound to",
+      action: "topic-edit",
+      params: { target: "-1001234567890:topic:99", threadId: "99", name: "Renamed" },
+      boundToChat: true,
+    },
+    {
+      name: "a rename of a topic in another chat from a turn bound to the chat",
+      action: "topic-edit",
+      params: { target: "-1009999999999", threadId: "99", name: "Renamed" },
+      boundToChat: true,
+      denied: true,
+    },
     // Telegram acts on a chatId ahead of the target, so a restricted turn refuses one naming
     // another chat. Core folds channel_id into channelId and drops it beside a target.
     {

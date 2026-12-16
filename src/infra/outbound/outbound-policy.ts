@@ -110,6 +110,9 @@ const THREAD_TARGET_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
 const PARENT_CONVERSATION_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "topic-create",
 ]);
+// Renaming a topic changes the chat that holds it, so a turn bound to that chat may rename any of
+// its topics; a turn inside a topic may still rename only that topic.
+const CHAT_SCOPED_THREAD_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set(["topic-edit"]);
 // Where the thread is carried apart from the target, an upload also posts into the thread it
 // selects (Slack).
 const SEPARATE_THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
@@ -540,6 +543,12 @@ export function enforceCrossContextPolicy(params: {
         aliasSpec,
       })
     : undefined;
+  const isOutsideTurn = (candidate: string) =>
+    isCrossContextTarget({
+      channel: params.channel,
+      target: candidate,
+      toolContext: sourceContext,
+    });
   const judgedAliasTarget =
     aliasTarget &&
     target &&
@@ -553,11 +562,9 @@ export function enforceCrossContextPolicy(params: {
   ].find(
     (candidate): candidate is string =>
       candidate !== undefined &&
-      isCrossContextTarget({
-        channel: params.channel,
-        target: candidate,
-        toolContext: sourceContext,
-      }),
+      isOutsideTurn(candidate) &&
+      (!CHAT_SCOPED_THREAD_ACTIONS.has(params.action) ||
+        isOutsideTurn(resolveBaseConversation(params.channel, candidate))),
   );
   const deniedPlacement = deniedTarget
     ? undefined
