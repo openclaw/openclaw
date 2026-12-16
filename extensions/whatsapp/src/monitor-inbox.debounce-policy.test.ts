@@ -635,32 +635,44 @@ it("delivers shared contacts and ad referrals with follow-up text in the same ba
 it.each([
   [
     "keeps a LID-aliased message out of a later phone-only batch",
-    undefined,
+    [undefined],
     [
       ["first", true],
       ["second", false],
     ],
   ],
-  ["still combines a same-identity burst", "777@lid", [["first\nsecond", true]]],
-])("debounce %s", async (_label, secondAlternate, expected) => {
+  ["still combines a same-identity burst", ["777@lid"], [["first\nsecond", true]]],
+  [
+    "keeps order when the LID comes and goes",
+    [undefined, "777@lid"],
+    [
+      ["first", true],
+      ["second", false],
+      ["third", true],
+    ],
+  ],
+])("debounce %s", async (_label, laterAlternates, expected) => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});
-  const secondPrepared = createDeferred<void>();
+  const lastPrepared = createDeferred<void>();
+  const ids = ["first", "second", "third"].slice(0, laterAlternates.length + 1);
   const { listener, sock } = await startInboxMonitor(onMessage, {
     debounceMs: 60_000,
     shouldDebounce: (message) => {
-      if (message.event.id === "second") {
-        secondPrepared.resolve();
+      if (message.event.id === ids.at(-1)) {
+        lastPrepared.resolve();
       }
       return true;
     },
   });
-  const first = groupMessage("first", "first", 0, "999");
-  Object.assign(first.key, { participantAlt: "777@lid" });
-  const second = groupMessage("second", "second", 1, "999");
-  Object.assign(second.key, secondAlternate ? { participantAlt: secondAlternate } : {});
+  const messages = ids.map((id, n) => {
+    const message = groupMessage(id, id, n, "999");
+    const alternate = n === 0 ? "777@lid" : laterAlternates[n - 1];
+    Object.assign(message.key, alternate ? { participantAlt: alternate } : {});
+    return message;
+  });
   try {
-    sock.ev.emit("messages.upsert", { type: "notify", messages: [first, second] });
-    await secondPrepared.promise;
+    sock.ev.emit("messages.upsert", { type: "notify", messages });
+    await lastPrepared.promise;
   } finally {
     await listener.close();
   }
