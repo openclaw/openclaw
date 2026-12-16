@@ -461,16 +461,21 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     client: GatewayClient,
     connection: CatalogConnection,
     loaded: TalkCatalogState,
-    refresh = false,
+    retry?: "streaming" | "media",
   ) {
     const group = loaded.kind === "ready" ? loaded.transcription : undefined;
     const streaming = group?.keyOwnerAgentId || context.gateway.snapshot.assistantAgentId;
     const media = group?.mediaOwnerAgentId || streaming;
-    setModelCapabilities(undefined);
-    setMediaCapabilities(undefined);
-    setSetupFailed(!streaming);
-    setMediaSetupFailed(!media);
-    for (const agentId of new Set([streaming, media])) {
+    const targets = retry ? [retry === "media" ? media : streaming] : [streaming, media];
+    for (const agentId of new Set(targets)) {
+      if (agentId === streaming) {
+        setModelCapabilities(undefined);
+        setSetupFailed(!streaming);
+      }
+      if (agentId === media) {
+        setMediaCapabilities(undefined);
+        setMediaSetupFailed(!media);
+      }
       if (!agentId) {
         continue;
       }
@@ -487,17 +492,17 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
           setMediaSetupFailed(!capabilities);
         }
       };
-      void loadModelAuthStatus(client, { agentId, refresh }).then(
+      void loadModelAuthStatus(client, { agentId, refresh: Boolean(retry) }).then(
         (result) => publish(result.providerCapabilities),
         () => publish(undefined),
       );
     }
   }
 
-  function retrySetup() {
+  function retrySetup(target: "streaming" | "media") {
     const connection = catalogState.connection;
     if (connection?.client && connection.connected && catalogState.value.kind === "ready") {
-      loadModelCapabilities(connection.client, connection, catalogState.value, true);
+      loadModelCapabilities(connection.client, connection, catalogState.value, target);
     }
   }
 
@@ -759,8 +764,10 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
             catalog={transcriptionCatalog(catalog())}
             modelCapabilities={settings.modelCapabilities()}
             mediaCapabilities={settings.mediaCapabilities()}
-            retryMediaSetup={settings.mediaSetupFailed() ? settings.retrySetup : undefined}
-            retrySetup={settings.setupFailed() ? settings.retrySetup : undefined}
+            retryMediaSetup={
+              settings.mediaSetupFailed() ? () => settings.retrySetup("media") : undefined
+            }
+            retrySetup={settings.setupFailed() ? () => settings.retrySetup("streaming") : undefined}
             configBusy={configBusy()}
             showTalkRows={parts.talk}
             showVoiceNotes={parts.voiceNotes}

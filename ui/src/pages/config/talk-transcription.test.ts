@@ -137,6 +137,71 @@ it("says Talk uses the voice notes model when that model is the one in use", asy
   );
 });
 
+it("retries voice notes without clearing a working dictation action for another agent", async () => {
+  const harness = createTalkMutationHarness({
+    navigate: vi.fn(),
+    schema: {
+      properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+    },
+    catalogRequest: (_, catalog) => ({
+      ...catalog,
+      transcription: {
+        source: "talk",
+        keyOwnerAgentId: "ops",
+        mediaOwnerAgentId: "writer",
+        activeProvider: "openai",
+        ready: false,
+        providers: [{ id: "openai", label: "OpenAI", configured: false, authRoute: "api-key" }],
+        mediaProviders: [{ id: "openrouter", label: "OpenRouter", configured: false }],
+      },
+    }),
+  });
+  const { page } = harness;
+  const client = page.context.gateway.snapshot.client!;
+  const original = client.request.bind(client);
+  const calls: string[] = [];
+  let release: () => void = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let retry = false;
+  vi.spyOn(client, "request").mockImplementation(async (method, params) => {
+    if (method !== "models.authStatus") {
+      return original(method, params);
+    }
+    const id = (params as { agentId: string }).agentId;
+    calls.push(id);
+    if (id === "ops") {
+      return keyEditor("openai");
+    }
+    if (!retry) {
+      throw new Error("unavailable");
+    }
+    await pending;
+    return keyEditor("openrouter");
+  });
+  page.configObject = {
+    talk: { realtime: { mode: "stt-tts" }, transcription: { provider: "openai" } },
+    tools: { media: { audio: { preferredModel: "openrouter/whisper" } } },
+  };
+  const buttons = (key: string) =>
+    [...page.querySelectorAll("button")].filter((b) => b.textContent === key);
+  const open = () => buttons(t("talkPage.transcription.openModels"));
+  const retryButton = () => buttons(t("talkPage.transcription.retryVoiceNotes"))[0];
+  await waitForSolid(() => expect(retryButton()).toBeDefined());
+  expect(open()).toHaveLength(1);
+  calls.length = 0;
+  retry = true;
+  retryButton()!.click();
+  try {
+    await waitForSolid(() => expect(calls).toEqual(["writer"]));
+    expect(open()).toHaveLength(1);
+  } finally {
+    release();
+  }
+  await waitForSolid(() => expect(open()).toHaveLength(2));
+});
+
 it("shows the Talk catalog without waiting for Models", async () => {
   const { page } = createTalkMutationHarness({
     navigate: vi.fn(),
