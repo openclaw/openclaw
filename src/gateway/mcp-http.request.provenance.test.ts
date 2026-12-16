@@ -65,6 +65,7 @@ describe("MCP current-conversation provenance", () => {
               operationalRunInstance: { instanceId: "instance-test", runId: "run-test" },
             },
             isCurrent: () => true,
+            resolveWorkspace: () => undefined,
           },
         },
       ),

@@ -196,6 +196,23 @@ it("retains filtered partitions while publishing current usage and bookkeeping m
       omittedContent: false,
     },
     pendingFinalDelivery: { kind: "transport-only", createdAt: now },
+    idleSummary: {
+      source: {
+        agentId: "main",
+        sessionId: entry.sessionId,
+        sessionKey: key,
+        storePath,
+        generation: "transcript-generation",
+        entryId: "answer-1",
+        rawSeq: 1,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      },
+      route: { provider: "openai", model: "test-model" },
+      expiresAt: now + 1,
+      endedAt: now,
+      result: { summary: "Held summary", firstKeptEntryId: "answer-1", tokensBefore: 150_000 },
+    },
     sessionDiffBaseline: { version: 1, sessionId: entry.sessionId, root: "/synthetic", files: [] },
     sessionDiffBaselineCapture: { version: 1, captureId: "capture-2", status: "pending" },
   };

@@ -35,12 +35,14 @@ import {
   readAgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import * as runtimeSnapshotModule from "../config/runtime-snapshot.js";
+import { buildCreatedSessionGoal } from "../config/sessions/goals-transitions.js";
 import {
   listSessionEntriesCore,
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import {
   addSessionMember,
@@ -57,6 +59,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import type { PluginProviderRegistration } from "../plugins/provider-plugin.types.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
+import * as sessionTurnAdmission from "../sessions/session-controller.admission.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -411,6 +414,140 @@ beforeEach(() => {
 });
 
 describe("agentCommand", () => {
+  it.for(["openclaw", "cli", "internal", "queued"] as const)(
+    "meters an existing Goal for a visible direct %s command",
+    async (kind, { store, cfg: _cfg }) => {
+      await useRealCommandSessionPersistence();
+      attemptExecutionMocks.useRealRunAgentAttempt = true;
+      const sessionKey = "agent:main:main";
+      const entry = { sessionId: "direct-goal", updatedAt: Date.now() };
+      const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 40 }, 1);
+      await seedSession(store, sessionKey, { ...entry, goal });
+      const runId = "direct-goal-writer";
+      if (kind === "queued") {
+        const withTurn = sessionTurnAdmission.withSessionTurn;
+        vi.spyOn(sessionTurnAdmission, "withSessionTurn").mockImplementationOnce(
+          async (params, run) => {
+            // The previous turn settles after preparation but before this turn owns the session.
+            await replaceSessionEntry(
+              { storePath: store, sessionKey },
+              {
+                ...loadSessionEntry({ storePath: store, sessionKey })!,
+                goal: { ...goal, tokensUsed: 15 },
+              },
+            );
+            return withTurn(params, run);
+          },
+        );
+      }
+      const result = createDefaultAgentResult({ sessionId: entry.sessionId });
+      const returned = {
+        ...result,
+        meta: {
+          ...result.meta,
+          agentMeta: {
+            ...result.meta.agentMeta,
+            agentHarnessId: kind === "cli" ? undefined : "openclaw",
+            usage: { input: kind === "cli" ? 2 : 40, output: 5 },
+            ...(kind === "cli" ? { diagnosticUsage: { input: 40, output: 5 } } : {}),
+          },
+          ...(kind === "cli"
+            ? { executionTrace: { runner: "cli" as const, fallbackUsed: false } }
+            : {}),
+        },
+      };
+      const returnCandidate = async (
+        params: Pick<Parameters<typeof runEmbeddedAgent>[0], "runId" | "onCompactionAccounting">,
+      ) => {
+        if (kind !== "internal") {
+          const current = loadSessionEntry({ storePath: store, sessionKey })!;
+          const claimed = await applySessionEntryOperation(
+            { storePath: store, sessionKey },
+            {
+              kind: "writer-claim",
+              expected: {
+                sessionId: current.sessionId,
+                lifecycleRevision: current.lifecycleRevision,
+              },
+              runId: params.runId,
+            },
+            { skipMaintenance: true, preserveActivity: true },
+          );
+          expect(claimed?.activeWriterRunId).toBe(params.runId);
+          params.onCompactionAccounting?.({
+            kind: "durable",
+            count: 0,
+            currentContextSnapshot: { tokens: 45 },
+            target: {
+              agentId: "main",
+              sessionId: current.sessionId,
+              sessionKey,
+              storePath: store,
+              lifecycleRevision: current.lifecycleRevision,
+              activeWriterRunId: params.runId,
+            },
+          });
+        }
+        return returned;
+      };
+      if (kind === "cli") {
+        vi.mocked(modelSelectionModule.isCliProvider).mockImplementation(
+          (provider) => provider === "anthropic",
+        );
+        vi.mocked(attemptExecutionRuntime.runAgentAttempt).mockImplementationOnce(
+          async (params) => {
+            expect(params.route).toEqual({ kind: "cli", backend: "anthropic" });
+            return returnCandidate(params);
+          },
+        );
+      } else {
+        vi.mocked(runEmbeddedAgent).mockImplementationOnce(returnCandidate);
+      }
+      await runCommand({
+        sessionKey,
+        runId,
+        ...(kind === "internal" ? { sessionEffects: "internal" as const } : {}),
+      });
+      expect(loadSessionEntry({ storePath: store, sessionKey })?.goal).toMatchObject({
+        id: goal.id,
+        tokensUsed: kind === "internal" ? 0 : kind === "queued" ? 60 : 45,
+        status: kind === "internal" ? "active" : "budget_limited",
+      });
+    },
+  );
+
+  it.for(["model_call_started", "process_spawned", "stopped"] as const)(
+    "settles direct hard throws only after confirmed work: %s",
+    async (phase, { store, cfg: _cfg }) => {
+      await useRealCommandSessionPersistence();
+      attemptExecutionMocks.useRealRunAgentAttempt = true;
+      const sessionKey = "agent:main:main";
+      const entry = { sessionId: "direct-goal-failure", updatedAt: Date.now() };
+      const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 40 }, 1);
+      await seedSession(store, sessionKey, { ...entry, goal });
+      const signal = new AbortController();
+      const error =
+        phase === "stopped"
+          ? createAgentRunDirectAbortError("rpc")
+          : new Error("unrecoverable private metering test");
+      vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
+        params.onExecutionPhase?.({ phase: phase === "stopped" ? "model_call_started" : phase });
+        if (phase === "stopped") {
+          signal.abort(error);
+        }
+        throw error;
+      });
+      await expect(
+        runCommand({ sessionKey, runId: "direct-goal-failure", abortSignal: signal.signal }),
+      ).rejects.toBe(error);
+      expect(loadSessionEntry({ storePath: store, sessionKey })?.goal).toMatchObject({
+        id: goal.id,
+        tokensUsed: 0,
+        status: phase === "model_call_started" ? "usage_limited" : "active",
+      });
+    },
+  );
+
   it("delivers a real local Gateway tool result through the normal CLI admission", async ({
     cfg: _cfg,
   }) => {

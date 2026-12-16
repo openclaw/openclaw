@@ -1,19 +1,26 @@
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
+import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
+import { ensurePluginAllowlisted } from "../../../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
+import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
+import { prepareConfigForDisabledInstall } from "../../../plugins/enable.js";
 import {
   resolveDefaultPluginExtensionsDir,
   resolveDefaultPluginNpmDir,
 } from "../../../plugins/install-paths.js";
 import { copyPluginInstallTransactionRequest } from "../../../plugins/install-transaction.js";
 import { listManagedPluginNpmRootsForInstallRecords } from "../../../plugins/installed-plugin-npm-roots.js";
+import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
+import { loadPluginManifestRegistryCore } from "../../../plugins/manifest-registry.js";
 import {
   runPluginPayloadSmokeCheck,
   type PluginPayloadSmokeFailure,
 } from "../../../plugins/payload-verification.js";
+import { resolvePluginConfigEnablement } from "../../../plugins/plugin-config-enablement.js";
 import { withPluginLifecycleLease } from "../../../plugins/plugin-lifecycle-lease.js";
 import { repairInstalledOpenClawHostLinks } from "../../../plugins/plugin-peer-link.js";
 import { detectPluginVersionDrift } from "../../../plugins/plugin-version-drift.js";
@@ -207,13 +214,55 @@ async function runPostCorePluginConvergenceWithLease(
   notices.push(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
-  const smokeRecords = filterRecordsToActive({ cfg: recovered.config, records, env });
+  // A new install whose required settings are absent stays off, as with
+  // `openclaw plugins install`; otherwise the next start refuses the saved config.
+  let config = recovered.config;
+  const configChanges = [...recovered.changes];
+  const newPluginIds = (repair.repairedPluginIds ?? []).filter(
+    (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
+  );
+  if (params.configPersistence === "caller" && newPluginIds.length > 0) {
+    const manifestRegistry = loadPluginManifestRegistryCore({
+      config,
+      env,
+      installRecords: records,
+    });
+    // Startup validates the saved config and the one it auto-enables from it.
+    const startupConfigs = [
+      config,
+      applyPluginAutoEnable({ config, env, manifestRegistry }).config,
+    ];
+    for (const manifest of manifestRegistry.plugins) {
+      const { id, origin, channels: channelIds } = manifest;
+      if (
+        newPluginIds.includes(resolvePluginManifestInstallOwner(manifest) ?? id) &&
+        resolvePluginConfigEnablement({ config, pluginId: id, manifest }).mode === "missing" &&
+        startupConfigs.some(
+          (rootConfig) =>
+            resolveEffectivePluginActivationState({ id, origin, channelIds, rootConfig }).activated,
+        )
+      ) {
+        config = prepareConfigForDisabledInstall(config, id);
+        if (config.plugins?.allow?.length) {
+          config = ensurePluginAllowlisted(config, id);
+        }
+        configChanges.push(`Disabled plugin "${id}" until it is configured.`);
+        notices.push(
+          convergenceNotice(
+            `Installed plugin "${id}" without enabling it because it requires configuration first. Configure it, then run \`openclaw plugins enable ${id}\`.`,
+            [],
+          ),
+        );
+      }
+    }
+  }
+  const smokeRecords = filterRecordsToActive({ cfg: config, records, env });
   const smoke = await runPluginPayloadSmokeCheck({ records: smokeRecords, env });
   if (repairVersionDrift) {
     for (const drift of detectPluginVersionDrift({
       gatewayVersion: resolveCompatibilityHostVersion(env),
       installRecords: smokeRecords,
-      config: recovered.config,
+      config,
     }).drifts) {
       if (drift.source !== "npm") {
         continue;
@@ -265,8 +314,8 @@ async function runPostCorePluginConvergenceWithLease(
   }
 
   return {
-    config: recovered.config,
-    configChanges: recovered.changes,
+    config,
+    configChanges,
     installedPluginIdRecovery: recovered.recovery,
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(

@@ -32,6 +32,7 @@ import type {
   SecretEgressSentinelBinding,
 } from "../secrets/egress-proxy/proxy-server.js";
 import { registerSecretEgressProxyProcess } from "../secrets/egress-proxy/registry.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
@@ -210,6 +211,7 @@ export async function runExecProcess({
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
+  shellPathBaseline?: string;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   githubProfileDir?: string;
   pathPrepend?: string[];
@@ -237,6 +239,7 @@ export async function runExecProcess({
   deadlineSource?: "default" | "explicit";
   processContinuationAvailable?: boolean;
   independentService?: boolean;
+  runWaitsForExit?: boolean;
   accessLossOwners?: readonly ExecRequestOwner[];
   startupSignal?: AbortSignal;
   onUpdate?: (partialResult: AgentToolResult<ExecToolDetails>) => void;
@@ -278,6 +281,15 @@ export async function runExecProcess({
     OPENCLAW_SHELL: "exec",
   };
 
+  const taskCleanup =
+    opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)
+      ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
+      : undefined;
+  const task =
+    taskCleanup && opts.startedByRunId
+      ? await taskCleanup.captureSubagentProcessTask(opts.startedByRunId, opts, startupSignal)
+      : undefined;
+  startupSignal?.throwIfAborted();
   const session: ProcessSession = createProcessSession(
     withExecRequestOwners(
       {
@@ -287,6 +299,9 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        startedByTaskRunId: task?.taskRunId,
+        taskOwnershipChecked: Boolean(taskCleanup),
+        pendingSubagentTask: task?.pendingTask,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
@@ -307,6 +322,7 @@ export async function runExecProcess({
         truncated: false,
         backgrounded: false,
         ...(opts.independentService ? { independentService: true as const } : {}),
+        ...(opts.runWaitsForExit ? { runWaitsForExit: true as const } : {}),
         accessLossOwners: opts.accessLossOwners,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
         bracketedPasteEnabled: opts.usePty ? false : undefined,
@@ -740,6 +756,7 @@ export async function runExecProcess({
     assertSandboxCurrent = undefined;
     prepareSandboxCurrent = undefined;
   }
+  taskCleanup?.settlePendingSubagentProcessTask(session);
   session.processActivity = managedRun.activity;
   if (session.notifySessionTarget) {
     runInProcessContext(() => armExecStallNotice(session, opts.subagentSession === true));

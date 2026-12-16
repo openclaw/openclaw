@@ -10,7 +10,7 @@ import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../tool-catalog.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
-import { normalizeToolPolicyName } from "../tool-policy.js";
+import { hasRestrictiveAllowPolicy, normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
 import { admitCliRunParams } from "./run-admission.js";
@@ -208,6 +208,7 @@ export function prepareCliMcpGrant(
   options: {
     context: McpLoopbackRequestContext | undefined;
     tools: readonly { name: string }[];
+    runtimeToolsAllowPolicy: string[] | undefined;
     promptBuildRestrictsTools: boolean;
     hostOwnedTools?: readonly string[];
     nativeAuthorityAllowed: boolean;
@@ -235,8 +236,21 @@ export function prepareCliMcpGrant(
       ? undefined
       : (projectNativeToolAuthority?.(run.cliToolAvailability.native) ?? []);
   const admittedReadAllowed = resolveAdmittedReadAllowed(selectedNativeCapabilities);
-  const grantContext =
-    options.context === undefined ? undefined : { ...options.context, admittedReadAllowed };
+  const toolsAllowCatalogOnly =
+    toolsAllow !== undefined &&
+    run.disableTools !== true &&
+    !options.promptBuildRestrictsTools &&
+    options.context?.toolExecutionAllow === undefined &&
+    !options.context?.excludedToolNames?.length &&
+    (options.runtimeToolsAllowPolicy === undefined
+      ? run.cliToolAvailability === undefined || run.cliMcpStartup?.implicit === true
+      : options.runtimeToolsAllowPolicy.some((name) => normalizeToolPolicyName(name) === "*") &&
+        !hasRestrictiveAllowPolicy({ allow: options.runtimeToolsAllowPolicy }));
+  const grantContext = options.context && {
+    ...options.context,
+    admittedReadAllowed,
+    toolsAllowCatalogOnly: toolsAllowCatalogOnly || undefined,
+  };
   return {
     exclusiveTools,
     projectNativeToolAuthority,

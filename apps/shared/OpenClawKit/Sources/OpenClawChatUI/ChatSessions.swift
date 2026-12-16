@@ -637,6 +637,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     /// Non-sensitive facts derived by the Gateway from the canonical session route.
     public var classification: String?
     public var boardFace: String?
+    public var hasBoard: Bool?
     public var agentId: String?
     public var accountId: String?
     public var peerKind: String?

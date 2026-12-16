@@ -38,6 +38,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
           onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
           onQueueClear={view.composer.onQueueClear}
           queuedEdit={view.composer.queuedEdit}
+          sendShortcut={view.composer.sendShortcut}
           onQueueRemove={view.composer.onQueueRemove}
           onQueueCopy={view.composer.onQueueCopy}
         />

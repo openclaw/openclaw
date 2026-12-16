@@ -98,7 +98,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, chatOfflineQueueStorageError());
     return;
   }
-  await retryQueuedChatMessage(host, id);
+  await retryQueuedChatMessage(host, id, { source: "user" });
 }
 
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";
@@ -190,9 +190,10 @@ export function moveQueuedChatMessage(
 export async function retryQueuedChatMessage(
   host: ChatHost,
   id: string,
-  automatic?: { canDispatch: () => boolean },
+  intent: { source: "user" } | { source: "automatic"; canDispatch: () => boolean },
 ) {
-  const canDispatch = automatic?.canDispatch;
+  const userInitiated = intent.source === "user";
+  const canDispatch = userInitiated ? undefined : intent.canDispatch;
   if (
     chatProviderReviewRow(host)?.providerReview ||
     isInitialChatHistoryUnavailable(host) ||
@@ -225,7 +226,7 @@ export async function retryQueuedChatMessage(
   if (!located) {
     return;
   }
-  if (automatic && parkedChatQueueRows(host, located.scope)?.has(id)) {
+  if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
     return;
   }
   const needsReviewedBinding =
@@ -262,7 +263,7 @@ export async function retryQueuedChatMessage(
           setChatError(host, chatOfflineQueueStorageError());
           return;
         }
-        if (!automatic) {
+        if (userInitiated) {
           resumeParkedChatQueueItem(host, located.scope, id);
         }
         await deliverChatQueueItem(host, retry, {
@@ -289,7 +290,7 @@ export async function retryQueuedChatMessage(
     return;
   }
   const outbox = retried.scope;
-  if (!automatic) {
+  if (userInitiated) {
     resumeParkedChatQueueItem(host, outbox, id);
   }
   const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;

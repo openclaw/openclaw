@@ -80,7 +80,12 @@ beforeEach(() => {
     resolveRuntimeCliBackends: () => [{ ...buildAnthropicCliBackend(), pluginId: "anthropic" }],
   });
   ({ mint: mintGrant } = mockCliMcpPreparation({
-    activateMcpLoopbackClientGrantCapture: () => ({ captureNativeToolAuthority: nativeAuthority }),
+    activateMcpLoopbackClientGrantCapture: () => ({
+      captureNativeToolAuthority: nativeAuthority,
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
+    }),
     resolveMcpLoopbackPolicyTools,
     resolveMcpLoopbackScopedTools: resolveScopedTools,
   }));

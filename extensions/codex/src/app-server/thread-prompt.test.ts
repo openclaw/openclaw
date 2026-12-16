@@ -290,7 +290,9 @@ describe("buildDeveloperInstructions delegation guidance", () => {
         .split("\n")
         .find((line) => line.includes("`sessions_spawn`"));
       expect(helperRoute).toContain('`sessions_spawn` with `runtime="subagent"`');
-      expect(instructions).toContain("`openclaw.suggest_task`");
+      expect(instructions).toContain(
+        "`openclaw.suggest_task` for follow-up proposals only when available this turn",
+      );
       expect(instructions).not.toContain("## Delegation");
       expect(renderCreation(false)).not.toContain("`openclaw.sessions_create`");
     },

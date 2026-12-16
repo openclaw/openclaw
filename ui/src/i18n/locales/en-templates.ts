@@ -65,6 +65,9 @@ const enTemplates = {
     byCreator: "by {creator}",
     noneIncluded: "None included",
     publisher: "@openclaw",
+    scriptsSection: "Optional scripts",
+    scriptsHint:
+      "Off by default. After adding this agent, review scripts in Settings → Agents → Files.",
     workspaceFiles: "Workspace files",
     personality: "Personality",
     aboutFile: "About {name}",
