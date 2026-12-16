@@ -298,8 +298,14 @@ it.each(["receipt", "physical", "foreign"] as const)(
             reportJson: expect.stringContaining('"superseded":"different-database"'),
           });
         } else {
-          await expect(rebuildDeferredPluginSessionSourceIndex(params)).rejects.toBe(failure);
+          await rebuildDeferredPluginSessionSourceIndex(params);
+          expect(verify).not.toHaveBeenCalled();
+          expect(readDeferredPluginSessionImportReceipt(params)).toEqual(before);
+          await expect(
+            rebuildDeferredPluginSessionSourceIndex({ ...params, integrityCheck: "quick" }),
+          ).rejects.toBe(failure);
           expect(verify).toHaveBeenCalledOnce();
+          expect(verify.mock.calls[0]?.[0]).toMatchObject({ integrityCheck: "quick" });
           expect(readDeferredPluginSessionImportReceipt(params)).toEqual(before);
           expect(
             stateRows(
