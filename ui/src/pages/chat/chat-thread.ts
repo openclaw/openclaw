@@ -155,6 +155,7 @@ const CHAT_ITEM_FIELDS = {
     "text",
     "label",
     "handoffDetail",
+    "handoffMetric",
     "description",
     "handoffBoundary",
     "activityBoundary",
@@ -399,7 +400,7 @@ export function buildCachedChatItems(
   );
   if (projections.initialTurnId !== input.initialTurnId) {
     projections.initialTurnId = input.initialTurnId;
-    projections.inputOrder.keys = [];
+    projections.inputOrder = { keys: [] };
     for (const cached of [projections.visible, projections.unfiltered]) {
       if (cached) {
         cached.input = null;

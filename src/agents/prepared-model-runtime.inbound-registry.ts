@@ -159,9 +159,13 @@ export function createPreparedInboundRegistryLoader(): PreparedInboundRegistryLo
       let sourceRegistry: PluginRegistry | undefined;
       const registry =
         reusableGatewayRegistry ??
-        (await loadAgentRuntimePluginRegistryHandleAsync(params, (source) => {
-          sourceRegistry = source;
-        }));
+        (await loadAgentRuntimePluginRegistryHandleAsync(
+          params,
+          (source) => {
+            sourceRegistry = source;
+          },
+          onRegistryReady,
+        ));
       prepareOwnedPluginLoadContext(input, params.env, registry, metadataSnapshot, true);
       onRegistryReady?.(registry);
       const primaryRegistry = sourceRegistry ?? registry;
@@ -189,9 +193,8 @@ export async function prepareWorkspacePluginRegistries(
   reusableGeneration?: PreparedModelRuntimePluginGeneration,
   getConfiguredHarnessRuntimes?: () => readonly string[],
   basePluginIds?: readonly string[],
-  loadRuntimeRegistry:
-    | PreparedModelRuntimeBuildResources["load"]
-    | typeof loadAgentRuntimePluginRegistryHandleAsync = loadAgentRuntimePluginRegistryHandleAsync,
+  loadRuntimeRegistry: PreparedModelRuntimeBuildResources["load"] = (params, onPrimary) =>
+    loadAgentRuntimePluginRegistryHandleAsync(params, onPrimary, retainRegistry),
   signal?: AbortSignal,
 ): Promise<PreparedWorkspacePluginRegistries> {
   if (input.readOnly && !input.loadRuntimePlugins && !input.runtimePluginSelections) {

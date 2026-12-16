@@ -4,11 +4,12 @@ import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createTelegramSpooledReplayDeferredParticipant,
   recordTelegramMessageProcessingResult,
@@ -20,6 +21,8 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { resolveTelegramForumFlag, resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
 import { commitTelegramMessageDispatchReplay } from "./message-dispatch-dedupe.js";
+import { setTelegramRuntime } from "./runtime.js";
+import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
 import { createTelegramIngressMonitor } from "./telegram-ingress-drain.js";
 import {
   TelegramIngressPayloadError,
@@ -159,6 +162,97 @@ async function waitPending(queue: Queue, rows: Array<Record<string, unknown>>) {
 }
 
 describe("createTelegramIngressMonitor", () => {
+  beforeEach(() => setTelegramRuntime(createPluginRuntimeMock()));
+  afterEach(() => clearTelegramRuntimeForTest());
+
+  it.each([
+    { kind: "edited_message", field: "text", command: "/reset", cancelled: false },
+    { kind: "edited_message", field: "caption", command: "/new", cancelled: false },
+    { kind: "edited_channel_post", field: "text", command: "/new", cancelled: false },
+    { kind: "edited_channel_post", field: "caption", command: "/reset", cancelled: false },
+    { kind: "message", field: "text", command: "/reset", cancelled: true },
+  ])(
+    "keeps deferred input replayable unless a fresh command cancels it: $kind $field $command",
+    async ({ kind, field, command, cancelled }) => {
+      await withTempState(async ({ stateDir, queue }) => {
+        const channelPost = kind === "edited_channel_post";
+        const message = {
+          message_id: 10,
+          date: 1,
+          from: { id: 111 },
+          chat: { id: channelPost ? -1001 : 111, type: channelPost ? "channel" : "private" },
+        };
+        const question = {
+          update_id: 1,
+          [channelPost ? "channel_post" : "message"]: { ...message, text: "pending question" },
+        };
+        const next = {
+          update_id: 2,
+          [kind]: {
+            ...message,
+            message_id: 11,
+            ...(cancelled ? {} : { edit_date: 2 }),
+            [field]: command,
+          },
+        };
+        const config: OpenClawConfig = {
+          channels: {
+            telegram: {
+              ...cfg.channels?.telegram,
+              groupPolicy: "allowlist",
+              groupAllowFrom: ["111"],
+              groups: { "-1001": {} },
+            },
+          },
+        };
+        const questionStarted = deferred<AbortSignal>();
+        const nextDispatched = deferred();
+        const monitor = createTelegramIngressMonitor({
+          queue,
+          accountId: "default",
+          getConfig: () => config,
+          dispatch: async (update, lifecycle) => {
+            if ((update as { update_id: number }).update_id === 1) {
+              createTelegramSpooledReplayDeferredParticipant("test:edited-command");
+              questionStarted.resolve(lifecycle.abortSignal);
+              return undefined;
+            }
+            nextDispatched.resolve();
+            return { kind: "completed" };
+          },
+        });
+        monitor.start();
+        try {
+          await monitor.admit(question);
+          const signal = await questionStarted.promise;
+          await monitor.admit(next);
+          await nextDispatched.promise;
+          expect(signal.aborted).toBe(cancelled);
+        } finally {
+          await monitor.stop();
+        }
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+
+        const restarted = createFixture(stateDir);
+        expect(
+          (await restarted.queue.listPending({ limit: "all" })).map((row) => row.payload.update),
+        ).toEqual(cancelled ? [] : [question]);
+        const replay = vi.fn<MonitorOptions["dispatch"]>(async () => ({ kind: "completed" }));
+        const afterRestart = restarted.monitor({ dispatch: replay });
+        try {
+          afterRestart.start();
+          await afterRestart.waitForIdle();
+          expect(replay.mock.calls.map(([update]) => update)).toEqual(cancelled ? [] : [question]);
+          expect(await restarted.queue.listPending({ limit: "all" })).toEqual([]);
+          expect(await restarted.queue.listFailed?.({ limit: "all" })).toEqual([]);
+        } finally {
+          await afterRestart.stop();
+        }
+      });
+    },
+  );
+
   it.each([
     ...["sendMessage", "editMessageText"].flatMap((method) =>
       ["message is too long", "MESSAGE_TOO_LONG"].map((message) => ({

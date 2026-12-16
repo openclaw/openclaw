@@ -17,16 +17,15 @@ Session-list failures appear in the sidebar while that list is active and clear
 when it recovers or you change filters. A failed session action, such as a
 rename, keeps its error with that action instead of adding a list error.
 
-On phones, swipe right from the chat’s left edge to open navigation, or tap
-**Expand sidebar** in the header. On Android, start a little in from the screen
-edge to leave the system Back gesture alone: the first 80 CSS pixels of ordinary
-chat text or empty transcript space accept the swipe. Other mobile browsers keep
-their 32 CSS-pixel opening strip. Both are measured after any device safe-area
-inset, including in landscape. The wider Android strip does not extend over
-interactive content such as a 3D viewer or a code block.
-A deliberate edge swipe opens the full drawer while your finger is still down,
-rather than holding a partly clipped sidebar over the conversation. Short drags
-and vertical scrolling leave navigation closed. In the mobile browser, opening
+In a mobile browser, swipe right from the left half of the screen to open the
+sidebar, or tap **Expand sidebar** in the header. You can start away from the
+edge to avoid the browser or system Back gesture. In the wider swipe area,
+links, code blocks, tables, media, and horizontally scrollable content keep
+their own gestures.
+
+A steady swipe opens the sidebar while your finger is still down. A shorter,
+quick flick opens it when you lift your finger. Small movements, slow short drags,
+and vertical scrolling leave it closed. In the mobile browser, opening
 **Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
@@ -669,6 +668,8 @@ During text composition, the command palette pauses searches and leaves Enter, E
 After token or device-token authentication, the sidebar can show its cached session roster on reload only when the browser will present the Gateway token that authenticated the previous connection, or the paired device token retained from that connection. The cached roster has no live run state and is replaced by the live list after connecting. Other authentication methods wait for the connection; see [Warm reload](/web/control-ui/offline-and-reconnect#warm-reload).
 
 Switching agents refreshes the session list even while other conversations are active. A session action finishing for another agent keeps the selected agent’s filtered sidebar and pagination active. Confirmed permission changes remain visible if their follow-up list refresh fails. Read acknowledgments for known sessions update unread and attention state from their committed receipt without reloading the roster. Older responses cannot undo confirmed read state; newer activity or a later manual unread mark still takes effect.
+
+In chip mode with **Active** and **All owners** selected, the agent picker shows a dot for each other agent with unread, unarchived conversations you can access, even outside the current sidebar page. Reading one chat clears the dot only when no other eligible chat for that agent is unread. With an owner filter, **Involving me**, or another status selected, the dot uses the conversations already loaded for that agent.
 
 A session becomes unread when something you can see is added to it: a run ends with a new visible reply, a channel message arrives, or a background or scheduled result is delivered into it. A run that adds no visible reply does not mark it unread, for example one that ends in `NO_REPLY`, a quiet heartbeat, an internal wake, or a parent answering its child's `sessions_send` message.
 

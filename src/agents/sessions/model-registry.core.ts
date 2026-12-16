@@ -17,7 +17,8 @@ import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
 import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
-import { parseModelCatalogJson } from "../model-catalog-json.js";
+import { parseModelCatalogJson, restorePluginModelSources } from "../model-catalog-json.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import { resolveModelPluginMetadataSnapshot } from "../model-discovery-context.js";
 import {
   buildSourceModelFields,
@@ -330,18 +331,24 @@ export class ModelRegistry {
 
   private loadModels(prepared?: PreparedModelRegistrySources): void {
     const replace = this.config?.models?.mode === "replace";
+    const declarations = normalizeProviderMapKeys(
+      materializeConfiguredProviderCatalogModels(this.config?.models?.providers, {
+        useListing: !replace,
+        manifestPlugins: this.pluginMetadataSnapshot,
+      }),
+    );
     const contents = prepared ? prepared.contents : this.modelsJsonContents;
     const catalogs = prepared?.catalogs ?? this.pluginCatalogs;
     const customResult =
       !replace && this.modelsJsonPath && contents !== null
-        ? this.loadCustomModels(this.modelsJsonPath, {
+        ? this.loadCustomModels(this.modelsJsonPath, declarations, {
             contents,
             includePluginCatalogs: catalogs === undefined,
           })
         : emptyCustomModelsResult();
     const capturedPluginResult =
       !replace && catalogs?.length
-        ? this.loadCapturedPluginCatalogs(catalogs)
+        ? this.loadCapturedPluginCatalogs(catalogs, declarations)
         : emptyCustomModelsResult();
     const legacyWarning =
       prepared?.legacyWarning ??
@@ -382,29 +389,39 @@ export class ModelRegistry {
         { manifestPlugins: this.pluginMetadataSnapshot, useListing: !replace },
       ),
     );
-    for (const [providerId, configured] of Object.entries(
-      normalizeProviderMapKeys(
-        materializeConfiguredProviderCatalogModels(this.config?.models?.providers, {
-          useListing: !replace,
-          manifestPlugins: this.pluginMetadataSnapshot,
-        }),
-      ),
-    )) {
-      const inherited = providers[providerId];
+    for (const [providerId, configured] of Object.entries(declarations)) {
+      const source = providers[providerId];
+      const inherited = source && captureProviderSource(source, "composed");
       const accepted = new Map(inherited?.models?.map((model) => [model.id, model]));
+      const providerRoute =
+        customResult.providers[providerId]?.auth === "none" ? configured : undefined;
       const current: RegistryProviderSources[string] = {
-        api: configured.api,
+        api: configured.api ?? inherited?.api,
         baseUrl: configured.baseUrl,
-        models: configured.models?.map((model) => ({
-          ...model,
-          api: model.api ?? accepted.get(model.id)?.api ?? configured.api,
-          baseUrl: model.baseUrl ?? accepted.get(model.id)?.baseUrl ?? configured.baseUrl,
-          maxTokensSource: "configured",
-          headers: sanitizeModelHeaders(model.headers),
-        })),
+        models: configured.models?.map((model) => {
+          const saved = accepted.get(model.id);
+          if (
+            saved &&
+            (providerRoute || model.api || model.baseUrl) &&
+            !modelTransportRoutesPhysicallyMatch(saved, {
+              api: model.api ?? providerRoute?.api,
+              baseUrl: model.baseUrl ?? providerRoute?.baseUrl,
+            })
+          ) {
+            delete saved.contextWindow;
+            delete saved.contextTokens;
+          }
+          return {
+            ...model,
+            api: model.api ?? saved?.api ?? configured.api,
+            baseUrl: model.baseUrl ?? saved?.baseUrl ?? configured.baseUrl,
+            maxTokensSource: "configured",
+            headers: sanitizeModelHeaders(model.headers),
+          };
+        }),
       };
       providers[providerId] = inherited
-        ? mergeProviderModels(captureProviderSource(inherited, "composed"), current, {
+        ? mergeProviderModels(inherited, current, {
             providerId,
             modelIdMatching: "exact",
             sourceModelFields: sourceFields,
@@ -432,12 +449,14 @@ export class ModelRegistry {
 
   private loadCapturedPluginCatalogs(
     pluginCatalogs: readonly PersistedPluginModelCatalog[],
+    declarations: Record<string, ModelProviderConfig>,
   ): CustomModelsResult {
     let providers: RegistryProviderSources = {};
     const errors: string[] = [];
     for (const pluginCatalog of pluginCatalogs) {
       const result = this.loadCustomModels(
         `sqlite:plugin-model-catalog/${pluginCatalog.pluginId}`,
+        declarations,
         {
           catalogPluginId: pluginCatalog.pluginId,
           contents: pluginCatalog.contents,
@@ -455,6 +474,7 @@ export class ModelRegistry {
 
   private loadCustomModels(
     modelsJsonPath: string,
+    declarations: Record<string, ModelProviderConfig>,
     options: {
       catalogPluginId?: string;
       contents?: string;
@@ -475,6 +495,9 @@ export class ModelRegistry {
         return emptyCustomModelsResult();
       }
 
+      if (options.requireGeneratedCatalog && this.config) {
+        restorePluginModelSources(parsed, declarations);
+      }
       const valid = validateModelsConfig.Check(parsed);
       const invalidCosts = valid ? undefined : omitInvalidModelCosts(parsed);
       if (!valid && !validateModelsConfig.Check(parsed)) {
@@ -556,7 +579,7 @@ export class ModelRegistry {
             }`,
           );
         }
-        const pluginResult = this.loadCapturedPluginCatalogs(pluginCatalogs);
+        const pluginResult = this.loadCapturedPluginCatalogs(pluginCatalogs, declarations);
         sourceProviders = mergeProviderSources(pluginResult.providers, sourceProviders);
         if (pluginResult.error) {
           pluginCatalogErrors.push(

@@ -42,6 +42,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowExpression,
   evaluateWorkflowRunner,
+  runWorkflowCommand,
   runWorkflowShellScript,
   testNodeExecPath,
 } from "./ci-workflow.test-support.js";
@@ -3039,10 +3040,9 @@ ${functions}
     events: () => readFileSync(eventsPath, "utf8").trim().split("\n"),
     outputs,
     summary: () => readFileSync(join(root, "summary"), "utf8"),
-    run: (step: WorkflowStep, env: NodeJS.ProcessEnv = {}) =>
-      spawnSync("bash", ["--noprofile", "--norc", "-c", step.run ?? ""], {
+    run: (step: WorkflowStep, env: NodeJS.ProcessEnv = {}) => {
+      const result = runWorkflowCommand("bash", ["--noprofile", "--norc", "-c", step.run ?? ""], {
         cwd: root,
-        encoding: "utf8",
         timeout: 10_000,
         env: {
           PATH: process.env.PATH,
@@ -3091,7 +3091,14 @@ ${functions}
           ...overrides,
           ...env,
         },
-      }),
+      });
+      if (result.status === null) {
+        throw new Error(
+          `Release publish fixture terminated by signal ${result.signal ?? "unknown"}\n${result.stdout}${result.stderr}`,
+        );
+      }
+      return result;
+    },
   };
 }
 
@@ -3683,6 +3690,9 @@ exit 2
 `,
   );
   writeExecutable(sleepPath, "#!/bin/sh\nexit 0\n");
+  if (existsSync("/usr/bin/shasum")) {
+    writeExecutable(resolve(workdir, "sha256sum"), '#!/bin/sh\nexec /usr/bin/shasum -a 256 "$@"\n');
+  }
   const result = runBash(
     script
       .replaceAll(
@@ -3705,7 +3715,8 @@ exit 2
     calls.push({ args: fields.slice(cursor, cursor + argc), childWorkflowRef, dispatchRunName });
     cursor += argc;
   }
-  return { calls, result };
+  const summary = readOptionalText(env.GITHUB_STEP_SUMMARY);
+  return { calls, result, summary };
 }
 
 function fullReleaseChild(kind: string) {
@@ -6263,6 +6274,16 @@ esac
     expect(result.status, name).toBe(1);
     expect(result.stderr).toContain("Publication requires authenticated P admission");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reports a terminated release fixture with its signal and output",
+    () => {
+      const fixture = createReleasePublishFixture();
+      expect(() => fixture.run({ run: 'printf "fixture-ready\\n"; kill -TERM "$$"' })).toThrow(
+        /signal SIGTERM[\s\S]*fixture-ready/u,
+      );
+    },
+  );
 
   it.each([
     {
@@ -9463,6 +9484,33 @@ test "$package_manager" = "pnpm@12.1.0"
     },
   );
 
+  it.each([
+    ["artifact-docker", "[]", "no exact match observed"],
+    ["plugin-prerelease", "[101,102]", "multiple matches: [101,102]"],
+  ])("records unresolved %s dispatch without reposting", (kind, matches, outcome) => {
+    const child = fullReleaseChild(kind);
+    const { calls, result, summary } = runFullReleaseChildDispatch(child, {
+      MOCK_GH_DISPATCH_ERROR: "HTTP 500: Failed to run workflow dispatch",
+      MOCK_GH_MATCHES: matches,
+    });
+    expect(result.status).toBe(1);
+    expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
+    expect(summary).toContain(`full-release-validation-77-2${child.nonceSuffix}`);
+    const dispatch = calls.find(({ args }) => args[0] === "workflow")!;
+    const request = [
+      "openclaw/openclaw",
+      child.workflow,
+      dispatch.childWorkflowRef,
+      "a".repeat(40),
+      ...dispatch.args.slice(5),
+    ];
+    const digest = createHash("sha256")
+      .update(request.join("\0") + "\0")
+      .digest("hex");
+    expect(summary).toContain(`request SHA256: \`${digest}\``);
+    expect(summary).toContain(outcome);
+  });
+
   it("recovers one ambiguous dispatch by exact name without reposting", () => {
     const { calls, result } = runFullReleaseChildDispatch(FULL_RELEASE_CHILD_DISPATCHES[0], {
       MOCK_GH_DISPATCH_ERROR: "HTTP 500: Failed to run workflow dispatch",
@@ -9532,7 +9580,7 @@ test "$package_manager" = "pnpm@12.1.0"
       "release_execution_plan",
     ];
     expect(decision.uses).toBe(
-      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58",
+      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b",
     );
     expect(drain.uses).toBe(decision.uses);
     expect(decision.with?.mode).toBe("decision");
