@@ -100,6 +100,8 @@ export function createOpenClawIdService(params: {
   let runtime: TunnelRuntime | undefined;
   let authority: OpenClawIdAuthority | undefined;
   let live: Awaited<ReturnType<typeof createLiveAuthority>>["api"] | undefined;
+  let admittedBrowser: ReturnType<NonNullable<typeof live>["browserMembership"]> = null;
+  let browserEffects: OpenClawIdEffects | undefined;
   let loadingAuthority: Promise<OpenClawIdAuthority> | undefined;
   let lastPublish: PublishOutcome | undefined;
   const endpointKeyPin = createEndpointKeyPin();
@@ -198,6 +200,7 @@ export function createOpenClawIdService(params: {
       let revision = current.current()?.client_trust?.revision;
       stopAuthorityChanges = current.onPeopleChanged(() => {
         const trust = current.current()?.client_trust;
+        refreshBrowserChannels();
         if (trust?.delivery && revision !== trust.revision && runtime && enabled()) {
           void publicationRetry
             .request()
@@ -223,7 +226,34 @@ export function createOpenClawIdService(params: {
   const armOwnerExpiry = (owner: OpenClawIdAuthority) =>
     armLocalExpiry(owner, () => stopAuthorityChanges, params.getConfig, ownerExpiry);
 
+  function withdrawBrowserChannels() {
+    const previous = admittedBrowser;
+    admittedBrowser = null;
+    if (!previous) {
+      return;
+    }
+    runtime?.pushMembership(previous.seq, []);
+    if (browserEffects) {
+      try {
+        browserEffects.closeConnections(browserEffects.captureConnections(previous.admitted));
+      } catch {
+        params.log.warn("openclaw-id: Gateway connection closure unconfirmed");
+      }
+    }
+  }
+  function refreshBrowserChannels() {
+    if (!live || !runtime || admittedBrowser?.isCurrent()) {
+      return;
+    }
+    withdrawBrowserChannels();
+    admittedBrowser = live.browserMembership();
+    if (admittedBrowser) {
+      runtime.pushMembership(admittedBrowser.seq, admittedBrowser.admitted);
+    }
+  }
+
   const stopRuntime = async () => {
+    withdrawBrowserChannels();
     appliedKey = undefined;
     lifecycle.abort();
     lifecycle = new AbortController();
@@ -238,7 +268,9 @@ export function createOpenClawIdService(params: {
 
   const pushMembership = async () => {
     const owner = await getAuthority();
-    if (runtime) {
+    if (live) {
+      refreshBrowserChannels();
+    } else if (runtime) {
       const { seq, admitted } = await owner.admittedPeerKeys();
       runtime?.pushMembership(seq, admitted);
     }
@@ -285,13 +317,14 @@ export function createOpenClawIdService(params: {
       sameSettings(runtime.settings, settings) &&
       appliedKey === appliedConfigKey(config)
     ) {
+      refreshBrowserChannels();
       return;
     }
     await stopRuntime();
     try {
       await armOwnerExpiry(await getAuthority());
       unlinkSteps.resume();
-      const keyRefusal = await gatewayKey.refusal();
+      const keyRefusal = live ? undefined : await gatewayKey.refusal();
       if (keyRefusal) {
         status = { state: "keys_refused", key: "gateway", reason: keyRefusal };
         ownerAttention.observeStatus(status);
@@ -301,15 +334,24 @@ export function createOpenClawIdService(params: {
         return;
       }
       await getEffects();
-      await publishTokenBindings();
+      if (!live) {
+        await publishTokenBindings();
+      }
       const { startTunnelRuntime } = await import("./tunnel-runtime.js");
       homeRelayUrl = settings.relayUrl;
       const runtimeSignal = lifecycle.signal;
+      const browser = live;
+      admittedBrowser = browser?.browserMembership() ?? null;
       runtime = await startTunnelRuntime({
         settings,
         gatewayServer: params.getGatewayServer,
-        membership: await (await getAuthority()).admittedPeerKeys(),
-        boundEndpointKey: () => endpointKeyPin.read(authority?.current()),
+        membership: browser
+          ? { seq: admittedBrowser?.seq ?? 0, admitted: admittedBrowser?.admitted ?? [] }
+          : await owner.admittedPeerKeys(),
+        boundEndpointKey: () =>
+          browser
+            ? owner.current()?.client_trust?.delivery?.accepted?.serverKey
+            : endpointKeyPin.read(authority?.current()),
         log: params.log,
         onStatus: (tunnel) => {
           if (runtimeSignal.aborted) {
@@ -326,14 +368,19 @@ export function createOpenClawIdService(params: {
           status = openClawIdTunnelStatus(tunnel);
           ownerAttention.observeStatus(status);
         },
-        handleApi: handleTunnelApi,
+        ...(browser
+          ? { answerBrowserChannel: browser.answerBrowserChannel }
+          : { handleApi: handleTunnelApi }),
       });
+      refreshBrowserChannels();
       status = openClawIdTunnelStatus(runtime.supervisor.status());
       ownerAttention.observeStatus(status);
       appliedKey = appliedConfigKey(config);
-      await startMailbox();
-      await revokeBoundTokens(await (await getAuthority()).orphanedTokens());
-      await reconcileNodePairings();
+      if (!browser) {
+        await startMailbox();
+        await revokeBoundTokens(await owner.orphanedTokens());
+        await reconcileNodePairings();
+      }
       void publicationRetry
         .start()
         .catch((error: unknown) =>
@@ -629,6 +676,9 @@ export function createOpenClawIdService(params: {
   };
 
   const checkClawName = async (channel: Channel | undefined, request: ClawNameRequest) => {
+    if (params.v2) {
+      return refusal("not_available", "Use OpenClaw ID v2 setup");
+    }
     const signal = lifecycle.signal;
     const config = params.getConfig();
     const { checkClawName: check } = await import("./claw-name-check.js");
@@ -657,7 +707,7 @@ export function createOpenClawIdService(params: {
     ...params,
     getAuthority,
     gatewayKey,
-    enabled,
+    enabled: () => !params.v2 && enabled(),
     restartRemoteAccess: () =>
       (queue = queue.then(restartForRebind, restartForRebind)).then(() => status),
   };
@@ -667,6 +717,7 @@ export function createOpenClawIdService(params: {
   localPrincipals.publish();
 
   return {
+    refreshBrowserChannels,
     async liveAuthority() {
       if (!params.v2 || !enabled()) {
         return null;
@@ -681,6 +732,14 @@ export function createOpenClawIdService(params: {
     },
     bindEffects(load: () => Promise<OpenClawIdEffects>): void {
       loadEffects = load;
+      if (params.v2) {
+        void getEffects()
+          ?.then((effects) => {
+            browserEffects = effects;
+          })
+          .catch(() => params.log.warn("openclaw-id: connection effects unavailable"));
+        return;
+      }
       void reconcileNodePairings().catch((error: unknown) =>
         params.log.warn(`openclaw-id: could not reconcile node pairings: ${String(error)}`),
       );
@@ -735,6 +794,9 @@ export function createOpenClawIdService(params: {
       enrollmentCode?: string,
       guard?: () => void,
     ): Promise<(AuthorityAccepted & { publication?: PublishOutcome }) | AuthorityRefusal> {
+      if (params.v2) {
+        return refusal("not_available", "Use OpenClaw ID v2 setup");
+      }
       const kSrv = runningServerKey();
       if (!kSrv) {
         return refusal("tunnel_not_running", "the tunnel is not running yet");
@@ -757,7 +819,9 @@ export function createOpenClawIdService(params: {
       return { ...result, ...(publication ? { publication } : {}) };
     },
 
-    rebind: rebindOwner.run,
+    rebind: params.v2
+      ? async () => refusal("not_available", "Legacy rebind is unavailable in OpenClaw ID v2")
+      : rebindOwner.run,
 
     async resetImpact(channel: Channel | undefined) {
       if (channel !== "local_operator") {
@@ -769,7 +833,13 @@ export function createOpenClawIdService(params: {
       return (await createdAuthority()).resetImpact(params.scheduledWorkImpact);
     },
 
-    unlink: unlinkSteps,
+    unlink: params.v2
+      ? {
+          ...unlinkSteps,
+          run: async () =>
+            refusal("not_available", "Legacy unlink is unavailable in OpenClaw ID v2"),
+        }
+      : unlinkSteps,
 
     async publish(enrollmentCode?: string): Promise<PublishOutcome | undefined> {
       return await publicationRetry.publishAdopted(() => publish(enrollmentCode));

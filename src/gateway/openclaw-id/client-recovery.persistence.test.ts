@@ -59,7 +59,11 @@ import {
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
-import type { LiveAuthorityInputs } from "./live-authority.js";
+import type {
+  BrowserChannelStart,
+  BrowserChannelAdmission,
+  LiveAuthorityInputs,
+} from "./live-authority.js";
 import { createOpenClawIdService } from "./service.js";
 import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
@@ -1211,13 +1215,24 @@ it("rechecks complete inventory at SQLite admission and leaves all registrations
   expect(await recovery.prepareBinding()).toBeNull();
 });
 
+type RuntimeStart = Parameters<typeof import("./tunnel-runtime.js").startTunnelRuntime>[0] & {
+  answerBrowserChannel?: (
+    start: BrowserChannelStart,
+  ) => Promise<{ challenge: Bytes; finish(frame: Bytes): Promise<BrowserChannelAdmission> } | null>;
+};
+const tunnel = vi.hoisted(() => ({ push: vi.fn(), start: vi.fn<(input: RuntimeStart) => void>() }));
 vi.mock("./tunnel-runtime.js", () => ({
-  startTunnelRuntime: async ({ settings }: { settings: unknown }) => ({
-    settings,
-    supervisor: { status: () => ({ state: "running", endpointKey: peer(1) }) },
-    pushMembership: vi.fn(),
-    stop: async () => {},
-  }),
+  startTunnelRuntime: async (input: RuntimeStart) => {
+    tunnel.start(input);
+    return {
+      settings: input.settings,
+      supervisor: {
+        status: () => ({ state: "running", endpointKey: input.boundEndpointKey() ?? peer(1) }),
+      },
+      pushMembership: tunnel.push,
+      stop: async () => {},
+    };
+  },
 }));
 function peer(n: number): IrohEndpointKey {
   return `iroh:${n.toString(16).padStart(2, "0").repeat(32)}`;
@@ -1746,16 +1761,24 @@ function liveFixture(stateDir: string) {
       },
     },
   };
+  let discovery = true;
   const open = () =>
     createOpenClawIdService({
       v2: inputs,
       getStateDir: () => stateDir,
       getGatewayServer: () => undefined,
-      getConfig: () => ({ enabled: true, discoveryUrl: "https://example.test" }),
+      getConfig: () => ({
+        enabled: true,
+        relayUrl: "https://relay.example.test",
+        discoveryUrl: discovery ? "https://example.test" : undefined,
+      }),
       log: { info: vi.fn(), warn: vi.fn() },
     });
   return {
     open,
+    discovery: (value: boolean) => {
+      discovery = value;
+    },
     rotate: () => {
       instance = Symbol("reacquired");
     },
@@ -1847,12 +1870,36 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(await held.commitDevice(connection, request.operationId, response)).toBe(false);
     const live = (await restart())!;
     expect(live.status()?.revision).toBe(2);
+    const capture = vi.fn(() => ["browser"]);
+    const close = vi.fn();
+    service.bindEffects(async () => ({
+      captureConnections: capture,
+      closeConnections: close,
+      revokeDeviceTokens: async () => [],
+      removeNodePairings: async () => {},
+    }));
+    f.discovery(false);
+    tunnel.push.mockClear();
+    tunnel.start.mockClear();
+    await service.reconcileRuntimePolicy();
+    expect(tunnel.start).toHaveBeenCalledOnce();
+    const runtime = tunnel.start.mock.calls[0]![0];
+    expect(runtime.boundEndpointKey()).toBe(peer(18));
+    expect(runtime.membership.admitted).toEqual([]);
+    expect(runtime.handleApi).toBeUndefined();
+    expect(runtime.answerBrowserChannel).toBe(live.answerBrowserChannel);
+    expect(await service.prepareLink("local_operator", {})).toMatchObject({
+      ok: false,
+      code: "not_available",
+    });
+    f.discovery(true);
     const transport = { clientKey: peer(19), serverKey: peer(18), channelBinding: randomBytes(32) };
     const probe = { ...transport, hello: randomBytes(32) };
     expect(await live.answerBrowserChannel(probe)).toBeNull();
     expect(await service.publish()).toMatchObject({ state: "failed" });
     expect(await live.answerBrowserChannel(probe)).toBeNull();
     expect(await service.publish()).toMatchObject({ state: "published" });
+    expect(tunnel.push).toHaveBeenLastCalledWith(2, [peer(19)]);
     const published = (await readStoredClaw())!.client_trust!;
     const route = {
       serverKey: transport.serverKey,
@@ -1880,7 +1927,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     f.map(peer(19));
     const start = async () => {
       const client = await browser();
-      const gateway = (await live.answerBrowserChannel({ ...transport, hello: client.hello }))!;
+      const gateway = (await runtime.answerBrowserChannel!({ ...transport, hello: client.hello }))!;
       const frame = await client.respond(gateway.challenge);
       return { client, gateway, frame };
     };
@@ -1916,9 +1963,29 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     const renewed = await start();
     const session = await renewed.gateway.finish(renewed.frame);
     f.release();
+    service.refreshBrowserChannels();
+    expect(tunnel.push).toHaveBeenLastCalledWith(2, []);
+    expect(capture).toHaveBeenCalledWith([peer(19)]);
+    expect(close).toHaveBeenCalledWith(["browser"]);
     expect(session.isCurrent()).toBe(false);
     expect(await live.answerBrowserChannel(probe)).toBeNull();
     f.rotate();
+    service.refreshBrowserChannels();
+    expect(tunnel.push).toHaveBeenLastCalledWith(2, [peer(19)]);
+    tunnel.push.mockClear();
+    f.rotate();
+    service.refreshBrowserChannels();
+    expect(tunnel.push.mock.calls).toEqual([
+      [2, []],
+      [2, [peer(19)]],
+    ]);
+    f.discovery(false);
+    await restart();
+    await service.reconcileRuntimePolicy();
+    expect(tunnel.start.mock.calls.at(-1)?.[0].membership).toEqual({
+      seq: 2,
+      admitted: [peer(19)],
+    });
     expect(session.isCurrent()).toBe(false);
 
     const stored = (await readStoredClaw())!;
