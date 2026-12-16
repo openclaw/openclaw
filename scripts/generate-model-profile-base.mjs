@@ -570,7 +570,7 @@ const profileSources = /** @type {const} */ ([
   [
     "INWORLD_SPEECH",
     "extensions/inworld/model-profiles/speech.yml",
-    { provider: "inworld", task: "speech-synthesis" },
+    { provider: "inworld", task: "speech-synthesis", outputFormats: ["mp3", "opus"] },
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5",
