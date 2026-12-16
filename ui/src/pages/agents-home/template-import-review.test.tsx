@@ -181,6 +181,9 @@ describe("shared local Template review", () => {
     expect(view.queryByRole("button", { name: /Workspace files|Plugins/ })).toBeNull();
     view.getByRole("button", { name: /MCP servers/ }).click();
     flush();
+    expect(
+      view.getByText("These servers let the agent use tools from other services."),
+    ).toBeTruthy();
     view.getByRole("button", { name: "reports" }).click();
     flush();
     expect(view.getByText("Headers to fill in").nextElementSibling?.textContent).toBe("X-Key");

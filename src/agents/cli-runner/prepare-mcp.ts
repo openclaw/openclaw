@@ -2,6 +2,8 @@ import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js
 import { ensureMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-runtime.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
+import { NODE_CLAUDE_SKILLS_CAPABILITY } from "../../infra/node-claude-skill-protocol.js";
+import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
@@ -87,10 +89,10 @@ export async function prepareCliMcpToolProjection(
   },
 ) {
   const requestedToolsAllow =
-    options.runtimeToolsAllowPolicy ?? params.cliToolAvailability?.openClaw;
+    options.runtimeToolsAllowPolicy ?? params.cliToolAvailability?.openClaw.slice();
   const context =
     requestedToolsAllow !== undefined
-      ? { ...options.context, toolsAllow: [...requestedToolsAllow] }
+      ? { ...options.context, toolsAllow: requestedToolsAllow }
       : options.context;
   const resolveTools =
     options.runtimeToolsAllowPolicy !== undefined
@@ -105,7 +107,7 @@ export async function prepareCliMcpToolProjection(
   const needsSandbox =
     options.defaultMediatedToolNames?.some(isCoreCodingSurfaceToolName) ||
     requestedToolsAllow === undefined ||
-    applyEmbeddedAttemptToolsAllow(filesystemTools, [...requestedToolsAllow]).length > 0;
+    applyEmbeddedAttemptToolsAllow(filesystemTools, requestedToolsAllow).length > 0;
   const sandboxStatus = needsSandbox
     ? await resolveSandboxRuntimeStatusAsync({
         cfg: options.scope.cfg,
@@ -199,7 +201,10 @@ export function resolveCliMcpToolOwnership(
       options.nodePlacement &&
       !options.skipPreparation &&
       run.disableTools !== true &&
-      run.skillLibraryAuthoring !== undefined,
+      run.skillLibraryAuthoring !== undefined &&
+      getInProcessGatewayRequestContext()
+        ?.nodeRegistry.get(run.sessionEntry?.execNode?.trim() ?? "")
+        ?.caps.includes(NODE_CLAUDE_SKILLS_CAPABILITY) !== false,
   };
 }
 

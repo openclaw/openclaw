@@ -375,18 +375,18 @@
 
     padding-inline-end: var(--chat-composer-editor-inset-inline);
     scrollbar-gutter: auto;
-  }
 
-  .agent-chat__composer-combobox > textarea:where([data-composer-scrollable]) {
-    padding-inline-end: calc(var(--chat-composer-editor-inset-inline) - var(--scrollbar-size));
-    scrollbar-gutter: stable;
-  }
+    &:where([data-composer-scrollable]) {
+      padding-inline-end: calc(var(--chat-composer-editor-inset-inline) - var(--scrollbar-size));
+      scrollbar-gutter: stable;
+    }
 
-  .agent-chat__composer-combobox > textarea::-webkit-scrollbar-track {
-    margin-block-start: max(
-      0px,
-      calc(var(--chat-composer-radius) - var(--chat-composer-editor-inset-block))
-    );
+    &::-webkit-scrollbar-track {
+      margin-block-start: max(
+        0px,
+        calc(var(--chat-composer-radius) - var(--chat-composer-editor-inset-block))
+      );
+    }
   }
 }
 
@@ -852,19 +852,19 @@
 .agent-chat__input .chat-send-btn--voice {
   background: transparent;
   color: var(--icon-interactive, var(--text));
-}
 
-.agent-chat__input .chat-send-btn--voice:not(:disabled, [aria-disabled="true"]) {
-  color: var(--chat-composer-secondary, var(--text));
-}
+  &:not(:disabled, [aria-disabled="true"]) {
+    color: var(--chat-composer-secondary, var(--text));
+  }
 
-.agent-chat__input .chat-send-btn--voice:disabled {
-  background: transparent;
-}
+  &:disabled {
+    background: transparent;
+  }
 
-.agent-chat__input .chat-send-btn--voice:hover:not(:disabled) {
-  background: var(--chat-composer-hover);
-  color: var(--text-strong);
+  &:hover:not(:disabled) {
+    background: var(--chat-composer-hover);
+    color: var(--text-strong);
+  }
 }
 
 .chat-send-btn--voice {
@@ -1071,16 +1071,14 @@
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
-  }
 
-  .agent-chat__input:where(:not([data-mobile-composer="true"] *)):has(.chat-attachments-preview) {
-    padding-block-start: var(--chat-attachment-hit-slop);
-  }
+    &:has(.chat-attachments-preview) {
+      padding-block-start: var(--chat-attachment-hit-slop);
+    }
 
-  .agent-chat__input:where(:not([data-mobile-composer="true"] *)):has(
-      .agent-chat__attach-menu[open]
-    ) {
-    overflow: visible;
+    &:has(.agent-chat__attach-menu[open]) {
+      overflow: visible;
+    }
   }
 
   .agent-chat__composer-footer:where(:not([data-mobile-composer="true"] *)) {

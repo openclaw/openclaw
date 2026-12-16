@@ -156,6 +156,26 @@ it.each([
   );
 });
 
+it("requires compact Tool Search defaults on the built-in base", async () => {
+  files.clear();
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(baseSource, { ...base, spec: baseSpec });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Missing compact Tool Search defaults",
+  );
+});
+
+it("rejects compact presets that would be ignored on a built-in leaf", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(source, { ...profile, spec: { ...profile.spec, "openclaw.ai": base.spec["openclaw.ai"] } });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Only openclaw/base can declare compact Tool Search defaults",
+  );
+});
+
 it("requires the OpenAI GPT child to inherit the shared prompt", async () => {
   files.clear();
   const source = "extensions/openai/model-profiles/gpt-5.yml";
@@ -193,6 +213,7 @@ it.each([
   ["vllm", "nemotron-3-super", "high"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
+  ["meta", "muse-spark-standard", "max"],
 ])("rejects %s/%s when the provider would discard %s", async (plugin, name, level) => {
   files.clear();
   setBuiltinLevel(plugin, name, level);

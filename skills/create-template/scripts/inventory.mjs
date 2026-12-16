@@ -395,7 +395,7 @@ function copyConnection(name, server) {
     if (/^uvx?(?:\.exe)?$/i.test(server.command)) {
       return `Skipped the ${name} connection because its package version couldn’t be verified.`;
     }
-    if (isTemplatePackageManagerArtifactPinned(server.command, args) === false) {
+    if (isTemplatePackageManagerArtifactPinned(server.command, args, "capture") === false) {
       return `Skipped the ${name} connection. Specify an exact package version to include it.`;
     }
     return {
