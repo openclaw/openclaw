@@ -905,6 +905,13 @@ extension OpenClawSnapshotUITests {
             allow.tap()
             self.waitForHittable(true, of: send)
             XCTAssertLessThan(cancel.frame.maxX, send.frame.minX)
+            XCTAssertEqual(send.frame.width, 44, accuracy: 1)
+            XCTAssertEqual(send.frame.height, send.frame.width, accuracy: 1)
+            XCTAssertEqual(send.frame.midY, cancel.frame.midY, accuracy: 1)
+            let timer = app.staticTexts["Recording"]
+            XCTAssertTrue(timer.waitForExistence(timeout: 5))
+            XCTAssertEqual(send.frame.midY, timer.frame.midY, accuracy: 1)
+            XCTAssertLessThan(timer.frame.maxX, send.frame.minX)
             cancel.tap()
             XCTAssertTrue(mic.waitForExistence(timeout: 8))
             XCTAssertFalse(app.buttons["Stop response"].exists)

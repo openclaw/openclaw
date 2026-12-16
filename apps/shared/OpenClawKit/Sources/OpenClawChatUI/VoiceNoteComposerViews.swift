@@ -54,13 +54,24 @@ private struct VoiceNoteMeter: View {
             .fill(OpenClawChatTheme.danger)
             .frame(width: 9, height: 9)
 
+        #if os(iOS)
+        ChatDictationWaveform(phase: .listening) { self.recorder.level }
+            .frame(maxWidth: .infinity)
+        #else
         TalkWaveformView(phase: .listening(level: self.recorder.level, speechActive: false))
             .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
             .accessibilityLabel("Recording")
+        #endif
 
-        Text(openClawVoiceNoteDurationLabel(self.recorder.elapsedSeconds))
+        let duration = openClawVoiceNoteDurationLabel(self.recorder.elapsedSeconds)
+        Text(duration)
             .font(OpenClawChatTypography.mono(size: 13, relativeTo: .footnote))
             .foregroundStyle(.secondary)
+            #if os(iOS)
+            .fixedSize()
+            .accessibilityLabel("Recording")
+            .accessibilityValue(Text(duration))
+            #endif
     }
 }
 
@@ -108,10 +119,10 @@ struct PhoneVoiceNoteRecordingRow: View {
                     isEnabled: enabled,
                     isReplyRunning: false,
                     keepsReply: true,
-                    fill: OpenClawChatTheme.accent,
-                    disabledFill: OpenClawChatTheme.accent.opacity(0.4),
-                    ink: .white.opacity(enabled ? 1 : 0.7),
-                    borderOpacity: enabled ? 0.18 : 0,
+                    fill: CleanChatComposerMetrics.sendFill,
+                    disabledFill: CleanChatComposerMetrics.disabledSendFill,
+                    ink: CleanChatComposerMetrics.sendInk(enabled: enabled),
+                    borderOpacity: CleanChatComposerMetrics.sendBorderOpacity(enabled: enabled),
                     queueModes: [],
                     action: { _ in self.send() }),
                 stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
@@ -119,6 +130,7 @@ struct PhoneVoiceNoteRecordingRow: View {
                 sessionKey: self.sessionKey,
                 controlSize: CleanChatComposerMetrics.controlTouchSize,
                 visualSize: CleanChatComposerMetrics.primaryVisualSize)
+                .fixedSize()
                 .accessibilityLabel("Send voice note")
                 .accessibilityIdentifier("chat-voice-note-send")
         }
