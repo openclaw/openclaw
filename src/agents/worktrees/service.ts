@@ -146,6 +146,7 @@ export class ManagedWorktreeService {
   private readonly cleanupDeferrals: WorktreeCleanupDeferrals = new Map();
   private readonly orphanCleanup: WorktreeOrphanCleanup = { failures: new Map() };
   private readonly retiredTemplateCursor: RetiredWorktreeTemplateCursor = {};
+  private artifactSweeps = 0;
   readonly maintainGit: ReturnType<typeof createWorktreeGitMaintenance>;
 
   constructor(options: ServiceOptions = {}) {
@@ -870,6 +871,33 @@ export class ManagedWorktreeService {
     progress: WorktreeGcProgress,
     now: number,
   ): Promise<void> {
+    const commitGuard = () => {
+      params.signal?.throwIfAborted();
+      params.commitGuard?.();
+    };
+    const collectTemplates = async () => {
+      try {
+        await collectRetiredWorktreeTemplates(
+          this.env,
+          {
+            signal: params.signal,
+            commitGuard,
+            admitRemoval: params.admitOrphanRemoval,
+            beforeRemoval: params.beforeOrphanRemoval,
+            cursor: this.retiredTemplateCursor,
+          },
+          (error, id) => progress.error("templates", error, id),
+        );
+      } catch (error) {
+        commitGuard();
+        progress.error("templates", error);
+        log.warn(`retired worktree template cleanup deferred: ${String(error)}`);
+      }
+    };
+    const templatesFirst = this.artifactSweeps++ % 2 === 0;
+    if (templatesFirst) {
+      await collectTemplates();
+    }
     const result = await collectRetiredWorktreeArtifacts({
       env: this.env,
       getConfig: this.getConfig,
@@ -885,26 +913,8 @@ export class ManagedWorktreeService {
       automatic: params.automatic,
     });
     Object.assign(progress.result, result);
-    const commitGuard = () => {
-      params.signal?.throwIfAborted();
-      params.commitGuard?.();
-    };
-    try {
-      await collectRetiredWorktreeTemplates(
-        this.env,
-        {
-          signal: params.signal,
-          commitGuard,
-          admitRemoval: params.admitOrphanRemoval,
-          beforeRemoval: params.beforeOrphanRemoval,
-          cursor: this.retiredTemplateCursor,
-        },
-        (error, id) => progress.error("templates", error, id),
-      );
-    } catch (error) {
-      commitGuard();
-      progress.error("templates", error);
-      log.warn(`retired worktree template cleanup deferred: ${String(error)}`);
+    if (!templatesFirst) {
+      await collectTemplates();
     }
   }
 

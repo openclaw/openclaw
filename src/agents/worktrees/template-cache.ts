@@ -36,6 +36,7 @@ import {
 } from "./preparation-timing.js";
 import {
   deleteTemplateAsync,
+  hasTemplatesAsync,
   listTemplatesAsync,
   hasTemplateReadersAsync,
   retainTemplateReaderAsync,
@@ -207,7 +208,10 @@ async function collectTemplate(
 }
 
 type TemplateSortKey = Pick<WorktreeTemplateRecord, "lastUsedAt" | "createdAt" | "id">;
-export type RetiredWorktreeTemplateCursor = { after?: TemplateSortKey };
+export type RetiredWorktreeTemplateCursor = {
+  missing?: TemplateSortKey;
+  present?: TemplateSortKey;
+};
 
 const sortsAfter = (record: TemplateSortKey, cursor: TemplateSortKey) =>
   record.lastUsedAt !== cursor.lastUsedAt
@@ -230,59 +234,64 @@ export async function collectRetiredWorktreeTemplates(
   },
   onError?: (error: unknown, id: string) => void,
 ): Promise<void> {
-  if (admitRemoval && !(await admitRemoval(true))) {
+  if (
+    !(await hasTemplatesAsync(env, options.commitGuard, options.workerAuthority)) ||
+    (admitRemoval && !(await admitRemoval(true)))
+  ) {
     return;
   }
   const records = (
     await listTemplatesAsync(env, options.commitGuard, options.workerAuthority)
   ).filter(isRetiredTemplate);
-  const after = cursor.after;
-  const start = after
-    ? Math.max(
-        0,
-        records.findIndex((record) => sortsAfter(record, after)),
-      )
-    : 0;
-  let physicalDeferred = false;
-  for (const record of [...records.slice(start), ...records.slice(0, start)]) {
-    try {
-      options.signal?.throwIfAborted();
-      options.commitGuard();
-      if (admitRemoval && !(await admitRemoval(true))) {
-        break;
-      }
-      const alreadyRemoved = !(await worktreePathExists(record.path).catch(() => true));
-      if (!alreadyRemoved) {
-        if (
-          physicalDeferred ||
-          (await hasTemplateReadersAsync(
-            env,
-            record.id,
-            options.commitGuard,
-            options.workerAuthority,
-          ))
-        ) {
+  for (const [kind, alreadyRemoved] of [
+    ["missing", true],
+    ["present", false],
+  ] as const) {
+    const after = cursor[kind];
+    const start = after
+      ? Math.max(
+          0,
+          records.findIndex((record) => sortsAfter(record, after)),
+        )
+      : 0;
+    for (const record of [...records.slice(start), ...records.slice(0, start)]) {
+      try {
+        options.signal?.throwIfAborted();
+        options.commitGuard();
+        if (admitRemoval && !(await admitRemoval(true))) {
+          return;
+        }
+        if ((await worktreePathExists(record.path).catch(() => true)) === alreadyRemoved) {
           continue;
         }
-        if (admitRemoval && !(await admitRemoval(false))) {
-          physicalDeferred = true;
-          continue;
+        if (!alreadyRemoved) {
+          if (
+            await hasTemplateReadersAsync(
+              env,
+              record.id,
+              options.commitGuard,
+              options.workerAuthority,
+            )
+          ) {
+            continue;
+          }
+          if (admitRemoval && !(await admitRemoval(false))) {
+            break;
+          }
         }
-      }
-      if (!physicalDeferred) {
-        cursor.after = {
+        cursor[kind] = {
           lastUsedAt: record.lastUsedAt,
           createdAt: record.createdAt,
           id: record.id,
         };
+        await beforeRemoval?.(alreadyRemoved);
+        await collectTemplate(env, record, options, isRetiredTemplate);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        options.commitGuard();
+        onError?.(error, record.id);
+        log.warn(`retired worktree template cleanup failed: ${String(error)}`);
       }
-      await beforeRemoval?.(alreadyRemoved);
-      await collectTemplate(env, record, options, isRetiredTemplate);
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      options.commitGuard();
-      onError?.(error, record.id);
-      log.warn(`retired worktree template cleanup failed: ${String(error)}`);
     }
   }
 }

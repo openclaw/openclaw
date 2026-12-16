@@ -336,7 +336,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       const result = await service.collectArtifacts({ admitOrphanRemoval });
 
       expect(result.failedCount).toBe(0);
-      expect(admitOrphanRemoval.mock.calls).toEqual([[true], [true], [true]]);
+      expect(admitOrphanRemoval.mock.calls.flat()).not.toContain(false);
       expect(events).toEqual([
         `reader ${held.id} refused`,
         `reader ${idle.id} held`,
@@ -466,6 +466,101 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     await service.collectArtifacts({ admitOrphanRemoval: () => true });
     expect((await listTemplatesAsync(env)).map(({ id }) => id)).toEqual([generations[2]!.id]);
+  });
+
+  it("advances retired templates and checkouts when either uses a whole sweep budget", async () => {
+    let clock = Date.now();
+    const generations = [];
+    for (let index = 0; index < 2; index++) {
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey: `commit-${index}`,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: `commit-${index}`,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+      });
+      await template!.release();
+      generations.push(template!);
+    }
+    await fs.rm(generations[0]!.path, { recursive: true, force: true });
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    for (const suffix of ["a", "b", "c", "d", "e", "f"]) {
+      await fs.mkdir(
+        path.join(parent, `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`),
+        { recursive: true },
+      );
+    }
+    const sweep = () => {
+      let budget = 3;
+      return service.collectArtifacts({ admitOrphanRemoval: () => budget-- > 0 });
+    };
+    const templateIds = async () => (await listTemplatesAsync(env)).map(({ id }) => id);
+
+    const first = await sweep();
+    expect(await templateIds()).toEqual([generations[1]!.id]);
+    expect(first.orphansDeleted).toBe(0);
+    expect((await sweep()).orphansDeleted).toBe(1);
+    expect((await sweep()).orphansDeleted).toBe(1);
+    expect(await fs.readdir(parent)).toHaveLength(4);
+  });
+
+  it("resumes missing-template cleanup past a failure while physical removal is deferred", async () => {
+    let clock = Date.now();
+    const generations = [];
+    for (let index = 0; index < 4; index++) {
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey: `commit-${index}`,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: `commit-${index}`,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+      });
+      await template!.release();
+      generations.push(template!);
+    }
+    const [deferred, failing, healthy] = generations;
+    for (const template of [failing!, healthy!]) {
+      await fs.rm(template.path, { recursive: true, force: true });
+    }
+    const deleteRow = templateRegistry.deleteTemplateAsync;
+    vi.spyOn(templateRegistry, "deleteTemplateAsync").mockImplementation(async (...args) => {
+      if (args[1] === failing!.id) {
+        throw new Error("synthetic registry failure");
+      }
+      return await deleteRow(...args);
+    });
+    const sweep = () => {
+      let budget = 3;
+      return service.collectArtifacts({
+        admitOrphanRemoval: (alreadyRetired) => alreadyRetired && budget-- > 0,
+      });
+    };
+    try {
+      expect((await sweep()).failedCount).toBe(1);
+      expect((await listTemplatesAsync(env)).map(({ id }) => id)).toContain(healthy!.id);
+
+      await sweep();
+
+      const remaining = (await listTemplatesAsync(env)).map(({ id }) => id);
+      expect(remaining).not.toContain(healthy!.id);
+      expect(remaining).toEqual(expect.arrayContaining([deferred!.id, failing!.id]));
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
