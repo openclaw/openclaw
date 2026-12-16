@@ -3,7 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveShardPlans, runShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
-import type { NodeTestVolumeContext } from "../../scripts/lib/ci-node-test-plan.mts";
+import {
+  prepareNodeTestVolumes,
+  type NodeTestShard,
+  type NodeTestVolumeContext,
+} from "../../scripts/lib/ci-node-test-plan.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -30,7 +34,10 @@ function plan(targets: string[], volumeContext?: NodeTestVolumeContext) {
   );
 }
 
-function context(jobs: Job[]): NodeTestVolumeContext {
+function context(
+  jobs: Job[],
+  pretestBuildMode?: Job["pretestBuildMode"],
+): Omit<NodeTestVolumeContext, "fullPlan"> & { fullPlan: (config: string) => NodeTestShard[] } {
   return {
     revision: "a".repeat(40),
     runtimePolicy: "bun-all",
@@ -40,6 +47,9 @@ function context(jobs: Job[]): NodeTestVolumeContext {
       includePrExemptRuntimeTests: true,
     },
     fullPlan: (config) => {
+      if (config !== runtimeConfig && config !== infraConfig) {
+        return [];
+      }
       const group = jobs
         .flatMap((job) => job.groups ?? [])
         .find((entry) => entry.configs.includes(config));
@@ -47,6 +57,7 @@ function context(jobs: Job[]): NodeTestVolumeContext {
         {
           checkName: "full-volume-fixture",
           shardName: "full-volume-fixture",
+          pretestBuildMode,
           configs: [config],
           groups: [
             {
@@ -128,7 +139,7 @@ it.each([
   "retains $kind volumes after private QA setup and rejects a missing prerequisite",
   async ({ kind, target, targets }) => {
     const original = plan(targets);
-    const jobs = plan(targets, context(original));
+    const jobs = plan(targets, context(original, "private-qa"));
     expect(stripVolumes(jobs)).toEqual(original);
     const job = expectDefined(
       jobs.find(
@@ -180,4 +191,72 @@ it("keeps ordinary runtime volumes separate from private QA profiles", async () 
   expect(await report(job, directTarget, "1")).toEqual([
     expect.objectContaining({ full: null, selected: null, profile: null }),
   ]);
+});
+
+it("excludes ordinary full-plan jobs from private QA denominators", async () => {
+  const targets = [directTarget, privateTarget];
+  const original = plan(targets);
+  const ordinary = context(original);
+  const unmatched = plan(targets, ordinary);
+  const directJob = (jobs: Job[]) =>
+    expectDefined(
+      jobs.find((job) => job.targets?.includes(directTarget)),
+      "private QA direct job",
+    );
+  expect(await report(directJob(unmatched), directTarget, "1")).toEqual([
+    expect.objectContaining({ full: null, selected: expect.objectContaining({ count: 1 }) }),
+  ]);
+  const prepared = context(original, "private-qa");
+  const mixed = plan(targets, {
+    ...prepared,
+    fullPlan: (config) => [
+      ...ordinary.fullPlan(config),
+      ...prepared.fullPlan(config).map((job) =>
+        Object.assign({}, job, {
+          groups: job.groups?.map((group) =>
+            Object.assign({}, group, { includePatterns: [directTarget] }),
+          ),
+        }),
+      ),
+    ],
+  });
+  expect(await report(directJob(mixed), directTarget, "1")).toEqual([
+    expect.objectContaining({
+      full: expect.objectContaining({ count: 1 }),
+      selected: expect.objectContaining({ count: 1 }),
+    }),
+  ]);
+  expect(stripVolumes(mixed)).toEqual(original);
+});
+
+it("preserves explicit job and group prerequisite overrides in full profiles", () => {
+  const ordinary = context([]);
+  const selected = {
+    configs: [runtimeConfig],
+    shard_name: "selected",
+    includePatterns: [directTarget],
+    requiresDist: false,
+    runner: "ubuntu-24.04",
+  };
+  for (const clearGroup of [false, true]) {
+    const describe = prepareNodeTestVolumes({
+      ...ordinary,
+      environment: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" },
+      fullPlan: (config) =>
+        ordinary.fullPlan(config).map((job) =>
+          Object.assign({}, job, {
+            pretestBuildMode: clearGroup ? ("private-qa" as const) : undefined,
+            env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" },
+            groups: job.groups?.map((group) =>
+              Object.assign({}, group, {
+                env: clearGroup ? { OPENCLAW_E2E_USE_PREBUILT_DIST: "" } : undefined,
+              }),
+            ),
+          }),
+        ),
+    });
+    const entry = expectDefined(describe(selected).entries[0], "selected profile");
+    expect(entry.selected?.count).toBe(1);
+    expect(entry.full?.count ?? null).toBe(clearGroup ? null : 2);
+  }
 });
