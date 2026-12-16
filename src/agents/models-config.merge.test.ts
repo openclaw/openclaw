@@ -105,6 +105,40 @@ describe("models-config merge", () => {
     expect(added.thinkingLevelMap).toEqual(authored);
   });
 
+  it("keeps catalog facts across regions in one declared endpoint class", async () => {
+    const { createPluginMetadataSnapshotFixture } =
+      await import("../plugins/plugin-metadata.test-support.js");
+    const { withPluginRuntimeGenerationScope } =
+      await import("../plugins/runtime/generation-scope.js");
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          providers: ["fixture"],
+          providerEndpoints: [
+            { endpointClass: "modelstudio-native", baseUrls: [configUrl, agentUrl] },
+          ],
+        },
+      ],
+    });
+    const facts = { parameterCount: 4_000_000_000, family: "meta" };
+    const catalog = provider({ models: [model(facts)] });
+    withPluginRuntimeGenerationScope({ metadataSnapshot }, () => {
+      for (const models of [[], [model()]]) {
+        const regional = provider({ baseUrl: agentUrl, models });
+        expect(merge.mergeProviderModels(catalog, regional).models[0]).toMatchObject(facts);
+        const saved = merge.mergeWithExistingProviderSecrets({
+          declarations: { fixture: provider({ models }) },
+          nextProviders: { fixture: catalog },
+          existingProviders: { fixture: regional },
+          secretRefManagedProviders: new Set(),
+        }).fixture;
+        expect(saved?.baseUrl).toBe(agentUrl);
+        expect(saved?.models[0]).toMatchObject(facts);
+      }
+    });
+  });
+
   it.each([{ baseUrl: agentUrl }, { api: "openai-completions" }] as const)(
     "drops discovered model facts when a provider override moves an unlisted row %j",
     (route) => {

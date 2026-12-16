@@ -436,6 +436,7 @@ function isWritableProviderConfig(entry: ProviderConfig): boolean {
 export function modelForChangedRoute(
   model: ProviderConfig["models"][number],
   declared?: ProviderConfig["models"][number],
+  sizeSource = declared,
 ) {
   const {
     parameterCount: _count,
@@ -448,8 +449,10 @@ export function modelForChangedRoute(
   const authored = declared && authoredModelThinking(declared);
   return {
     ...inventory,
-    ...(declared?.parameterCount !== undefined ? { parameterCount: declared.parameterCount } : {}),
-    ...(declared?.family !== undefined ? { family: declared.family } : {}),
+    ...(sizeSource?.parameterCount !== undefined
+      ? { parameterCount: sizeSource.parameterCount }
+      : {}),
+    ...(sizeSource?.family !== undefined ? { family: sizeSource.family } : {}),
     ...(authored?.thinkingLevelMap ? { thinkingLevelMap: authored.thinkingLevelMap } : {}),
     ...(authored?.compat ? { compat: authored.compat } : {}),
   };
@@ -503,7 +506,16 @@ export function mergeWithExistingProviderSecrets(params: {
           const source = { api: model.api ?? newEntry.api, baseUrl: newEntry.baseUrl };
           return model.baseUrl || modelTransportRoutesPhysicallyMatch(source, target)
             ? model
-            : modelForChangedRoute(model, declared.get(model.id));
+            : modelForChangedRoute(
+                model,
+                declared.get(model.id),
+                // Declared regions share catalog metadata. Observed limits and
+                // endpoint-specific reasoning still follow the physical route.
+                (model.parameterCount !== undefined || model.family !== undefined) &&
+                  modelTransportRoutesMatch(source, target)
+                  ? model
+                  : undefined,
+              );
         });
       }
     }

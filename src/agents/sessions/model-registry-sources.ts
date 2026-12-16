@@ -8,7 +8,7 @@ import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
-import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
@@ -259,7 +259,7 @@ export function readGeneratedPluginModelCatalogProviders<
         // A different host can serve a smaller or larger model under the same name.
         if (
           (metadata.parameterCount !== undefined || metadata.family !== undefined) &&
-          !modelTransportRoutesPhysicallyMatch(row, {
+          !modelTransportRoutesMatch(row, {
             api: model.api ?? provider.api,
             baseUrl: model.baseUrl ?? provider.baseUrl,
           })
