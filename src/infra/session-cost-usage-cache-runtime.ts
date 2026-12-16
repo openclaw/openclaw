@@ -859,7 +859,7 @@ async function runQueuedUsageCostRefresh(
         if (!release && !state.sessionActor && !hasReader()) {
           continue;
         }
-        if (hasWork()) {
+        if (usageCostRefreshDelay(state, monotonicNow()) === 0) {
           const priorityFiles = [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
