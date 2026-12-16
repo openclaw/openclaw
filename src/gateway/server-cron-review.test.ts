@@ -59,7 +59,9 @@ function setup(params: { runs?: number; otherJobs?: CronStoredJob[] } = {}) {
     },
   } as unknown as GatewayRequestContext;
   const release = vi.fn();
-  const settled = new Promise<void>((resolve) => release.mockImplementation(() => resolve()));
+  const settled = new Promise<void>((resolve) => {
+    release.mockImplementation(() => resolve());
+  });
   startCronRunReview(
     {
       job,

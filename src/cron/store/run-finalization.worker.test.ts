@@ -569,6 +569,7 @@ it("keeps a review offer across runs and drops only the offer when the definitio
     const job = createDueIsolatedJob({ id: "disk", nowMs: start, nextRunAtMs: start });
     job.schedule = { kind: "every", everyMs: 60_000, anchorMs: start };
     job.payload = { kind: "agentTurn", message: "Check disk usage and say so above 85%." };
+    job.agentId = "main";
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const database = openOpenClawStateDatabase();
     const inWorker = <T>(work: () => T) =>
