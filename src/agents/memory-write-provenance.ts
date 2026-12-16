@@ -160,7 +160,7 @@ export function createMemoryWriteProvenanceObserver(params: {
   const resolveTargets = async (absolutePath: string) => {
     const host = await resolveAddress(absolutePath);
     if (host?.relativePath) {
-      await prepareAgentWorkspaceMemoryHostResources(host.workspaceDir);
+      await prepareAgentWorkspaceMemoryHostResources(host.workspaceDir, host.hostPath);
     }
     const targets: MemoryArtifactMutationTarget[] = host?.relativePath
       ? [

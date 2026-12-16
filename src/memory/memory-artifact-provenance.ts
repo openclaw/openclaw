@@ -55,9 +55,14 @@ type MemoryArtifactAddress = {
 
 type MemoryArtifactResource = { resourceId?: string | null };
 
-async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifactResource) {
+async function resolveResourceId(
+  params: { workspaceDir: string; relativePath?: string } & MemoryArtifactResource,
+) {
   if (params.resourceId === null) {
-    await prepareAgentWorkspaceMemoryHostResources(params.workspaceDir);
+    await prepareAgentWorkspaceMemoryHostResources(
+      params.workspaceDir,
+      params.relativePath ? path.join(params.workspaceDir, params.relativePath) : undefined,
+    );
     await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
     return null;
   }
@@ -70,7 +75,10 @@ async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifa
   }
   const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
   if (!resource) {
-    await prepareAgentWorkspaceMemoryHostResources(params.workspaceDir);
+    await prepareAgentWorkspaceMemoryHostResources(
+      params.workspaceDir,
+      params.relativePath ? path.join(params.workspaceDir, params.relativePath) : undefined,
+    );
     await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
   }
   return resource?.resourceId ?? null;

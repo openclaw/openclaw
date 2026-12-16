@@ -106,7 +106,7 @@ async function publishMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1): Pr
       });
       if (resource.hostRoot) {
         const hostPath = path.join(resource.hostRoot, relativePath);
-        await prepareAgentWorkspaceMemoryHostResources(resource.hostRoot);
+        await prepareAgentWorkspaceMemoryHostResources(resource.hostRoot, hostPath);
         addTarget({ workspaceDir: resource.hostRoot, resourceId: null, relativePath });
         for (const target of await prepareAgentWorkspaceMemoryLocalHostTargets(hostPath)) {
           addTarget({ ...target, resourceId: null });

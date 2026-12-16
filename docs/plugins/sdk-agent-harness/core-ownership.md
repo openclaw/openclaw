@@ -187,6 +187,8 @@ mapping across Gateway restarts and while the binding is disconnected, so ordina
 ledgers. Omission preserves an existing mapping for that resource; explicit
 `hostRoot: null` retires it. A new physical root supersedes the old one, and
 simultaneously active bindings cannot claim conflicting roots for the same ID.
+A replacement declared before another binding registers becomes the mapping
+inherited by that later binding when it omits `hostRoot`.
 The resource record retains its physical mapping and legacy-source identities
 even while no workspace selects it; a later rebind cannot miss intervening host writes.
 The retained mapping supplies provenance identity only; it does not restore a

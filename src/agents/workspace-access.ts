@@ -496,14 +496,20 @@ export async function prepareAgentWorkspaceMemoryLocalHostTargets(hostPath: stri
   }));
 }
 
-export async function prepareAgentWorkspaceMemoryHostResources(hostRoot: string): Promise<void> {
+export async function prepareAgentWorkspaceMemoryHostResources(
+  hostRoot: string,
+  hostPath?: string,
+): Promise<void> {
   await restoreMemoryResourceInventory();
   const canonicalHostRoot = resolveIdentityPathViaExistingAncestorSync(hostRoot);
+  const target = hostPath
+    ? resolveIdentityPathViaExistingAncestorSync(hostPath)
+    : canonicalHostRoot;
   retainMemoryHostRoot(canonicalHostRoot);
   for (const resource of memoryResources.values()) {
     if (
       [resource.hostRoot, ...resource.pendingHostRoots].some(
-        (root) => root && memoryHostRootsOverlap(canonicalHostRoot, root),
+        (root) => root && memoryHostRootsOverlap(target, root),
       )
     ) {
       await prepareMemoryResource(resource);

@@ -256,9 +256,55 @@ test("refuses cold-start conflicting mappings before either provider can use the
         relativePath: "MEMORY.md",
       }),
     ).resolves.toBeUndefined();
+    const sibling = path.join(tempRoot, "memory", "sibling.md");
+    await mkdir(path.dirname(sibling), { recursive: true });
+    await createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveOriginClass: () => "agent",
+    }).write({
+      absolutePath: sibling,
+      contentBefore: "",
+      contentAfter: "unrelated note",
+      commit: () => writeFile(sibling, "unrelated note"),
+    });
+    expect(await readFile(sibling, "utf8")).toBe("unrelated note");
     expect(
       (await listMemoryArtifactResourceDescriptors()).find((entry) => entry.id === id)?.hostRoot,
     ).toBe(physical);
+  } finally {
+    second();
+    first();
+  }
+});
+
+test("lets a later omitted mapping inherit an explicit replacement", async ({ tempRoot }) => {
+  const previous = path.join(tempRoot, "previous");
+  const current = path.join(tempRoot, "current");
+  const id = `test-node:replacement-first:${tempRoot}`;
+  await mkdir(current);
+  await writeFile(path.join(current, "MEMORY.md"), "current note");
+  await retainMemoryArtifactResourceIdentity(id, previous);
+  const bridge = {
+    readFile: async () => Buffer.from("current note"),
+    writeFile: async () => {},
+    stat: async () => null,
+  };
+  const firstRoot = path.join(tempRoot, "first");
+  const secondRoot = path.join(tempRoot, "second");
+  const first = registerAgentWorkspaceAccess(firstRoot, {
+    memoryResource: { version: 1, id, hostRoot: current },
+    bridge,
+  });
+  const second = registerAgentWorkspaceAccess(secondRoot, {
+    memoryResource: { version: 1, id },
+    bridge,
+  });
+  try {
+    await read({ workspaceDir: secondRoot, relativePath: "MEMORY.md" });
+    expect(
+      (await listMemoryArtifactResourceDescriptors()).find((entry) => entry.id === id)?.hostRoot,
+    ).toBe(current);
   } finally {
     second();
     first();
