@@ -34,10 +34,13 @@ const ctx = await runtime.channel.inbound.buildContext({
 });
 ```
 
-The result belongs to one plugin instance and lifecycle. Core accepts it once
-when the agent, session, message, event and admission scope match. Never rebuild
-participant identity from context fields. Use `channelIngress: "unsupported"`
-only on a receive path known to lack ingress support.
+For an active, registered channel bundled with OpenClaw or installed as a
+trusted official plugin, the host uses the admitted binding for routing.
+The first build attempt consumes the result, even if the build fails.
+Other plugins can use the resolver for policy decisions, but building the
+context cannot establish trusted participant identity. Never reconstruct
+that identity from context fields. Use `channelIngress: "unsupported"` only
+on a receive path known to lack ingress support.
 
 Pass sender and chat metadata through `facts.channelContext`. Plugin hooks
 receive it as `ctx.channelContext`. For channel-specific fields, augment
