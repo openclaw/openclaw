@@ -211,6 +211,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   }
 
   await using preparation = await sessionPatchExpectations.prepareSessionPatchTargets({
+    client,
     cfg,
     getCurrentConfig,
     prepared,

@@ -31,10 +31,7 @@ export function persistentMoveRow(row: MoveRow): boolean {
 }
 
 export function canNestSession(row: MoveRow & { spawnedBy?: string; category?: string | null }) {
-  return (
-    persistentMoveRow(row) &&
-    !(row.category && isSubagentSessionRow(row.key, { spawnedBy: row.spawnedBy }))
-  );
+  return persistentMoveRow(row) && !isSubagentSessionRow(row.key, { spawnedBy: row.spawnedBy });
 }
 
 export function sessionMoveAccess(row: MoveRow): SessionMethodAccessRequest {

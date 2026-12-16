@@ -32,6 +32,7 @@ import {
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import * as lifecycleDrain from "./sessions-lifecycle-drain.js";
 import { sessionMutationHandlers } from "./sessions-mutations.js";
@@ -94,19 +95,24 @@ async function invokePatchSession(
   params: SessionsPatchParams | SessionsPatchManyParams,
   requestClient = client(),
   method: "sessions.patch" | "sessions.patchMany" = "sessions.patch",
+  projection?: Awaited<ReturnType<typeof createSessionRowProjection>>,
 ) {
   const responses: Parameters<RespondFn>[] = [];
+  const context = {
+    getRuntimeConfig: () => ({}),
+    loadGatewayModelCatalogSnapshot: vi.fn(async () => ({ entries: [], routeVariants: [] })),
+    broadcastToConnIds: vi.fn(),
+    getSessionEventSubscriberConnIds: () => new Set(),
+    dedupe: new Map(),
+  } as unknown as GatewayRequestContext;
+  if (projection) {
+    bindSessionRowProjection(context, () => projection);
+  }
   await sessionMutationHandlers[method]?.({
     req: { type: "req", id: method, method, params },
     params,
     client: requestClient,
-    context: {
-      getRuntimeConfig: () => ({}),
-      loadGatewayModelCatalogSnapshot: vi.fn(async () => ({ entries: [], routeVariants: [] })),
-      broadcastToConnIds: vi.fn(),
-      getSessionEventSubscriberConnIds: () => new Set(),
-      dedupe: new Map(),
-    } as unknown as GatewayRequestContext,
+    context,
     respond: (...response: Parameters<RespondFn>) => responses.push(response),
   } as never);
   return responses;
@@ -363,6 +369,66 @@ it("checks a hidden parent without disclosing its key when archiving a readable 
   expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
   expect(readSession(child)?.archivedAt).toEqual(expect.any(Number));
 });
+
+it("allows promotion but not reattachment to an inherited parent managed by another profile", async () => {
+  const key = "agent:main:dashboard:child-return";
+  const parent = "agent:main:dashboard:parent-return";
+  const caller = client("child-owner");
+  await seedSession(parent, {
+    createdActor: { type: "human", source: "profile", id: "parent-owner" },
+    visibility: "shared",
+  });
+  await seedSession(key, {
+    createdActor: { type: "human", source: "profile", id: "child-owner" },
+    parentSessionKey: parent,
+  });
+  const move = (sidebarRoot: boolean) =>
+    invokePatchSession({ key, expectedSessionId: key, sidebarRoot }, caller);
+  expect((await move(true))[0]?.[0]).toBe(true);
+  expect((await move(false))[0]?.[0]).toBe(false);
+  expect(readSession(key)?.sidebarRoot).toBe(true);
+});
+
+it.each(["draft", "shared"] as const)(
+  "projects a %s parent for the recipient of a child edit",
+  async (visibility) => {
+    const key = "agent:main:dashboard:receipt-child";
+    const sidebarParentKey = "agent:main:dashboard:receipt-parent";
+    await seedSession(sidebarParentKey, {
+      createdActor: { type: "human", source: "profile", id: "parent-owner" },
+      visibility,
+    });
+    await seedSession(key, {
+      createdActor: { type: "human", source: "profile", id: "child-owner" },
+      sidebarParentKey,
+    });
+    const projection = await createSessionRowProjection({ cfg: {} });
+    try {
+      await withReadySessionRows(
+        projection,
+        () => [{ key: sidebarParentKey, agentId: "main" }],
+        () => true,
+        { metadataOnly: true },
+      );
+      const [response] = await invokePatchSession(
+        { key, expectedSessionId: key, label: "Updated" },
+        client("child-owner"),
+        "sessions.patch",
+        projection,
+      );
+      expect(response?.[0]).toBe(true);
+      expect(response?.[1]).toHaveProperty("entry.label", "Updated");
+      if (visibility === "draft") {
+        expect(response?.[1]).not.toHaveProperty("entry.sidebarParentKey");
+      } else {
+        expect(response?.[1]).toHaveProperty("entry.sidebarParentKey", sidebarParentKey);
+      }
+      expect(readSession(key)?.sidebarParentKey).toBe(sidebarParentKey);
+    } finally {
+      projection.dispose();
+    }
+  },
+);
 
 it("moves under a surviving chat and restores an orphaned origin without accepting a missing destination", async () => {
   const key = "agent:main:dashboard:orphan";

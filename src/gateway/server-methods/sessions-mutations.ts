@@ -275,6 +275,21 @@ function createSessionPatchHandler(
         modelCatalog: catalog?.entries,
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
+      const parentKey = result.entry.sidebarParentKey;
+      if (parentKey) {
+        const projection = getSessionRowProjection(context);
+        const parent = projection?.sharingTargetState({ key: parentKey, agentId });
+        if (
+          !projection ||
+          parent?.status !== "ready" ||
+          parent.target.canonicalKey !== parentKey ||
+          !prepareSessionRowSharing(projection.getPolicyConfig(), client).canReadTarget(
+            parent.target,
+          )
+        ) {
+          delete result.entry.sidebarParentKey;
+        }
+      }
       if (!usesLegacySessionPins(client)) {
         delete result.entry.pinnedAt;
       }

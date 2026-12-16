@@ -42,13 +42,15 @@ async function mountFamily(
     updatedAt,
     ...extra,
   });
+  const childKey = options.destinations ? "agent:main:dashboard:child" : "agent:main:child";
   const family: { parent: GatewaySessionRow; child: GatewaySessionRow } = {
     parent: row("parent", 1, {
       label: "Archived parent",
-      childSessions: ["agent:main:child"],
+      childSessions: [childKey],
       archived: !options.activeParent,
     }),
     child: row("child", 2, {
+      key: childKey,
       label: "Surviving child",
       ...(options.archivedChild ? { archived: true, archivedAt: 10 } : {}),
       ...(options.chosenParent ? { sidebarParentKey: "agent:main:planning" } : {}),

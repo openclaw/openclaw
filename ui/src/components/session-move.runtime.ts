@@ -2,6 +2,7 @@ import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import { t } from "../i18n/index.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import { resolveUiSessionPlacementParentKey } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
 import type {
   SidebarSessionMutationScope,
@@ -47,13 +48,14 @@ export async function showSessionMoveUndo(
     host.pruneSidebarSessionEntry(session.key);
   }
   const restoreRoot = session.visibleSidebarParentKey === null || session.sidebarRoot === true;
-  const hasSavedParent = session.sidebarParentHidden || session.sidebarParentKey;
+  const returnParent = resolveUiSessionPlacementParentKey(session);
+  const hasSavedParent = session.sidebarParentHidden || session.sidebarParentKey || returnParent;
   if (hasSavedParent && !(nested && restoreRoot)) {
     const allowed =
       !restoreRoot &&
-      session.sidebarParentKey &&
+      returnParent &&
       readSessionMethodAccess(scope.gateway.snapshot, sessionMoveAccess(session)).allowed &&
-      (await canRestoreParent(session, scope, session.sidebarParentKey));
+      (await canRestoreParent(session, scope, returnParent));
     if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
       return;
     }

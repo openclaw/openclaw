@@ -5,9 +5,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { invalidSessionRequest } from "../session-request-error.js";
+import { canManageSessionSharing, prepareSessionSharingRole } from "../session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { isPersistentSidebarSession } from "../sessions-patch-lifecycle-flags.js";
 import { sessionChangedError } from "./sessions-patch-errors.js";
+import type { GatewayClient } from "./types.js";
 
 type Ancestor = NonNullable<SessionsPatchParams["expectedSidebarAncestors"]>[number];
 type Read = Awaited<ReturnType<typeof prepareSessionMutationFacts>>;
@@ -30,10 +32,15 @@ export async function prepareSessionPatchSidebarAncestors(params: {
   getCurrentConfig: () => OpenClawConfig;
   key: string;
   agentId: string;
+  client?: GatewayClient | null;
   ancestors: readonly Ancestor[];
   move?: { parentKey: string | null };
   assertCallerCurrent: () => void;
 }) {
+  const canRestore = (cfg: OpenClawConfig, target: { canonicalKey: string; entry: SessionEntry }) =>
+    canManageSessionSharing(
+      prepareSessionSharingRole({ cfg, client: params.client ?? null })(target, false),
+    );
   let active = true;
   let missingAncestor: Read | undefined;
   const retained: Array<{
@@ -43,6 +50,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
     parent: string | undefined;
     archived: boolean;
     destination: boolean;
+    inherited: boolean;
     expected?: Ancestor;
   }> = [];
   const changed = () =>
@@ -77,6 +85,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         parent,
         archived,
         destination,
+        inherited,
         expected,
       } of retained) {
         const target = read.readCurrent(cfg).target;
@@ -87,6 +96,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
           entry.lifecycleRevision !== lifecycleRevision ||
           parentKey(entry) !== parent ||
           (entry.archivedAt !== undefined) !== archived ||
+          (inherited && !canRestore(cfg, target)) ||
           (destination && !isPersistentSidebarSession(cfg, target.canonicalKey, entry)) ||
           (expected &&
             (entry.sessionId !== expected.expectedSessionId ||
@@ -140,6 +150,10 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         visited.add(identity);
         const source = retained.length === 0;
         const destination = Boolean(params.move?.parentKey && retained.length === 1);
+        const inherited = params.move?.parentKey === null && retained.length === 1;
+        if (inherited && !canRestore(params.cfg, target)) {
+          throw refused("You must manage the previous parent to move the session back.");
+        }
         if (
           destination &&
           (target.canonicalKey !== params.move?.parentKey ||
@@ -169,6 +183,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
           parent: parentKey(target.entry),
           archived,
           destination,
+          inherited,
           expected,
         });
         adopted = true;

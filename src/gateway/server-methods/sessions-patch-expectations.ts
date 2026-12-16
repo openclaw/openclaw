@@ -29,7 +29,7 @@ import type {
   MutationTarget,
   PreparedPatchTarget,
 } from "./sessions-patch-types.js";
-import type { SessionMutationAuthorization } from "./types.js";
+import type { GatewayClient, SessionMutationAuthorization } from "./types.js";
 
 export function resolveSessionPatchExpectationError(
   patch: SessionsPatchParams,
@@ -102,6 +102,7 @@ export function resolveSessionPatchTargetError(
 }
 
 export async function prepareSessionPatchTargets(params: {
+  client: GatewayClient | null;
   cfg: OpenClawConfig;
   getCurrentConfig: () => OpenClawConfig;
   prepared: readonly PreparedPatchTarget[];
@@ -264,6 +265,7 @@ export async function prepareSessionPatchTargets(params: {
       const originalGuard = mutationTargets[target.index]!.commitGuard;
       try {
         const read = await prepareSessionPatchSidebarAncestors({
+          client: params.client,
           cfg: params.cfg,
           getCurrentConfig: params.getCurrentConfig,
           key: target.canonicalKey,

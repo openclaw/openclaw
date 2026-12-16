@@ -64,6 +64,13 @@ describe("persistent sidebar roots", () => {
     expect(moved.sidebarParentKey).toBeUndefined();
   });
 
+  test("restores and promotes an archived child atomically", async () => {
+    const { patch } = child({ archivedAt: 42 });
+    const restored = expectPatchOk(await patch({ archived: false, sidebarRoot: true }));
+    expect(restored).toMatchObject({ ...lineage, sidebarRoot: true });
+    expect(restored.archivedAt).toBeUndefined();
+  });
+
   test("removes an existing group from an archived child without restoring it", async () => {
     const { patch } = child({ archivedAt: 42, category: "Research" });
     const cleared = expectPatchOk(await patch({ category: null, sidebarRoot: true }));

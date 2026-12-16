@@ -77,16 +77,19 @@ describe("session menu", () => {
     },
   );
 
-  it("omits nesting when removal from a category would hide a spawned chat", async () => {
-    const { menu } = await actionMenu({
-      session: {
-        target: { key: "agent:main:visible" },
-        category: "Research",
-        spawnedBy: "agent:main:main",
-      },
-    });
-    expect(menu.textContent).not.toContain("Move under session");
-  });
+  it.each(["Research", undefined])(
+    "omits nesting for a legacy spawned chat (category=%s)",
+    async (category) => {
+      const { menu } = await actionMenu({
+        session: {
+          target: { key: "agent:main:visible" },
+          category,
+          spawnedBy: "agent:main:main",
+        },
+      });
+      expect(menu.textContent).not.toContain("Move under session");
+    },
+  );
 
   it("keeps an archived subsession in place until restored", async () => {
     const { menu } = await actionMenu({

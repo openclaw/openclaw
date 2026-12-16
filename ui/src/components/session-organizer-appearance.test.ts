@@ -9,16 +9,22 @@ import { runSessionAction } from "./session-organizer-menu.runtime.ts";
 import { moveUnderSession } from "./session-organizer-operations.runtime.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 
-it.each(["source", "parent", "archived parent"])(
+it.each(["source", "parent", "archived parent", "inherited parent"])(
   "does not offer an impossible Undo after promotion: %s",
   async (other) => {
     const h = createHarness({ scopes: ["operator.write"] });
-    const parent = sessionRow(1, { sharingRole: other === "parent" ? "member" : "owner" });
+    const parent = sessionRow(1, {
+      sharingRole: other === "parent" || other === "inherited parent" ? "member" : "owner",
+    });
     Object.assign(h.scope.sessions, { state: { result: null } });
     const source = {
       ...sessionRow(2, { sharingRole: other === "source" ? "member" : "owner" }),
-      sidebarParentKey: parent.key,
-      visibleSidebarParentKey: other === "archived parent" ? null : parent.key,
+      ...(other === "inherited parent"
+        ? { parentSessionKey: parent.key }
+        : {
+            sidebarParentKey: parent.key,
+            visibleSidebarParentKey: other === "archived parent" ? null : parent.key,
+          }),
     };
     const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
     try {

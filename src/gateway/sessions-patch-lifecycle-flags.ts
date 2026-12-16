@@ -87,7 +87,7 @@ export function applySessionPatchLifecycleFlags(params: {
     Boolean(patch.category?.trim() || (patch.category === null && existingEntry?.category?.trim()));
   if (
     (patch.sidebarParentKey !== undefined || (patch.sidebarRoot !== undefined && !filing)) &&
-    (next.archivedAt !== undefined || patch.archived === true)
+    (patch.archived ?? next.archivedAt !== undefined)
   ) {
     return invalid("Restore the session before moving it.").error;
   }
