@@ -80,21 +80,21 @@
   margin-top: var(--space-1);
   border-radius: var(--radius-md);
   background: var(--bg);
-}
 
-.session-diff-sync-mobile__viewport pre {
-  overflow-x: auto;
-  margin: 0;
-  padding: var(--space-3);
-  font-family: var(--mono);
-  font-size: var(--control-ui-text-xs);
-  line-height: 1.6;
-  white-space: pre;
-}
+  & pre {
+    overflow-x: auto;
+    margin: 0;
+    padding: var(--space-3);
+    font-family: var(--mono);
+    font-size: var(--control-ui-text-xs);
+    line-height: 1.6;
+    white-space: pre;
+  }
 
-.session-diff-sync-mobile__viewport[data-wrap="true"] pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  &[data-wrap="true"] pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }
 
 .session-diff-sync-mobile__fade-start,

@@ -236,6 +236,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "xai", model: "grok-4.3", scope: "catalog" },
   ],
   [
+    "XAI_GROK_FRONTIER",
+    "extensions/xai/model-profiles/grok-frontier.yml",
+    { provider: "xai", model: ["grok-4.5", "grok-4.6", "grok-4.7"], scope: "catalog" },
+  ],
+  [
     "MISTRAL_REALTIME_TRANSCRIPTION",
     "extensions/mistral/model-profiles/realtime-transcription.yml",
     {
