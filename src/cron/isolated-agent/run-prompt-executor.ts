@@ -42,6 +42,7 @@ import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
+import { pickLastCronTextErrorPayload } from "./helpers.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -615,9 +616,7 @@ export function createCronPromptExecutor(
       fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
     );
     const selectedError = executionFailed
-      ? fallbackResult.result.payloads?.find(
-          (payload) => payload.isError === true && payload.text !== undefined,
-        )?.text
+      ? pickLastCronTextErrorPayload(fallbackResult.result.payloads ?? [])?.text?.trim()
       : undefined;
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
