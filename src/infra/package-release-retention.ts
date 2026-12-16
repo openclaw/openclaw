@@ -29,6 +29,20 @@ export type PackageReleaseEntry = PackageReleaseIdentity & {
 };
 
 const isInternalEntry = (id: string) => id.startsWith(".") && !id.startsWith(".staging-");
+
+// The selected slot resolves to physical paths; callers may name the same
+// installation through a symlinked state directory, so compare physical forms.
+function physicalPath(target: string): string {
+  const absolute = path.resolve(target);
+  try {
+    return fsSync.realpathSync.native(absolute);
+  } catch {
+    const parent = path.dirname(absolute);
+    return parent === absolute
+      ? absolute
+      : path.join(physicalPath(parent), path.basename(absolute));
+  }
+}
 const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR);
 
 function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
@@ -306,7 +320,7 @@ export async function collectPackageReleases(params: {
   const warnings: string[] = [];
   const removed: string[] = [];
   const selected = readPackageReleaseSlotSync(params.slot);
-  if (!selected || selected.prefix !== params.prefix) {
+  if (!selected || selected.prefix !== physicalPath(params.prefix)) {
     return { removed, warnings };
   }
   const now = params.now ?? Date.now();
@@ -328,7 +342,10 @@ export async function collectPackageReleases(params: {
     };
   }
   const kept = new Set(
-    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].map((root) => path.resolve(root)),
+    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].flatMap((root) => [
+      path.resolve(root),
+      physicalPath(root),
+    ]),
   );
   const releasesDir = releasesDirOf(selected.prefix);
   const ids = await fs.readdir(releasesDir);

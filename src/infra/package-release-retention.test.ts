@@ -397,6 +397,64 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(releasesOf(fixture.prefix)).toEqual(["named", "selected"]);
   });
 
+  it("collects through a symlinked prefix and keeps releases named by its alias", async () => {
+    const fixture = createPackageReleasePrefixFixture(dir);
+    for (const id of ["old", "named", "trial"]) {
+      fixture.addRelease(id, "2026.11.1");
+    }
+    fixture.addRelease("selected", "2026.12.1");
+    fixture.linkTo("selected");
+    const releases = path.join(fixture.prefix, "releases");
+    fs.mkdirSync(path.join(releases, ".staging-killed", "npm-prefix"), { recursive: true });
+    const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
+    for (const id of ["old", "named", "trial", ".staging-killed"]) {
+      fs.utimesSync(path.join(releases, id), past, past);
+    }
+    const alias = path.join(dir, "state-alias");
+    fs.symlinkSync(fixture.prefix, alias);
+    const aliasRoot = (id: string) =>
+      path.join(alias, path.relative(fixture.prefix, fixture.releaseRoot(id)));
+    const openRun = {
+      origin: {
+        packageRelease: {
+          from: { path: aliasRoot("named") },
+          to: { path: aliasRoot("selected") },
+        },
+      },
+    } as unknown as UpdateRunRecord;
+    const other = path.join(dir, "other");
+    fs.mkdirSync(other);
+    const otherAlias = path.join(dir, "other-alias");
+    fs.symlinkSync(other, otherAlias);
+
+    const elsewhere = await collectPackageReleases({
+      slot: path.join(alias, "lib", "node_modules", "openclaw"),
+      prefix: otherAlias,
+      readOpenRuns: async () => [openRun],
+    });
+    expect(elsewhere).toEqual({ removed: [], warnings: [] });
+    expect(fs.readdirSync(releases).toSorted()).toEqual([
+      ".staging-killed",
+      "named",
+      "old",
+      "selected",
+      "trial",
+    ]);
+
+    const outcome = await collectPackageReleases({
+      slot: path.join(alias, "lib", "node_modules", "openclaw"),
+      prefix: alias,
+      keep: [aliasRoot("trial")],
+      readOpenRuns: async () => [openRun],
+    });
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.removed.toSorted()).toEqual([
+      path.join(releases, ".staging-killed"),
+      path.join(releases, "old"),
+    ]);
+    expect(fs.readdirSync(releases).toSorted()).toEqual(["named", "selected", "trial"]);
+  });
+
   it("removes what a killed update staged once it is a day old", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     fixture.addRelease("selected", "2026.12.1");

@@ -1223,78 +1223,92 @@ spawn(process.execPath, ["-e", ${JSON.stringify(installer)}], { stdio: "inherit"
   }
 });
 
-it("collects obsolete paths after ready but keeps same-version selected and trial paths", async () => {
-  const state = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ready-retention-")),
-  );
-  directories.push(state);
-  vi.stubEnv("OPENCLAW_STATE_DIR", state);
-  const prefix = resolvePrefix();
-  const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
-  const publish = async (id: string) => {
-    const staging = await allocateStaging({ id }, prefix);
-    await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });
-    await fs.writeFile(path.join(staging.releaseRoot, "package.json"), manifest);
-    await fs.writeFile(
-      path.join(staging.releaseRoot, "openclaw.mjs"),
-      `export const version = ${JSON.stringify(VERSION)};\n`,
+it.each(["physical", "symlinked"] as const)(
+  "collects obsolete paths after ready but keeps same-version selected and trial paths (%s state dir)",
+  async (stateDir) => {
+    const physicalState = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ready-retention-")),
     );
-    await fs.writeFile(
-      path.join(staging.releaseRoot, "dist", "build-info.json"),
-      JSON.stringify({ buildId: `fixture-${id}` }),
+    directories.push(physicalState);
+    let state = physicalState;
+    if (stateDir === "symlinked") {
+      const aliasDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ready-retention-alias-")),
+      );
+      directories.push(aliasDir);
+      state = path.join(aliasDir, "state");
+      await fs.symlink(physicalState, state);
+    }
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    const prefix = resolvePrefix();
+    const physical = (target: string) => path.join(physicalState, path.relative(state, target));
+    const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
+    const publish = async (id: string) => {
+      const staging = await allocateStaging({ id }, prefix);
+      await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });
+      await fs.writeFile(path.join(staging.releaseRoot, "package.json"), manifest);
+      await fs.writeFile(
+        path.join(staging.releaseRoot, "openclaw.mjs"),
+        `export const version = ${JSON.stringify(VERSION)};\n`,
+      );
+      await fs.writeFile(
+        path.join(staging.releaseRoot, "dist", "build-info.json"),
+        JSON.stringify({ buildId: `fixture-${id}` }),
+      );
+      return publishStaging(staging);
+    };
+    const obsolete = await publish("obsolete");
+    const interrupted = await allocateStaging({ id: "interrupted" }, prefix);
+    const blocked = await publish("blocked");
+    await fs.writeFile(path.join(blocked, ".git"), "gitdir: missing\n");
+    const previous = await publish("previous");
+    const selected = await publish("selected");
+    await switchLink(path.relative(prefix, previous), prefix);
+    openOpenClawStateDatabase();
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    const pending = await createTrialPending(
+      {
+        runId: run.runId,
+        target: path.relative(prefix, selected),
+        previous: path.relative(prefix, previous),
+        version: VERSION,
+      },
+      prefix,
     );
-    return publishStaging(staging);
-  };
-  const obsolete = await publish("obsolete");
-  const blocked = await publish("blocked");
-  await fs.writeFile(path.join(blocked, ".git"), "gitdir: missing\n");
-  const previous = await publish("previous");
-  const selected = await publish("selected");
-  await switchLink(path.relative(prefix, previous), prefix);
-  openOpenClawStateDatabase();
-  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
-  const pending = await createTrialPending(
-    {
-      runId: run.runId,
-      target: path.relative(prefix, selected),
-      previous: path.relative(prefix, previous),
-      version: VERSION,
-    },
-    prefix,
-  );
-  await switchLink(path.relative(prefix, selected), prefix);
-  await writeTrial(
-    {
-      ...pending,
-      phase: "committed",
-      reported: true,
-      outcome: { status: "succeeded", at: Date.now() },
-    },
-    prefix,
-  );
-  await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
-  const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-  for (const release of [obsolete, blocked, previous, selected]) {
-    await fs.utimes(path.dirname(release), past, past);
-  }
-  await announceReady(null);
-  await vi.waitFor(
-    async () =>
-      expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual([
-        ".trial",
-        "blocked",
-        "previous",
-        "selected",
-      ]),
-    { timeout: 10_000 },
-  );
-  expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
-  await vi.waitFor(() =>
-    expect(maintenanceWarning).toHaveBeenCalledWith(
-      expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
-    ),
-  );
-  for (const kept of [previous, selected]) {
-    expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
-  }
-});
+    await switchLink(path.relative(prefix, selected), prefix);
+    await writeTrial(
+      {
+        ...pending,
+        phase: "committed",
+        reported: true,
+        outcome: { status: "succeeded", at: Date.now() },
+      },
+      prefix,
+    );
+    await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
+    const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
+    for (const release of [obsolete, blocked, previous, selected, interrupted.releaseRoot]) {
+      await fs.utimes(path.dirname(release), past, past);
+    }
+    await announceReady(null);
+    await vi.waitFor(
+      async () =>
+        expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual([
+          ".trial",
+          "blocked",
+          "previous",
+          "selected",
+        ]),
+      { timeout: 10_000 },
+    );
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(physical(selected));
+    await vi.waitFor(() =>
+      expect(maintenanceWarning).toHaveBeenCalledWith(
+        expect.stringContaining(`Could not remove release ${physical(path.dirname(blocked))}`),
+      ),
+    );
+    for (const kept of [previous, selected]) {
+      expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
+    }
+  },
+);
