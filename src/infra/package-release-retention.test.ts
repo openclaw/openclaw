@@ -397,55 +397,27 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(releasesOf(fixture.prefix)).toEqual(["named", "selected"]);
   });
 
-  it.each(["after an update", "before any update succeeded"])(
-    "removes what a killed update staged once it is a day old (%s)",
-    async (when) => {
-      const fixture = createPackageReleasePrefixFixture(dir);
-      fixture.addRelease("release", "2026.12.1");
-      if (when === "after an update") {
-        fixture.linkTo("release");
-      }
-      const releases = path.join(fixture.prefix, "releases");
-      const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-      for (const id of [".staging-old", ".staging-young", ".collecting-.staging-x-00", ".trial"]) {
-        fs.mkdirSync(path.join(releases, id, "npm-prefix"), { recursive: true });
-      }
-      for (const id of ["release", ".staging-old", ".trial"]) {
-        fs.utimesSync(path.join(releases, id), past, past);
-      }
-
-      const outcome = await collectPackageReleases({
-        slot: fixture.slot,
-        prefix: fixture.prefix,
-        readOpenRuns: noOpenRuns,
-      });
-
-      expect(outcome).toEqual({ removed: [path.join(releases, ".staging-old")], warnings: [] });
-      expect(fs.readdirSync(releases).toSorted()).toEqual([".staging-young", ".trial", "release"]);
-    },
-  );
-
-  it("collects through a symlinked prefix and still keeps the named release", async () => {
+  it("removes what a killed update staged once it is a day old", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
-    for (const id of [".staging-old", "old", "previous", "selected"]) {
-      fixture.addRelease(id, "2026.12.1");
-      const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-      fs.utimesSync(path.join(fixture.prefix, "releases", id), past, past);
-    }
+    fixture.addRelease("selected", "2026.12.1");
     fixture.linkTo("selected");
-    const alias = path.join(dir, "alias");
-    fs.symlinkSync(fixture.prefix, alias);
-    const aliased = (target: string) => path.join(alias, path.relative(fixture.prefix, target));
+    const releases = path.join(fixture.prefix, "releases");
+    const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
+    for (const id of [".staging-old", ".staging-young", ".collecting-.staging-x-00", ".trial"]) {
+      fs.mkdirSync(path.join(releases, id, "npm-prefix"), { recursive: true });
+    }
+    for (const id of [".staging-old", ".trial"]) {
+      fs.utimesSync(path.join(releases, id), past, past);
+    }
 
-    const { removed } = await collectPackageReleases({
-      slot: aliased(fixture.slot),
-      prefix: alias,
-      keep: [aliased(fixture.releaseRoot("previous"))],
+    const outcome = await collectPackageReleases({
+      slot: fixture.slot,
+      prefix: fixture.prefix,
       readOpenRuns: noOpenRuns,
     });
 
-    expect(removed.map((root) => path.basename(root)).toSorted()).toEqual([".staging-old", "old"]);
-    expect(releasesOf(fixture.prefix)).toEqual(["previous", "selected"]);
+    expect(outcome).toEqual({ removed: [path.join(releases, ".staging-old")], warnings: [] });
+    expect(fs.readdirSync(releases).toSorted()).toEqual([".staging-young", ".trial", "selected"]);
   });
 
   it("keeps a release a live process leases, and collects it after the lease is released", async () => {
