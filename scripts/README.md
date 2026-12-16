@@ -43,6 +43,17 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Compare packaged SDK runtime exports
+
+Run `node scripts/report-plugin-sdk-runtime-exports.mts stable.tgz candidate.tgz`
+with two packed OpenClaw releases. The report lists missing JavaScript names
+and subpaths for SDK entries that had a `default` target and no `types`
+condition in the first package. It reads export statements without loading
+the modules. Missing targets and unresolved wildcard exports stop the scan.
+
+Use these differences to investigate internal consumers. A listed name
+does not establish a public contract. The typed SDK check stays separate.
+
 ## Test runtime in logs
 
 The Vitest wrappers report the selected test runtime and its version on stderr
