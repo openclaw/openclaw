@@ -17,6 +17,8 @@ import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "../model-selection-profile-classes.js";
+import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
+import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import {
   AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE,
   ANTHROPIC_HAIKU_55_MODEL_PROFILE,
@@ -54,8 +56,6 @@ import {
   ZAI_GLM_52_MODEL_PROFILE,
   ZAI_GLM_53_MODEL_PROFILE,
 } from "./providers.generated.js";
-import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
-import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 
 type HostBinding = readonly [
   profile: AgentProfileV2Resource,
