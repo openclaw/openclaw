@@ -9,6 +9,7 @@ import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  navigateToControlUiSession,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
@@ -1178,22 +1179,31 @@ suite.define(() => {
           "chat.send": { __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" } },
         },
       });
-      const failure = page.locator(".chat-run-failure-row");
-      const draft = page.locator(".agent-chat__input textarea");
-      const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
-      for (const { key } of chats) {
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const failure = pane.locator(".chat-run-failure-row");
+      const draft = pane.locator(".agent-chat__input textarea");
+      const rejected = pane.locator('.chat-send-status[data-send-state="failed"]');
+      for (const [index, { key }] of chats.entries()) {
+        if (index === 0) {
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        } else {
+          await navigateToControlUiSession(page, key);
+        }
         await failure.locator(".chat-run-failure").waitFor();
         await draft.fill("A new request");
-        await page.getByRole("button", { name: "Send message" }).click();
+        await pane.getByRole("button", { name: "Send message" }).click();
         await rejected.getByText("Not sent", { exact: true }).waitFor();
-        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(index + 1);
         await rejected.getByRole("button", { name: "Discard", exact: true }).click();
         await rejected.waitFor({ state: "detached" });
         expect(await failure.count()).toBe(0);
       }
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, chats[0]!.key));
-      await paragraph(page, partial).waitFor();
+      await navigateToControlUiSession(page, chats[0]!.key);
+      await pane.getByRole("paragraph").filter({ hasText: partial }).waitFor();
+      expect(await failure.count()).toBe(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(chats.length);
+      await page.reload();
+      await pane.getByRole("paragraph").filter({ hasText: partial }).waitFor();
       expect(await failure.count()).toBe(0);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
