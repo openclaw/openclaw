@@ -509,7 +509,7 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
                   ? [
                       {
                         directory: baseline.ref.directory,
-                        status: "unreadable",
+                        status: "unverified",
                         message: expect.stringContaining("Update refused: configuration"),
                         nextAction: expect.any(String),
                       },
@@ -517,7 +517,7 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
                   : [expect.objectContaining({ runId: run.runId, status: "stale" })],
               );
               expect(JSON.stringify(output.mock.lastCall?.[0])).toContain(
-                broken ? "is unreadable" : "stale: its update already succeeded",
+                broken ? "could not be verified" : "stale: its update already succeeded",
               );
               expect(
                 await Promise.all([fs.readFile(shared), fs.readFile(baseline.ref.manifestPath)]),
