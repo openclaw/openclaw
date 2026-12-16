@@ -62,12 +62,10 @@ import {
   buildAnthropicSystemBlocks,
   isDirectAnthropicModel,
   resolveAnthropicRequestBetaHeader,
+  resolveAnthropicRequestCache,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
-import {
-  resolveAnthropicMessagesMaxTokens,
-  resolveAnthropicRequestCache,
-} from "./anthropic-transport-options.js";
+import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import {
   coerceTransportToolCallArguments,

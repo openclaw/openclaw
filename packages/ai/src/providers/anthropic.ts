@@ -5,13 +5,11 @@ import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.j
 import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";
 import {
   isDirectAnthropicModel,
+  resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
-import {
-  applyAnthropicThinkingOptions,
-  resolveAnthropicRequestCache,
-} from "../transports/anthropic-transport-options.js";
+import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
 import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";

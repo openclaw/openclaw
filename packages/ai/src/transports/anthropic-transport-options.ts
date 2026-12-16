@@ -10,10 +10,7 @@ import {
   resolveAnthropicThinkingEffort,
   supportsClaudeAdaptiveThinking,
 } from "../providers/anthropic-model-contract.js";
-import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { adjustMaxTokensForThinking } from "../providers/simple-options.js";
-import { resolveAnthropicCacheOptions } from "./anthropic-payload-policy.js";
-import { resolveProviderEndpoint } from "./host-policy.js";
 import { copyProviderAcceptanceObserver } from "./transport-stream-shared.js";
 
 const ANTHROPIC_MESSAGES_DEFAULT_MAX_TOKENS = 4_096;
@@ -59,83 +56,6 @@ export function resolveAnthropicMessagesMaxTokens(params: {
           Math.floor(contextWindow / ANTHROPIC_MESSAGES_FALLBACK_CONTEXT_DIVISOR),
         ),
       );
-}
-
-function nativeCacheEndpoint(baseUrl: string | undefined) {
-  const url = baseUrl && URL.parse(baseUrl);
-  return url &&
-    url.protocol === "https:" &&
-    !url.port &&
-    url.href === url.origin + url.pathname &&
-    /^\/(?:v1\/?)?$/.test(url.pathname)
-    ? url
-    : undefined;
-}
-
-function supportsProfileCacheRetention(
-  model: Model,
-  client: AnthropicOptions["client"],
-  profile: "provider" | "transport",
-): boolean {
-  const managed = profile === "transport";
-  if (
-    model.api !== "anthropic-messages" &&
-    !(managed && model.api === "openclaw-anthropic-messages-transport")
-  ) {
-    return false;
-  }
-  const endpoint = nativeCacheEndpoint(
-    model.provider === "anthropic"
-      ? model.baseUrl || process.env.ANTHROPIC_BASE_URL?.trim() || "https://api.anthropic.com"
-      : model.baseUrl,
-  );
-  if (!endpoint) {
-    return false;
-  }
-  const { endpointClass } = resolveProviderEndpoint(model);
-  if (model.provider === "anthropic") {
-    return (
-      (endpointClass === "anthropic-public" || endpointClass === "default") &&
-      endpoint.hostname === "api.anthropic.com" &&
-      (managed || endpoint.pathname === "/") &&
-      (!client || nativeCacheEndpoint(client.baseURL)?.href === endpoint.href)
-    );
-  }
-  if (
-    model.provider !== "anthropic-vertex" ||
-    (endpointClass !== "google-vertex" && endpointClass !== "default") ||
-    managed ||
-    !client ||
-    !("region" in client) ||
-    typeof client.region !== "string" ||
-    !/^[a-z0-9](?:[a-z0-9-]{0,50}[a-z0-9])?$/.test(client.region)
-  ) {
-    return false;
-  }
-  const { region } = client;
-  const host =
-    region === "global"
-      ? "aiplatform.googleapis.com"
-      : region === "us" || region === "eu"
-        ? `aiplatform.${region}.rep.googleapis.com`
-        : `${region}-aiplatform.googleapis.com`;
-  const target = nativeCacheEndpoint(client.baseURL);
-  return endpoint.hostname === host && target?.hostname === host && target.pathname !== "/";
-}
-
-export function resolveAnthropicRequestCache(
-  model: Model<"anthropic-messages">,
-  options: AnthropicOptions | undefined,
-  profile: "provider" | "transport",
-) {
-  const fallback = options?.cacheRetentionDefault;
-  const retention =
-    options?.cacheRetention === undefined &&
-    fallback !== undefined &&
-    supportsProfileCacheRetention(model, options?.client, profile)
-      ? resolveCacheRetention(undefined, fallback)
-      : options?.cacheRetention;
-  return resolveAnthropicCacheOptions(model, retention);
 }
 
 export function resolveAnthropicTransportOptions(

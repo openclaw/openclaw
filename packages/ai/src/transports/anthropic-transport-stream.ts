@@ -23,11 +23,11 @@ import {
 import { redactDiagnosticText } from "../utils/credential-redaction.js";
 import {
   isDirectAnthropicModel,
+  resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
 } from "./anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "./anthropic-stream-lifecycle.js";
 import {
-  resolveAnthropicRequestCache,
   resolveAnthropicTransportOptions,
   type AnthropicTransportOptions,
 } from "./anthropic-transport-options.js";
