@@ -141,11 +141,11 @@ function speechSpec(settings: Record<string, unknown>) {
   return { common: { behavior: { synthesis: settings } } };
 }
 
-function generateElevenLabsSpeech(speed: number | undefined) {
+function generateElevenLabsSpeech(speed: number | undefined, outputFormat: string) {
   const speech = resource("elevenlabs-speech", {
     extends: "openclaw/base",
     appliesTo: { providers: ["elevenlabs"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
-    spec: speechSpec({ ...synthesis, speed }),
+    spec: speechSpec({ ...synthesis, speed, outputFormat }),
   });
   files.set(new URL(elevenLabsSpeech[1], root).href, JSON.stringify(speech));
   return generateModelProfileModules();
@@ -401,20 +401,25 @@ it.each([0.5, 1.25, 2])("emits speech speed %s within inclusive limits", async (
   );
 });
 
-it("emits the ElevenLabs voice and speed from the registered speech profile", async () => {
+it("emits the ElevenLabs voice, speed and format from the registered speech profile", async () => {
   expect(projectedDefaults(await generateModelProfileModules(), elevenLabsSpeech)).toEqual({
     voice: "pMsXgVXv3BLzUgSXRplE",
     speed: 1,
+    outputFormat: "mp3",
   });
 });
 
 it.each([0.7, 1.2])("accepts ElevenLabs speed %s at the native limit", async (speed) => {
-  const outputs = await generateElevenLabsSpeech(speed);
-  expect(projectedDefaults(outputs, elevenLabsSpeech)).toEqual({ ...synthesis, speed });
+  const outputs = await generateElevenLabsSpeech(speed, "opus");
+  expect(projectedDefaults(outputs, elevenLabsSpeech)).toEqual({
+    ...synthesis,
+    speed,
+    outputFormat: "opus",
+  });
 });
 
 it.each([undefined, 0.69, 1.21])("rejects invalid ElevenLabs speed %s", async (speed) => {
-  await expect(generateElevenLabsSpeech(speed)).rejects.toThrow(
+  await expect(generateElevenLabsSpeech(speed, "mp3")).rejects.toThrow(
     "Missing or out-of-range speech speed for elevenlabs",
   );
 });
