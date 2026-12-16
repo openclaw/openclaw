@@ -81,8 +81,10 @@ Client-owned realtime Talk normally forwards provider tool calls through `talk.c
 For client-owned OpenAI browser WebRTC consults, the Control UI captures the
 current page reference when speech starts. An attached plugin reference is used
 once, when that input submits an agent consult. Removing the attachment before
-submission prevents it from being sent; a refused handoff restores it if no newer
-reference is attached. Follow-up inputs need an explicitly reattached plugin
+submission prevents it from being sent; a refused handoff restores it only if the
+attachment list has not been edited since submission. Replacing and then removing
+a reference leaves the composer empty even if an older handoff is later refused.
+Follow-up inputs need an explicitly reattached plugin
 reference. Tool continuations keep the original input's reference, even if the
 page changes. A newer spoken input prevents pending continuations from reusing
 an older reference. Ambiguous overlapping inputs are sent without a guessed reference.

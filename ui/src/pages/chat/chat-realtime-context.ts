@@ -21,7 +21,7 @@ export function captureChatRealtimeWorkContext(
   const { client, sessionKey } = host;
   const snapshot = captureChatWorkContext(context);
   let claimed = false;
-  let consumed = false;
+  let remainingAttachments: ChatRealtimeState["chatAttachments"];
   let accepted = false;
   let pending = 0;
   let available = true;
@@ -39,7 +39,7 @@ export function captureChatRealtimeWorkContext(
             !hasPendingChatAttachmentAdmission(host, attachment);
           if (available) {
             host.chatAttachments = host.chatAttachments?.filter((item) => item !== attachment);
-            consumed = true;
+            remainingAttachments = host.chatAttachments;
             host.composerDraftChanged?.();
           }
         }
@@ -54,7 +54,7 @@ export function captureChatRealtimeWorkContext(
       if (
         pending ||
         accepted ||
-        !consumed ||
+        !remainingAttachments ||
         !attachment ||
         host.client !== client ||
         host.sessionKey !== sessionKey
@@ -62,11 +62,14 @@ export function captureChatRealtimeWorkContext(
         return;
       }
       // A newer attachment wins; a late failure never replaces it or another session's draft.
-      if (!host.chatAttachments?.some((item) => item.workContext)) {
+      if (
+        host.chatAttachments === remainingAttachments &&
+        !host.chatAttachments.some((item) => item.workContext)
+      ) {
         host.chatAttachments = [...(host.chatAttachments ?? []), attachment];
         host.composerDraftChanged?.();
       }
-      consumed = false;
+      remainingAttachments = undefined;
       claimed = false;
     },
   };

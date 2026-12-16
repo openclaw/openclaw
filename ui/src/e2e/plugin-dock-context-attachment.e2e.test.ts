@@ -25,16 +25,19 @@ const suite = createControlUiE2eSuite({
 });
 const pageOptions = { locale: "en-US", viewport: { width: 1280, height: 860 } };
 const card = { page: "proof", title: "Welcome email", detail: { cardId: "card-1" } };
+const replacementCard = { ...card, title: "Replacement email", detail: { cardId: "card-2" } };
 const pluginModule = (sessionKey: string) => `export default {
   id: "ui-fixture",
   activate(host) {
     host.ui.registerPage({id: "proof", label: "UI fixture", mount(container, context) {
-      const open = document.createElement("button");
-      open.textContent = "Open card";
-      open.onclick = () => context.host.dock.openSession({
-        sessionKey: ${JSON.stringify(sessionKey)}, agentId: "main", label: "Card chat", context: ${JSON.stringify(card)},
-      });
-      container.append(open);
+      for (const [label, reference] of [["Open card", ${JSON.stringify(card)}], ["Open replacement card", ${JSON.stringify(replacementCard)}]]) {
+        const open = document.createElement("button");
+        open.textContent = label;
+        open.onclick = () => context.host.dock.openSession({
+          sessionKey: ${JSON.stringify(sessionKey)}, agentId: "main", label: "Card chat", context: reference,
+        });
+        container.append(open);
+      }
     }});
   },
 };`;
@@ -162,6 +165,51 @@ suite.define(() => {
         await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
         expect(await speak()).not.toHaveProperty("workContext");
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await page.getByRole("button", { name: "Open card", exact: true }).click();
+        await chip.waitFor();
+        await gateway.deferNext("talk.client.toolCall");
+        expect(await speak()).toMatchObject({ workContext: card });
+        const refusedCallId = String(sequence);
+        await chip.waitFor({ state: "detached" });
+        await page.getByRole("button", { name: "Open replacement card", exact: true }).click();
+        const replacement = dock.locator(".chat-attachment-thumb", {
+          hasText: replacementCard.title,
+        });
+        await replacement.waitFor();
+        await replacement
+          .getByRole("button", { name: `Remove ${replacementCard.title}`, exact: true })
+          .press("Enter");
+        await replacement.waitFor({ state: "detached" });
+        await gateway.rejectDeferred("talk.client.toolCall", {
+          code: "INVALID_REQUEST",
+          message: "Consult refused after replacing and removing the reference",
+        });
+        await page.waitForFunction((callId) => {
+          const sent = (
+            window as Window & {
+              openclawVideoTalkE2e?: {
+                peer: { channel: { sent: { type: string; item?: { call_id?: string } }[] } };
+              };
+            }
+          ).openclawVideoTalkE2e?.peer.channel.sent;
+          return sent?.some(
+            (event) => event.type === "conversation.item.create" && event.item?.call_id === callId,
+          );
+        }, refusedCallId);
+        expect(await speak()).not.toHaveProperty("workContext");
+        expect(await dock.locator(".chat-attachment-thumb").count()).toBe(0);
+        const composer = dock.locator(".agent-chat__input");
+        for (const width of [1280, 400]) {
+          const frame = await takeControlUiScreenshotFrame(page, composer, [], {
+            animations: "disabled",
+            viewport: { width, height: 860 },
+          });
+          await writeFile(
+            path.join(suite.artifactDir, `removed-replacement-${width}.png`),
+            frame.png,
+          );
+        }
+        await page.setViewportSize(pageOptions.viewport);
         await page.getByRole("button", { name: "Open card", exact: true }).click();
         await chip.waitFor();
         await gateway.deferNext("talk.client.toolCall");

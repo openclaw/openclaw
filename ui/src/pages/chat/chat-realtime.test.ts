@@ -171,6 +171,37 @@ it("retains an unsubmitted reference and restores one rejected by the consult", 
   expect(callbacks.captureWorkContext?.()).toBeUndefined();
 });
 
+it.each([false, true])(
+  "does not restore a superseded reference after refusal (End Talk: %s)",
+  async (endTalk) => {
+    const attachment = {
+      id: "reference-a",
+      mimeType: "application/x-openclaw-context",
+      workContext: { page: "example", detail: { itemId: "item-a" } },
+    };
+    state.chatAttachments = [attachment];
+    const { callbacks } = await start();
+    const captured = callbacks.captureWorkContext?.();
+    expect(captured?.take()).toEqual(attachment.workContext);
+    state.chatAttachments = [
+      {
+        ...attachment,
+        id: "reference-b",
+        workContext: { page: "example", detail: { itemId: "item-b" } },
+      },
+    ];
+    state.chatAttachments = [];
+    if (endTalk) {
+      stopChatRealtimeTalk(state, { userStopped: true });
+    }
+    captured?.settle(false);
+    expect(state.chatAttachments).toEqual([]);
+    expect(captured?.take()).toBeUndefined();
+    captured?.settle(false);
+    expect(state.chatAttachments).toEqual([]);
+  },
+);
+
 it("does not resurrect a removed reference or attach it to a different session", async () => {
   state.chatAttachments = [
     {
