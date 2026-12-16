@@ -42,6 +42,8 @@ let initializes = 0;
 let remoteToolName = "probe";
 let reachable = false;
 let invalidListing = false;
+let listRateLimit: string | null | undefined;
+let listRequests = 0;
 let listToolsGate: Promise<void> | undefined;
 let oauthRequired = false;
 let oauthRequesterScope: SessionMcpRequesterScope | undefined;
@@ -54,6 +56,8 @@ beforeEach(() => {
   remoteToolName = "probe";
   reachable = false;
   invalidListing = false;
+  listRateLimit = undefined;
+  listRequests = 0;
   listToolsGate = undefined;
   oauthRequired = false;
   oauthRequesterScope = undefined;
@@ -87,6 +91,13 @@ beforeEach(() => {
         return new Response(null, { status: 202 });
       }
       if (message.method === "tools/list" && serverName === "remote") {
+        listRequests += 1;
+        if (listRateLimit !== undefined) {
+          return new Response("rate limited", {
+            status: 429,
+            ...(listRateLimit === null ? {} : { headers: { "retry-after": listRateLimit } }),
+          });
+        }
         await listToolsGate;
       }
       if (message.method === "tools/call") {
@@ -340,6 +351,70 @@ async function discover(runtime: SessionMcpRuntime) {
   }
   return { catalog: await pending, waitedMs: Date.now() - started };
 }
+
+it.each(
+  (["embedded", "native"] as const).flatMap((mode) =>
+    (["seconds", "date", "invalid", "missing"] as const).map((header) => ({ mode, header })),
+  ),
+)(
+  "preserves a $mode listing cooldown across sessions with a $header Retry-After header",
+  async ({ mode, header }) => {
+    const discoverFor = async (runtime: SessionMcpRuntime) => {
+      if (mode === "embedded") {
+        return discover(runtime);
+      }
+      const started = Date.now();
+      const view = await acquireNativeMcpServer(runtime, "remote", {
+        capabilityContext: {},
+        capabilities: {},
+        roots: { roots: [] },
+        assertCurrent() {},
+      }).catch(() => undefined);
+      try {
+        return {
+          catalog: await (view?.runtime ?? runtime).getCatalog(),
+          waitedMs: Date.now() - started,
+        };
+      } finally {
+        await view?.release();
+      }
+    };
+    reachable = true;
+    listRateLimit =
+      header === "seconds"
+        ? "30"
+        : header === "date"
+          ? new Date(Date.now() + 30_000).toUTCString()
+          : header === "invalid"
+            ? "invalid"
+            : null;
+    const delay = header === "seconds" || header === "date" ? 30_000 : 5_000;
+    const first = makeRuntime();
+    const failed = await discoverFor(first);
+    expect(failed.waitedMs).toBe(0);
+    expect(failed.catalog.diagnostics?.[0]?.message).toContain("HTTP 429");
+    expect(listRequests).toBe(1);
+    expect(initializes).toBe(1);
+    await first.dispose();
+
+    const next = makeRuntime();
+    expect(toolNames((await discoverFor(next)).catalog)).toEqual([]);
+    expect(initializes).toBe(1);
+    listRateLimit = undefined;
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(toolNames((await discoverFor(next)).catalog)).toEqual([]);
+    expect(listRequests).toBe(1);
+    expect(initializes).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const recovered = await discoverFor(next);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolNames(mode === "native" ? recovered.catalog : await next.getCatalog())).toEqual([
+      "probe",
+    ]);
+    expect(listRequests).toBe(2);
+    expect(initializes).toBe(2);
+  },
+);
 
 it.each(["connection", "listing"] as const)(
   "keeps %s failures stable while recovering without stalling healthy siblings",

@@ -584,7 +584,8 @@ function createServerMcpRuntime(
         });
         session.toolMetadata = projected.metadata;
         return projected.catalog;
-      } catch (error) {
+      } catch (caughtError) {
+        const error = (await startup.recordCatalogFailure(caughtError)) ?? caughtError;
         const message = redactMcpDiagnosticError(error);
         if (error instanceof McpStartupBackoffError && error.authorizationRequired) {
           lastListedCatalog = undefined;
