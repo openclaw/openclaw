@@ -29,6 +29,7 @@ import {
 } from "../config/sessions.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
+import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildProjectedAgentRunIndex } from "../infra/agent-run-registry.js";
@@ -380,14 +381,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("createdSurface", entry?.createdSurface),
     ...definedSessionRowFields(projectSessionRowProfiles(input)),
     ...definedSessionRowField("createdAt", entry?.createdAt),
-    ...definedSessionRowField(
-      "forkSource",
-      entry?.forkSource && {
-        sessionKey: entry.forkSource.sessionKey,
-        sessionId: entry.forkSource.sessionId,
-        ...(entry.forkSource.entryId ? { entryId: entry.forkSource.entryId } : {}),
-      },
-    ),
+    ...definedSessionRowField("forkSource", projectPublicForkSource(entry?.forkSource)),
     ...definedSessionRowField("previousSessionId", entry?.previousSessionId),
     kind: resolveGatewaySessionKind(key, entry),
     ...definedSessionRowField("label", generatedPublicationLabel ? undefined : entry?.label),

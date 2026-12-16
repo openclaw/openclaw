@@ -1,6 +1,12 @@
 import { expect, onTestFinished, test } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { resolveRequesterToolPolicies } from "../agents/requester-tool-policy.js";
+import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
+import { appendTranscriptMessage, loadSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  getSessionEntryAsync,
+  prepareSessionEntryPatch,
+} from "../plugin-sdk/session-store-runtime.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
 import { rpcReq, writeSessionStore } from "./test-helpers.js";
 import { seedSessionTranscript, sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
@@ -36,6 +42,10 @@ test("a fork records its room once; forks of that fork and resets keep it", asyn
       key,
     });
     expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    // The recorded room stays internal: responses carry only the fork lineage.
+    expect(
+      (created.payload as { entry?: { forkSource?: object } }).entry?.forkSource,
+    ).not.toHaveProperty("conversationScope");
     return loadSessionEntry({ sessionKey: key, storePath })?.forkSource?.conversationScope;
   };
   const scope = { channel: "telegram", kind: "group", id: "-100123:topic:7" };
@@ -52,5 +62,60 @@ test("a fork records its room once; forks of that fork and resets keep it", asyn
   expect(
     loadSessionEntry({ sessionKey: "agent:main:dashboard:room-fork", storePath })?.forkSource
       ?.conversationScope,
+  ).toEqual(scope);
+});
+
+test("Fork from here records the room, so a job owned by that fork keeps the room's tool policy", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const room = "agent:main:telegram:group:dev";
+  await writeSessionStore({ entries: { [room]: sessionStoreEntry("room-session") } });
+  await appendTranscriptMessage(
+    { agentId: "main", sessionKey: room, sessionId: "room-session", storePath },
+    { eventId: "user-entry", parentId: null, message: { role: "user", content: "Fork here." } },
+  );
+  const { ws } = await openClient();
+  onTestFinished(() => closeGatewayTestWebSocket(ws));
+
+  const forked = await rpcReq<{ sessionKey: string }>(ws, "sessions.fork", {
+    sessionKey: room,
+    entryId: "user-entry",
+  });
+  expect(forked.ok, JSON.stringify(forked.error)).toBe(true);
+  const forkKey = forked.payload!.sessionKey;
+  const scope = { channel: "telegram", kind: "group", id: "dev" };
+  expect(loadSessionEntry({ sessionKey: forkKey, storePath })?.forkSource).toMatchObject({
+    sessionKey: room,
+    entryId: "user-entry",
+    conversationScope: scope,
+  });
+
+  const scheduled = await withPreparedSessionCapabilityRead(() =>
+    resolveRequesterToolPolicies({
+      config: {
+        session: { store: storePath },
+        channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+      },
+      agentId: "main",
+      sessionKey: "agent:main:cron:job",
+      groupPolicySessionKey: forkKey,
+      senderPolicyMode: "never",
+    }),
+  );
+  expect(scheduled.groupPolicy).toEqual({ deny: ["exec"] });
+
+  // Plugins read the lineage without the room, and writing that read back keeps it.
+  const pluginEntry = await getSessionEntryAsync({ storePath, sessionKey: forkKey });
+  expect(pluginEntry?.forkSource).toEqual({
+    sessionKey: room,
+    sessionId: "room-session",
+    entryId: "user-entry",
+  });
+  await prepareSessionEntryPatch({
+    storePath,
+    sessionKey: forkKey,
+    prepare: (entry) => ({ forkSource: entry.forkSource, label: "renamed" }),
+  });
+  expect(
+    loadSessionEntry({ sessionKey: forkKey, storePath })?.forkSource?.conversationScope,
   ).toEqual(scope);
 });
