@@ -86,7 +86,10 @@ or `Codex app-server: using bundled 0.177.3 (installed /usr/local/bin/codex 0.15
 If the selected Codex later fails to start, fails `initialize`, or reports
 another version (for example after an in-place upgrade), OpenClaw starts the
 shipped binary for that request before any thread or turn exists, logs one
-warning, and keeps using the shipped binary until the Gateway restarts. A
+warning, and keeps using the shipped binary until the Gateway restarts. A start
+that stops because its request was cancelled or became stale, such as a session
+change during a background activity recap, is not a failure and keeps the
+selected Codex. A
 Gateway restart repeats the selection, which picks up Codex installs, upgrades,
 and removals.
 

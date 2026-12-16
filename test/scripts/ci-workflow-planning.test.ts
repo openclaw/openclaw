@@ -2803,9 +2803,9 @@ describe("ci workflow guards", () => {
       ) as Array<{
         vitest_max_workers: number;
       }>;
-      expect(controlRows).toHaveLength(release ? 12 : 9);
+      expect(controlRows).toHaveLength(release ? 12 : 10);
       expect(controlRows.reduce((total, row) => total + row.vitest_max_workers, 0)).toBe(
-        release ? 24 : 36,
+        release ? 24 : 40,
       );
       for (const family of [
         "run_build_artifacts",
@@ -13615,8 +13615,10 @@ describe("ci workflow guards", () => {
     ]);
   });
 
-  it("provisions ripgrep for a selected owner without provisioning unrelated rows", () => {
-    const contract = "src/agents/filesystem-tools-output-contract.test.ts";
+  it.each([
+    "src/agents/filesystem-tools-output-contract.test.ts",
+    "test/scripts/pr-orphan-refs.test.ts",
+  ])("provisions ripgrep for %s without provisioning unrelated rows", (contract) => {
     const unrelated = "src/agents/run-wait.test.ts";
     const selections = [{ targets: [contract] }, { includePatterns: [unrelated] }];
     const result = runBundledManifest({

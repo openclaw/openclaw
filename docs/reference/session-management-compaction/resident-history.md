@@ -16,7 +16,7 @@ The stored transcript belongs to SQLite and its existing storage owners.
 An active `SessionManager` should retain current context and bounded navigation
 facts. Acquiring older history for an operation must not install complete
 history into the live manager. See [session state on disk](/reference/session-management-compaction/store)
-and [database access in workers](/reference/database-schemas/worker-access).
+and [database access in workers](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md).
 
 ## Current boundary
 

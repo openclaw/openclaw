@@ -429,10 +429,10 @@ lab off, the directory is unchanged.
 The directory is sorted by server and name, contains no timestamps or session
 identifiers, and is cached for each catalog snapshot and frozen ranking. Its bytes change only
 when the MCP tool inventory changes, such as when you add or remove a server or
-a server changes its tool list. The session keeps its pinned system prompt and
-tool definitions; the changed section arrives as an appended prompt update (see
-[Prompt caching](/reference/prompt-caching#stable-tools-between-turns)), so the
-cached prefix stays reusable.
+a server changes its tool list. The session keeps its pinned tool definitions;
+the changed directory replaces the system prompt on the next turn (see
+[Prompt caching](/reference/prompt-caching#stable-tools-between-turns)), so
+only that turn misses the prompt cache.
 
 Embedded runs wait for the bounded MCP connection and `tools/list` timeouts
 before the first model request of each turn, as they already do for Tool
@@ -442,7 +442,7 @@ lists its tools after it connects. The directory is rebuilt at the start of
 each turn, so a server's `tools/list_changed` update applies on the next turn.
 
 Client-provided tools are not listed. Client tools can change on every request,
-and listing them would add a prompt update on every request. `directory` mode
+and listing them would change the system prompt on every request. `directory` mode
 does not add this MCP directory.
 
 ## Structured controls

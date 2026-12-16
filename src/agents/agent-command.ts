@@ -34,7 +34,6 @@ import {
   repairAgentCommandSessionTranscript,
 } from "./agent-command-session-effect.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import { runAcpAgentCommand } from "./command/acp-execution.js";
 import { persistAgentSession } from "./command/attempt-execution.shared.js";
 import { finishAgentCommandCleanup } from "./command/cleanup.js";
 import { createCompactionSessionIdReporter } from "./command/compaction-accounting.js";
@@ -395,6 +394,7 @@ async function agentCommandInternalOwned(
       await prepareDeliveryForRun(sessionEntry);
 
       if (!isRawModelRun && acpResolution?.kind === "ready" && sessionKey) {
+        const { runAcpAgentCommand } = await import("./command/acp-execution.js");
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         preparedRunAdmission = prepareAgentCommandExecutionIdentity({
           opts,

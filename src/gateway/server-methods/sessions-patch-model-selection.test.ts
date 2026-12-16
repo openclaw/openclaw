@@ -482,6 +482,21 @@ it("changes only effort on a queued fallback route", () =>
     expect(queued.run).toMatchObject({ ...queuedAccount, thinkLevel: "high" });
   }));
 
+it("keeps the agent's fallback list when the user picks a different model", () =>
+  withState(async (state) => {
+    const config = structuredClone(cfg);
+    config.agents!.entries = {
+      main: { model: { primary: "fixture/configured", fallbacks: ["fixture/z"] } },
+    };
+    await seedSession();
+    const queued = enqueue(state, "manual pick", { config });
+    await patchSuccessfully(modelY, config);
+    expect(resolveModelFallbackOptions(queued.run)).toMatchObject({
+      model: "y",
+      fallbacksOverride: ["fixture/z"],
+    });
+  }));
+
 it.each([null, "fixture/configured", "Fixture/configured", "preferred"])(
   "follows the agent default and retains fallbacks after selecting %s",
   (model) =>

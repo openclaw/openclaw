@@ -245,6 +245,7 @@ extension OnboardingAISetupModel {
 
     struct UnavailableCandidate: Identifiable, Equatable, Decodable {
         let id: String
+        let brandId: String?
         let label: String
         let detail: String
         let reason: String
