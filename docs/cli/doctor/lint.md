@@ -171,8 +171,10 @@ The checks also warn with `plugin.version_drift` when an enabled official plugin
 in the installed index belongs to a different release cohort than the upgraded
 OpenClaw CLI. Follow the reported plugin update command, then restart the
 Gateway. Exact npm pins get an update command only when the target exists in the
-registry. Community plugins, disabled plugins, and plugins selected as bundled or
-from a local `plugins.load.paths` copy are excluded; version drift alone does not
+registry. Community plugins and disabled plugins are excluded, as are retained
+npm records for a plugin the index selects as bundled or from a separate local
+`plugins.load.paths` copy. Selecting the tracked npm copy through
+`plugins.load.paths` still checks its version. Version drift alone does not
 change the exit code.
 
 Container image startup is the exception to the usual "run doctor after

@@ -496,7 +496,8 @@ facts into `MEMORY.md`). Only deep writes to `MEMORY.md`.
   `openclaw cron add` required.
 - Toggle from chat with `/dreaming on|off`; inspect with `/dreaming status`
   (or `/dreaming`/`/dreaming help`). `on`/`off` requires channel owner status
-  or gateway `operator.admin`.
+  or gateway `operator.admin`; `status` and help are available to anyone who
+  can invoke the command.
 - Human-readable phase output goes to `DREAMS.md` (or an existing `dreams.md`).
   With `dreaming.storage.mode: "separate"` (default) each phase also writes
   `memory/dreaming/<phase>/YYYY-MM-DD.md`; `"inline"` folds reports into the

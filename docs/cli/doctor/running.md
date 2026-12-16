@@ -98,6 +98,9 @@ that Gateway, then run `openclaw doctor --fix` from an independent shell.
   `OPENCLAW_DEBUG=1 openclaw doctor --lint` and a Node diagnostic report.
 - A failed native SQLite snapshot makes Doctor exit with an error even when the
   check that needed it defers.
+- SIGINT or SIGTERM during preparation cancels Doctor before it stops a Gateway
+  or starts repairs. Once repair owns state, Doctor finishes admitted work and
+  restores any service it stopped before exiting.
 
 If migration or config repair cannot finish, Doctor leaves the service stopped
 and exits `1`, naming the path and next action:

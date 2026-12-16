@@ -132,11 +132,14 @@ current SQLite state or resurrects deleted sessions. Specifically:
 - **Restored copies.** A restored file with the recorded SHA-256 and size stays
   valid even if its inode or modification time changed; `--session-sqlite recover`
   records its new identity. If the database file was replaced, recovery verifies
-  retained content against the current database first.
+  retained content against the current database first. Missing originals are
+  named with the database they could not recover into; restore them from a
+  verified backup, then rerun `openclaw doctor --fix`.
 - **Zero-byte transcripts.** Recovery verifies the largest
   `.jsonl.bak-<pid>-<timestamp>` sibling (or existing SQLite rows) before
   archiving the empty original. Backups are untouched. If neither proves the
-  history, Doctor names the transcript and database paths to restore.
+  history, Doctor names the transcript and database paths to restore. Keep moved
+  transcripts and their backups together at the reported original paths.
 - **Unregistered transcripts.** Primary transcripts omitted from the legacy
   registry (including timestamp-prefixed names) are imported after header,
   identity and owner checks. Renamed copies get a filename-mismatch warning; files
@@ -144,7 +147,9 @@ current SQLite state or resurrects deleted sessions. Specifically:
   registry owner is recovered as an archived session only when its agent owner is
   unambiguous.
 - **Duplicate and missing archives.** Identical archived copies of one transcript
-  count as one; copies with different bytes stay protected and are named. A
+  count as one; copies with different bytes stay protected and are named. Keep
+  the originals and migration manifests while resolving them, then rerun
+  `openclaw doctor --fix`. A
   missing archive is redirected to an identical survivor when available;
   otherwise history only in that file cannot be recovered.
 - **Plugin migrations.** When a plugin migration is deferred, its inputs stay
