@@ -14,12 +14,13 @@ export type ProfileSource = readonly [
         runtime?: "muse";
         canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        pluginOnly?: true;
       }
     | {
         provider: string;
         classId: string;
         fallback: "cacheRetention" | "defaultThinkingLevel";
-        configOnly?: true;
+        pluginOnly?: true;
       }
     | {
         provider: string;
