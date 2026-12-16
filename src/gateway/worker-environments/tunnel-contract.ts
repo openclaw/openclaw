@@ -43,6 +43,14 @@ export class WorkerTunnelOwnerDisconnectedError extends Error {
   }
 }
 
+/** The retryable stop attempts for one durable owner were exhausted; callers park the binding. */
+export class WorkerTunnelOwnerStopTerminalError extends WorkerTunnelOwnerDisconnectedError {
+  constructor(message = "node worker environment stop reached its attempt bound") {
+    super(message);
+    this.name = "WorkerTunnelOwnerStopTerminalError";
+  }
+}
+
 export class WorkerRunnerUnavailableError extends Error {
   readonly code = "runner-offline";
   /** Set only when the worker-turn launcher knows handoff never happened. */

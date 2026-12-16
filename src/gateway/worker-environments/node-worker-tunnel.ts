@@ -61,6 +61,7 @@ import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import {
   joinWorkerTunnelStops,
   WorkerTunnelOwnerDisconnectedError,
+  WorkerTunnelOwnerStopTerminalError,
   type WorkerTunnelStopReason,
   type WorkerTunnelStatus,
   type WorkerTurnTunnelHandle,
@@ -84,6 +85,11 @@ export type { NodeWorkerWorkspaceBindingResolver };
 export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOptions) {
   const entries = new Map<string, NodeTunnelEntry>();
   const retiredEntries = new Set<NodeEnvironmentOwner>();
+  // Retryable stop attempts belong to the durable owner (environment + epoch), not to a
+  // transient entry object: reconcile, startup and disk probes may recreate that entry.
+  const stopFailures = new Map<string, { attempts: number; terminal: boolean }>();
+  const stopFailureKey = (environmentId: string, ownerEpoch: number) =>
+    `${environmentId}\u0000${ownerEpoch}`;
   const shutdown = new AbortController();
   let closing = false;
   const beginClose = () => {
@@ -471,15 +477,30 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     return stopEnvironmentOwner(entry, reason);
   }
 
+  function cleanupTerminalOwnerLocal(entry: NodeEnvironmentOwner): Promise<void> {
+    // The remote stop is terminal, but local custody still drains once (lossless cleanup)
+    // without re-emitting the bounded remote stop/drain steps on later passes.
+    entry.stopTerminal = true;
+    entry.stopPromise = (async () => {
+      try {
+        await entry.drainLocalWork?.();
+      } finally {
+        await measureGatewayCloseStep("shutdown.worker-environment.node-transfers", () =>
+          options.workspaceTransfer.close(entry.environmentId),
+        );
+      }
+    })().finally(() => {
+      if (entry.stopTerminal) {
+        entry.stopPromise = undefined;
+      }
+    });
+    return entry.stopPromise;
+  }
+
   function stopEnvironmentOwner(
     entry: NodeEnvironmentOwner,
     reason?: WorkerTunnelStopReason,
   ): Promise<void> {
-    // A bounded retryable stop keeps the owner matched (so callers do not rebuild a fresh owner
-    // each pass) but stops re-attempting and re-emitting the drain step for an un-stoppable node.
-    if (entry.stopTerminal) {
-      return Promise.resolve();
-    }
     if (entry.stopPromise) {
       if (entry.stopReason === reason || !retiredEntries.has(entry)) {
         return entry.stopPromise;
@@ -494,9 +515,28 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         })
         .then(() => (retiredEntries.has(entry) ? stopEnvironmentOwner(entry, reason) : undefined));
     }
+    // A bounded retryable stop keeps the owner matched (so callers do not rebuild a fresh owner
+    // each pass) but stops re-attempting and re-emitting the drain step for an un-stoppable node.
+    if (entry.stopTerminal) {
+      return Promise.resolve();
+    }
+    const failureKey = stopFailureKey(entry.environmentId, entry.ownerEpoch);
+    const sharedFailure = stopFailures.get(failureKey);
+    if (sharedFailure?.terminal) {
+      retiredEntries.add(entry);
+      return cleanupTerminalOwnerLocal(entry);
+    }
     retiredEntries.add(entry);
     entry.stopReason = reason;
-    const attempt = (entry.stopAttempts = (entry.stopAttempts ?? 0) + 1);
+    const failure = sharedFailure ?? { attempts: 0, terminal: false };
+    if (failure.attempts >= MAX_STOP_ATTEMPTS) {
+      // The bounded attempt is already in flight for this durable owner; never dispatch a
+      // concurrent duplicate while waiting for its terminal outcome.
+      return cleanupTerminalOwnerLocal(entry);
+    }
+    stopFailures.set(failureKey, failure);
+    const attempt = (failure.attempts += 1);
+    entry.stopAttempts = attempt;
     entry.stopPromise = (async () => {
       let stopping = true;
       try {
@@ -512,6 +552,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           },
           reason,
         );
+        stopFailures.delete(failureKey);
       } finally {
         stopping = false;
         await measureGatewayCloseStep("shutdown.worker-environment.node-transfers", () =>
@@ -523,15 +564,28 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       }
     })()
       .catch((error: unknown) => {
-        // A disconnected transport keeps the owner retryable until the attempt bound, then
-        // terminalizes it so the drain step stops re-emitting on every reconcile pass.
-        if (error instanceof WorkerTunnelOwnerDisconnectedError && attempt >= MAX_STOP_ATTEMPTS) {
-          entry.stopTerminal = true;
-          entry.stopPromise = undefined;
-          tunnelLog.warn(
-            "node worker tunnel owner stop reached its attempt bound; retaining a terminal failure",
-            { environmentId: entry.environmentId, ownerEpoch: entry.ownerEpoch, attempts: attempt },
-          );
+        // A disconnected transport keeps the durable owner retryable until the attempt bound,
+        // then terminalizes it so recreated entries (startup / disk probes) cannot reset it.
+        if (error instanceof WorkerTunnelOwnerDisconnectedError) {
+          if (attempt >= MAX_STOP_ATTEMPTS) {
+            const firstTerminal = !failure.terminal;
+            failure.terminal = true;
+            entry.stopTerminal = true;
+            entry.stopPromise = undefined;
+            if (firstTerminal) {
+              tunnelLog.warn(
+                "node worker tunnel owner stop reached its attempt bound; retaining a terminal failure",
+                {
+                  environmentId: entry.environmentId,
+                  ownerEpoch: entry.ownerEpoch,
+                  attempts: attempt,
+                },
+              );
+            }
+          } else if (failure.terminal) {
+            entry.stopTerminal = true;
+            entry.stopPromise = undefined;
+          }
         }
         throw error;
       })
@@ -637,6 +691,11 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     },
     async start(request: NodeWorkerTunnelStartRequest): Promise<WorkerTurnTunnelHandle> {
       request.authorize?.();
+      if (stopFailures.get(stopFailureKey(request.environmentId, request.ownerEpoch))?.terminal) {
+        // Startup callers (for example the advisory disk probe) must not recreate a fresh
+        // owner entry and replay the bounded remote stop for an already terminal owner.
+        throw new WorkerTunnelOwnerStopTerminalError();
+      }
       const current = entries.get(request.environmentId);
       const retiring = [...retiredEntries].filter(
         (entry) => entry.environmentId === request.environmentId,

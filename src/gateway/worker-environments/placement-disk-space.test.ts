@@ -11,7 +11,11 @@ import { createWorkerPlacementRunnerAvailabilityReader } from "./placement-proje
 import type { WorkerSessionPlacementRecord } from "./placement-store.js";
 import { activePlacement as makeActivePlacement } from "./placement-suite.test-support.js";
 import type { WorkerEnvironmentService } from "./service.js";
-import type { WorkerTunnelRequest, WorkerWorkspaceCommand } from "./tunnel-contract.js";
+import {
+  WorkerTunnelOwnerStopTerminalError,
+  type WorkerTunnelRequest,
+  type WorkerWorkspaceCommand,
+} from "./tunnel-contract.js";
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -296,6 +300,30 @@ it("probes and warns once per stale worker build binding", async () => {
     }
     expect(harness.state()).toMatchObject({ warnings: binding, starts: binding });
   }
+});
+
+it("parks a binding after a terminal worker stop and keeps the last exact sample", async () => {
+  const harness = createHarness();
+  await harness.monitor.sweep();
+  expect(harness.snapshot()).toMatchObject({ status: "ok" });
+
+  harness.startTunnel.mockRejectedValueOnce(new WorkerTunnelOwnerStopTerminalError());
+  await harness.sweep(15 * 60_000);
+  expect(harness.state()).toMatchObject({
+    sample: { status: "ok" },
+    starts: 2,
+    warnings: 1,
+  });
+  expect(harness.monitor.nextSweepAtMs()).toBe(Infinity);
+
+  await harness.sweep(60_000);
+  await harness.sweep(60_000);
+  expect(harness.state()).toMatchObject({ starts: 2, warnings: 1 });
+
+  // A moved placement binding (new generation/epoch) is probed again instead of staying parked.
+  harness.setPlacement(activePlacement({ generation: 4, activeOwnerEpoch: 8 }));
+  await harness.monitor.sweep();
+  expect(harness.state()).toMatchObject({ starts: 3 });
 });
 
 it.each([
