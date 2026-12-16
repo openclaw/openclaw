@@ -45,12 +45,14 @@ it("reads release metadata through npm so configured mirrors and credentials app
     spec: "openclaw@2026.12.3",
     engines: { node: ">=24" },
   });
-  expect(npmView).toHaveBeenCalledWith(expect.arrayContaining(["view", "openclaw@latest"]));
+  expect(npmView).toHaveBeenCalledWith(
+    expect.arrayContaining(["view", "openclaw@latest"]),
+    expect.anything(),
+  );
 });
 
 it("reads release metadata with the npm beside the selected Node", async () => {
   viewReturns("2026.12.5");
-  resolveExecutablePath.mockReturnValueOnce(undefined);
   const npm = path.join("/opt/node24/bin", "npm");
   await expect(resolveTarget({ kind: "package", channel: "stable", npm })).resolves.toMatchObject({
     spec: "openclaw@2026.12.5",
@@ -92,7 +94,10 @@ it.each(["2026.12.3", "2026.12.3-beta.1", "2026.12.3+build.1"])(
     await expect(
       resolveTarget({ kind: "package", channel: "stable", tag: "preview" }),
     ).resolves.toMatchObject({ kind: "package", spec: `openclaw@${version}`, version });
-    expect(npmView).toHaveBeenCalledWith(expect.arrayContaining(["view", "openclaw@preview"]));
+    expect(npmView).toHaveBeenCalledWith(
+      expect.arrayContaining(["view", "openclaw@preview"]),
+      expect.anything(),
+    );
   },
 );
 
