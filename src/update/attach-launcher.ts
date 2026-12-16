@@ -35,13 +35,18 @@ export async function markForwarding(root: string, launcher: string, env = proce
     return;
   }
   const gitDir = await fs.stat(path.join(root, ".git")).catch(() => null);
-  if (!gitDir && process.platform === "linux" && isNamedProfile(env)) {
-    const args = (await readSystemdUserGatewayCommand(env))?.command.programArguments ?? [];
-    const entry = resolveServiceEntrypointIndex(args);
-    if (entry !== undefined && args[entry] === launcher) {
-      return;
-    }
+  if (!gitDir && (await usesProfileLauncher(launcher, env))) {
+    return;
   }
   const marker = gitDir?.isDirectory() ? ".git/openclaw-launcher" : ".openclaw-launcher";
   await fs.writeFile(path.join(root, marker), `${launcher}\n`);
+}
+
+export async function usesProfileLauncher(launcher: string, env = process.env) {
+  if (process.platform !== "linux" || !isNamedProfile(env)) {
+    return false;
+  }
+  const args = (await readSystemdUserGatewayCommand(env))?.command.programArguments ?? [];
+  const entry = resolveServiceEntrypointIndex(args);
+  return entry !== undefined && args[entry] === launcher;
 }
