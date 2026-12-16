@@ -550,6 +550,7 @@ describe("memory-wiki cli", () => {
     { envelope: true, corruption: "UTF-8" },
     { envelope: false, corruption: "JSON" },
     { envelope: true, corruption: "JSON" },
+    { envelope: true, corruption: "missing" },
   ])(
     "rejects malformed ChatGPT exports (envelope: $envelope, corruption: $corruption)",
     async ({ envelope, corruption }) => {
@@ -567,19 +568,29 @@ describe("memory-wiki cli", () => {
       const sourcePath = path.join(rootDir, "sources", await findImportedSourceFile(rootDir));
       const before = await fs.readFile(sourcePath, "utf8");
       expect(before).toContain("Café 🤖 �");
-      const raw = Buffer.from(corruption === "UTF-8" ? serialized : serialized.slice(0, -1));
-      if (corruption === "UTF-8") {
-        raw[raw.indexOf(Buffer.from("Café"))] = 0xff;
+      const raw =
+        corruption === "missing"
+          ? undefined
+          : Buffer.from(corruption === "UTF-8" ? serialized : serialized.slice(0, -1));
+      if (corruption === "missing") {
+        await fs.unlink(exportPath);
+      } else if (corruption === "UTF-8") {
+        raw![raw!.indexOf(Buffer.from("Café"))] = 0xff;
       }
-      await fs.writeFile(exportPath, raw);
+      if (raw) {
+        await fs.writeFile(exportPath, raw);
+      }
       const inboxPath = path.join(rootDir, "inbox.md");
       await fs.unlink(inboxPath);
-      const reason = corruption === "UTF-8" ? "must be valid UTF-8" : "is not valid JSON";
       await expect(runWiki(config, args)).rejects.toThrow(
-        `ChatGPT conversations export ${reason}: ${exportPath}. Download a fresh ChatGPT export and retry the import.`,
+        corruption === "missing"
+          ? `ChatGPT export directory is missing conversations.json: ${exportDir}. Unzip the export and pass --export the folder that contains conversations.json, then retry the import.`
+          : `ChatGPT conversations export ${corruption === "UTF-8" ? "must be valid UTF-8" : "is not valid JSON"}: ${exportPath}. Download a fresh ChatGPT export and retry the import.`,
       );
       expect(await fs.readFile(sourcePath, "utf8")).toBe(before);
-      expect(await fs.readFile(exportPath)).toEqual(raw);
+      if (raw) {
+        expect(await fs.readFile(exportPath)).toEqual(raw);
+      }
       await expect(fs.access(inboxPath)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
