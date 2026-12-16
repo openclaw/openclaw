@@ -114,6 +114,14 @@ describe("buildSelectedSessionCreateParams", () => {
       { message, repository, titleLinkChars: 1001 },
     );
   });
+  it("keeps the authored issue when the title cap splits the separator before a paste", () => {
+    const typed = "Review https://github.com/example/project/issues/7 ".padEnd(999, "x");
+    const message = `${typed}\n\nhttps://github.com/example/pasted/issues/99`;
+    expectParams(
+      { message, repository, deferInitialTurn: true, titleLinkChars: typed.length },
+      { message: "", repository, titleSource: typed, titleLinkChars: typed.length },
+    );
+  });
   const overrides = {
     model: "anthropic/claude-sonnet-4-6",
     contextWindow: "200k",

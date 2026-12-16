@@ -55,7 +55,7 @@ export function buildSelectedSessionCreateParams(
   const message = draft.deferInitialTurn ? "" : draft.message;
   const titleSource =
     draft.deferInitialTurn && draft.visibility !== "incognito"
-      ? truncateSessionTitleInput(draft.message.trim())
+      ? truncateSessionTitleInput(draft.message.trim()).trimEnd()
       : undefined;
   const titleLinkChars = draft.deferInitialTurn
     ? titleLookupText(draft.message, draft.attachments, draft.titleLinkChars)?.length

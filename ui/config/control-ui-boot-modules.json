@@ -260,6 +260,7 @@
   "src/shared/session-list-visibility.ts",
   "src/shared/session-method-scopes-base.ts",
   "src/shared/session-run-state.ts",
+  "src/shared/session-title-input.ts",
   "src/shared/text/escape-markdown.ts",
   "src/shared/update-outcome-classification.ts",
   "src/shared/user-profile-display-name.ts",
