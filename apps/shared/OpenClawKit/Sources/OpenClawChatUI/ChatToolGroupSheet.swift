@@ -263,16 +263,11 @@ struct ChatToolGroupSheet: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(steps) { step in
-                                    self.row(step)
-                                        .overlay(alignment: .bottom) {
-                                            if step.id != steps.last?.id { Divider().padding(.leading, 56) }
-                                        }
-                                        .id(step.id)
+                                ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                                    self.row(step, first: index == 0, last: index == steps.count - 1).id(step.id)
                                 }
                             }
-                            .chatSectionSurface()
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, 20)
                             .padding(.vertical, 8)
                         }
                         .onScrollPhaseChange { previous, current, context in
@@ -330,64 +325,82 @@ struct ChatToolGroupSheet: View {
     }
 
     @ViewBuilder
-    private func row(_ step: Step) -> some View {
+    private func row(_ step: Step, first: Bool, last: Bool) -> some View {
         switch step {
         case let .tool(id, tool):
             Group {
                 if let key = tool.childKey {
-                    Button { self.openChat(key) } label: { self.toolRow(tool) }
+                    Button { self.openChat(key) } label: { self.toolRow(tool, first: first, last: last) }
                         .accessibilityHint("Opens the child’s chat")
                 } else {
-                    NavigationLink(value: id) { self.toolRow(tool) }
+                    NavigationLink(value: id) { self.toolRow(tool, first: first, last: last) }
                 }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("chat-tool-step-\(tool.item.id)")
         case let .note(_, text):
-            HStack(spacing: 12) {
-                self.marker(symbol: "text.bubble")
+            HStack(alignment: .center, spacing: 12) {
+                self.marker(first: first, last: last) { Image(systemName: "text.bubble").font(.system(size: 17)) }
                 Text(verbatim: text)
-                    .font(OpenClawChatTypography.settingsBody)
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                    .padding(.vertical, 12)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .frame(minHeight: 52)
         }
     }
 
-    private func toolRow(_ step: ToolSheetStep) -> some View {
+    private func toolRow(_ step: ToolSheetStep, first: Bool, last: Bool) -> some View {
         HStack(spacing: 12) {
-            self.marker(symbol: step.symbol)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: step.title)
-                    .font(step.item.commandText == nil ? OpenClawChatTypography.settingsBody :
-                        OpenClawChatTypography.mono(size: 16, relativeTo: .body))
-                    .accessibilityLabel(Text(verbatim: step.item.stepTitle(chatName: step.chatName)))
+            self.marker(first: first, last: last) {
+                if step.item.sessionLaunch != nil {
+                    Image(decorative: "bot", bundle: .module)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 20, height: 20)
+                } else {
+                    Image(systemName: step.symbol).font(.system(size: 17))
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: step.rowTitle)
+                    .font(OpenClawChatTypography.settingsBody)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .chatTextShimmer(step.item.isPending)
                 ToolSheetStatus(step: step, tintsFailure: true)
-                    .font(OpenClawChatTypography.settingsSubhead)
+                    .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.forward")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 16)
-        .frame(minHeight: 52)
+        .frame(minHeight: 54)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
 
-    private func marker(symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 20))
-            .foregroundStyle(.secondary)
-            .frame(width: 28)
-            .accessibilityHidden(true)
+    private func marker(first: Bool, last: Bool, @ViewBuilder icon: () -> some View) -> some View {
+        ZStack {
+            GeometryReader { geometry in
+                let mid = geometry.size.height / 2
+                Path { line in
+                    if !first {
+                        line.move(to: CGPoint(x: 12, y: 0))
+                        line.addLine(to: CGPoint(x: 12, y: max(0, mid - 14)))
+                    }
+                    if !last {
+                        line.move(to: CGPoint(x: 12, y: mid + 14))
+                        line.addLine(to: CGPoint(x: 12, y: geometry.size.height))
+                    }
+                }
+                .stroke(.quaternary, lineWidth: 1)
+            }
+            icon().foregroundStyle(.secondary)
+        }
+        .frame(width: 24)
+        .accessibilityHidden(true)
     }
 }
 
@@ -417,6 +430,11 @@ struct ToolSheetStep {
 
     var title: String {
         self.item.commandPreview ?? self.item.sessionLaunch?.label ?? self.item.stepTitle(chatName: self.chatName)
+    }
+
+    /// The timeline reads each step in the transcript's words; a launch reads as the child it started.
+    var rowTitle: String {
+        self.item.sessionLaunch?.label ?? self.item.stepTitle(chatName: self.chatName)
     }
 
     var toolName: String {
