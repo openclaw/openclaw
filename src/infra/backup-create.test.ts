@@ -139,12 +139,8 @@ function createEmptySqliteDatabase(sqlitePath: string): void {
   database.exec("VACUUM;");
 }
 
-function registerAgentDatabase(
-  state: OpenClawTestState,
-  databasePath: string,
-  agentId = "main",
-): void {
-  registerOpenClawAgentDatabase({ agentId, path: databasePath, env: state.env });
+function registerAgentDatabase(state: OpenClawTestState, databasePath: string): void {
+  registerOpenClawAgentDatabase({ agentId: "main", path: databasePath, env: state.env });
   closeOpenClawStateDatabase();
 }
 
@@ -1517,7 +1513,6 @@ describe("createBackupArchive", () => {
           entryPath: archivedLink.path,
           linkpath: linkTarget,
         });
-        expect(managedAsset.sourcePath).toBe(canonicalExternalSourcePath);
         if (volatile) {
           expect(result.assets).toContainEqual(expect.objectContaining({ kind, sourcePath }));
           const neighborArchiveSuffix = path

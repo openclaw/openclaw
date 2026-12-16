@@ -19,6 +19,7 @@ import type {
   ExecApprovalResolveResult,
   ExecApprovalResolveOptions,
 } from "./exec-approval-manager.types.js";
+import { PARTICIPATION_APPROVAL_DETAIL_REDACTED } from "./exec-approval-participation-detail.js";
 import {
   assertExecApprovalMutationPersistenceCurrent,
   assertUncertainExecApprovalPersistenceCurrent,
@@ -110,7 +111,10 @@ export class ExecApprovalManager<
       const approval = await prepareExecApprovalRegistration({
         record,
         kind: this.approvalKind,
-        presentation,
+        presentation:
+          record.participation?.creatorOnly && presentation.kind === "plugin" && presentation.detail
+            ? { ...presentation, detail: PARTICIPATION_APPROVAL_DETAIL_REDACTED }
+            : presentation,
         runtimeEpoch: persistence.runtimeEpoch,
         resolveAudienceSessionKeys: this.options.resolveAudienceSessionKeys,
       });

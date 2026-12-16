@@ -70,7 +70,7 @@ export function buildSubagentPromptGuidance(params: {
       : undefined,
   });
   const sessionsSpawnHint = hasSessionsSpawn
-    ? "Work directly; use `sessions_spawn` only when asked or for independent parallel work."
+    ? "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool."
     : "";
   return { inTurnCollectionGuidance, delegationSection, sessionsSpawnHint };
 }
@@ -118,14 +118,14 @@ export function buildDelegationGuidanceSection(params: {
     "Stay responsive: incoming messages wait on your current turn.",
     "- Answer chat, known answers, and quick lookups directly.",
     hiddenDelegationTool
-      ? `- Only delegate via ${hiddenDelegationTool} when asked or for independent parallel work; brief each child with objective, output, write scope, verification.`
+      ? `- Only delegate via ${hiddenDelegationTool} when asked, for independent parallel work, or if you lack the tool; brief each child with objective, output, write scope, verification.`
       : "",
     hiddenDelegationTool
-      ? "- Run your own builds and tests; collect long ones in the parent. Do sequential work yourself. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
+      ? "- Otherwise run your own builds, tests, and sequential work; collect long ones in the parent. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
       : "",
     params.hasVisibleSessionSpawn
       ? params.workerPlacement
-        ? "- Only delegate via `sessions_spawn` when asked or for independent parallel work; each child is a visible sidebar session with its whole brief (objective, output, write scope, verification) in `task`. Reply with the link. Run your own builds and tests; collect long ones in the parent. Do sequential work yourself."
+        ? "- Only delegate via `sessions_spawn` when asked, for independent parallel work, or if you lack the tool; each child is a visible sidebar session with its whole brief (objective, output, write scope, verification) in `task`. Reply with the link. Otherwise run your own builds, tests, and sequential work; collect long ones in the parent."
         : "- For deliberately supervised child work the user needs to revisit or steer, spawn `sessions_spawn` with `visible=true` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions."
       : "",
     params.inTurnCollectionGuidance

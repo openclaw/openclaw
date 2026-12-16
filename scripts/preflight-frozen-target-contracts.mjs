@@ -70,7 +70,10 @@ const shellOwners = {
     "agent_bundle_mcp_contract",
     [`${prefix}AGENT_BUNDLE_MCP_MODE`, `${prefix}AGENT_BUNDLE_MCP_CLIENT_PATH`],
   ],
-  plugins: ["plugin_harness_capabilities", [`${prefix}PLUGIN_UNINSTALL_MODE`]],
+  plugins: [
+    "plugin_harness_capabilities",
+    [`${prefix}PLUGIN_UNINSTALL_MODE`, `${prefix}PLUGIN_REINSTALL_MODE`],
+  ],
   "update-channel-switch": [
     "update_channel_switch_contract",
     [`${prefix}UPDATE_MAIN_TAG`, `${prefix}PACKAGE_TO_GIT_MODE`, `${prefix}GIT_TO_PACKAGE_MODE`],
@@ -169,7 +172,7 @@ const selectedMetadata = {
     "src/agents/agent-bundle-mcp-manager-api.ts",
     "src/agents/agent-bundle-mcp-runtime.ts",
   ],
-  plugins: ["scripts/e2e/lib/plugins/assertions.mjs"],
+  plugins: ["scripts/e2e/lib/plugins/assertions.mjs", "src/plugins/management-mutations.ts"],
   "upgrade-survivor": [
     "package.json",
     "src/cli/update-cli/update-command-terminal-publication.ts",
@@ -572,12 +575,14 @@ async function preflightWorkflow(input) {
     identities: Object.freeze(verified.source.blobIdentities().map(Object.freeze)),
   };
   const evaluations = [];
+  const shellResults = new Map();
   for (const docker of plan.docker) {
     evaluations.push(
       await preflightFrozenTargetContracts(
         { ...common, selection: { docker } },
         true,
         verifiedTooling,
+        shellResults,
       ),
     );
   }
@@ -593,6 +598,7 @@ async function preflightWorkflow(input) {
       },
       true,
       verifiedTooling,
+      shellResults,
     ),
   );
   const executionStates = evaluations.flatMap((evaluation) => [
@@ -831,7 +837,12 @@ function consumerForLane(name) {
   return Object.hasOwn(shellOwners, name) || Object.hasOwn(targetFiles, name) ? name : null;
 }
 
-async function preflightFrozenTargetContracts(input, workflow = false, verifiedTooling = null) {
+async function preflightFrozenTargetContracts(
+  input,
+  workflow = false,
+  verifiedTooling = null,
+  shellResults = null,
+) {
   object(
     input,
     [
@@ -963,8 +974,14 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
     OPENCLAW_TOOLING_SHA: input.tooling.sha,
   };
   const deadline = Date.now() + 60_000;
-  const shell = (command, args) =>
-    execFileSync(
+  const shell = (command, args) => {
+    // Share only resolver output within this request; each child still binds its own source evidence.
+    const key = shellResults && JSON.stringify([command, args, roots.tooling, env]);
+    const cached = shellResults?.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const output = execFileSync(
       "bash",
       [
         "--noprofile",
@@ -984,6 +1001,9 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
+    shellResults?.set(key, output);
+    return output;
+  };
   const rootOrder = ["tooling", "selected"].toSorted((a, b) => roots[b].length - roots[a].length);
   const bindPath = (absolute) => {
     if (!absolute) {

@@ -273,7 +273,6 @@ src/agents/bash-tools.exec-cron-grant.ts	2
 src/agents/bash-tools.exec-host-gateway.ts	1
 src/agents/bash-tools.exec-host-node-policy.ts	2
 src/agents/bash-tools.exec-host-shared.ts	3
-src/agents/btw-transcript.ts	6
 src/agents/cli-output-events.ts	4
 src/agents/cli-output-stream.ts	2
 src/agents/cli-runner.ts	1
@@ -501,7 +500,7 @@ src/agents/tools/message-tool-decision.ts	1
 src/agents/tools/message-tool-execution.ts	3
 src/agents/tools/message-tool-turn-authority.ts	1
 src/agents/tools/presence-tool-authority.ts	2
-src/agents/tools/scoped-session-access.ts	8
+src/agents/tools/scoped-session-access.ts	6
 src/agents/tools/session-portal-target.ts	13
 src/agents/tools/session-status-model.ts	2
 src/agents/tools/session-status-tool.ts	4
@@ -1185,7 +1184,7 @@ src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
 src/infra/exec-approvals-authorization.kernel.ts	10
 src/infra/exec-approvals-cron-policy.ts	1
-src/infra/exec-request-context.ts	24
+src/infra/exec-request-context.ts	20
 src/infra/gateway-lock-recovery-postgres.ts	1
 src/infra/gateway-owner-lease.ts	1
 src/infra/install-package-dir.ts	1

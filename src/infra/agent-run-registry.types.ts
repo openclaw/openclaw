@@ -24,11 +24,14 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
   sessionEventDelivery?: false;
   sessionEventScheduledOrigin?: true;
+  sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
+  sessionEventRequesterSteerEligible?: true;
   sessionKey?: string;
   agentId?: string;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;

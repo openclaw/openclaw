@@ -1,3 +1,6 @@
+#if os(iOS)
+import Combine
+#endif
 import Foundation
 import Observation
 import OpenClawKit
@@ -22,6 +25,15 @@ public final class OpenClawChatViewModel {
 
     #if os(iOS)
     let inlineVideos = ChatInlineVideos()
+    let forwardedSharingChanges = PassthroughSubject<String?, Never>()
+    final class PendingRewind {
+        var inFlight = 0
+        var historyRevision: String?
+        var revisions: Set<String> = []
+    }
+
+    @ObservationIgnored var pendingRewind: PendingRewind?
+    @ObservationIgnored var appliedRewindRevision: String?
     #endif
     let sourcePreviewState = ChatSourcePreviewState()
     var reactionState = ChatMessageReactionState()
@@ -132,6 +144,8 @@ public final class OpenClawChatViewModel {
     }
 
     public var errorText: String?
+    /// The last failed history read, while `errorText` still shows its text.
+    var chatLoadFailure: ChatLoadFailure?
     public var attachments: [OpenClawPendingAttachment] = [] {
         didSet { self.composerAttachmentsChanged(from: oldValue) }
     }
@@ -162,6 +176,10 @@ public final class OpenClawChatViewModel {
     var hasActiveSessionRunWithoutChatSnapshot = false
     var activeSessionRunIDs: [String] = []
     @ObservationIgnored var liveRunStateStorage: [String: ChatLiveRunState] = [:]
+    /// Runs stopped without output this client saw; their lifecycle stop says whether they had started.
+    @ObservationIgnored var unconfirmedStopRunIDs = Set<String>()
+    /// Runs whose settled tool steps stay until history records their calls.
+    @ObservationIgnored var stoppedToolRunIDs = Set<String>()
     var narration = ChatNarration() {
         didSet { self.narratedTranscript = nil }
     }
@@ -185,6 +203,7 @@ public final class OpenClawChatViewModel {
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
     let sessionPresence = ChatSessionPresence()
+    let displayProfileID: @MainActor () -> String?
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false
@@ -633,7 +652,7 @@ public final class OpenClawChatViewModel {
     var historyRequiresCanonicalReplacement = false
     /// Boundary before the oldest loaded page; nil once the session start is loaded.
     var historyOlderCursor: String?
-    @ObservationIgnored var provisionalOlderHistoryIDs: Set<UUID> = []
+    var provisionalOlderHistoryIDs: Set<UUID> = []
     var isLoadingOlderHistory = false
     /// Only a failed older read offers a manual retry; auto-loading stays off until it succeeds.
     var olderHistoryLoadFailed = false
@@ -696,6 +715,7 @@ public final class OpenClawChatViewModel {
         webConversation: OpenClawWebConversation? = nil,
         activeAgentId: String? = nil,
         sessionRoutingContract: String? = nil,
+        displayProfileID: @escaping @MainActor () -> String? = { nil },
         attachmentOwnerIsActive: @escaping @MainActor () -> Bool = { false },
         haptics: OpenClawChatHaptics = OpenClawChatHaptics(),
         transcriptCache: (any OpenClawChatTranscriptCache)? = nil,
@@ -715,6 +735,7 @@ public final class OpenClawChatViewModel {
         self.sessionKey = sessionKey
         self.webConversation = webConversation
         self.defaultTransport = transport
+        self.displayProfileID = displayProfileID
         self.haptics = haptics
         self.transcriptCache = transcriptCache
         self.loadCachedSessions = loadCachedSessions
@@ -1467,6 +1488,8 @@ extension OpenClawChatViewModel {
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
         self.clearLiveRunStates()
+        self.unconfirmedStopRunIDs.removeAll()
+        self.stoppedToolRunIDs.removeAll()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

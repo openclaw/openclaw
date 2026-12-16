@@ -168,11 +168,29 @@ describe("complete CI failure reporting", () => {
         dist_build_cache: { outputs: {} },
       },
     };
-    expectAdmission(check.if, admitted, [
-      {
-        ...admitted,
-        steps: { ...admitted.steps, dist_build: { outputs: {}, outcome: "failure" } },
+    const withInlineReadiness = (context: WorkflowContext) => ({
+      ...context,
+      steps: {
+        ...context.steps,
+        built_verification_ready: {
+          outputs: {},
+          outcome: evaluateWorkflowExpression(
+            ciStep("build-artifacts", "Select in-job built artifact checks").if,
+            context,
+          )
+            ? ("success" as const)
+            : ("skipped" as const),
+        },
       },
+    });
+    expectAdmission(check.if, withInlineReadiness(admitted), [
+      withInlineReadiness({
+        ...admitted,
+        steps: {
+          ...admitted.steps,
+          dist_build: { outputs: {}, outcome: "failure" },
+        },
+      }),
     ]);
   });
 
@@ -222,7 +240,12 @@ describe("complete CI failure reporting", () => {
 });
 
 function runChecks(job: string, name: string, env: Record<string, string> = {}) {
-  const script = ciStep(job, name).run!.replaceAll(
+  const command = ciStep(job, name).run!;
+  const source =
+    command === "bash .ci-harness/scripts/ci-check-shard.sh"
+      ? readFileSync(new URL("../../scripts/ci-check-shard.sh", import.meta.url), "utf8")
+      : command;
+  const script = source.replaceAll(
     "source .ci-harness/scripts/ci-collect-checks.sh",
     `source '${path.resolve("scripts/ci-collect-checks.sh")}'`,
   );
@@ -524,6 +547,52 @@ ${ciStep("macos-swift-packages", "Clean OpenClawKit build scratch").run}
         },
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    { mode: "parallel", cpus: "4", width: "4" },
+    { mode: "parallel", cpus: "24", width: "12" },
+    { mode: "serial", cpus: "invalid", width: undefined },
+  ])("bounds OpenClawKit test concurrency for %j", ({ mode, cpus, width }) => {
+    const root = fixture();
+    const result = run(
+      root,
+      `
+sysctl() { printf '%s\\n' '${cpus}'; }
+swift() { printf '%s\\n' "$@" > "$TRACE"; }
+export -f swift
+${ciStep("macos-swift-packages", "OpenClawKit tests").run}
+`,
+      { OPENCLAWKIT_SCRATCH: root, OPENCLAWKIT_TEST_EXECUTION: mode },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const args = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
+    expect(args).not.toContain("--parallel");
+    expect(args).not.toContain("--filter");
+    if (width === undefined) {
+      expect(args).toContain("--no-parallel");
+      expect(args).not.toContain("--experimental-maximum-parallelization-width");
+    } else {
+      expect(args).not.toContain("--no-parallel");
+      expect(args[args.indexOf("--experimental-maximum-parallelization-width") + 1]).toBe(width);
+    }
+  });
+
+  it("rejects an invalid OpenClawKit CPU count before starting Swift", () => {
+    const root = fixture();
+    const result = run(
+      root,
+      `
+sysctl() { printf '0\\n'; }
+swift() { printf 'unexpected Swift invocation\\n' > "$TRACE"; }
+export -f swift
+${ciStep("macos-swift-packages", "OpenClawKit tests").run}
+`,
+      { OPENCLAWKIT_SCRATCH: root, OPENCLAWKIT_TEST_EXECUTION: "parallel" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Invalid macOS logical CPU count");
+    expect(existsSync(path.join(root, "trace"))).toBe(false);
   });
 
   it.each([0, 7])("retains complete OpenClawKit output and exit code %i", (exitCode) => {
@@ -1148,7 +1217,11 @@ describe("PR failure reporting", () => {
       const hosted = workflow.jobs["check-test-types-hosted-core-shard"].steps.find(
         (step: WorkflowStep) => step.name === "Run hosted core test-types stripe",
       );
-      const root = checkFixture("ci-type-groups-", ["ci-static-step.sh", "ci-collect-checks.sh"]);
+      const root = checkFixture("ci-type-groups-", [
+        "ci-static-step.sh",
+        "ci-collect-checks.sh",
+        "ci-check-shard.sh",
+      ]);
       const calls = path.join(root, "calls");
       mkdirSync(path.join(root, "scripts"));
       writeFileSync(path.join(root, "scripts/run-oxlint-shards.mts"), "// --extension-stripe\n");

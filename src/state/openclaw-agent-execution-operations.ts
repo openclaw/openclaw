@@ -32,6 +32,23 @@ import type {
 
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
 
+async function loadTemplateScriptOperations() {
+  const scripts = await import("../templates/script-review.kernel.js");
+  return {
+    "templateScripts.read": (workspace: string, { open }) =>
+      scripts.readTemplateScriptsInDatabase(open().db, workspace),
+    "templateScripts.save": (
+      input: Parameters<typeof scripts.saveTemplateScriptsInDatabase>[1],
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("templateScripts.save", "Template scripts", ({ db }) => {
+        scripts.saveTemplateScriptsInDatabase(db, input);
+        admit("commit");
+        return true;
+      }),
+  } satisfies Handlers;
+}
+
 async function loadAgentReplacementOperations() {
   const [
     kernel,
@@ -173,15 +190,11 @@ async function loadAgentEntryPatchOperations() {
   } satisfies Handlers;
 }
 
-async function loadAgentCompoundOperations() {
+async function loadAgentTurnOperations() {
   const turn = await import("../config/sessions/session-turn.worker.js");
-  const reset = await import("../config/sessions/session-reset.worker.js");
-  const lifecycle = await import("../config/sessions/session-lifecycle-projection.worker.js");
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
-    "session.lifecycle.reset": reset.commitSessionReset,
-    "session.lifecycle.project": lifecycle.commitSessionLifecycleProjection,
   } satisfies Handlers;
 }
 
@@ -572,10 +585,17 @@ export function createAgentWorkerOperationLoaders(
     "voice.session.mutate": loadAgentVoiceSessionOperations,
     "session.entry.patch.prepare": loadAgentEntryPatchOperations,
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
-    "session.turn.prepare": loadAgentCompoundOperations,
-    "session.turn.commit": loadAgentCompoundOperations,
-    "session.lifecycle.reset": loadAgentCompoundOperations,
-    "session.lifecycle.project": loadAgentCompoundOperations,
+    "session.turn.prepare": loadAgentTurnOperations,
+    "session.turn.commit": loadAgentTurnOperations,
+    "session.lifecycle.reset": async () => ({
+      "session.lifecycle.reset": (await import("../config/sessions/session-reset.worker.js"))
+        .commitSessionReset,
+    }),
+    "session.lifecycle.project": async () => ({
+      "session.lifecycle.project": (
+        await import("../config/sessions/session-lifecycle-projection.worker.js")
+      ).commitSessionLifecycleProjection,
+    }),
     "session.lifecycle.deletePlan": loadAgentEntryDeletionOperations,
     "session.lifecycle.delete": loadAgentEntryDeletionOperations,
     "session.agentPurge.prepare": loadAgentPurgeOperations,
@@ -618,6 +638,8 @@ export function createAgentWorkerOperationLoaders(
     "session.archivePruning.reclaimPages": loadAgentArchivePruningOperations,
     "session.maintenance.prepare": loadMaintenanceOperations,
     "session.maintenance.metadata": loadMaintenanceOperations,
+    "templateScripts.read": loadTemplateScriptOperations,
+    "templateScripts.save": loadTemplateScriptOperations,
     "toolUsage.prune": loadAgentToolUsageOperations,
     "toolUsage.flush": loadAgentToolUsageOperations,
     "toolUsage.firstSeen": loadAgentToolUsageOperations,

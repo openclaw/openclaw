@@ -324,6 +324,7 @@ async function handleSessionFilesRead(
                 : await getSessionWorkspaceFile({
                     ...loaded,
                     ...query,
+                    readFileConflict: loaded.readPath?.readFileConflict,
                     assertCurrent,
                     authorizeHostRead: hostRead.authorizeHostRead,
                   });
@@ -506,11 +507,15 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
         }
         const worktreeId = loaded.entry.worktree?.id;
         const writeLocalFile = async () => {
-          const write = (assertCurrent = authorize) =>
+          const write = (
+            assertCurrent = authorize,
+            custody?: import("../worker-environments/local-workspace-types.js").LocalWorkspaceCustody,
+          ) =>
             setSessionWorkspaceFile({
               ...params,
               root: loaded.root,
               fileRoot: loaded.fileRoot,
+              custody,
               assertCurrent,
             });
           if (!worktreeId || !loaded.root) {
@@ -519,13 +524,22 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           const { withSettledLocalWorkspacePath } =
             await import("../worker-environments/local-workspace-projection.js");
           return await withSettledLocalWorkspacePath(
-            { cwd: loaded.root, assertCurrent: authorize },
+            { cwd: loaded.root, assertCurrent: authorize, allowFileConflict: true },
             async (custody) => {
+              if (custody && custody.worktreeId !== worktreeId) {
+                throw new SessionMutationAuthorizationChangedError(
+                  sessionFilesError(
+                    "session_file_source_changed",
+                    "The workspace changed. Reopen the file before saving.",
+                    { path: params.path },
+                  ),
+                );
+              }
               const update = await write(() => {
                 authorize();
                 custody?.assertCurrent();
-              });
-              if (update.status === "updated") {
+              }, custody);
+              if (update.status === "updated" && !custody?.fileConflict) {
                 await custody?.synchronizeProjection?.();
               }
               return update;

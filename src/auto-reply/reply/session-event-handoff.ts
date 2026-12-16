@@ -6,7 +6,9 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -15,14 +17,17 @@ import {
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
+import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
-import { isCronSessionKey } from "../../routing/session-key.js";
+import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
@@ -30,6 +35,9 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -60,6 +68,8 @@ import {
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetScheduledOrigin,
   readSessionEventTargetProducingRunModel,
+  readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
@@ -75,6 +85,49 @@ export { combineSessionEventTargetsForHost } from "./session-event-target.js";
 export type { SessionEventReceipt, SessionEventTarget } from "./session-event-contract.js";
 
 const log = createSubsystemLogger("session-events");
+
+function wakeRouteMatchesOrigin(
+  route: DeliveryContext,
+  origin: RequesterOrigin | undefined,
+): boolean {
+  const channel = normalizeMessageChannel(route.channel);
+  const peer = channel
+    ? normalizeEffectiveReplyTarget(route.to, channel, route.threadId)
+    : undefined;
+  if (
+    !channel ||
+    !peer ||
+    !origin?.conversationId?.trim() ||
+    normalizeMessageChannel(origin.messageProvider) !== channel ||
+    normalizeAccountId(route.accountId) !== normalizeAccountId(origin.accountId)
+  ) {
+    return false;
+  }
+  const norm = (value: string | null | undefined, threadId?: string | number | null) =>
+    normalizeEffectiveReplyTarget(value ?? undefined, channel, threadId ?? undefined);
+  const parseTelegramTopic = (value: string | undefined) =>
+    channel === "telegram" && value ? /^(.+):(?:direct-)?topic:([^:]+)$/i.exec(value) : null;
+  const routeThread = stringifyRouteThreadId(route.threadId);
+  const originThread = stringifyRouteThreadId(origin.messageThreadId);
+  const originPeer = norm(origin.conversationId);
+  const routeTopic = parseTelegramTopic(peer);
+  const originTopic = parseTelegramTopic(originPeer);
+  if (
+    (routeTopic && routeThread && routeThread !== routeTopic[2]) ||
+    (originTopic && originThread && originThread !== originTopic[2])
+  ) {
+    return false;
+  }
+  if ((routeThread ?? routeTopic?.[2]) !== (originThread ?? originTopic?.[2])) {
+    return false;
+  }
+  return (
+    peer === norm(origin.conversationId, origin.messageThreadId) ||
+    (routeTopic !== null && routeTopic[1] === (originTopic ? originTopic[1] : originPeer)) ||
+    (origin.chatType === "direct" &&
+      (peer === norm(origin.senderId) || peer === norm(origin.senderE164)))
+  );
+}
 
 const loadTurnReadmission = createLazyRuntimeNamedExport(
   () => import("./queue/drain-admission-scope.js"),
@@ -390,6 +443,24 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      if (
+        options.scheduledAutomation &&
+        status === "failed" &&
+        (errorReason === "auth" || errorReason === "auth_permanent") &&
+        terminalOutcome.stopReason !== "auth-revoked" &&
+        readmission.failure === undefined &&
+        operation?.result?.kind === "failed"
+      ) {
+        const failover = findErrorProperty(operation.result.cause, (candidate) =>
+          isFailoverError(candidate) ? candidate : undefined,
+        );
+        if (failover) {
+          automationResult = {
+            ...automationResult,
+            terminalAuthRecovery: resolveCronAuthRecovery(failover),
+          };
+        }
+      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -536,6 +607,16 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
+    const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
+    const requesterOrigin =
+      !options.scheduledAutomation &&
+      !isCronSessionKey(sessionKey) &&
+      hasSessionEventOriginatingCaller(target) &&
+      isRequesterWakeEventSource(options.source) &&
+      delivery.channelRoute &&
+      wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
+        ? wakeOrigin
+        : undefined;
     const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -597,6 +678,12 @@ export function enqueueSessionEventForHost(
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          ...(requesterOrigin
+            ? {
+                requesterOrigin,
+                requesterSteerEligible: readSessionEventTargetRequesterSteerEligible(target),
+              }
+            : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
           prepareInput: async (recorder, sourceSignal) => {

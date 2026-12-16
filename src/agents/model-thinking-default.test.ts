@@ -716,17 +716,26 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           effective: "medium",
         },
         { name: "native runtime", runtime: "codex", requested: "xhigh", effective: "xhigh" },
+      ];
+      const scenarios = ["qwen3.8-flash", "qwen3.8-max"].flatMap((modelId) =>
+        cases.map((testCase) => Object.assign({ modelId }, testCase)),
+      );
+      const modelCases: Array<(typeof cases)[number] & { modelId: string }> = [
         {
+          modelId: "qwen3.8-flash",
+          name: "Token Plan",
+          provider: "qwen-token-plan",
+          requested: "xhigh",
+          effective: "xhigh",
+          accepted: true,
+        },
+        {
+          modelId: "qwen3.8-max",
           name: "Token Plan",
           provider: "qwen-token-plan",
           requested: "xhigh",
           effective: "xhigh",
         },
-      ];
-      const scenarios = ["qwen3.8-flash", "qwen3.8-max"].flatMap((modelId) =>
-        cases.map((testCase) => Object.assign({ modelId }, testCase)),
-      );
-      const qwen4Cases: Array<(typeof cases)[number] & { modelId: string }> = [
         {
           modelId: "qwen4-max",
           name: "authored high",
@@ -821,7 +830,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           effective: "high",
         },
       ];
-      for (const { modelId, ...testCase } of [...scenarios, ...qwen4Cases]) {
+      for (const { modelId, ...testCase } of [...scenarios, ...modelCases]) {
         const provider = testCase.provider ?? "qwen";
         const runtime = testCase.runtime ?? "openclaw";
         const row: ModelCatalogEntry = {

@@ -49,7 +49,7 @@ export function createChatPaneRetryTimer(
   return timer;
 }
 
-export function createChatRetryTimer(
+function createChatRetryTimer(
   read: () =>
     | (Pick<
         ChatProps,

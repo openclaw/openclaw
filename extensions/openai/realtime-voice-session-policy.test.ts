@@ -1,0 +1,167 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildOpenAIRealtimeVoiceProvider } from "./realtime-voice-provider.js";
+import { createOpenAIRealtimeTestSupport } from "./realtime-voice-test-support.js";
+
+const mocks = await vi.hoisted(async () => {
+  const { createOpenAIRealtimeMockState } = await import("./realtime-voice-test-support.js");
+  return createOpenAIRealtimeMockState();
+});
+
+vi.mock("openclaw/plugin-sdk/websocket-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/websocket-runtime")>()),
+  WebSocket: mocks.FakeWebSocket,
+}));
+
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: mocks.fetchWithSsrFGuardMock,
+}));
+
+vi.mock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("./model-profiles/realtime-conversation.generated.js")>();
+  return {
+    ...actual,
+    OPENAI_REALTIME_CONVERSATION_DEFAULTS: {
+      ...actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS,
+      turnDetection: {
+        ...actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection,
+        threshold: 0.37,
+        prefixPaddingMs: 180,
+        silenceDurationMs: 720,
+      },
+    },
+  };
+});
+
+const {
+  connectReadyBridge,
+  createNativeBridge,
+  createQuicksilverBrowserBrokerFixture,
+  emitServerEvent,
+  mockRealtimeClientSecretResponse,
+  parseSent,
+  requireFetchJsonBody,
+  requireNestedRecord,
+  resetTestState,
+  restoreTestEnvironment,
+} = createOpenAIRealtimeTestSupport({ ...mocks, buildOpenAIRealtimeVoiceProvider });
+
+const providerConfig = { apiKey: "test-api-key" };
+const azureEndpoint = "https://example.openai.azure.com";
+const generatedVad = {
+  type: "server_vad",
+  threshold: 0.37,
+  prefix_padding_ms: 180,
+  silence_duration_ms: 720,
+};
+
+describe("OpenAI conversational turn detection", () => {
+  beforeEach(resetTestState);
+  afterEach(restoreTestEnvironment);
+
+  it.each([
+    ["OpenAI", {}, { interrupt_response: false }],
+    ["Azure GA", { azureEndpoint }, {}],
+    ["Azure preview", { azureEndpoint, azureApiVersion: "2024-10-01-preview" }, {}],
+  ] as const)("uses the profile across %s response updates", async (route, config, interrupt) => {
+    const bridge = createNativeBridge({
+      providerConfig: { ...providerConfig, ...config, interruptResponseOnInputAudio: true },
+      interruptResponseOnInputAudio: false,
+    });
+    try {
+      const socket = await connectReadyBridge(bridge);
+      bridge.triggerGreeting?.("Say hello.");
+      emitServerEvent(socket, { type: "response.done" });
+      const updates = parseSent(socket)
+        .filter((event) => event.type === "session.update")
+        .map(({ session }) =>
+          route === "Azure preview"
+            ? session?.turn_detection
+            : session?.audio?.input?.turn_detection,
+        );
+      expect(updates).toStrictEqual([
+        { ...generatedVad, create_response: true, ...interrupt },
+        { ...generatedVad, create_response: false, ...interrupt },
+        { ...generatedVad, create_response: true, ...interrupt },
+      ]);
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it.each([
+    [undefined, false],
+    [true, true],
+  ] as const)("keeps zero VAD values on manual replies, interrupt=%s", async (value, expected) => {
+    const bridge = createNativeBridge({
+      providerConfig: {
+        ...providerConfig,
+        vadThreshold: 0,
+        prefixPaddingMs: 0,
+        silenceDurationMs: 0,
+        interruptResponseOnInputAudio: value,
+      },
+      autoRespondToAudio: false,
+    });
+    try {
+      const socket = await connectReadyBridge(bridge);
+      expect(parseSent(socket)[0]?.session?.audio?.input?.turn_detection).toStrictEqual({
+        type: "server_vad",
+        threshold: 0,
+        prefix_padding_ms: 0,
+        silence_duration_ms: 0,
+        create_response: false,
+        interrupt_response: expected,
+      });
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it("applies request, provider and profile values independently on gateway calls", async () => {
+    const { broker, createBrowserSession } = createQuicksilverBrowserBrokerFixture();
+    const provider = buildOpenAIRealtimeVoiceProvider({ quicksilverBrowserSessionBroker: broker });
+    await provider.createBrowserSession?.({
+      providerConfig: { ...providerConfig, vadThreshold: 0.8, prefixPaddingMs: 230 },
+      clientControl: { owner: "gateway" },
+      gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn() },
+      vadThreshold: 0,
+    });
+    const request = createBrowserSession.mock.calls[0]?.[0];
+    const input = requireNestedRecord(request, ["gaSession", "audio", "input"]);
+    expect(input.turn_detection).toStrictEqual({
+      type: "server_vad",
+      threshold: 0,
+      prefix_padding_ms: 230,
+      silence_duration_ms: 720,
+      create_response: true,
+      interrupt_response: true,
+    });
+  });
+
+  it("leaves omitted browser VAD values to the service and GPT Live to its broker", async () => {
+    const { broker, createBrowserSession } = createQuicksilverBrowserBrokerFixture();
+    const provider = buildOpenAIRealtimeVoiceProvider({ quicksilverBrowserSessionBroker: broker });
+    mockRealtimeClientSecretResponse();
+    await provider.createBrowserSession?.({ providerConfig });
+    const input = requireNestedRecord(requireFetchJsonBody(), ["session", "audio", "input"]);
+    expect(input.turn_detection).toStrictEqual({
+      type: "server_vad",
+      create_response: true,
+      interrupt_response: true,
+    });
+    await provider.createBrowserSession?.({ providerConfig, model: "gpt-live-1" });
+    expect(createBrowserSession).toHaveBeenCalledOnce();
+    const request = createBrowserSession.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ model: "gpt-live-1" });
+    expect(requireNestedRecord(request, ["providerConfig"])).toStrictEqual({
+      apiKey: "test-api-key",
+    });
+    expect(request).not.toHaveProperty("gaSession");
+    expect(request).not.toHaveProperty("gaSideband");
+    for (const key of ["vadThreshold", "prefixPaddingMs", "silenceDurationMs"]) {
+      expect(request).not.toHaveProperty(key);
+    }
+  });
+});

@@ -52,16 +52,6 @@ export type ChannelSetupWizardRunner = (
   prompter: WizardPrompter,
 ) => Promise<void>;
 
-export const runDefaultSetupWizard: SetupWizardRunner = async (...args) => {
-  const { runSetupWizard } = await import("../../wizard/setup.js");
-  return runSetupWizard(...args);
-};
-
-export const runDefaultChannelSetupWizard: ChannelSetupWizardRunner = async (...args) => {
-  const { runChannelsSetupWizard } = await import("../../commands/channels/add-wizard.js");
-  return runChannelsSetupWizard(...args);
-};
-
 async function resolveChannelSetupOperatorProfile(
   request: GatewayRequestHandlerOptions,
 ): Promise<ChannelSetupOperatorProfile | undefined> {

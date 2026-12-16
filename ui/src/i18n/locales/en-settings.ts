@@ -238,6 +238,20 @@ const enSettings = {
       collapsePreview: "Collapse preview",
       editFile: "Edit file",
       closePreview: "Close preview",
+      scriptsTitle: "Optional scripts",
+      scriptsHint:
+        "Scripts can run commands on your device. Read each one before you turn it on. You can leave them all off.",
+      scriptReview: "Review script",
+      scriptEnable: "Turn on script",
+      scriptEnabled: "On",
+      scriptConflict: "A file or folder already has this name. Keep it, or move it and try again.",
+      scriptFolderBlocked:
+        "This script needs a folder at “{path}”, but a file is there. Keep the file, or move it and try again.",
+      retryScripts: "Retry loading optional scripts",
+      scriptListFailed: "Couldn’t load optional scripts.",
+      scriptUnavailable: "This script can’t be displayed, so it stays off.",
+      scriptFailed: "Couldn’t open this script. Select “Review script” to try again.",
+      scriptEnableFailed: "Couldn’t turn on this script. Review it again.",
       coreFilesTitle: "Core files",
       coreFilesSubtitle: "Instructions for this agent’s behavior, identity, and tools.",
       workspace: "Workspace",
@@ -519,7 +533,7 @@ const enSettings = {
       default: "Provider default",
       unsupported: "unsupported",
       unsupportedDefault:
-        "This saved voice is unavailable for the selected route. Provider default will be used.",
+        "The saved voice name doesn’t exactly match an available voice in this list.",
     },
     gptLive: {
       title: "GPT-Live",
@@ -1170,6 +1184,11 @@ const enSettings = {
       saveFailed:
         "OpenClaw couldn’t confirm your cloud device settings were saved. Check what’s saved before trying again.",
       deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
+      poolNotStarted: "Saving the pool limit didn’t start. Try again.",
+      retentionNotStarted: "Saving the snapshot retention policy didn’t start. Try again.",
+      repositoryNotStarted: "Changing this repository’s default profile didn’t start. Try again.",
+      profileSaveNotStarted: "Saving the cloud device profile didn’t start. Try again.",
+      profileDeleteNotStarted: "Deleting {profile} didn’t start. Try again.",
     },
   },
   modelProviders: {
@@ -1264,6 +1283,7 @@ const enSettings = {
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
       denied: "Can’t access the provider’s model list",
       signInExpired: "Sign-in expired",
+      accessUnconfirmed: "Access unconfirmed",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
       configured: "Account added",
@@ -1271,9 +1291,7 @@ const enSettings = {
     },
     expiresIn: "Account access expires in {time}",
     signInAgainBy: "Sign in again by {day}",
-    accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
-    accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
     models: "{count} models",
     modelOne: "1 model",
     modelsAvailable: "{available} of {count} models available",
@@ -1364,7 +1382,8 @@ const enSettings = {
       outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "The provider didn’t accept this key. Enter a different one.",
+      checkFailed:
+        "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:
@@ -1409,7 +1428,6 @@ const enSettings = {
       title: "Sign out of {account}?",
       confirm:
         "The saved sign-in for {provider} is removed from OpenClaw. You can add this account again later.",
-      loggingOut: "Signing out…",
       done: "Signed out",
       deviceAction: "Sign out on this device",
       deviceActionFor: "Sign out {account} on this device",

@@ -35,7 +35,6 @@ import {
   type CacheTtlProjectionInput,
 } from "./cache-ttl-checkpoint.js";
 import { log } from "./logger.js";
-import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
@@ -258,7 +257,7 @@ export function getSessionToolUsageRanking(
   return sessionPromptStates.get(sessionId)?.usageRanking?.snapshot;
 }
 
-function resolveSessionToolSurface(params: SavedToolScope) {
+function findSessionToolSurface(params: SavedToolScope) {
   const historyId = params.snapshot ? params.snapshot.historyId : resolvePromptHistoryId(params);
   const restored = (): ToolSurface | undefined => {
     const pin = params.snapshot ? params.snapshot.pin : readToolSurfaceCheckpoint(params.entries);
@@ -287,8 +286,30 @@ function resolveSessionToolSurface(params: SavedToolScope) {
     candidate.toolPolicy === params.toolPolicy
       ? candidate
       : undefined;
-  params.state.toolSurface = params.state.pendingToolSurface ? params.state.toolSurface : known;
   return { known, historyId };
+}
+
+export function hasSessionToolPin(
+  params: SavedToolScope & { coveredToolNames?: readonly string[] },
+): boolean {
+  const { known } = findSessionToolSurface(params);
+  if (
+    !known?.tools ||
+    (params.requesterMcpListingKey !== undefined &&
+      params.requesterMcpListingKey !== known.requesterMcpListingKey)
+  ) {
+    return false;
+  }
+  const names = new Set(known.tools.map((tool) => tool.name));
+  return (params.coveredToolNames ?? []).every((name) => names.has(name));
+}
+
+function resolveSessionToolSurface(params: SavedToolScope) {
+  const found = findSessionToolSurface(params);
+  params.state.toolSurface = params.state.pendingToolSurface
+    ? params.state.toolSurface
+    : found.known;
+  return found;
 }
 
 export function readSessionPinnedTools(
@@ -804,9 +825,9 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
 }
 
 export function prepareSessionSystemPrompt(
-  params: SessionPromptSeriesInput & { systemPrompt: string },
+  params: SessionPromptSeriesInput & { systemPrompt: string; permissionNotice?: string },
 ) {
-  const { permissionNotice, systemPrompt } = extractAttemptPermissionNotice(params.systemPrompt);
+  const { permissionNotice, systemPrompt } = params;
   const { series, historyId, restart, seriesStatus } = resolveSessionSystemPromptSeries(params);
   const renderedPrefix =
     series?.renderedPrefix === systemPrompt

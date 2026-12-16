@@ -259,7 +259,7 @@ only for behavior that really belongs to the backend.
 | `nativeToolMode`                   | Declare whether native tools are absent, always on, or host-selectable            |
 | `toolAvailabilityEnforcement`      | Declare whether exact tool caps are enforced in argv or execution staging         |
 | `projectNativeToolAuthority`       | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
-| `sideQuestionToolMode`             | Declare disabled native tools for `/btw` side questions                           |
+| `sideQuestionToolMode`             | Declare disabled native tools for Side chat calls                                 |
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction - OpenClaw defers                       |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
@@ -284,7 +284,7 @@ and off remain unchanged. The field follows the session, agent, and model fast-m
 settings; backends may map it to their native arguments or ignore it. A spawned
 process keeps that decision for the invocation; it does not receive raw `"auto"`.
 
-`prepareExecution(ctx)` may also return an optional `execute` transport when a
+`prepareExecution(ctx)` may return an `executeV2` transport when a
 backend owns the installed CLI's protocol or SDK integration. The transport
 receives the exact prepared command, arguments, optional `argv0`, environment,
 prompt, session, and tool availability; it yields the backend's existing structured
@@ -302,7 +302,24 @@ recovery or subagent completion; mark it with the native runtime's non-user inpu
 marker, if it has one, so native history does not attribute it to the operator. Native tool actions must use the provided, run-bound
 `requestToolPermission` callback rather than creating independent approval
 authority. OpenClaw retains cancellation, watchdogs, session policy, and MCP
-grant ownership. Paired-node execution and
+grant ownership. `CliBackendExecuteContextV2.worktrees` supplies separately
+admitted host worktree creation and lossless removal. Pass the native request's
+repository and name to `worktrees.create`, use its returned path, and pass that
+path to `worktrees.remove`. Before each inherited OpenClaw MCP tool call, pass the
+native runtime's working directory and tool input to `worktrees.bindMcpToolCall`
+and forward the returned input unchanged. Refuse the tool call if binding fails.
+Expected worktree refusals use `CliBackendWorktreeRefusalError` from
+`openclaw/plugin-sdk/cli-backend`. Its `reason` is a closed code and its `message`
+is safe to return to the native caller. Preserve that message in the backend's
+existing error response. Use a generic fallback for unexpected errors; do not
+forward raw Git output or repository-controlled diagnostics.
+The host selects only workspaces admitted by this run and releases their bindings
+when the child hands back the checkout or its filesystem identity changes. The host binds the grant to the task, repository,
+owner-selected destination, and execution environment. Repository settings and
+plugin-local checks cannot authorize this host action. The legacy `execute`
+transport and `CliBackendExecuteContext` remain source-compatible but are
+deprecated. Migrate to `executeV2` and `CliBackendExecuteContextV2` to use the
+required host capability. No removal release has been assigned. Paired-node execution and
 manual compaction continue through the existing host-managed process path.
 
 Reusable transports receive a run-bound `liveSession` capability. Before creating
@@ -392,12 +409,12 @@ standard basenames in `nativeExecutableNames`. Other native commands remain
 unverified.
 
 `ctx.executionMode` is `"agent"` for normal turns and `"side-question"` for
-ephemeral `/btw` calls. Use it when the CLI needs different one-shot flags,
+ephemeral Side chat calls. Use it when the CLI needs different one-shot flags,
 such as disabling native tools, session persistence, or resume behavior for
-BTW. If a backend normally has `nativeToolMode: "always-on"` but its
+Side chat. If a backend normally has `nativeToolMode: "always-on"` but its
 side-question argv reliably disables those tools, also set
-`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when BTW
-requires a no-tools CLI run.
+`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when Side
+chat requires a no-tools CLI run.
 
 Set `nativeToolMode: "selectable"` only when the backend can disable every
 backend-native tool for an individual run. Restricted runs receive a shared
