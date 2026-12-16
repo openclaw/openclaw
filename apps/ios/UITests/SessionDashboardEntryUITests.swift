@@ -109,7 +109,7 @@ final class SessionDashboardEntryUITests: XCTestCase {
             let end = self.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
             start.press(forDuration: 0.1, thenDragTo: end)
         } else {
-            self.tap(bar.buttons["Done"].firstMatch)
+            self.tap(self.app.buttons["SessionDashboard.Close"].firstMatch)
         }
         XCTAssertTrue(bar.waitForNonExistence(timeout: 10))
     }
