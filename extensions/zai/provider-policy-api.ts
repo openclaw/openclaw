@@ -3,7 +3,9 @@ import type {
   ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { ZAI_GLM_52_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-2.generated.js";
 import { ZAI_GLM_53_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-3.generated.js";
+import { ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-binary.generated.js";
 
 type ZaiReasoningEffort = "low" | "high" | "max";
 type ZaiThinkingLevel = NonNullable<ProviderWrapStreamFnContext["thinkingLevel"]>;
@@ -78,15 +80,24 @@ export function resolveThinkingProfile(
         { id: "high", label: "high" },
         { id: "max", label: "max" },
       ],
-      defaultLevel: "off",
+      defaultLevel: ZAI_GLM_52_DEFAULT_THINKING_LEVELS.get(ctx.modelId) ?? "off",
       ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
+  const profileLevel =
+    ctx.provider === "zai" ? ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS.get(ctx.modelId) : undefined;
+  const requested = ctx.modelProfileDefaultThinkingLevel;
+  // Unsupported requests change fallback selection. Keep the binary offer when the row excludes a level.
+  const canRequest =
+    profileLevel !== undefined &&
+    (requested === "off" || requested === "low") &&
+    ctx.thinkingLevelMap?.[requested] !== null;
   return {
     levels: [
       { id: "off", label: "off" },
       { id: "low", label: "on" },
     ],
-    defaultLevel: "off",
+    defaultLevel: profileLevel ?? "off",
+    ...(canRequest ? { requestedDefaultLevel: requested } : {}),
   };
 }

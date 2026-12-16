@@ -594,7 +594,7 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     },
   );
 
-  it("refreshes permission guidance with in-history updates", async () => {
+  it("refreshes permission guidance in the system prompt", async () => {
     const { fixture, pinnedPrompt, steer, prepareSystemPromptUpdate, prepareNextRequest } =
       createSystemUpdateInput();
     const prepared = await prepareEmbeddedAttemptAgentSession({
@@ -605,35 +605,21 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     prepared.setPermissionPromptPreparation(async () => () => currentPrompt);
     const signal = new AbortController().signal;
     await prepareNextRequest(signal);
-    expect(steer).not.toHaveBeenCalled();
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
     expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(pinnedPrompt, false, undefined);
 
     currentPrompt = "## Tools\nread";
     const permissionNotice =
       "## Permission change\nThe operator changed workspace permissions to read-only.";
+    const composed = `${currentPrompt}\n\n${permissionNotice}`;
     prepared.setPermissionPromptPreparation(async () =>
-      Object.assign(() => currentPrompt, { freshlyRendered: true, permissionNotice }),
+      Object.assign(() => composed, { freshlyRendered: true, permissionNotice }),
     );
     await prepareNextRequest(signal);
-    expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
-    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(
-      currentPrompt,
-      true,
-      permissionNotice,
-    );
-    expect(steer).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        role: "custom",
-        customType: "openclaw.system-update",
-        content: expect.stringContaining("## Tools\nread"),
-        details: { kind: "prompt-update", turnScoped: false },
-      }),
-    );
-    expect(steer.mock.calls[0]?.[0].content).toContain(
-      "## Permission change\nThe operator changed workspace permissions to read-only.",
-    );
+    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(composed, true, permissionNotice);
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe(composed);
     await prepareNextRequest(signal);
-    expect(steer).toHaveBeenCalledTimes(1);
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe(composed);
 
     fixture.activeSession.agent.state.messages.push(
       makeAgentAssistantMessage({
@@ -642,11 +628,11 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     );
     currentPrompt = "## Tools\nnone";
     await fixture.activeSession.agent.prepareNextTurn?.(signal);
-    expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
-    expect(steer).toHaveBeenCalledTimes(1);
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe(composed);
+    expect(steer).not.toHaveBeenCalled();
   });
 
-  it("keeps an initial update pending until replay admission succeeds", async () => {
+  it("keeps an initial prompt replacement pending until replay admission succeeds", async () => {
     const { fixture, pinnedPrompt, steer, state, prepareSystemPromptUpdate } =
       createSystemUpdateInput();
     const prepareReplay = vi
@@ -661,24 +647,20 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     prepared.setPermissionPromptPreparation(async () => () => "## Tools\nread");
     const prepare = fixture.setPromptPreparation.mock.lastCall?.[0];
     await expect(prepare!()).rejects.toThrow("replay changed");
-    expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+    expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
     expect(steer).not.toHaveBeenCalled();
 
     const admit = await prepare!();
-    expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+    expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
     expect(steer).not.toHaveBeenCalled();
     await admit?.((commit) => commit?.());
-    expect(state.pendingSystemPrompt?.renderedPrefix).toBe("## Tools\nread");
-    expect(steer).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        content: expect.stringContaining("## Tools\nread"),
-      }),
-    );
-    expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
+    expect(state.pendingSystemPrompt?.prefix).toBe("## Tools\nread");
+    expect(steer).not.toHaveBeenCalled();
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe("## Tools\nread");
   });
 
   it.each(["replace", "abort"] as const)(
-    "does not commit an awaited system update after %s",
+    "does not commit an awaited prompt replacement after %s",
     async (closure) => {
       const { fixture, pinnedPrompt, steer, state, prepareSystemPromptUpdate, prepareNextRequest } =
         createSystemUpdateInput();
@@ -709,20 +691,15 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       }
       release.resolve();
       const [result] = await settled;
-      expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
+      expect(steer).not.toHaveBeenCalled();
       if (closure === "abort") {
         expect(result).toMatchObject({ status: "rejected", reason: { message: "run closed" } });
-        expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
-        expect(steer).not.toHaveBeenCalled();
+        expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
+        expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
       } else {
         expect(result.status).toBe("fulfilled");
-        expect(state.pendingSystemPrompt?.renderedPrefix).toBe("## Tools\nread");
-        expect(steer).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            content: expect.stringContaining("## Tools\nread"),
-          }),
-        );
-        expect(steer.mock.calls[0]?.[0].content).not.toContain("stale");
+        expect(state.pendingSystemPrompt?.prefix).toBe("## Tools\nread");
+        expect(fixture.activeSession.agent.state.systemPrompt).toBe("## Tools\nread");
       }
     },
   );
@@ -932,7 +909,7 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       });
       const settled = Promise.allSettled([admission]);
       await entered.promise;
-      expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+      expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
       if (closure === "abort") {
         controller.abort(new Error("run closed during replay admission"));
       } else if (closure === "replace") {
@@ -943,7 +920,7 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       expect(result.status).toBe("rejected");
       expect(start).not.toHaveBeenCalled();
       expect(steer).not.toHaveBeenCalled();
-      expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+      expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
     },
   );
 

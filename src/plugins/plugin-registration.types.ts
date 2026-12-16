@@ -372,6 +372,7 @@ export type OpenClawPluginServiceContext = {
     measure: <T>(name: string, run: () => T | Promise<T>) => Promise<T>;
   };
   internalDiagnostics?: {
+    collectAgentRunRegistryMetrics?: typeof import("../infra/agent-run-registry-state.js").collectAgentRunRegistryMetrics;
     readTurnObjectCensus?: typeof import("../infra/turn-object-census.js").readTurnObjectCensus;
     collectOutboundHttpBodyMetrics?: () => {
       read: typeof import("../infra/net/outbound-http-body-metrics.js").getOutboundHttpBodyMetrics;
