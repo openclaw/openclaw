@@ -1,3 +1,4 @@
+import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
 import type {
   ChannelIngressQueueClaim,
   ChannelIngressQueueRecord,
@@ -8,6 +9,8 @@ import {
 } from "openclaw/plugin-sdk/command-auth-native";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { asOptionalObjectRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { getTelegramTextParts } from "./bot/body-helpers.js";
+import { renderTelegramCommandSource } from "./bot/inbound-text-entities.js";
 import type { TelegramSpooledUpdatePayload } from "./telegram-ingress-spool.payload.js";
 import {
   isTelegramAmbientSpooledUpdate,
@@ -35,9 +38,11 @@ function isTelegramSessionResetCommand(rawText: string, botUsername?: string): b
 function extractUpdateText(update: unknown): string {
   const root = asOptionalObjectRecord(update);
   for (const msg of telegramUpdateMessages(root)) {
-    const text = readStringField(msg, "text") ?? readStringField(msg, "caption");
-    if (text !== undefined) {
-      return text;
+    const { text, entities, commandSource } = getTelegramTextParts(msg);
+    if (text) {
+      return projectChannelCommandText(
+        renderTelegramCommandSource(text, entities, commandSource?.ranges),
+      );
     }
   }
   return readStringField(asOptionalObjectRecord(root?.callback_query), "data") ?? "";
