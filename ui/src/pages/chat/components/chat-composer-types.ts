@@ -232,7 +232,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
-  queuePaused?: boolean;
+  pausedQueueIds?: ReadonlySet<string>;
   onQueueResume?: () => void;
   onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];
