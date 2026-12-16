@@ -37,11 +37,15 @@ Gateway API `memory.search`, which has no `mode` input, reports it in `warning`.
 
 Queries accept 1–64 word tokens within 500 characters. Punctuation separates
 tokens; `OR`, `NOT`, column syntax, and quotes are not executed as FTS syntax.
-Matching is case-insensitive and folds diacritics (`cafe` matches `café`).
-English inflections match through stemming: `deploying` finds `deployed`,
-`deploys`, and `deploy`. There is no prefix search or language-specific
-segmentation, so unsegmented CJK substrings may not match. Composed and
-decomposed Unicode spellings retrieve the same records.
+Matching is case-insensitive. Decomposed diacritics fold away in any script;
+precomposed letters fold to their base letters only in the Latin script
+(`cafe` matches `café`). English inflections match through stemming:
+`deploying` finds `deployed`, `deploys`, and `deploy`. The stemmer runs on every
+word, so in other languages it can occasionally join unrelated words. There is
+no prefix search or language-specific segmentation, so unsegmented CJK
+substrings may not match. Composed and decomposed Unicode spellings retrieve the
+same records, except that a phrase query can miss a record that mixes both forms
+across its words.
 
 Exact lookup accepts up to 200 characters. IDs are case-sensitive; names and
 aliases are normalized (NFKC, lowercase, trimmed, whitespace collapsed) but never
@@ -81,7 +85,7 @@ with a short snippet. Complete hits, as the Control UI receives them, have a
 summary, lifecycle, matched fields, attribution and assertion
 origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 
-- Snippets are at most 480 characters. Body snippets carry one-based Markdown
+- Snippets are at most 480 UTF-16 characters. Body snippets carry one-based Markdown
   line ranges, counting frontmatter lines.
 - At most three verified evidence locators are included. `evidenceTruncated`
   points to `knowledge_record` for more.

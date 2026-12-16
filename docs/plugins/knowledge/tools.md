@@ -168,7 +168,8 @@ For a workspace file, pass `attribution: { filePath, start_line, end_line }`.
 One save retains the original, checks the excerpt against those inclusive lines,
 and credits the file on the claim and citation. You can supply `sha256` to pin
 a specific version. For an already retained file, use `{ source: evidence.source, start_line, end_line }`
-as the attribution. Put separate claims supported by the same
+as the attribution. An accepted request replays its receipt even if the
+workspace file has since moved. Put separate claims supported by the same
 passage in `items`.
 
 Omit `requestId` for an ordinary new save, including a deliberate re-save after

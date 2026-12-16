@@ -95,8 +95,9 @@ Grants are keyed by conversation session key:
   immediately. A revoked or narrowed grant fails in-flight work and returns the
   conversation to its own partition.
 - An existing grant shows the conversation name when available and always its
-  session key. A grant whose key matches no known conversation is marked **No
-  known conversation**.
+  session key. If the session list is incomplete, a grant may show only its
+  key. When the complete list has no match, the grant is marked **No known
+  conversation**.
 
 Removing access stops future reads and saves. It cannot remove what the
 conversation already retrieved.

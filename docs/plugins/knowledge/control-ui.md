@@ -95,7 +95,10 @@ displayed record on the Knowledge page.
 - Writes are always recorded. Reads, lookups, searches, lists, and connection
   queries are recorded on a best-effort basis; searches and lists show as Found
   or Listed.
-- Operator inspection, evidence downloads, and revision-history reads are not
+- Provenance comes from host tool context (agent, session, tool call); tool
+  inputs cannot set it.
+- Operator inspection, provider projections, evidence downloads, and
+  revision-history reads are not
   recorded. This is not a security audit log.
 - Events live in the store's `state.sqlite` and cannot be rebuilt from Markdown
   or Git. They are not pruned.

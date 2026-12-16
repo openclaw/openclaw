@@ -68,7 +68,8 @@ are stored as one directed edge and traversed in both directions.
 A tool input of `occurred_at: "2025-01"` writes a `claim_occurrence` block with
 `format: knowledge-occurrence-v1` and `period: "2025-01"`. A year-only event
 uses a quoted `YYYY` period. A date-only correction can also retain
-`originalPeriod`, `citation` (the passage key), and `excerptSha256`. Keep the
+`originalPeriod`, `citation` (the passage key), and `excerptSha256`; an
+`originalPeriod` requires both. Keep the
 source precision when editing a vault by hand.
 
 The stored `occurred_at` and `due_at` fields accept a real `YYYY-MM-DD` date or a

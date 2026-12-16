@@ -134,8 +134,8 @@ disabled until Granola is connected. If the page cannot read the plugin's state
 plugin stops with `Scribe status: failed`.
 
 The meeting page keeps the Granola ID (the UUID in its `notes.granola.ai/d/…`
-link), the meeting notes and the full transcript. A meeting without a
-transcript is not ingested.
+link). The meeting notes and the full transcript are retained as originals; a
+meeting without a transcript is not ingested.
 
 ### Composio and Gmail
 
@@ -178,7 +178,8 @@ Each run decides which threads to ingest in two steps:
    remembering (a decision, a commitment or request in either direction, news
    about people or projects you work with, an introduction) or is routine. The
    request holds the subject, senders, and short excerpts of the newest
-   messages. Without a decision model, the scribe's own model decides.
+   messages. Without a decision model, or when its answer is unavailable, the
+   scribe's own model decides.
 
 Each ingested thread is one source in Knowledge, keyed
 `gmail:<address>/<thread id>`, with retained snapshot manifests and the
