@@ -17,7 +17,7 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'explicit-permission-scheduling-control',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'explicit-permission-identity-diagnostic',
                'includeAlert':os.environ['CONTROL_INCLUDE_ALERT']=='true',
                'simulatorUIWasRunning':{'1':True,'0':False}.get(os.getenv('CONTROL_REFERENCE_GUI_PRESENT')),
                'qualifiesCurrentTarget':False, 'status': 'failed',
@@ -189,7 +189,7 @@ probe_status=0
 CONTROL_RESULT="$container/Documents/notification-control.json" python3 - <<'PY' || probe_status=$?
 import json, os, pathlib, time
 p=pathlib.Path(os.environ['CONTROL_PROOF']); result=pathlib.Path(os.environ['CONTROL_RESULT'])
-allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','authorizationMode'}
+allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','authorizationMode','bundleMatches','executableMatches','packageTypeMatches','schedulingStartEpochMs','schedulingEndEpochMs'}
 states={'ready-for-permission','initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing'}
 terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing'}
 latest=None
@@ -200,6 +200,10 @@ while time.monotonic()<deadline:
         assert set(value)<=allowed and value['state'] in states
         assert value['schema']==1 and type(value['schema']) is int
         assert value['authorizationMode']=='explicit-alert'
+        for key in ['bundleMatches','executableMatches','packageTypeMatches']:
+            if key in value: assert type(value[key]) is bool
+        for key in ['schedulingStartEpochMs','schedulingEndEpochMs']:
+            if key in value: assert type(value[key]) is int and 0<=value[key]<=4102444800000
         assert value['errorCategory'] in {'none','user-notifications','other'}
         assert value['schedulingErrorCategory'] in {'none','user-notifications','other'}
         assert type(value['includeAlert']) is bool and value['includeAlert']==(os.environ['CONTROL_INCLUDE_ALERT']=='true')
@@ -231,4 +235,7 @@ raise SystemExit(0 if d['status']=='passed' else 1)
 PY
 
 capture_services after-result || true
+python3 "$fixture_dir/diagnostics.py" --proof "$proof" \
+  --app "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app" \
+  --sim "$sim" || true
 exit "$probe_status"

@@ -48,6 +48,8 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private let includeAlert = ProcessInfo.processInfo.arguments.contains("--include-alert")
     private let notificationIdentifier = "openclaw-notification-control"
     private var schedulingStartedAt: Double?
+    private var schedulingStartEpochMs: Int?
+    private var schedulingEndEpochMs: Int?
     private var schedulingCallbackReceived = false
     private var schedulingErrorCategory = "none"
     private var schedulingErrorCode: Int?
@@ -194,6 +196,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func scheduleNotification() {
         self.schedulingStartedAt = ProcessInfo.processInfo.systemUptime
+        self.schedulingStartEpochMs = Int(Date().timeIntervalSince1970 * 1000)
         self.write("schedule-started")
         let identifier = self.notificationIdentifier
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
@@ -225,6 +228,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
                     return
                 }
+                self.schedulingEndEpochMs = Int(Date().timeIntervalSince1970 * 1000)
                 self.schedulingCallbackReceived = true
                 self.schedulingErrorCategory = category
                 self.schedulingErrorCode = code
@@ -258,6 +262,9 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         var result: [String: Any] = [
             "schema": 1,
             "authorizationMode": "explicit-alert",
+            "bundleMatches": Bundle.main.bundleIdentifier == "dev.openclaw.notification-authorization-control",
+            "executableMatches": Bundle.main.executableURL?.lastPathComponent == "NotificationAuthorizationControl",
+            "packageTypeMatches": Bundle.main.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL",
             "state": state,
             "applicationState": UIApplication.shared.applicationState.rawValue,
             "initialSettingsReceived": self.initialSettingsReceived,
@@ -283,6 +290,8 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let start = schedulingStartedAt {
             result["schedulingElapsedMs"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
         }
+        if let stamp = self.schedulingStartEpochMs { result["schedulingStartEpochMs"] = stamp }
+        if let stamp = self.schedulingEndEpochMs { result["schedulingEndEpochMs"] = stamp }
         if let code = schedulingErrorCode {
             result["schedulingErrorCode"] = code
         }

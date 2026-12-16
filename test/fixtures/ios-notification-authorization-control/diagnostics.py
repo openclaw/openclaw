@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Read-only identity and classified log evidence for one owned simulator."""
+
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import plistlib
+import re
+import subprocess
+import tempfile
+import time
+
+BUNDLE = "dev.openclaw.notification-authorization-control"
+EXECUTABLE = "NotificationAuthorizationControl"
+REQUEST = "openclaw-notification-control"
+TERMS = frozenset(
+    "add application authorization authorized bundle client connection database denied "
+    "disabled enabled entitled entitlement error failed identifier invalid missing not "
+    "notification permission persistent policy proxy registered registration repository "
+    "request restricted sandbox save saving settings signature source trust unable "
+    "unauthorized unsupported".split()
+)
+ENTITLEMENTS = (
+    "application-identifier", "com.apple.application-identifier",
+    "com.apple.developer.team-identifier", "get-task-allow", "aps-environment",
+    "com.apple.security.app-sandbox",
+)
+REASONS = (
+    "source is not authorized", "missing entitlement", "not entitled",
+    "not registered", "invalid audit token", "source not found", "could not save",
+)
+SUBSYSTEMS = frozenset((
+    "com.apple.usernotifications", "com.apple.usernotificationsd",
+    "com.apple.usernotificationsserver", "com.apple.springboard",
+    "com.apple.notificationcenter",
+))
+
+
+def atomic_write(path, value):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=".notification-identity-", delete=False
+        ) as stream:
+            temporary = pathlib.Path(stream.name)
+            json.dump(value, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def command(args, deadline, limit=2_097_152):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, {"status": "budget-exhausted"}
+    try:
+        result = subprocess.run(
+            args, capture_output=True, timeout=min(5, remaining), check=False
+        )
+    except subprocess.TimeoutExpired:
+        return None, {"status": "timeout"}
+    except OSError:
+        return None, {"status": "unavailable"}
+    if len(result.stdout) + len(result.stderr) > limit:
+        return None, {"status": "oversized", "exitCode": result.returncode}
+    return result, {"status": "ok" if result.returncode == 0 else "command-failed",
+                    "exitCode": result.returncode}
+
+
+def plist_identity(value):
+    if not isinstance(value, dict):
+        return {"status": "invalid"}
+    executable = value.get("CFBundleExecutable")
+    bundle = value.get("CFBundleIdentifier")
+    package_type = value.get("CFBundlePackageType")
+    result = {
+        "status": "captured",
+        "bundleMatches": bundle == BUNDLE if isinstance(bundle, str) else None,
+        "executableMatches": pathlib.PurePath(executable).name == EXECUTABLE
+        if isinstance(executable, str) else None,
+        "packageTypeMatches": package_type == "APPL" if isinstance(package_type, str) else None,
+    }
+    sdk = value.get("DTSDKName")
+    if isinstance(sdk, str) and re.fullmatch(r"iphonesimulator[0-9.]{1,16}", sdk):
+        result["sdk"] = sdk
+    return result
+
+
+def entitlement_summary(value):
+    if not isinstance(value, dict):
+        return {"status": "invalid"}
+    result = {"status": "captured"}
+    for key in ("application-identifier", "com.apple.application-identifier"):
+        item = value.get(key)
+        result[key] = {
+            "present": key in value,
+            "string": isinstance(item, str),
+            "bundleSuffixMatches": (item == BUNDLE or item.endswith("." + BUNDLE))
+            if isinstance(item, str) else None,
+        }
+    team = value.get("com.apple.developer.team-identifier")
+    result["teamIdentifier"] = {
+        "present": "com.apple.developer.team-identifier" in value,
+        "string": isinstance(team, str),
+    }
+    for key in ("get-task-allow", "com.apple.security.get-task-allow",
+                "com.apple.security.app-sandbox",
+                "com.apple.developer.usernotifications.communication"):
+        item = value.get(key)
+        result[key] = item if type(item) is bool else None
+    push = value.get("aps-environment")
+    result["apsEnvironment"] = push if push in ("development", "production") else (
+        "absent" if push is None else "other"
+    )
+    groups = value.get("com.apple.security.application-groups")
+    result["applicationGroupCount"] = min(len(groups), 64) if isinstance(groups, list) else None
+    return result
+
+
+def app_identity(app, deadline):
+    result = {}
+    try:
+        source = app / "Info.plist"
+        if source.stat().st_size > 262_144:
+            raise ValueError("oversized")
+        result["info"] = plist_identity(plistlib.loads(source.read_bytes()))
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        result["info"] = {"status": "unavailable"}
+    verified, status = command(["codesign", "--verify", "--strict", str(app)], deadline)
+    result["verification"] = status
+    if verified is not None:
+        result["verification"]["valid"] = verified.returncode == 0
+    signed, status = command(["codesign", "-d", "--verbose=2", str(app)], deadline)
+    result["signature"] = status
+    if signed is not None and signed.returncode == 0:
+        text = signed.stderr.decode("utf-8", errors="replace")
+        identifier = re.search(r"(?m)^Identifier=(.*)$", text)
+        team = re.search(r"(?m)^TeamIdentifier=(.*)$", text)
+        result["signature"].update(
+            identifierMatches=identifier[1] == BUNDLE if identifier else None,
+            adHoc=True if "Signature=adhoc" in text else (
+                False if re.search(r"(?m)^Authority=", text) else None
+            ),
+            teamPresent=team[1] not in ("", "not set") if team else None,
+        )
+    signed, status = command(["codesign", "-d", "--entitlements", ":-", str(app)], deadline)
+    result["entitlements"] = status
+    if signed is not None and signed.returncode == 0:
+        try:
+            value = plistlib.loads(signed.stdout) if signed.stdout.strip() else {}
+            result["entitlements"] = entitlement_summary(value)
+        except (ValueError, plistlib.InvalidFileException):
+            result["entitlements"] = {"status": "unrecognized"}
+    return result
+
+
+def classified_logs(value, started_ms, ended_ms):
+    if not isinstance(value, list) or type(started_ms) is not int or type(ended_ms) is not int:
+        return {"status": "unavailable"}
+    if ended_ms < started_ms or ended_ms - started_ms > 60_000:
+        return {"status": "unavailable"}
+    rows = []
+    matched = 0
+    for event in value:
+        if not isinstance(event, dict):
+            continue
+        message = event.get("eventMessage")
+        if not isinstance(message, str) or not any(
+            re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(marker) + r"(?![A-Za-z0-9_.-])", message)
+            for marker in (BUNDLE, REQUEST)
+        ):
+            continue
+        stamp = event.get("timestamp")
+        try:
+            stamp = datetime.datetime.fromisoformat(stamp)
+            if stamp.tzinfo is None:
+                continue
+            stamp_ms = int(stamp.timestamp() * 1000)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not started_ms - 2000 <= stamp_ms <= ended_ms + 2000:
+            continue
+        matched += 1
+        if len(rows) == 32:
+            continue
+        process = pathlib.PurePath(str(event.get("processImagePath", ""))).name
+        subsystem = event.get("subsystem")
+        rows.append({
+            "process": process if process in ("usernotificationsd", "SpringBoard") else "other",
+            "subsystem": subsystem.lower() if isinstance(subsystem, str)
+            and subsystem.lower() in SUBSYSTEMS else "other",
+            "matchedTerms": sorted(set(re.findall(r"[a-z]+", message.lower())) & TERMS),
+            "entitlementMentions": [key for key in ENTITLEMENTS if key in message],
+            "reasonMentions": [reason for reason in REASONS if reason in message.lower()],
+            "numericErrors": [int(code) for code in re.findall(
+                r"\b(?:code|error|reason)\s*[=:]\s*(-?\d{1,6})\b", message, re.I
+            )][:8],
+        })
+    return {"status": "captured" if matched else "no-visible-matching-events",
+            "matched": matched, "truncated": matched > len(rows), "events": rows}
+
+
+def collect(proof_path, built_app, sim):
+    deadline = time.monotonic() + 30
+    proof = json.loads(proof_path.read_text())
+    diagnostic = {"built": app_identity(built_app, deadline)}
+    installed, status = command(["xcrun", "simctl", "get_app_container", sim, BUNDLE, "app"], deadline)
+    diagnostic["installedLookup"] = status
+    if installed is not None and installed.returncode == 0:
+        candidate = pathlib.Path(installed.stdout.decode("utf-8", errors="strict").strip())
+        if candidate.is_absolute() and sim in candidate.resolve().parts and candidate.suffix == ".app":
+            diagnostic["installed"] = app_identity(candidate, deadline)
+        else:
+            diagnostic["installed"] = {"status": "outside-owned-simulator"}
+    registered, status = command(["xcrun", "simctl", "listapps", sim], deadline)
+    diagnostic["registration"] = status
+    if registered is not None and registered.returncode == 0:
+        try:
+            apps = plistlib.loads(registered.stdout)
+            entry = apps.get(BUNDLE) if isinstance(apps, dict) else None
+            diagnostic["registration"] = plist_identity(entry)
+        except (ValueError, plistlib.InvalidFileException):
+            diagnostic["registration"] = {"status": "unrecognized"}
+    predicate = (
+        '(process == "usernotificationsd" OR process == "SpringBoard") AND '
+        f'(eventMessage CONTAINS "{BUNDLE}" OR eventMessage CONTAINS "{REQUEST}")'
+    )
+    logs, status = command(
+        ["xcrun", "simctl", "spawn", sim, "log", "show", "--style", "json",
+         "--last", "5m", "--info", "--debug", "--predicate", predicate], deadline
+    )
+    diagnostic["serviceLog"] = status
+    if logs is not None and logs.returncode == 0:
+        try:
+            app = proof.get("app") or {}
+            diagnostic["serviceLog"] = classified_logs(
+                json.loads(logs.stdout), app.get("schedulingStartEpochMs"),
+                app.get("schedulingEndEpochMs")
+            )
+        except (ValueError, TypeError):
+            diagnostic["serviceLog"] = {"status": "unrecognized"}
+    proof["identityDiagnostic"] = diagnostic
+    atomic_write(proof_path, proof)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--proof", type=pathlib.Path, required=True)
+    parser.add_argument("--app", type=pathlib.Path, required=True)
+    parser.add_argument("--sim", required=True)
+    args = parser.parse_args()
+    try:
+        collect(args.proof, args.app, args.sim)
+    except Exception:
+        # Optional evidence must neither expose raw diagnostics nor change the test verdict.
+        try:
+            proof = json.loads(args.proof.read_text())
+            proof["identityDiagnostic"] = {"status": "unavailable"}
+            atomic_write(args.proof, proof)
+        except Exception:
+            pass
+        print("Identity diagnostic unavailable")
