@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -126,10 +127,10 @@ export function parseCronReviewOffer(
   acceptsScript: (script: string) => boolean,
 ): CronReviewOffer | undefined {
   const reply = lastJsonObject(text);
-  if (!reply || typeof reply !== "object" || job.payload.kind !== "agentTurn") {
+  if (!isRecord(reply) || job.payload.kind !== "agentTurn") {
     return undefined;
   }
-  const { kind, script, message, reason } = reply as Record<string, unknown>;
+  const { kind, script, message, reason } = reply;
   if (typeof reason !== "string" || !reason.trim()) {
     return undefined;
   }

@@ -5,8 +5,12 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const fork = vi.hoisted(() => vi.fn());
 const candidates = vi.hoisted(() => vi.fn());
-vi.mock("../agents/session-fork-run.js", () => ({ forkSessionLatestTurn: fork }));
-vi.mock("../cron/store/read-only.js", () => ({
+vi.mock("../agents/session-fork-run.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/session-fork-run.js")>()),
+  forkSessionLatestTurn: fork,
+}));
+vi.mock("../cron/store/read-only.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cron/store/read-only.js")>()),
   readCronRunHistoryCandidates: candidates,
   readCronRunHistoryRecords: async (_storeKey: string, ids: string[]) =>
     ids.map((id, index) => ({
@@ -22,7 +26,8 @@ vi.mock("../cron/store/read-only.js", () => ({
       },
     })),
 }));
-vi.mock("./session-utils-store-worker.js", () => ({
+vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-utils-store-worker.js")>()),
   loadGatewaySessionEntryReadOnlyInWorker: async () => ({
     canonicalKey: "agent:main:cron:disk:run:1",
     storePath: "/tmp/sessions",
