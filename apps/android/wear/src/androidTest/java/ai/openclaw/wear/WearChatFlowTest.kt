@@ -106,6 +106,64 @@ class WearChatFlowTest {
   }
 
   @Test
+  fun closingModelPickerKeepsTheNotificationCatalog() {
+    for (searchBeforeClose in listOf(false, true)) {
+      val phone = ControlledPhone(slowCatalog = true)
+      val app = instrumentation.targetContext.applicationContext as WearApplication
+      val clientField = WearApplication::class.java.getDeclaredField("proxyClient\$delegate").apply { isAccessible = true }
+      val repositoryField = WearApplication::class.java.getDeclaredField("gatewayRepository\$delegate").apply { isAccessible = true }
+      val previousClient = clientField.get(app)
+      val previousRepository = repositoryField.get(app)
+      clientField.set(app, lazyOf(phone.client))
+      repositoryField.set(app, lazyOf(WearGatewayRepository(phone.client)))
+      var activity: MainActivity? = null
+      try {
+        activity =
+          instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              .putExtra(EXTRA_SESSION_KEY, "agent:main:notification")
+              .putExtra(EXTRA_PHONE_NODE_ID, "synthetic-phone")
+              .putExtra(EXTRA_GATEWAY_ROUTE, "fixture"),
+          ) as MainActivity
+        lateinit var vm: WearViewModel
+        instrumentation.runOnMainSync { vm = ViewModelProvider(activity)[WearViewModel::class.java] }
+        awaitState("notification catalog started") { phone.catalogStarted.isCompleted && !vm.state.value.loading }
+        assertEquals(
+          "agent:main:notification",
+          vm.state.value.selectedSession
+            ?.key,
+        )
+        assertEquals("openai/gpt-4o", vm.state.value.selectedModelRef)
+        if (searchBeforeClose) {
+          instrumentation.runOnMainSync { vm.searchModels("alternate") }
+          awaitState("search started") { phone.searchStarted.isCompleted }
+        }
+        instrumentation.runOnMainSync { vm.clearModelSearch() }
+        phone.catalogGate.complete(Unit)
+        phone.searchGate.complete(Unit)
+        File(output, "catalog-requests-$searchBeforeClose.txt").writeText("catalogRequests=${phone.catalogRequests}\n")
+        awaitState("Model catalog remains available after closing the picker") {
+          vm.state.value.models
+            .any { it.ref == "openai/gpt-4o" }
+        }
+        assertEquals(null, vm.state.value.modelSearchQuery)
+        assertTrue(
+          vm.state.value.modelSearchResults
+            .isEmpty(),
+        )
+        assertEquals(1, phone.catalogRequests)
+      } finally {
+        activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
+        instrumentation.waitForIdleSync()
+        clientField.set(app, previousClient)
+        repositoryField.set(app, previousRepository)
+      }
+    }
+    File(output, "catalog-assertions.txt").writeText("PASS\n")
+  }
+
+  @Test
   fun remoteTerminalsAndCanonicalReplacements() {
     val initialConnection = CompletableDeferred<Unit>()
     val phone = ControlledPhone(initialConnection = initialConnection)
@@ -241,7 +299,13 @@ class WearChatFlowTest {
   private class ControlledPhone(
     private val fullReply: String? = null,
     private val initialConnection: CompletableDeferred<Unit>? = null,
+    private val slowCatalog: Boolean = false,
   ) {
+    var catalogRequests = 0
+    val catalogGate = CompletableDeferred<Unit>()
+    val catalogStarted = CompletableDeferred<Unit>()
+    val searchGate = CompletableDeferred<Unit>()
+    val searchStarted = CompletableDeferred<Unit>()
     var sequence = 0L
     var sends = 0
     var runId = "not-sent"
@@ -265,11 +329,24 @@ class WearChatFlowTest {
       val result =
         when (request.method) {
           WearRpcMethod.ProxyStatus -> {
-            Json.parseToJsonElement("""{"connected":true,"gatewayRoute":"fixture","activeAgentId":"main","activeSessionKey":"agent:main:proof","selectedModelRef":"openai/gpt-4o","capabilities":["reply-text"]}""")
+            val capabilities = if (slowCatalog) "model-controls,session-scoped-model-catalog,model-catalog-search,scoped-session-selection-lookup,notification-session-selection-lookup" else "reply-text"
+            Json.parseToJsonElement("""{"connected":true,"gatewayRoute":"fixture","activeAgentId":"main","activeSessionKey":"agent:main:proof","selectedModelRef":"openai/gpt-4o","capabilities":[${capabilities.split(',').joinToString(",") { "\"$it\"" }}]}""")
           }
 
           WearRpcMethod.SessionsList -> {
-            Json.parseToJsonElement("""{"gatewayRoute":"fixture","sessions":[{"key":"agent:main:proof","displayName":"Test chat","agentId":"main","modelRef":"openai/gpt-4o","hasActiveRun":false}]}""")
+            Json.parseToJsonElement("""{"gatewayRoute":"fixture","selectedSessionValid":true,"selectedSessionAgentId":"main","sessions":[{"key":"agent:main:proof","displayName":"Test chat","agentId":"main","modelRef":"openai/gpt-4o","hasActiveRun":false}]}""")
+          }
+
+          WearRpcMethod.ModelsList -> {
+            val search = "query" in request.params
+            if (search || ("selectedModelRef" in request.params && request.params["sessionKey"]?.jsonPrimitive?.content == "agent:main:notification")) {
+              if (!search) catalogRequests += 1
+              val started = if (search) searchStarted else catalogStarted
+              val gate = if (search) searchGate else catalogGate
+              started.complete(Unit)
+              gate.await()
+            }
+            Json.parseToJsonElement(if (search) """{"models":[{"id":"gpt-4o-mini","provider":"openai","name":"GPT-4o mini","ref":"openai/gpt-4o-mini"}]}""" else """{"models":[{"id":"gpt-4o","provider":"openai","name":"GPT-4o","ref":"openai/gpt-4o"}]}""")
           }
 
           WearRpcMethod.ReplyText -> {
@@ -306,7 +383,7 @@ class WearChatFlowTest {
                 )
               }
             } else {
-              Json.parseToJsonElement("""{"sessionKey":"agent:main:proof","messages":[],"selectedModelRef":"openai/gpt-4o"}""")
+              Json.parseToJsonElement("""{"sessionKey":${request.params.getValue("sessionKey")},"messages":[],"selectedModelRef":"openai/gpt-4o"}""")
             }
           }
 
