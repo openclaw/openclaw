@@ -33,7 +33,7 @@ describe("topic-name-cache", () => {
     await state.cleanup();
   });
 
-  it("preserves a renamed topic through status-only events without inventing unnamed topics", async () => {
+  it("retains status while waiting for a topic name", async () => {
     await updateTopicMetadata(-100123, 42, { name: "Deployments", creatorUserId: 7 });
     await updateTopicMetadata(-100123, 42, { name: "CI/CD" });
     await updateTopicMetadata(-100123, 42, { closed: true });
@@ -45,8 +45,46 @@ describe("topic-name-cache", () => {
       creatorUserId: 7,
       closed: true,
     });
-    await expect(getTopicMetadata(-100123, 43)).resolves.toBeUndefined();
+    const unnamed = await getTopicMetadata(-100123, 43);
+    expect(unnamed?.closed).toBe(true);
+    expect(unnamed?.name).toBeUndefined();
   });
+
+  it.each(["", "789"])(
+    "retains an icon edit %j received before the title across restart",
+    async (icon) => {
+      const chat = { id: 42, type: "private" as const, first_name: "User" };
+      const params = { scope: "partial", threadId: 7 };
+      await resolveTelegramForumTopicMetadata({
+        ...params,
+        msg: { message_id: 8, date: 2, chat, forum_topic_edited: { icon_custom_emoji_id: icon } },
+      });
+      resetTelegramTopicNameCacheForTest();
+      resetPluginStateStoreForTests();
+      const recovered = await resolveTelegramForumTopicMetadata({
+        ...params,
+        msg: {
+          message_id: 9,
+          date: 3,
+          chat,
+          reply_to_message: {
+            message_id: 7,
+            date: 1,
+            chat,
+            forum_topic_created: {
+              name: "Builds",
+              icon_color: 7322096,
+              icon_custom_emoji_id: "123",
+            },
+          },
+        },
+      });
+      expect(recovered.topicName).toBe("Builds");
+      const topic = await getTopicMetadata(42, 7, params.scope);
+      expect(topic?.iconCustomEmojiId).toBe(icon || undefined);
+      expect(topic?.iconColor).toBe(7322096);
+    },
+  );
 
   it("does not revive an old automatic DM name from a creation reply after eviction", async () => {
     const chat = { id: 42, type: "private" as const, first_name: "User" };

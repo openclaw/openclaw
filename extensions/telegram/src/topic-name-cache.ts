@@ -14,7 +14,7 @@ const TOPIC_NAME_CACHE_STATE_KEY = Symbol.for("openclaw.telegramTopicNameCacheSt
 const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 type TopicEntry = {
-  name: string;
+  name?: string;
   implicitName?: boolean;
   creatorUserId?: number;
   iconColor?: number;
@@ -29,7 +29,7 @@ type TopicNameStoreState = {
   lastUpdatedAt: number;
   store: TopicNameStore;
   hydratePromise?: Promise<void>;
-  persistentStore: PluginStateKeyedStore<TopicEntry>;
+  persistentStore: PluginStateKeyedStore<TopicEntry, 2>;
 };
 
 type TopicNameCacheState = {
@@ -90,8 +90,10 @@ function isTopicEntry(value: unknown): value is TopicEntry {
   }
   const entry = value as Partial<TopicEntry>;
   return (
-    typeof entry.name === "string" &&
-    entry.name.length > 0 &&
+    (entry.name === undefined || (typeof entry.name === "string" && entry.name.length > 0)) &&
+    (entry.name !== undefined ||
+      typeof entry.iconCustomEmojiId === "string" ||
+      typeof entry.closed === "boolean") &&
     typeof entry.updatedAt === "number" &&
     Number.isFinite(entry.updatedAt)
   );
@@ -110,7 +112,7 @@ function getTopicStoreState(scope?: string): TopicNameStoreState {
   const next: TopicNameStoreState = {
     lastUpdatedAt: 0,
     store: new Map(),
-    persistentStore: getTelegramRuntime().state.openKeyedStore<TopicEntry>({
+    persistentStore: getTelegramRuntime().state.openKeyedStoreV2<TopicEntry>({
       namespace,
       maxEntries: TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES,
     }),
@@ -150,25 +152,29 @@ export async function updateTopicMetadata(
   threadId: number | string,
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
+  source: "edit" | "creation" = "edit",
 ): Promise<void> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
-  const iconColor = patch.iconColor ?? existing?.iconColor;
-  const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
-  const closed = patch.closed ?? existing?.closed;
-  const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
-  const merged: TopicEntry = {
-    name: patch.name ?? existing?.name ?? "",
-    implicitName: patch.name === undefined ? existing?.implicitName : (patch.implicitName ?? false),
-    updatedAt: nextUpdatedAt(scope),
-    ...(iconColor !== undefined ? { iconColor } : {}),
-    ...(iconCustomEmojiId ? { iconCustomEmojiId } : {}),
-    ...(closed !== undefined ? { closed } : {}),
-    ...(creatorUserId !== undefined ? { creatorUserId } : {}),
+  // Creation can arrive via an old reply after a rename, closure or explicit icon removal.
+  const changes = {
+    ...(patch.name !== undefined
+      ? { name: patch.name, implicitName: patch.implicitName ?? false }
+      : {}),
+    ...(patch.iconColor !== undefined ? { iconColor: patch.iconColor } : {}),
+    ...(patch.iconCustomEmojiId !== undefined
+      ? { iconCustomEmojiId: patch.iconCustomEmojiId }
+      : {}),
+    ...(patch.closed !== undefined ? { closed: patch.closed } : {}),
+    ...(patch.creatorUserId !== undefined ? { creatorUserId: patch.creatorUserId } : {}),
   };
-  if (!merged.name) {
+  const merged: TopicEntry = {
+    ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
+    updatedAt: nextUpdatedAt(scope),
+  };
+  if (!isTopicEntry(merged)) {
     return;
   }
   state.store.set(key, merged);
@@ -191,6 +197,10 @@ export async function getTopicMetadata(
   if (entry) {
     entry.updatedAt = nextUpdatedAt(scope);
     await state.persistentStore.register(key, entry);
+    if (entry.iconCustomEmojiId === "") {
+      const { iconCustomEmojiId: _cleared, ...topic } = entry;
+      return topic;
+    }
   }
   return entry;
 }
@@ -198,16 +208,8 @@ export async function getTopicMetadata(
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Pick<
-    TopicEntry,
-    "name" | "implicitName" | "creatorUserId" | "iconColor" | "iconCustomEmojiId"
-  >,
+  creation: Omit<TopicEntry, "updatedAt" | "closed"> & { name: string },
   scope?: string,
 ): Promise<void> {
-  const state = getTopicStoreState(scope);
-  await hydrateTopicStoreState(state);
-  const patch = state.store.has(cacheKey(chatId, threadId))
-    ? { creatorUserId: creation.creatorUserId }
-    : { ...creation, closed: false };
-  await updateTopicMetadata(chatId, threadId, patch, scope);
+  await updateTopicMetadata(chatId, threadId, { ...creation, closed: false }, scope, "creation");
 }

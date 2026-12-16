@@ -35,7 +35,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   let topic = current;
   if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.message_id === threadId ? reply.from?.id : undefined;
-    if (!current || (current.creatorUserId === undefined && creator !== undefined)) {
+    if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
       await recordCreation(replyCreated, creator);
       topic = undefined;
     }
