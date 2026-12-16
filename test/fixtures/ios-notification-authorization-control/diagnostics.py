@@ -192,19 +192,29 @@ def scheduling_window(started_ms, ended_ms):
             "--end", f"@{(ended_ms + 999) // 1000 + 2}", "--timezone", "UTC"]
 
 
-def classified_logs(value, started_ms, ended_ms):
+def classified_logs(value, started_ms, ended_ms, *, window_only=False):
     if not isinstance(value, list) or scheduling_window(started_ms, ended_ms) is None:
-        return {"status": "unavailable"}
+        result = {"status": "unavailable"}
+        if window_only:
+            result["correlation"] = "window-only"
+        return result
     unique = {}
     matched = 0
     for event in value:
         if not isinstance(event, dict):
             continue
         message = event.get("eventMessage")
-        if not isinstance(message, str) or not any(
+        if not isinstance(message, str):
+            continue
+        marker_matches = any(
             re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(marker) + r"(?![A-Za-z0-9_.-])", message)
             for marker in (BUNDLE, REQUEST)
-        ):
+        )
+        process = pathlib.PurePath(str(event.get("processImagePath", ""))).name
+        if window_only:
+            if marker_matches or process != "usernotificationsd":
+                continue
+        elif not marker_matches:
             continue
         stamp = event.get("timestamp")
         try:
@@ -216,8 +226,6 @@ def classified_logs(value, started_ms, ended_ms):
             continue
         if not started_ms - 2000 <= stamp_ms <= ended_ms + 2000:
             continue
-        matched += 1
-        process = pathlib.PurePath(str(event.get("processImagePath", ""))).name
         subsystem = event.get("subsystem")
         row = {
             "process": process if process in ("usernotificationsd", "SpringBoard") else "other",
@@ -230,16 +238,26 @@ def classified_logs(value, started_ms, ended_ms):
                 r"\b(?:code|error|reason)\s*[=:]\s*(-?\d{1,6})\b", message, re.I
             )][:8],
         }
+        if window_only:
+            if not (row["reasonMentions"] or row["entitlementMentions"] or row["numericErrors"]):
+                continue
+            del row["matchedTerms"]
+            row["correlation"] = "window-only"
+        matched += 1
         unique.setdefault(json.dumps(row, sort_keys=True), row)
     rows = sorted(unique.values(), key=lambda row: (
         bool(row["reasonMentions"]), bool(row["numericErrors"]),
         bool(row["entitlementMentions"]),
-        bool(set(row["matchedTerms"]) & {"error", "failed", "denied", "invalid", "unauthorized"})
+        bool(set(row.get("matchedTerms", [])) & {"error", "failed", "denied", "invalid", "unauthorized"})
     ), reverse=True)
-    return {"status": "captured" if matched else "no-visible-matching-events",
-            "matched": matched, "uniqueClassifications": len(rows),
-            "repeatedEvents": matched - len(rows), "truncated": len(rows) > 32,
-            "events": rows[:32]}
+    limit = 16 if window_only else 32
+    result = {"status": "captured" if matched else "no-visible-matching-events",
+              "matched": matched, "uniqueClassifications": len(rows),
+              "repeatedEvents": matched - len(rows), "truncated": len(rows) > limit,
+              "events": rows[:limit]}
+    if window_only:
+        result["correlation"] = "window-only"
+    return result
 
 
 def collect(proof_path, built_app, sim):
@@ -274,8 +292,8 @@ def collect(proof_path, built_app, sim):
         except (ValueError, plistlib.InvalidFileException):
             diagnostic["registration"] = {"status": "unrecognized"}
     predicate = (
-        '(process == "usernotificationsd" OR process == "SpringBoard") AND '
-        f'(eventMessage CONTAINS "{BUNDLE}" OR eventMessage CONTAINS "{REQUEST}")'
+        '(process == "usernotificationsd") OR ((process == "SpringBoard") AND '
+        f'(eventMessage CONTAINS "{BUNDLE}" OR eventMessage CONTAINS "{REQUEST}"))'
     )
     app = proof.get("app") or {}
     started_ms, ended_ms = app.get("schedulingStartEpochMs"), app.get("schedulingEndEpochMs")
@@ -290,7 +308,11 @@ def collect(proof_path, built_app, sim):
         diagnostic["serviceLog"] = status
         if logs is not None and logs.returncode == 0:
             try:
-                diagnostic["serviceLog"] = classified_logs(json.loads(logs.stdout), started_ms, ended_ms)
+                events = json.loads(logs.stdout)
+                diagnostic["serviceLog"] = classified_logs(events, started_ms, ended_ms)
+                diagnostic["serviceLogWindowOnly"] = classified_logs(
+                    events, started_ms, ended_ms, window_only=True
+                )
             except (ValueError, TypeError):
                 diagnostic["serviceLog"] = {"status": "unrecognized"}
     proof["identityDiagnostic"] = diagnostic
