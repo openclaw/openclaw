@@ -433,6 +433,11 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_ZAI_GLM_53",
+    "extensions/mistral/model-profiles/zai-glm-5-3.yml",
+    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     {
