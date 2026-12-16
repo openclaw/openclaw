@@ -37,6 +37,12 @@ jobs:
         # Dependency publication must not queue behind long code warming.
         platform: ${{ fromJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'hybrid') && '["linux", "linux-hosted", "macos"]' || '["linux", "macos"]') }}
     steps:
+      - name: Record Blacksmith worker budget
+        id: blacksmith-worker-budget
+        if: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && runner.environment == 'self-hosted' }}
+        continue-on-error: true
+        run: echo "started-at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -119,9 +125,25 @@ jobs:
 
       # Boat uses hosted code warming; seed Blacksmith only when this existing
       # dependency job already paid for an install. Store-only hits stay cheap.
+      - name: Check Blacksmith worker budget
+        id: blacksmith-worker-budget-ready
+        if: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && runner.environment == 'self-hosted' && steps.publisher-dependencies.outcome == 'success' && steps.setup-node-env.outputs.cache-mode == 'read-write' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          STARTED_AT: ${{ steps.blacksmith-worker-budget.outputs.started-at }}
+        run: |
+          # Leave the optional tail's 14-minute maximum plus headroom in this 20-minute job.
+          if [[ "$STARTED_AT" =~ ^[0-9]+$ ]]; then
+            elapsed=$(( $(date +%s) - STARTED_AT ))
+            if (( elapsed >= 0 && elapsed < 240 )); then
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Setup Blacksmith worker cache publication
         id: blacksmith-worker-cache-env
-        if: ${{ matrix.platform == 'linux' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && runner.environment == 'self-hosted' && steps.publisher-dependencies.outcome == 'success' && steps.setup-node-env.outputs.cache-mode == 'read-write' }}
+        if: ${{ steps.blacksmith-worker-budget-ready.outcome == 'success' && steps.blacksmith-worker-budget-ready.outputs.ready == 'true' }}
         timeout-minutes: 3
         continue-on-error: true
         uses: ./.github/actions/setup-node-env

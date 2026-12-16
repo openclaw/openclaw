@@ -4107,6 +4107,8 @@ server.listen(0, "127.0.0.1", () => {
     const steps = job.steps as WorkflowStep[];
     const install = requiredWorkflowStep(steps, "Install publisher dependencies");
     const setup = requiredWorkflowStep(steps, "Setup Blacksmith worker cache publication");
+    const budget = requiredWorkflowStep(steps, "Check Blacksmith worker budget");
+    const clock = requiredWorkflowStep(steps, "Record Blacksmith worker budget");
     expect(install.id).toBe("publisher-dependencies");
     expect(steps.indexOf(setup)).toBeGreaterThan(
       steps.indexOf(requiredWorkflowStep(steps, "Save pnpm store cache")),
@@ -4149,13 +4151,70 @@ server.listen(0, "127.0.0.1", () => {
           "publisher-dependencies": { outputs: {}, outcome },
         },
       };
-      expect(evaluateWorkflowCondition(expectDefined(setup.if, "worker setup"), context)).toBe(
+      expect(evaluateWorkflowCondition(expectDefined(budget.if, "worker admission"), context)).toBe(
         expected,
+      );
+      expect(evaluateWorkflowCondition(expectDefined(clock.if, "worker clock"), context)).toBe(
+        platform === "linux" && backend === "boat" && environment === "self-hosted",
       );
       for (const override of [{ repository: "example/fork" }, { ref: "refs/heads/feature" }]) {
         expect(evaluateWorkflowCondition(job.if, { ...context, ...override })).toBe(false);
       }
     }
+  });
+
+  it("leaves time for optional Blacksmith workers inside the dependency job deadline", () => {
+    const job = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.dependencies;
+    const steps = job.steps as WorkflowStep[];
+    const clock = requiredWorkflowStep(steps, "Record Blacksmith worker budget");
+    const budget = requiredWorkflowStep(steps, "Check Blacksmith worker budget");
+    const setup = requiredWorkflowStep(steps, "Setup Blacksmith worker cache publication");
+    expect(steps[0]).toBe(clock);
+    expect(steps.indexOf(budget)).toBeGreaterThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Save pnpm store cache")),
+    );
+    expect(clock["continue-on-error"]).toBe(true);
+    expect(clock.run).toContain("started-at=$(date +%s)");
+    expect(budget["continue-on-error"]).toBe(true);
+    expect(budget["timeout-minutes"]).toBe(1);
+    expect(budget.env).toEqual({
+      STARTED_AT: "${{ steps.blacksmith-worker-budget.outputs.started-at }}",
+    });
+    for (const [started, ready] of [
+      ["1000", true],
+      ["761", true],
+      ["760", false],
+      ["1001", false],
+      ["", false],
+    ] as const) {
+      const root = tempDirs.make("blacksmith-worker-budget-");
+      const output = path.join(root, "output");
+      writeFileSync(output, "");
+      const result = runWorkflowShellScript(
+        `date() { printf '1000\\n'; }\n${expectDefined(budget.run, "budget script")}`,
+        { env: { ...process.env, STARTED_AT: started, GITHUB_OUTPUT: output } },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8").includes("ready=true")).toBe(ready);
+      expect(
+        evaluateWorkflowExpression(expectDefined(setup.if, "budget admission"), {
+          steps: {
+            "blacksmith-worker-budget-ready": {
+              outputs: { ready: String(ready) },
+              outcome: "success",
+            },
+          },
+        }),
+      ).toBe(ready);
+    }
+    const tail = steps.slice(
+      steps.indexOf(setup),
+      steps.indexOf(requiredWorkflowStep(steps, "Warm pinned Bun release assets")),
+    );
+    const timeout = tail.reduce((sum, step) => sum + Number(step["timeout-minutes"]), 0);
+    expect(timeout + 4 + Number(budget["timeout-minutes"])).toBeLessThan(
+      Number(job["timeout-minutes"]),
+    );
   });
 
   it("publishes Blacksmith worker presets independently after successful preparation", () => {
