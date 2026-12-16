@@ -119,8 +119,6 @@ export async function executeTelegramPluginCommand(
       progressMessageId = sent.message_id;
     } catch {}
   }
-  // Only a persisted entry identifies a transcript. The first command's
-  // compatibility marker is provisional until delivery creates the session.
   const { storePath, sessionId: boundId, authProfileId } = dispatch.transcript;
   const sessionId = boundId ?? randomUUID();
   const identity = { agentId: dispatch.route.agentId, sessionId, storePath };
