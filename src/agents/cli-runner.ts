@@ -834,7 +834,7 @@ async function runPreparedCliAgentOwned(
         senderId: params.senderId ?? undefined,
         senderIsOwner: params.senderIsOwner,
       },
-      buildAgentHookContext(hookContext),
+      buildAgentHookContext({ ...hookContext, inputProvenance: params.inputProvenance }),
     );
     if (block) {
       return finishBlockedRun(block.message, block.blockedBy);

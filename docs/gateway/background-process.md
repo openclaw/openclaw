@@ -155,9 +155,11 @@ with the Gateway running in a logged-in user's GUI session (`launchctl managerna
 reports `Aqua`; an SSH-only session does not qualify). OpenClaw checks this at each
 launch. When it does not hold, the service runs as an ordinary background process with
 a warning in the running result, and a restart reports it as [lost](#lost-background-commands) when an exit wake was expected. This applies to
-sandbox, remote `host=node`, worker, and Windows execution, a Gateway that runs as a
+sandbox, worker, and Windows execution, a Gateway that runs as a
 system service account without a reachable user manager, incognito sessions,
 `pty: true`, and every service while the secret-egress proxy is enabled (see below).
+Remote `host=node` execution is different: it runs synchronously and reports
+that continuation is unavailable. It creates no process handle or restart wake.
 Yielded commands (`yieldMs` or the exec timeout) always run ordinary. OpenClaw does not
 enable linger or keep the user manager alive after logout; on macOS, logging out
 ends the GUI session and its durable jobs. A host reboot or user

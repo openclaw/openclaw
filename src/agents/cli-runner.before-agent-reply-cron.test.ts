@@ -493,6 +493,32 @@ describe("runCliAgent before_agent_reply seam", () => {
     });
   });
 
+  it("forwards the exec launch identity to the CLI run hook", async () => {
+    const inputProvenance = {
+      kind: "internal_system" as const,
+      sourceTool: "exec",
+      runId: "launch",
+    };
+    hasHooksMock.mockImplementation((name) => name === "before_agent_run");
+    executeMock.mockResolvedValueOnce({ text: "done" });
+    await runCliAgent({
+      provider: "claude-cli",
+      trigger: "event",
+      inputProvenance,
+      runId: "resume",
+      prompt: "Command completed",
+    });
+    expect(beforeRunMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionKey: runParams.sessionKey,
+        runId: "resume",
+        trigger: "event",
+        inputProvenance,
+      }),
+    );
+  });
+
   it("does not settle auth health when before_agent_run blocks before backend execution", async () => {
     prepareProfile("codex-cli");
     const transcript = await import("./cli-runner/cli-run-transcript.js");
