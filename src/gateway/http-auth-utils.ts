@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/io.js";
+import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPersonDeviceAuthToken } from "../infra/device-pairing-token-utils.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
@@ -26,7 +27,6 @@ import {
   prepareControlUiPluginCookieRequest,
   resolveControlUiPluginAuthCookieGeneration,
 } from "./http-auth-plugin-cookie.js";
-import type { AuthorizedControlUiSessionOwnerReadRequest } from "./http-auth-session-owner.runtime.js";
 import {
   applyHttpOperatorRoleScopeCeiling,
   checkAuthenticatedHttpUserProfile,
@@ -485,13 +485,21 @@ export async function authorizeControlUiReadRequestOrReply(
   return requestAuth;
 }
 
+type ControlUiSessionReadFilter = (
+  sessionKey: string | undefined,
+  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
+) => boolean;
+
+export type AuthorizedControlUiSessionOwnerReadRequest = AuthorizedControlUiReadRequest & {
+  canReadSession: ControlUiSessionReadFilter;
+};
+
 export async function authorizeControlUiSessionOwnerReadRequestOrReply(
   params: Omit<ControlUiReadAuthParams, "allowQueryToken" | "requiredOperatorMethod">,
 ): Promise<AuthorizedControlUiSessionOwnerReadRequest | null> {
   // Load session policy before authorization so loading never interrupts an admitted read.
-  const { authorizeControlUiSessionOwnerReadRequestOrReply: authorize } =
-    await import("./http-auth-session-owner.runtime.js");
-  return authorize(params);
+  const { authorizeSessionOwnerRead } = await import("./http-auth-session-owner.runtime.js");
+  return authorizeSessionOwnerRead(params, authorizeControlUiReadRequestOrReply);
 }
 
 export async function authorizeGatewayHttpRequestOrReply(

@@ -1,8 +1,7 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import type { SessionEntry } from "../config/sessions.js";
-import {
+import type {
   authorizeControlUiReadRequestOrReply,
-  type AuthorizedControlUiReadRequest,
+  AuthorizedControlUiSessionOwnerReadRequest,
 } from "./http-auth-utils.js";
 import { sendJson } from "./http-common.js";
 import { getRemoteControlUiIngressContext } from "./ingress-attribution.js";
@@ -10,22 +9,14 @@ import { ADMIN_SCOPE } from "./method-scopes.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
 import { createProfileSessionEntryFilter } from "./session-sharing-read.js";
 
-type ControlUiSessionReadFilter = (
-  sessionKey: string | undefined,
-  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
-) => boolean;
-
-export type AuthorizedControlUiSessionOwnerReadRequest = AuthorizedControlUiReadRequest & {
-  canReadSession: ControlUiSessionReadFilter;
-};
-
-export async function authorizeControlUiSessionOwnerReadRequestOrReply(
+export async function authorizeSessionOwnerRead(
   params: Omit<
     Parameters<typeof authorizeControlUiReadRequestOrReply>[0],
     "allowQueryToken" | "requiredOperatorMethod"
   >,
+  authorizeRead: typeof authorizeControlUiReadRequestOrReply,
 ): Promise<AuthorizedControlUiSessionOwnerReadRequest | null> {
-  const requestAuth = await authorizeControlUiReadRequestOrReply({
+  const requestAuth = await authorizeRead({
     ...params,
     requiredOperatorMethod: "sessions.list",
   });
