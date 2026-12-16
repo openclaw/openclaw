@@ -12,19 +12,6 @@ import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-t
 import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
 
 const mocks = vi.hoisted(() => ({ profile: vi.fn() }));
-vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
 vi.mock("../plugins/provider-thinking.js", () => ({
   resolveEffectiveThinkingProfile: mocks.profile,
 }));
@@ -138,8 +125,9 @@ describe("profile-owned catalog defaults", () => {
   function markedDefault(
     provider: string,
     model: string,
-    defaultThinkingLevel: "off" | "high" | "max",
+    defaultThinkingLevel: "off" | "low" | "high" | "max",
     selection?: ModelProfileSelection,
+    scope?: "catalog",
   ) {
     const modelProfile = resolveBuiltInModelProfile(
       {
@@ -154,7 +142,7 @@ describe("profile-owned catalog defaults", () => {
     const profileId = modelProfile.resolved.profileId;
     const compat = { defaultThinkingLevel };
     restoreProfileDefaultBindings(
-      [{ provider, model, profileId, pluginId: provider, defaultThinkingLevel }],
+      [{ provider, model, profileId, pluginId: provider, defaultThinkingLevel, scope }],
       [{ target: compat, sourceIndex: 0 }],
     );
     const thinkingLevelMap = { [defaultThinkingLevel]: null };
@@ -242,15 +230,98 @@ describe("profile-owned catalog defaults", () => {
     expect(mocks.profile).not.toHaveBeenCalled();
   });
 
-  it("preserves DeepSeek's automatic high request when the catalog excludes high", () => {
-    const params = markedDefault("deepseek", "deepseek-v4-flash", "high");
-    expect(resolveThinkingSelectionForModel(params)).toStrictEqual({
-      requestedLevel: "high",
-      level: "medium",
-      supported: false,
-      requestedProfileDefault: true,
-    });
-  });
+  it.each([
+    {
+      provider: "xai",
+      model: "grok-4.3",
+      profileId: "openclaw/xai-grok-4-3",
+      level: "low" as const,
+      levels: ["off", "minimal", "low", "medium", "high"],
+      excluded: "medium",
+      effective: "minimal",
+    },
+    {
+      provider: "xai",
+      model: "grok-4.5",
+      profileId: "openclaw/xai-grok-frontier",
+      level: "high" as const,
+      levels: ["low", "medium", "high"],
+      excluded: "high",
+      effective: "medium",
+    },
+    {
+      provider: "zai",
+      model: "glm-5.4",
+      profileId: "openclaw/zai-glm-5-4",
+      level: "max" as const,
+      levels: ["off", "low", "high", "max"],
+      excluded: "low",
+      effective: "high",
+    },
+  ])(
+    "keeps the supported catalog request for $model when the effective level matches",
+    ({ provider, model, profileId, level, levels, excluded, effective }) => {
+      const automatic = (selection?: ModelProfileSelection, scope?: "catalog") => {
+        const marked = markedDefault(provider, model, level, selection, scope);
+        const row = marked.catalog[0]!;
+        const compat = { ...row.compat, thinkingLevels: levels };
+        const thinkingLevelMap = { ...row.thinkingLevelMap, [excluded]: null };
+        return { ...marked, catalog: [{ ...row, compat, thinkingLevelMap }] };
+      };
+      const params = automatic(undefined, "catalog");
+      expect(params.preparedModelProfile.modelProfile.resolved.profileId).toBe(profileId);
+      const fallback = { requestedLevel: effective, level: effective, supported: true };
+      expect(
+        resolveThinkingSelectionForModel({ ...params, catalog: structuredClone(params.catalog) }),
+      ).toStrictEqual(fallback);
+      expect(resolveThinkingSelectionForModel(params)).toStrictEqual(fallback);
+      expect(resolveThinkingDefaultForModel(params)).toBe(effective);
+      expect(
+        resolveThinkingSelectionForModel(
+          automatic({ defaults: profileId, agent: "auto" }, "catalog"),
+        ),
+      ).toStrictEqual(fallback);
+      const clamped = { requestedLevel: level, level: effective, supported: false };
+      expect(resolveThinkingSelectionForModel({ ...params, level })).toStrictEqual(clamped);
+      const row = params.catalog[0]!;
+      for (const selected of [
+        automatic(),
+        automatic({ agent: profileId }, "catalog"),
+        automatic({ defaults: profileId }, "catalog"),
+        { ...params, catalog: [{ ...row, compat: { ...row.compat, thinkingRequired: true } }] },
+      ]) {
+        expect(resolveThinkingSelectionForModel(selected)).toStrictEqual({
+          ...clamped,
+          requestedProfileDefault: true,
+        });
+      }
+      expect(
+        resolveThinkingSelectionForModel({
+          ...params,
+          catalog: [{ ...row, thinkingLevelMap: {} }],
+        }),
+      ).toStrictEqual({
+        requestedLevel: level,
+        level,
+        supported: true,
+        requestedProfileDefault: true,
+      });
+      expect(mocks.profile).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([undefined, "catalog"] as const)(
+    "preserves DeepSeek's automatic high request without a ladder (scope %s)",
+    (scope) => {
+      const params = markedDefault("deepseek", "deepseek-v4-flash", "high", undefined, scope);
+      expect(resolveThinkingSelectionForModel(params)).toStrictEqual({
+        requestedLevel: "high",
+        level: "medium",
+        supported: false,
+        requestedProfileDefault: true,
+      });
+    },
+  );
 
   it("retains intent while the actual row clamps execution, and rejects an equal unmarked copy", () => {
     const row = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });

@@ -23,7 +23,9 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...publicJob
   } = job;
   const state = { ...job.state };
-  if (state.admissionDeferred) {
+  if (state.admissionDeferred?.attempts === 0) {
+    delete state.admissionDeferred;
+  } else if (state.admissionDeferred) {
     state.admissionDeferred = { ...state.admissionDeferred };
     delete state.admissionDeferred.activeHoursEligibleAtMs;
   }

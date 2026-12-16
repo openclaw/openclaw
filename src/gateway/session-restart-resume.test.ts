@@ -26,6 +26,7 @@ import {
   readSessionPendingInput,
 } from "../config/sessions/session-pending-input-history.js";
 import * as pendingInputWithdrawal from "../config/sessions/session-pending-input-withdrawal.js";
+import * as storeTargets from "../config/sessions/session-store-target-runtime.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
@@ -112,6 +113,22 @@ it("requests original recorded custody only at the actual marked restart admissi
     } finally {
       admission.mockRestore();
     }
+  }));
+
+it("limits restart discovery to the default store being admitted", ({ signal }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {}, other: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    using inventory = vi.spyOn(storeTargets, "prepareSessionStoreTargetInventoryRead");
+    await prepareAgentRestartRecovery({
+      context: createContext([], () => cfg),
+      signal,
+      log: { warn: vi.fn() },
+      agentId: "main",
+      env: process.env,
+      assertCurrent: () => signal.throwIfAborted(),
+    });
+    expect(inventory.mock.calls.map(([request]) => request.agentIds)).toEqual([["main"]]);
   }));
 
 it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(

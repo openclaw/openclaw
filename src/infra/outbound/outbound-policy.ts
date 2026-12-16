@@ -171,15 +171,19 @@ export function enforceCrossContextPolicy(params: {
     }
   }
   const threadId = normalizeOptionalString(params.args.threadId);
+  const threading = getChannelPlugin(params.channel)?.threading;
   if (
     threadId &&
     (params.action === "send" ||
       params.action === "upload-file" ||
       params.action === "poll" ||
-      params.action === "thread-reply")
+      params.action === "thread-reply" ||
+      // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
+      // side-band topic channels resolve sticker topics from provider-specific params.
+      (params.action === "sticker" && Boolean(threading?.isThreadAddressedByTarget)))
   ) {
     target =
-      getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
+      threading?.resolveCurrentChannelId?.({
         to: target ?? currentTarget,
         threadId,
       }) ?? target;

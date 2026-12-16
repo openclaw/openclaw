@@ -39,8 +39,11 @@ import {
   abortEmbeddedAgentRun,
   isEmbeddedAgentRunHandleActive,
 } from "../embedded-agent-runner/runs.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import {
   attemptFor,
+  nativeFixtureAgents,
   registerNative,
   useNativeProcessFixture,
 } from "./acp-native-process.test-support.js";
@@ -286,6 +289,124 @@ it("restores Antigravity's catalog effort after clearing an explicit level", asy
     "antigravity",
   );
 }, 60000);
+
+it.each(
+  nativeFixtureAgents.flatMap((agent) => [false, true].map((automatic) => ({ agent, automatic }))),
+)(
+  "delivers the selected common profile through the fake $agent ACP peer (main auto=$automatic)",
+  async ({ agent, automatic }) => {
+    await withNativeAttempt(
+      async ({ state, config, native, attempt }) => {
+        const selected = prepareCandidateModelProfile({
+          config,
+          agentId: attempt.input.agentId,
+          provider: attempt.input.provider,
+          modelId: attempt.input.modelId,
+          wireModelId: attempt.input.model.id,
+          runtime: `acp-${agent}`,
+        });
+        expect(attempt.input.agentId).toBe("main");
+        expect(selected.modelProfile.resolved.profileId).toBe(
+          automatic ? "openclaw/base" : "openclaw/gpt-5",
+        );
+        attempt.input.runtimePlan = buildAgentRuntimePlan({
+          config,
+          agentId: attempt.input.agentId,
+          provider: attempt.input.provider,
+          modelId: attempt.input.modelId,
+          model: attempt.input.model,
+          harnessRuntime: `acp-${agent}`,
+          workspaceDir: state.workspaceDir,
+          preparedModelProfile: selected,
+        });
+        expect(attempt.input.runtimePlan.modelProfile).toBe(selected.modelProfile);
+        await appendSessionTranscriptMessageByIdentityStrict({
+          ...attempt.target,
+          message: { role: "user", content: "Earlier conversation", timestamp: Date.now() },
+        });
+        attempt.input.currentInboundContext = { text: "Channel context", promptJoiner: "\n" };
+        attempt.input.extraSystemPrompt = "Caller instructions stay.";
+        const outcome = await runAgentHarnessAttempt(attempt.input);
+        expect(outcome.terminal).toMatchObject({ kind: "ok" });
+        const records = await peerStates(native.peerDirectory);
+        expect(records).toMatchObject([
+          { currentModelId: "selected", history: [expect.any(String)] },
+        ]);
+        const prompt = records[0]?.history[0];
+        assert(prompt);
+        const sections = prompt.split(
+          /\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u,
+        );
+        expect(sections).toHaveLength(3);
+        expect(sections[0]?.split("Caller instructions stay.")).toHaveLength(2);
+        if (automatic) {
+          expect(sections[0]).not.toContain("<persona_latch>");
+          expect(sections[0]).not.toContain("Warm, collaborative, quietly supportive teammate.");
+        } else {
+          expect(sections[0]?.split("<persona_latch>")).toHaveLength(2);
+          expect(
+            sections[0]?.split("Warm, collaborative, quietly supportive teammate."),
+          ).toHaveLength(2);
+        }
+        expect(sections[1]).toMatch(
+          /^Conversation context before this turn:\n.*Earlier conversation.*$/u,
+        );
+        expect(sections[2]).toBe(
+          "Current turn:\nChannel context\nRecord the requested native effect.",
+        );
+        expect(outcome.assistantTexts).toEqual([
+          expect.stringContaining("Record the requested native effect."),
+        ]);
+        const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+        expect(transcript.map((row) => row.role)).toEqual(["user", "user", "assistant"]);
+        const assistant = transcript.find((row) => row.role === "assistant");
+        expect(assistant?.message).toEqual(outcome.currentAttemptAssistant);
+        expect(assistant?.idempotencyKey).toBe(outcome.assistantTranscriptIdempotencyKey);
+        expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toHaveLength(1);
+
+        // A second admitted turn reuses the native session, not its previous prompt envelope.
+        const second = await attemptFor(state, config, agent, "full");
+        try {
+          second.input.runtimePlan = attempt.input.runtimePlan;
+          second.input.extraSystemPrompt = "Caller instructions stay.";
+          expect(second.input.provider).toBe(attempt.input.provider);
+          expect(second.input.modelId).toBe(attempt.input.modelId);
+          expect((await runAgentHarnessAttempt(second.input)).terminal).toMatchObject({
+            kind: "ok",
+          });
+          const reused = await peerStates(native.peerDirectory);
+          expect(reused).toHaveLength(1);
+          expect(reused[0]?.currentModelId).toBe("selected");
+          expect(reused[0]?.modelChanges).toEqual(records[0]?.modelChanges);
+          expect(reused[0]?.history).toHaveLength(2);
+          const followup = reused[0]?.history[1];
+          assert(followup);
+          expect(followup.split("Caller instructions stay.")).toHaveLength(2);
+          expect(followup.split("<persona_latch>")).toHaveLength(automatic ? 1 : 2);
+          expect(followup.indexOf("Caller instructions stay.")).toBeLessThan(
+            followup.indexOf("Current turn:\n"),
+          );
+          expect(followup.split("Record the requested native effect.")).toHaveLength(2);
+          expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toHaveLength(1);
+        } finally {
+          second.close();
+        }
+      },
+      {
+        agents: {
+          defaults: { modelProfile: "openclaw/gpt-5" },
+          entries: { main: { modelProfile: automatic ? "auto" : undefined } },
+        },
+        // Vibe is opt-in. Exercise the same Models setting as an enabled installation.
+        plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
+        tools: { profile: "full" },
+      },
+      {},
+      agent,
+    );
+  },
+  60000,
+);
 
 it.for(["complete", "revoke"] as const)(
   "publishes native assistant progress before final response and fences late output: %s",
