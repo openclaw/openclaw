@@ -621,8 +621,10 @@ describe("chat transcript rendering", () => {
       Array.from({ length: count }, (_, index) =>
         file(`/media/${index}/quarterly-ledger-${String(index).padStart(2, "0")}-final.pdf`),
       );
-    // Publishes each content under one reply id and returns the live region after each.
-    const announce = async (...contents: unknown[]) => {
+    const announce = (...contents: unknown[]) =>
+      announceReplies(...contents.map((content) => ({ content })));
+    // Publishes each reply under one id and returns the live region after each.
+    const announceReplies = async (...replies: Record<string, unknown>[]) => {
       const transcript = createTestTranscript();
       const container = createComposerContainer();
       const history = [
@@ -632,12 +634,12 @@ describe("chat transcript rendering", () => {
       ];
       renderChatInto(container, { transcript, messages: history });
       await waitForElement(container, ".chat-virtual-row");
-      return contents.map((content) => {
+      return replies.map((fields) => {
         renderChatInto(container, {
           transcript,
           messages: [
             ...history,
-            { id: "reply", role: "assistant", __openclaw: { id: "reply" }, content },
+            { id: "reply", role: "assistant", __openclaw: { id: "reply" }, ...fields },
           ],
         });
         return container.querySelector(".chat-transcript-announcement")?.textContent ?? "";
@@ -687,6 +689,21 @@ describe("chat transcript rendering", () => {
       expect(spoken).toMatch(/ Attached file: summary\.pdf$/u);
       expect(spoken?.length).toBeLessThanOrEqual(500);
     });
+
+    it.each([
+      ["top-level text", { text: "Here is the report.\nMEDIA:/tmp/report.pdf" }],
+      ["string content", { content: "Here is the report.\nMEDIA:/tmp/report.pdf" }],
+      ...["text", "output_text", "input_text"].map((type) => [
+        `a ${type} block`,
+        { content: [{ type, text: "Here is the report.\nMEDIA:/tmp/report.pdf" }] },
+      ]),
+    ] as [string, Record<string, unknown>][])(
+      "names the file instead of its directive in %s",
+      async (_shape, fields) => {
+        const [spoken] = await announceReplies(fields);
+        expect(spoken).toBe("Attached file: report.pdf Here is the report.");
+      },
+    );
 
     it("strips a directive the display parses in its own block between fence blocks", async () => {
       const [spoken] = await announce([

@@ -57,8 +57,12 @@ function assistantMessageAttachmentFailures(message: unknown): string[] {
   );
 }
 
+function stripMediaDirectives(text: string): string {
+  return splitMediaOutput(text, { extractAudioDirectives: false }).text;
+}
+
 function spokenProse(text: string | null | undefined): string {
-  return text ? splitMediaOutput(text, { extractAudioDirectives: false }).text.trim() : "";
+  return text ? stripMediaDirectives(text).trim() : "";
 }
 
 const withoutDirectivesCache = new WeakMap<object, unknown>();
@@ -72,20 +76,22 @@ function withoutMediaDirectives(message: unknown): unknown {
   if (cached) {
     return cached;
   }
-  const content = record.content;
+  const { text, content } = record;
   const stripped = {
     ...record,
-    content:
-      typeof content === "string"
-        ? spokenProse(content)
-        : Array.isArray(content)
-          ? content.map((block) => {
+    ...(typeof text === "string" ? { text: stripMediaDirectives(text) } : {}),
+    ...(typeof content === "string"
+      ? { content: stripMediaDirectives(content) }
+      : Array.isArray(content)
+        ? {
+            content: content.map((block) => {
               const item = asOptionalRecord(block);
               return item && typeof item.text === "string"
-                ? { ...item, text: spokenProse(item.text) }
+                ? Object.assign({}, item, { text: stripMediaDirectives(item.text) })
                 : block;
-            })
-          : content,
+            }),
+          }
+        : {}),
   };
   withoutDirectivesCache.set(record, stripped);
   return stripped;
