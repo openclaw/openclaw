@@ -473,7 +473,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
         .option("--delivery <json>", "Shared delivery preferences as JSON")
         .option("--pin", "Request that the delivered message be pinned when supported", false)
         .option("--reply-to <id>", "Reply-to message id")
-        .option("--thread-id <id>", "Thread id (Telegram forum thread)")
+        .option("--thread-id <id>", "Native thread ID for the target conversation, when supported")
         .option("--gif-playback", "Treat video media as GIF playback (WhatsApp only).", false)
         .option(
           "--force-document",
@@ -510,7 +510,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       "Send poll silently without notification (Telegram + Discord where supported)",
       false,
     )
-    .option("--thread-id <id>", "Thread id (Telegram forum topic / Slack thread ts)")
+    .option("--thread-id <id>", "Native thread ID for channels that support polls in threads")
     .action((opts) => helpers.runMessageAction("poll", opts));
   helpers
     .withMessageBase(message.command("react").description("Add or remove a reaction"), "required")
