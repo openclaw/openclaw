@@ -9,6 +9,7 @@ import {
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
+import { parseKeywordQuery } from "./keyword-query.js";
 import { observeLifecycleGuards } from "./lifecycle.js";
 import { SEARCH_HIGHLIGHT_MAX_BYTES } from "./limits.js";
 import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
@@ -233,8 +234,8 @@ export function keywordExpression(input: SearchInput, mode = input.mode): string
   if (!Check(SearchInput, input)) {
     throw new Error("Invalid keyword search input.");
   }
-  let tokens: string[] = input.query.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
-  if (!tokens.length || tokens.length > 64) {
+  let tokens = parseKeywordQuery(input.query);
+  if (!tokens) {
     throw new Error("Keyword search requires 1–64 word tokens. Use exact lookup for a name or ID.");
   }
   if (input.mode === undefined) {

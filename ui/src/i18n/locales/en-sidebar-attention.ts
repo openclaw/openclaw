@@ -57,26 +57,13 @@ const enSidebarAttention = {
       offline: "Disconnected",
       offlineHint: "Reconnect to the Gateway before trying again.",
     },
-    modelAuthExpired: "Account needs attention: {providers}",
-    authExpired: "Account needs attention",
-    signInRequired: "Sign-in required",
-    apiKeyRequired: "API key needs attention",
-    signIn: "Sign in",
-    updateApiKey: "Update API key",
-    modelAuthExpiredState: "{status} · {time}",
-    modelAuthExpiredWithScope: "{scope} · {status} · {time}",
-    reconnect: "Review account",
-    alerts: {
-      modelAuthExpiredQuestion:
-        "These model-provider credentials need attention:\n{facts}\nExplain what expired and how to re-authenticate them.",
-    },
   },
 } satisfies TranslationMap;
 
 export const registerSidebarAttentionEnglish = Object.assign(
   () => {
     Object.assign(en.connection, enSidebarAttention.connection);
-    en.attention = enSidebarAttention.attention;
+    Object.assign(en.attention, enSidebarAttention.attention);
   },
   { catalog: enSidebarAttention },
 );
