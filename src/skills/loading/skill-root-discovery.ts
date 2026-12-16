@@ -38,6 +38,7 @@ export type CandidateSkillDir = {
   name: string;
   skillFileStat?: fs.Stats;
   fileName?: string;
+  outsideCandidateLimit?: boolean;
 };
 
 type PluginSkillCandidate = {
@@ -392,7 +393,11 @@ export function discoverSkillCandidates(params: {
   terminal?: true;
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
-}) {
+}): {
+  candidates: CandidateSkillDir[];
+  rootIsSkill: boolean;
+  configuredRootCandidate?: CandidateSkillDir;
+} {
   const { acceptDirectChild } = params;
   const rootDir = path.resolve(params.dir);
   let rootRealPath: string;
@@ -588,6 +593,7 @@ export function discoverSkillCandidates(params: {
     if (acceptDirectChild || file?.present) {
       const found = readCandidate(candidate.skillDir, skillDirRealPath, candidate.name, file?.stat);
       if (found) {
+        found.outsideCandidateLimit = candidate.directOnly;
         skillCandidates.push(found);
       }
       continue;

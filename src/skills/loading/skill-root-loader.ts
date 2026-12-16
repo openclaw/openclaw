@@ -193,9 +193,7 @@ export function loadSkillRootRecords(
     });
   const allowedSymlinkTargetRealPaths = resolveAllowedSkillSymlinkTargetRealPaths(params.config);
   const unlimitedDirectSkills =
-    params.mode !== "audit" &&
-    params.source === "openclaw-workshop" &&
-    params.pluginId === "skill-workshop";
+    params.source === "openclaw-workshop" && params.pluginId === "skill-workshop";
   const discovered = discoverSkillCandidates({
     dir: params.dir,
     source: params.source,
@@ -244,7 +242,7 @@ export function loadSkillRootRecords(
     }
   }
 
-  let budgetedSkillsLoaded = 0;
+  const additionalSkills: LoadedSkillRecord[] = [];
   for (const candidate of discovered.candidates) {
     const directSkill =
       unlimitedDirectSkills && path.dirname(candidate.skillDir) === discoveryRoot.path;
@@ -252,7 +250,7 @@ export function loadSkillRootRecords(
       params.mode !== "audit" &&
       !directSkill &&
       !discovered.rootIsSkill &&
-      budgetedSkillsLoaded >= maxSkillsLoadedPerSource
+      loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {
         if (unlimitedDirectSkills) {
@@ -265,13 +263,18 @@ export function loadSkillRootRecords(
     }
     const record = loadCandidate(candidate);
     if (record) {
-      loadedSkills.push(record);
-      if (!directSkill) {
-        budgetedSkillsLoaded += 1;
+      if (
+        params.mode !== "audit" &&
+        directSkill &&
+        (candidate.outsideCandidateLimit || loadedSkills.length >= maxSkillsLoadedPerSource)
+      ) {
+        additionalSkills.push(record);
+      } else {
+        loadedSkills.push(record);
       }
     }
   }
-  return loadedSkills;
+  return additionalSkills.length ? additionalSkills.concat(loadedSkills) : loadedSkills;
 }
 
 function loadPublishedPluginSkills(

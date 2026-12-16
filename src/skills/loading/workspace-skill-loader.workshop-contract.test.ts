@@ -70,6 +70,57 @@ describe("Workshop discovery contract", () => {
     }
   });
 
+  it.each([
+    { groupName: "Z-group", candidates: 300, loaded: 1, winner: "direct" },
+    { groupName: "Z-group", candidates: 300, loaded: 2, winner: "grouped" },
+    { groupName: "Z-group", candidates: 1, loaded: 1, winner: "grouped" },
+    { groupName: "a-group", candidates: 300, loaded: 1, winner: "grouped" },
+    { groupName: "a-group", candidates: 300, loaded: 2, winner: "direct" },
+  ])(
+    "preserves the duplicate winner in $groupName with candidate cap $candidates and load cap $loaded",
+    async ({ groupName, candidates, loaded, winner }) => {
+      const home = tempDirs.make("workshop-duplicate-");
+      await withEnvAsync(
+        { HOME: home, OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") },
+        async () => {
+          const workspace = path.join(home, "workspace");
+          const agentDir = path.join(home, "agent");
+          const root = path.join(agentDir, "workshop-skills");
+          const group = path.join(root, groupName);
+          await writeSkill(root, "sample-001", "Direct procedure");
+          await writeSkill(group, "sample-001", "Grouped procedure");
+          await writeSkill(root, "zz-last", "Later direct procedure");
+          const config = {
+            plugins: { allow: ["skill-workshop"] },
+            agents: { entries: { main: { agentDir } } },
+            skills: {
+              load: { watch: false },
+              limits: { maxCandidatesPerRoot: candidates, maxSkillsLoadedPerSource: loaded },
+            },
+          };
+          const options = {
+            config,
+            agentId: "main",
+            managedSkillsDir: path.join(home, "managed"),
+            bundledSkillsDir: path.join(home, "bundled"),
+            pluginSkillsDir: path.join(home, "plugins"),
+          };
+          const skills = loadWorkspaceSkills(workspace, options);
+          const snapshot = await buildSkillSnapshot(workspace, options);
+          const grouped = winner === "grouped";
+          expect(skills.find((entry) => entry.skill.name === "sample-001")?.skill).toMatchObject({
+            description: grouped ? "Grouped procedure" : "Direct procedure",
+            filePath: path.join(grouped ? group : root, "sample-001", "SKILL.md"),
+          });
+          expect(snapshot.prompt).toContain(grouped ? "Grouped procedure" : "Direct procedure");
+          expect(snapshot.prompt).not.toContain(grouped ? "Direct procedure" : "Grouped procedure");
+          expect(skills.map((entry) => entry.skill.name)).toEqual(["sample-001", "zz-last"]);
+          expect(snapshot.prompt).toContain("Later direct procedure");
+        },
+      );
+    },
+  );
+
   it("P1: resolves every precedence tier through the loader and prompt snapshot", async () => {
     const home = tempDirs.make("workshop-precedence-");
     await withEnvAsync(
