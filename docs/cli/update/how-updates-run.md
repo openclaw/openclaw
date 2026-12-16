@@ -124,7 +124,9 @@ A package install's managed service that still starts the old package is staged
 onto the release launcher without starting or restarting the Gateway. Linux reloads
 systemd's unit metadata without restarting the unit; macOS reloads the staged plist
 on the next OpenClaw restart or login; Windows runs the updated task script on its
-next start. If staging fails, update history records the service-definition refresh
+next start. On Linux, if the main user unit has a description or directives OpenClaw does
+not manage, staging changes only `ExecStart` and keeps every other setting; the update
+warning lists them, including any directive it does not recognize. If staging fails, update history records the service-definition refresh
 as owed. A package service that keeps the old package's `openclaw.mjs` (a system-level
 unit, or one that was not staged) starts the release launcher through the package's
 `.openclaw-launcher` marker. The Gateway, `openclaw gateway status` and Doctor treat it
