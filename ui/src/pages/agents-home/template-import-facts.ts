@@ -69,5 +69,6 @@ export function templateImportFacts(plan: TemplateAddReviewPlan) {
     skills,
     schedules,
     mcpServers,
+    hasMissingHeaders: missingHeaders.size > 0,
   };
 }

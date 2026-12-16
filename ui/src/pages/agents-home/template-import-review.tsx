@@ -82,7 +82,7 @@ export function TemplateImportReview(props: {
                         message: job.proposed.message,
                         schedule: job.proposed.schedule,
                         session: job.proposed.session,
-                        enabled: job.proposed.enabled,
+                        enabled: job.proposed.enabled && !facts.hasMissingHeaders,
                       },
                     }
                   : {}),

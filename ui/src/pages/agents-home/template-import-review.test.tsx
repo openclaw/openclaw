@@ -202,6 +202,7 @@ describe("shared local Template review", () => {
     view.getByRole("button", { name: "Morning briefing" }).click();
     flush();
     expect(view.getByText("Prepare briefing")).toBeTruthy();
+    expect(view.getByText(/Paused when installed/)).toBeTruthy();
     view.unmount();
 
     headerInputs.unshift("Authorization");
