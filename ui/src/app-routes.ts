@@ -12,7 +12,7 @@ import {
   agentRouteFromPath,
   canonicalPluginTabLocation,
   dynamicRouteFromPath,
-  isApplicationEntryPath,
+  applicationEntryRedirect,
   isSessionRouteId,
   pathForAgentPanel,
   pathForRoute,
@@ -173,8 +173,9 @@ function canonicalRouteLocation(
   location: RouteLocation,
   basePath: string,
 ): RouteLocation {
-  if (isApplicationEntryPath(location.pathname, basePath)) {
-    return { ...location, pathname: pathForRoute("chat", basePath) };
+  const entry = applicationEntryRedirect(routeId, location.pathname, basePath);
+  if (entry) {
+    return { ...location, pathname: pathForRoute(entry, basePath) };
   }
   return (
     canonicalSettingsLocation(routeId, location, basePath) ??

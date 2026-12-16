@@ -60,6 +60,7 @@ export async function getPluginCliCommandDescriptors(
         continue;
       }
       const memoryDecision = resolveMemorySlotDecision({
+        origin: plugin.origin,
         id: plugin.id,
         kind: plugin.kind,
         slot: memorySlot,

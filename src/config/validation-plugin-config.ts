@@ -286,6 +286,7 @@ export function validateExplicitPluginConfig(params: {
     let reason = activationState.reason;
     if (enabled) {
       const memoryDecision = resolveMemorySlotDecision({
+        origin: record.origin,
         id: pluginId,
         kind: record.kind,
         slot: memorySlot,

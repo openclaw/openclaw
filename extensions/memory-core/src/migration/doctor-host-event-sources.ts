@@ -8,6 +8,7 @@ import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";
 export type LegacyMemoryHostEventSource =
   | {
       kind: "ready";
+      configuredWorkspaceDir: string;
       workspaceDir: string;
       filePath: string;
       relativePath: string;
@@ -111,6 +112,7 @@ export async function collectLegacyMemoryHostEventSources(
         const generationKey = generationText?.padStart(20, "0");
         sources.push({
           kind: "ready",
+          configuredWorkspaceDir: workspaceDir,
           workspaceDir: canonicalWorkspaceDir,
           filePath,
           relativePath: candidateRelativePath,

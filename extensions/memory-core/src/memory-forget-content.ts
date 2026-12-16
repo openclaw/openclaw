@@ -1,5 +1,11 @@
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseUsageCountedSessionIdFromFileName } from "openclaw/plugin-sdk/session-key-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  assertSeparateSessionImports,
+  removeSessionImports,
+  type SessionImportSources,
+} from "./session-import-item.js";
 
 export function referencesSession(
   value: string,
@@ -24,17 +30,48 @@ export function referencesSession(
 export const PROMOTION_MARKER = /^\s*<!--\s*openclaw-memory-promotion:([^\n]*?)\s*-->\s*$/u;
 const LINEAGE_MARKER = /^\s*<!--\s*openclaw-memory-lineage:[^\n]*?-->\s*$/u;
 
+export type Quotations = ReadonlyMap<number, ReadonlySet<string>>;
+function containsQuotation(line: string, quotations?: Quotations) {
+  if (!quotations?.size) {
+    return false;
+  }
+  for (const { index } of line.matchAll(/(?:User|Assistant): /gu)) {
+    for (const [length, hashes] of quotations) {
+      if (
+        index + length <= line.length &&
+        hashes.has(sha256Hex(line.slice(index, index + length)))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function scrubMemoryContent(params: {
   content: string;
+  source?: string;
   entryKeys: ReadonlySet<string>;
   sessionIds: ReadonlySet<string>;
   corpusSnippets: ReadonlySet<string>;
+  quotations?: Quotations;
+  importSources?: SessionImportSources;
   agentId: string;
 }): { content: string; removedEntries: number; removedLines: number } {
-  const lines = params.content.split("\n");
+  const sourceLines = params.content.split("\n");
+  if (params.source) {
+    assertSeparateSessionImports(sourceLines, params.agentId, params.sessionIds, params.source);
+  }
+  const { lines, retained } = removeSessionImports(
+    params.content,
+    sourceLines,
+    (item) => item.agentId === params.agentId && params.sessionIds.has(item.sessionId),
+    params.importSources,
+  );
+  const originalLength = lines.length;
   const corpusSnippets = [...params.corpusSnippets];
   let removedEntries = 0;
-  let removedLines = 0;
+  let removedLines = sourceLines.length - lines.length;
   for (let index = 0; index < lines.length; index += 1) {
     const markerKey = PROMOTION_MARKER.exec(lines[index] ?? "")?.[1]?.trim();
     if (markerKey && params.entryKeys.has(markerKey)) {
@@ -51,7 +88,15 @@ export function scrubMemoryContent(params: {
       index = start - 1;
       continue;
     }
-    if (corpusSnippets.some((snippet) => lines[index]?.includes(snippet))) {
+    const imported = retained.get(index + originalLength - lines.length);
+    if (imported) {
+      index += imported.lineCount - 1;
+      continue;
+    }
+    if (
+      containsQuotation(lines[index]!, params.quotations) ||
+      corpusSnippets.some((snippet) => lines[index]?.includes(snippet))
+    ) {
       lines.splice(index, 1);
       removedLines += 1;
       index -= 1;

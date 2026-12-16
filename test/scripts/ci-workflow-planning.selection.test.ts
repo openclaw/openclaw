@@ -530,7 +530,6 @@ describe("channel detail presentation CI selection", () => {
 
 describe("curated plugin settings CI selection", () => {
   it.each([
-    "extensions/memory-core/control-ui.settings-presentation.json",
     "extensions/acpx/control-ui.session-source.json",
   ])("selects the actual consumer proof for %s", (file) => {
     expect(detectChangedScope([file]).runUiTests).toBe(true);

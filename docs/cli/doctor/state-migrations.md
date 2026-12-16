@@ -537,3 +537,9 @@ still take a copy even when it ultimately reports no repairs.
 Candidate validation uses disposable rehearsal state and defers plugins whose
 declared migration data is outside that rehearsal; it does not create a manual
 recovery copy for those disposable checks.
+
+## Retired Dreaming data
+
+Startup and `openclaw doctor --fix` remove recognized Dreaming machine state instead of importing it. This includes legacy `daily-ingestion.json`, `session-ingestion.json`, `short-term-recall.json` and `phase-signals.json` files under `memory/.dreams/`, generated session corpus files and retired SQLite records. If cleanup is interrupted, retry startup or run Doctor again. Do not delete a shared database or the whole workspace directory.
+
+Unattended cleanup leaves editable diaries and human-facing reports alone. For the separate keep, export or discard choice, see [Existing Dreaming data](/concepts/memory#existing-dreaming-data).

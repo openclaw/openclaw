@@ -34,7 +34,7 @@ export const CONTROL_UI_DOCUMENT_ROUTE_PATHS = {
   question: "/ask",
 } as const;
 
-export type MemoryRouteTab = "overview" | "memories" | "dreams" | "settings";
+export type MemoryRouteTab = "overview" | "memories" | "settings";
 
 type AgentRoutePath = {
   agentId: string;
@@ -42,6 +42,8 @@ type AgentRoutePath = {
   panelSegment: AgentsPanel | null;
   invalidPanel: boolean;
 };
+
+const RETIRED_DREAMS_PATH = "/settings/memory/dreams";
 
 const APP_ROUTE_DEFINITIONS = {
   settings: { path: "/settings" },
@@ -75,7 +77,7 @@ const APP_ROUTE_DEFINITIONS = {
   roles: { path: "/settings/roles" },
   automation: { path: "/settings/automation", aliases: ["/automation"] },
   mcp: { path: "/settings/mcp", aliases: ["/mcp"] },
-  memory: { path: "/settings/memory" },
+  memory: { path: "/settings/memory", aliases: [RETIRED_DREAMS_PATH] },
   search: { path: "/settings/search" },
   talk: { path: "/settings/talk" },
   infrastructure: { path: "/settings/infrastructure", aliases: ["/infrastructure"] },
@@ -250,6 +252,19 @@ export function isApplicationEntryPath(pathname: string, basePath: string): bool
   );
 }
 
+export function applicationEntryRedirect(
+  routeId: RouteId | null,
+  pathname: string,
+  basePath: string,
+) {
+  if (isApplicationEntryPath(pathname, basePath)) {
+    return "chat";
+  }
+  return routeId === "memory" && pathname === `${normalizeBasePath(basePath)}${RETIRED_DREAMS_PATH}`
+    ? routeId
+    : null;
+}
+
 export function routeSearch(values: Record<string, string | null | undefined>): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) {
@@ -367,7 +382,7 @@ export function memoryTabFromPath(pathname: string, basePath = ""): MemoryRouteT
   if (segment === "") {
     return "overview";
   }
-  return segment === "memories" || segment === "dreams" || segment === "settings" ? segment : null;
+  return segment === "memories" || segment === "settings" ? segment : null;
 }
 
 function isLegacyPluginsDiscoveryPath(pathname: string, basePath = ""): boolean {
@@ -579,13 +594,14 @@ export const APP_ROUTE_OFFLINE_PREFIXES = APP_ROUTE_IDS.filter(
 ).map((routeId) => `${pathForRoute(routeId)}/`);
 
 const DYNAMIC_ROUTE_MATCHERS = [
+  ["plugins", pluginCatalogIdFromPath],
+  ["templates", templateCatalogPackageNameFromPath],
   ["terminal", terminalSessionIdFromPath],
   ["plugin", pluginTabSlugFromPath],
   ["agents", agentRouteFromPath],
   ["activity", activityPersonFromPath],
   ["workboard", workboardBoardIdFromPath],
   ["memory", memoryTabFromPath],
-  ["plugins", pluginCatalogIdFromPath],
   ["plugins", isLegacyPluginsDiscoveryPath],
   ["plugin-settings", pluginSettingsIdFromPath],
   ["skills", isSkillsPagePath],
@@ -596,9 +612,6 @@ function dynamicRouteIdFromPath(
   pathname: string,
   basePath = "",
 ): keyof typeof DYNAMIC_ROUTE_PATH_PARAMS | null {
-  if (templateCatalogPackageNameFromPath(pathname, basePath)) {
-    return "templates";
-  }
   return (
     DYNAMIC_ROUTE_MATCHERS.find(([, matches]) => matches(pathname, basePath))?.[0] ??
     sessionRouteNamespaceFromPath(pathname, basePath)
@@ -606,11 +619,7 @@ function dynamicRouteIdFromPath(
 }
 
 export function dynamicRouteFromPath(pathname: string, basePath: string) {
-  const routeId = pluginCatalogIdFromPath(pathname, basePath)
-    ? "plugins"
-    : templateCatalogPackageNameFromPath(pathname, basePath)
-      ? "templates"
-      : dynamicRouteIdFromPath(pathname, basePath);
+  const routeId = dynamicRouteIdFromPath(pathname, basePath);
   return routeId && !(routeId === "memory" && memoryTabFromPath(pathname, basePath) === "overview")
     ? ([routeId, DYNAMIC_ROUTE_PATH_PARAMS[routeId], pathname] as const)
     : null;
