@@ -167,12 +167,14 @@ function foldFuzzyCharacters(text: string): string {
     .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ");
 }
 
-function normalizeForFuzzyMatch(text: string): string {
+function normalizeForFuzzyMatch(text: string, trimFinalLine = true): string {
   return foldFuzzyCharacters(
     text
       .normalize("NFKC")
       .split("\n")
-      .map((line) => line.trimEnd())
+      .map((line, index, lines) =>
+        trimFinalLine || index < lines.length - 1 ? line.trimEnd() : line,
+      )
       .join("\n"),
   );
 }
@@ -405,6 +407,35 @@ function getUnsafeFuzzyBoundaryError(path: string, editIndex: number, totalEdits
   );
 }
 
+function matchFuzzyLength(content: string, at: number, trimmed: string, untrimmed?: string) {
+  const end = at + trimmed.length;
+  if (!untrimmed || end === content.length || content[end] === "\n") {
+    return trimmed.length;
+  }
+  return content.startsWith(untrimmed, at) ? untrimmed.length : 0;
+}
+
+function consumeMatchingTrailingWhitespace(
+  content: string,
+  end: number,
+  requestedTrailing: string,
+): number {
+  const newlineIndex = content.indexOf("\n", end);
+  const sourceTrailing = content.slice(end, newlineIndex === -1 ? content.length : newlineIndex);
+  let offset = 0;
+  for (const segment of fuzzyGraphemeSegmenter.segment(sourceTrailing)) {
+    const folded = foldFuzzyCharacters(segment.segment.normalize("NFKC"));
+    if (!requestedTrailing.startsWith(folded, offset)) {
+      return end;
+    }
+    offset += folded.length;
+    if (offset === requestedTrailing.length) {
+      return end + segment.index + segment.segment.length;
+    }
+  }
+  return end;
+}
+
 function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
   const normalizedEdits = edits.map((edit) => ({
     oldText: normalizeToLF(edit.oldText),
@@ -429,10 +460,13 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
     const fuzzy = matchIndex === -1;
     let searchContent = normalizedContent;
     let searchText = edit.oldText;
+    let untrimmedText: string | undefined;
     if (fuzzy) {
       fuzzyFile ??= { text: normalizeForFuzzyMatch(normalizedContent), boundaries: undefined };
       searchContent = fuzzyFile.text;
       searchText = normalizeForFuzzyMatch(edit.oldText);
+      const rawText = normalizeForFuzzyMatch(edit.oldText, false);
+      untrimmedText = rawText.length > searchText.length ? rawText : undefined;
       matchIndex = searchContent.indexOf(searchText);
     }
 
@@ -440,8 +474,15 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
       throw getUnsafeFuzzyBoundaryError(path, i, normalizedEdits.length);
     }
     let occurrences = 0;
-    for (let at = matchIndex; at !== -1; at = searchContent.indexOf(searchText, at + 1)) {
-      occurrences++;
+    const firstCandidate = matchIndex;
+    matchIndex = -1;
+    for (let at = firstCandidate; at !== -1; at = searchContent.indexOf(searchText, at + 1)) {
+      const length = matchFuzzyLength(searchContent, at, searchText, untrimmedText);
+      if (length) {
+        matchIndex = at;
+        matchLength = length;
+        occurrences++;
+      }
     }
     if (occurrences > 1) {
       throw new ToolInputError(
@@ -463,10 +504,18 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
     if (fuzzy && fuzzyFile) {
       fuzzyFile.boundaries ??= buildFuzzyBoundaries(normalizedContent, fuzzyFile.text);
       const start = fuzzyFile.boundaries?.[matchIndex]?.start;
-      const end = fuzzyFile.boundaries?.[matchIndex + searchText.length]?.end;
-      if (start === undefined || end === undefined) {
+      const rawEnd = fuzzyFile.boundaries?.[matchIndex + matchLength]?.end;
+      if (start === undefined || rawEnd === undefined) {
         throw getUnsafeFuzzyBoundaryError(path, i, normalizedEdits.length);
       }
+      const end =
+        untrimmedText && matchLength < untrimmedText.length
+          ? consumeMatchingTrailingWhitespace(
+              normalizedContent,
+              rawEnd,
+              untrimmedText.slice(searchText.length),
+            )
+          : rawEnd;
       matchIndex = start;
       matchLength = end - start;
     }

@@ -160,8 +160,7 @@ function convertTools(
   const projection = prepared?.projection ?? projectOpenAITools(tools);
   const convert = () => {
     const strict = resolveOpenAIStrictToolSetting(compat);
-    const normalizeParameters =
-      mode === "managed" ? prepareOpenAIToolParameterNormalizer(model.compat) : undefined;
+    const normalizeParameters = prepareOpenAIToolParameterNormalizer(model.compat, mode);
     return {
       projection,
       tools: sortTransportToolsByName(projection.tools).map((tool) => {
@@ -171,7 +170,7 @@ function convertTools(
         return prepareOpenAIFunctionTool(
           tool.name,
           tool.description,
-          normalizeParameters ? normalizeParameters(parameters) : parameters,
+          normalizeParameters(parameters),
           strict,
           mutableParameters,
         ).completions;
@@ -284,7 +283,12 @@ export function buildOpenAICompletionsRequest(
   options: (OpenAICompletionsOptions & { openclawThinkingExplicit?: boolean }) | undefined,
   policy:
     | { mode: "managed" }
-    | { mode: "direct"; compat: ResolvedOpenAICompletionsCompat; cacheRetention: CacheRetention },
+    | {
+        mode: "direct";
+        compat: ResolvedOpenAICompletionsCompat;
+        cacheRetention: CacheRetention;
+        noTools?: boolean;
+      },
 ): CompletionsRequest {
   let contextOutputCap: number | undefined;
   const resolvedPolicy =
@@ -308,7 +312,7 @@ export function buildOpenAICompletionsRequest(
     endpointClass !== "modelstudio-native" &&
     !(endpointClass === "default" && ["modelstudio", "dashscope", "qwen"].includes(model.provider));
   const cacheOptOutIndexes = new Set<number>();
-  const supportsTools = policy.mode === "direct" || supportsModelTools(model);
+  const supportsTools = policy.mode === "direct" ? !policy.noTools : supportsModelTools(model);
   const converted =
     supportsTools && context.tools
       ? convertTools(context.tools, compat, model, policy.mode, Boolean(options?.onPayload))
@@ -437,7 +441,7 @@ export function buildOpenAICompletionsRequest(
       compat.cacheControlSharedSystem,
     );
   }
-  if (policy.mode === "direct" && options?.toolChoice) {
+  if (supportsTools && policy.mode === "direct" && options?.toolChoice) {
     const toolChoice = reconcileOpenAICompletionsToolChoice(
       options.toolChoice,
       directToolProjection ?? projectOpenAITools([]),

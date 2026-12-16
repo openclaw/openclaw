@@ -1,4 +1,5 @@
 import { getGatewayProcessInstanceId } from "../gateway/process-instance.js";
+import { collectAgentRunRegistryMetrics } from "../infra/agent-run-registry-state.js";
 import {
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
@@ -45,6 +46,11 @@ export function createPluginServiceDiagnostics(
   const isOtelExporter = entry.id === "diagnostics-otel";
   return {
     ...(!isOtelExporter && {
+      collectAgentRunRegistryMetrics: () => {
+        lease.assertActive("agent run registry metrics");
+        const { read, stop } = collectAgentRunRegistryMetrics();
+        return { read, stop: lease.retain(stop) };
+      },
       readTurnObjectCensus: () => {
         lease.assertActive("turn object census");
         return readTurnObjectCensus();

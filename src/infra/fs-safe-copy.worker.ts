@@ -75,7 +75,7 @@ function failure(error: unknown): FsSafeCopyReply {
   return {
     type: "failed",
     message: error instanceof Error ? error.message : String(error),
-    ...(error instanceof FsSafeError ? { fsSafeCode: error.code } : {}),
+    ...(error instanceof FsSafeError ? { fsSafeCode: error.code, details: error.details } : {}),
     ...(error instanceof Error && error.cause !== undefined
       ? { cause: encodeNativeWorkerFailure(error.cause) }
       : {}),
@@ -195,9 +195,10 @@ if (parentPort) {
             }),
           );
         }
+        case "create-host-file-exclusive":
         case "publish-guarded-media-buffer": {
           if (!channel) {
-            throw new Error("Guarded media publication requires its live host channel");
+            throw new Error("Guarded file publication requires its live host channel");
           }
           const assertCurrent = workerMutationAssertion(
             command.decision,
@@ -206,13 +207,30 @@ if (parentPort) {
           );
           return await control.runNativeSection(() =>
             withWorkerFsSafeNativeMode(command.nativeMode, async () => {
-              const { writeReadScopeMediaBuffer } = await import("../media/store.read-scope.js");
-              await writeReadScopeMediaBuffer({
-                dir: command.dir,
-                id: command.id,
-                bytes: command.bytes,
-                assertCommitAllowed: assertCurrent,
-              });
+              if (command.type === "create-host-file-exclusive") {
+                const { root } = await import("./fs-safe.js");
+                const parent = await root(path.dirname(command.filePath));
+                const name = path.basename(command.filePath);
+                await parent.create(
+                  process.platform === "win32" ? name : `./${name}`,
+                  command.content,
+                  {
+                    atomic: true,
+                    durable: false,
+                    mkdir: false,
+                    mode: command.mode,
+                    assertBeforeMutation: assertCurrent,
+                  },
+                );
+              } else {
+                const { writeReadScopeMediaBuffer } = await import("../media/store.read-scope.js");
+                await writeReadScopeMediaBuffer({
+                  dir: command.dir,
+                  id: command.id,
+                  bytes: command.bytes,
+                  assertCommitAllowed: assertCurrent,
+                });
+              }
               return { type: "written" as const };
             }),
           );

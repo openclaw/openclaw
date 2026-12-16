@@ -150,6 +150,22 @@ it("refuses a held update lock without publishing a trial", async () => {
   }
 });
 
+it("publishes the same app release after an interrupted copy", async () => {
+  const { env, prefix } = await seedPublication();
+  const copy = vi.spyOn(fs, "cp").mockImplementationOnce(async (_source, destination) => {
+    await fs.mkdir(String(destination));
+    await fs.writeFile(path.join(String(destination), "partial"), "");
+    throw new Error("copy interrupted");
+  });
+  await expect(publishAppRelease(env)).rejects.toThrow("copy interrupted");
+
+  await expect(publishAppRelease(env)).resolves.toMatchObject({ phase: "pending" });
+  expect(copy).toHaveBeenCalledTimes(2);
+  expect(await fs.readdir(path.join(prefix, "releases/new-build/openclaw"))).toEqual([
+    "package.json",
+  ]);
+});
+
 it("serializes racing app publications and preserves the first trial", async () => {
   const { env, prefix } = await seedPublication();
   const checking = Promise.withResolvers<void>();

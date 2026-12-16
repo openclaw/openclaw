@@ -353,7 +353,11 @@ async function resolvePluginImplicitProviders(
         const combine = (base?: ProviderConfig, sourceModelFields?: SourceModelFields) =>
           !base || providerId === "ollama"
             ? implicitProvider
-            : mergeProviderModels(implicitProvider, base, { providerId, sourceModelFields });
+            : mergeProviderModels(implicitProvider, base, {
+                providerId,
+                sourceModelFields,
+                owners: ctx.pluginMetadataSnapshot?.owners,
+              });
         ctx.discoveredCatalogs?.set(providerId, {
           pluginId: provider.pluginId,
           provider: combine(prior?.provider),
