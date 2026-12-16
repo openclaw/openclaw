@@ -4,7 +4,15 @@
 
 The activity bundle in `dist/assets/embedded-app-sdk.mjs` includes the
 [Discord Embedded App SDK](https://github.com/discord/embedded-app-sdk).
-Its [license](https://github.com/discord/embedded-app-sdk/blob/14264eccbf9e68d5d58c1aadbc7579e003e0dce6/LICENSE.md) follows.
+The [MIT license](https://github.com/discord/embedded-app-sdk/blob/14264eccbf9e68d5d58c1aadbc7579e003e0dce6/LICENSE.md)
+below applies to the SDK and these libraries embedded in it.
+
+- [decimal.js-light](https://unpkg.com/decimal.js-light@2.5.1/LICENCE.md) — Copyright (c) 2020 Michael Mclaughlin
+- [eventemitter3](https://unpkg.com/eventemitter3@5.0.1/LICENSE) — Copyright (c) 2014 Arnout Kazemier
+- [lodash.transform](https://unpkg.com/lodash.transform@4.6.0/LICENSE) — Copyright jQuery Foundation and other contributors <https://jquery.org/>
+  Based on Underscore.js, copyright Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors <http://underscorejs.org/>
+- [uuid](https://unpkg.com/uuid@11.1.0/LICENSE.md) — Copyright (c) 2010-2020 Robert Kieffer and other contributors
+- [zod](https://unpkg.com/zod@3.23.8/LICENSE) — Copyright (c) 2020 Colin McDonnell
 
 MIT License
 
