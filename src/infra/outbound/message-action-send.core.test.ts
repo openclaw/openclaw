@@ -197,7 +197,7 @@ describe("runMessageAction core send routing", () => {
     ["room:topic:88", 77, false],
   ] as const)(
     "uses the effective topic for replies and origin markers on %s with threadId %s",
-    async (target, threadId, local) => {
+    async (target, selectedId, local) => {
       const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "room"));
       registerTestChatPlugin(
         { deliveryMode: "direct", sendText },
@@ -214,7 +214,7 @@ describe("runMessageAction core send routing", () => {
           channels: { testchat: { enabled: true } },
           tools: { message: { crossContext: { marker: { prefix: "Outside " } } } },
         } as OpenClawConfig,
-        params: { target, message: "Update", threadId },
+        params: { target, message: "Update", threadId: selectedId },
         toolContext: {
           currentChannelProvider: "testchat",
           currentChannelId: "room:topic:88",
@@ -225,7 +225,7 @@ describe("runMessageAction core send routing", () => {
         },
       });
       const sent = mockFirstRecordArg(sendText, "send text");
-      expect(sent.threadId).toBe(String(threadId));
+      expect(sent.threadId).toBe(String(selectedId));
       expect(sent.text).toBe(local ? "Update" : "Outside Update");
       expect(sent.replyToId).toBe(local ? "123" : undefined);
       expect(hasRepliedRef.value).toBe(local);
