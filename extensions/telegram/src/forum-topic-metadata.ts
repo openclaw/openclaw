@@ -52,14 +52,17 @@ export async function resolveTelegramForumTopicMetadata(params: {
     await recordCreation(created, msg.from?.id);
   }
   const reply = msg.reply_to_message;
-  const replyCreated = reply?.forum_topic_created;
+  const replyCreated =
+    reply?.message_id === threadId && reply.chat.id === chatId
+      ? reply.forum_topic_created
+      : undefined;
   const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
   const current = replyCreated
     ? await getTopicMetadata(chatId, threadId, scope, params.observation)
     : undefined;
   let topic = current;
   if (reply && replyCreated?.name && !historicalImplicit) {
-    const creator = reply.message_id === threadId ? reply.from?.id : undefined;
+    const creator = reply.from?.id;
     if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
       await recordCreation(replyCreated, creator, msg.chat.type === "private");
       topic = undefined;
