@@ -728,30 +728,48 @@ it("retires an unmarked read-only root regardless of its historical scope name",
   expect(legacyExists).toBe(false);
 });
 
-it("keeps retired private directories excluded when shared file migration resumes", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const privateDirectory = path.join(root, "former-operator-work");
-  await fs.mkdir(privateDirectory);
-  await fs.writeFile(path.join(privateDirectory, "secret"), "private work");
-  await fs.writeFile(path.join(root, "notes.txt"), "shared work");
-  await registerLegacy("agent:removed:main", "docker", false, {
-    workspaceDir: privateDirectory,
-  });
-  await prepare();
-  expect(legacyExists).toBe(false);
-  expect((await readRegistry()).entries).toEqual([]);
+it.each([false, true])(
+  "keeps retired private directories excluded across sandbox roots: %s",
+  async (otherRoot) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const copyRoot = otherRoot ? path.join(state.root, "other-sandboxes") : root;
+    if (otherRoot) {
+      await fs.mkdir(copyRoot);
+      agentWorkspace = copyRoot;
+      config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+      config.agents!.entries = {
+        secondary: {
+          workspace: path.join(state.root, "secondary-agent"),
+          sandbox: { workspaceRoot: copyRoot, scope: "shared" },
+        },
+      };
+      mounts[0]!.Source = copyRoot;
+    }
+    const privateDirectory = path.join(copyRoot, "former-operator-work");
+    await fs.mkdir(privateDirectory);
+    await fs.writeFile(path.join(privateDirectory, "secret"), "private work");
+    await fs.writeFile(path.join(copyRoot, "notes.txt"), "shared work");
+    await registerLegacy("agent:removed:main", "docker", false, {
+      workspaceDir: privateDirectory,
+    });
+    await prepare();
+    expect(legacyExists).toBe(false);
+    expect((await readRegistry()).entries).toEqual([]);
 
-  config.agents!.defaults!.sandbox!.scope = "shared";
-  const resumed = await prepare();
-  expect(resumed?.workspaceDir).toBe(path.join(root, "shared-a4d26868"));
-  expect(await fs.readFile(path.join(resumed!.workspaceDir, "notes.txt"), "utf8")).toBe(
-    "shared work",
-  );
-  await expect(
-    fs.stat(path.join(resumed!.workspaceDir, "former-operator-work")),
-  ).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await fs.readFile(path.join(privateDirectory, "secret"), "utf8")).toBe("private work");
-});
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    config.agents!.defaults!.sandbox!.workspaceAccess = "none";
+    config.agents!.defaults!.sandbox!.workspaceRoot = copyRoot;
+    const resumed = await prepare();
+    expect(resumed?.workspaceDir).toBe(path.join(copyRoot, "shared-a4d26868"));
+    expect(await fs.readFile(path.join(resumed!.workspaceDir, "notes.txt"), "utf8")).toBe(
+      "shared work",
+    );
+    await expect(
+      fs.stat(path.join(resumed!.workspaceDir, "former-operator-work")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(privateDirectory, "secret"), "utf8")).toBe("private work");
+  },
+);
 
 it("adopts a registered runtime on the configured Docker daemon", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

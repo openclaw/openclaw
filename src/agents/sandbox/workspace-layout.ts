@@ -7,10 +7,12 @@ import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
+import { listAgentIds } from "../agent-scope-config.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
+import { resolveSandboxConfigForAgent } from "./config.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import { readBrowserRegistry, readRegistry } from "./registry.js";
@@ -126,19 +128,34 @@ export async function admitSandboxWorkspaceLayout(
     signal: params.abortSignal,
   };
   assertCurrent();
-  const sharedPaths = resolveSandboxWorkspaceLayoutPaths({
-    cfg: { ...cfg, scope: "shared", workspaceAccess: "none" },
-    rawSessionKey: "shared",
-    agentId: selected.runtime.agentId,
-  });
-  await protectSharedWorkspaceFiles({
-    rootDir: sharedPaths.workspaceRoot,
-    workspaceDir: sharedPaths.sandboxWorkspaceDir,
-    protectedPaths: legacyPrivateWorkspaceDirs,
-    config: params.config,
-    guard,
-    assertCurrent,
-  });
+  const sharedRoots = new Set<string>();
+  const configurations = [
+    cfg,
+    ...(params.config
+      ? listAgentIds(params.config).map((agentId) =>
+          resolveSandboxConfigForAgent(params.config, agentId),
+        )
+      : []),
+  ];
+  for (const configuration of configurations) {
+    const sharedPaths = resolveSandboxWorkspaceLayoutPaths({
+      cfg: { ...configuration, scope: "shared", workspaceAccess: "none" },
+      rawSessionKey: "shared",
+      agentId: selected.runtime.agentId,
+    });
+    if (sharedRoots.has(sharedPaths.workspaceRoot)) {
+      continue;
+    }
+    sharedRoots.add(sharedPaths.workspaceRoot);
+    await protectSharedWorkspaceFiles({
+      rootDir: sharedPaths.workspaceRoot,
+      workspaceDir: sharedPaths.sandboxWorkspaceDir,
+      protectedPaths: legacyPrivateWorkspaceDirs,
+      config: params.config,
+      guard,
+      assertCurrent,
+    });
+  }
   if (cfg.workspaceAccess !== "none") {
     await assertLegacySharedWorkspaceRetired(
       { ...common, rootDir: paths.agentWorkspaceDir },
