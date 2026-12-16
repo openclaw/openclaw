@@ -4,6 +4,7 @@ import * as metadata from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import * as agentScope from "./agent-scope.js";
+import * as pluginLoadPlan from "./harness/runtime-plugin-load-plan.js";
 import * as preparedRuntime from "./prepared-model-runtime.js";
 import {
   acquireSimpleCompletionModelForAgent,
@@ -49,6 +50,8 @@ it("resolves the acquired directory once and honors standalone directory overrid
   const snapshot = createPluginMetadataSnapshotFixture();
   const stop = new Error("stop at prepared runtime acquisition");
   using directory = vi.spyOn(agentScope, "resolveAgentDir").mockReturnValue("/fixture/agent");
+  using workspace = vi.spyOn(agentScope, "resolveAgentWorkspaceDir");
+  using pluginScope = vi.spyOn(pluginLoadPlan, "createAgentRuntimeMetadataPluginIdScope");
   using pluginMetadata = vi
     .spyOn(metadata, "resolvePluginMetadataSnapshot")
     .mockReturnValue(snapshot);
@@ -59,7 +62,9 @@ it("resolves the acquired directory once and honors standalone directory overrid
   await expect(acquireSimpleCompletionModelForAgent(params)).rejects.toBe(stop);
   expect(directory).toHaveBeenCalledExactlyOnceWith(cfg, "main");
   expect(lease.mock.calls[0]?.[0].agentDir).toBe("/fixture/agent");
-  expect(pluginMetadata).toHaveBeenCalled();
+  expect(workspace).toHaveBeenCalledExactlyOnceWith(cfg, "main");
+  expect(pluginScope).toHaveBeenCalledOnce();
+  expect(pluginMetadata).toHaveBeenCalledOnce();
 
   expect(
     resolveSelection({ ...params, manifestPlugins: snapshot, agentDir: "  /override  " }),
