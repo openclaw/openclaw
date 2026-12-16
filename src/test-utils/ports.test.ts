@@ -221,9 +221,15 @@ it("reports unavailable Windows range inspection before probing", async () => {
 it("lets the fixture lifetime bound slow Windows port inspection", async (context) => {
   host.platform.mockReturnValue("win32");
   host.windowsScript = `setTimeout(() => process.stdout.write(${JSON.stringify(host.windowsRange)}), 5100)`;
+  const spawned = vi.fn();
+  host.windowsSpawned = spawned;
   const { acquireTestPortBlock } = await import("./port-claims.js");
-  const claim = await acquireTestPortBlock({ offsets: [0, 1], signal: context.signal });
+  const durable = acquireTestPortBlock({ offsets: [0, 1], signal: context.signal });
+  const bounded = acquireTestPortBlock({ offsets: [0, 1] }).catch((error: unknown) => error);
+  const claim = await durable;
   try {
+    expect(await bounded).toMatchObject({ name: "TimeoutError" });
+    expect(spawned).toHaveBeenCalledOnce();
     expectBlock(claim.port, [0, 1], [49152, 65535]);
     expect(host.windowsChild?.exitCode).toBe(0);
   } finally {

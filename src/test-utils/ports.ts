@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { platform } from "node:os";
 import { isMainThread, threadId } from "node:worker_threads";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../infra/file-lock.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -11,18 +12,23 @@ import { claimTestPortBlock } from "./port-claim-lock.js";
 type PortProbe = { free: boolean; error?: NodeJS.ErrnoException };
 type PortRange = { start: number; end: number };
 type PortPool = { ranges: PortRange[]; excludesEphemeral: boolean };
+type PortPoolRead = {
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<PortPool>;
+};
 
 const httpBlockedPorts = new Set([
   1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
   6679, 6697, 10080,
 ]);
 
-const hostPortPool = resolveGlobalSingleton<{ value?: PortPool }>(
+const hostPortPool = resolveGlobalSingleton<{ value?: PortPool; pending?: PortPoolRead }>(
   Symbol.for("openclaw.testPortPool"),
   () => ({}),
 );
 
-async function readWindowsPortRange(signal?: AbortSignal): Promise<string> {
+async function readWindowsPortRange(signal: AbortSignal): Promise<string> {
   const result = Promise.withResolvers<{ error: Error | null; stdout: string }>();
   const child = execFile(
     "netsh.exe",
@@ -30,7 +36,7 @@ async function readWindowsPortRange(signal?: AbortSignal): Promise<string> {
     {
       encoding: "utf8",
       windowsHide: true,
-      ...(signal ? { signal } : { timeout: 5_000 }),
+      signal,
     },
     (error, stdout) => result.resolve({ error, stdout }),
   );
@@ -49,6 +55,46 @@ async function getPortPool(signal?: AbortSignal): Promise<PortPool> {
   if (hostPortPool.value) {
     return hostPortPool.value;
   }
+  const waiterSignal = signal ?? AbortSignal.timeout(5_000);
+  while (hostPortPool.pending?.controller.signal.aborted) {
+    await racePromiseWithAbortSignal(
+      hostPortPool.pending.promise.catch(() => {}),
+      waiterSignal,
+      (aborted) => aborted.reason,
+    );
+  }
+  if (hostPortPool.value) {
+    waiterSignal.throwIfAborted();
+    return hostPortPool.value;
+  }
+  if (!hostPortPool.pending) {
+    const controller = new AbortController();
+    const read: PortPoolRead = {
+      controller,
+      waiters: 0,
+      promise: readPortPool(controller.signal).finally(() => {
+        if (hostPortPool.pending === read) {
+          delete hostPortPool.pending;
+        }
+      }),
+    };
+    hostPortPool.pending = read;
+  }
+  const read = hostPortPool.pending;
+  read.waiters += 1;
+  try {
+    return await racePromiseWithAbortSignal(read.promise, waiterSignal, (aborted) => aborted.reason);
+  } finally {
+    read.waiters -= 1;
+    if (read.waiters === 0 && hostPortPool.pending === read) {
+      read.controller.abort();
+      await read.promise.catch(() => {});
+    }
+  }
+}
+
+async function readPortPool(signal: AbortSignal): Promise<PortPool> {
+  signal.throwIfAborted();
   const host = platform();
   if (host !== "linux" && host !== "win32") {
     return (hostPortPool.value = {
