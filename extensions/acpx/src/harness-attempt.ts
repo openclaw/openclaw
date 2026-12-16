@@ -974,6 +974,9 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
   }
+  let nativeCompactedThisTurn = false;
+  let nativeCompactionBindingCleared = false;
+  let invalidateNativeCompactedBinding: (() => Promise<void>) | undefined;
   try {
     assertActive();
     activeAttachment = setActiveEmbeddedRun(
@@ -1075,6 +1078,21 @@ export async function runAcpHarnessAttempt(params: {
       throw new Error("ACP input was not admitted to its transcript");
     }
     const sessionResourceKey = contained ? `${harnessKey}:contained` : harnessKey;
+    let nativeCompactionInvalidation: Promise<void> | undefined;
+    invalidateNativeCompactedBinding = () => {
+      if (nativeCompactionBindingCleared || !params.contextEngineBindings) {
+        return Promise.resolve();
+      }
+      nativeCompactionInvalidation ??= params.contextEngineBindings
+        .delete(sessionResourceKey)
+        .then(() => {
+          nativeCompactionBindingCleared = true;
+        })
+        .finally(() => {
+          nativeCompactionInvalidation = undefined;
+        });
+      return nativeCompactionInvalidation;
+    };
     const resolveAcpSessionId = (
       current: Pick<typeof prepared, "handle" | "status">,
     ): string | undefined =>
@@ -1512,7 +1530,6 @@ export async function runAcpHarnessAttempt(params: {
     }
     assertActive();
     const promptText = promptParts.join(PART_SEPARATOR);
-    let nativeCompactedThisTurn = false;
     if (
       !contextEngineTurn?.ownsCompaction &&
       prepared.status.availableCommands?.some((command) => command.name === "compact") &&
@@ -1530,7 +1547,7 @@ export async function runAcpHarnessAttempt(params: {
       )
     ) {
       nativeCompactedThisTurn = true;
-      await params.contextEngineBindings?.delete(sessionResourceKey);
+      await invalidateNativeCompactedBinding();
       compacting = true;
       const compactFailure = await sendAcpCompact({
         runtime,
@@ -1686,7 +1703,7 @@ export async function runAcpHarnessAttempt(params: {
         },
       },
       onBeforePrompt: assertActive,
-      onEvent: (event) => {
+      onEvent: async (event) => {
         lastActivityAtMs = Date.now();
         if (event.type === "status") {
           contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
@@ -1697,6 +1714,7 @@ export async function runAcpHarnessAttempt(params: {
           const status = event.compaction?.status;
           if (status === "in_progress" || status === "completed") {
             nativeCompactedThisTurn = true;
+            await invalidateNativeCompactedBinding?.();
           }
           if (status && (status === "in_progress") !== compacting) {
             compacting = status === "in_progress";
@@ -2044,7 +2062,7 @@ export async function runAcpHarnessAttempt(params: {
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
     if (nativeCompactedThisTurn) {
-      await params.contextEngineBindings?.delete(sessionResourceKey);
+      await invalidateNativeCompactedBinding();
     } else if (pendingContextEngineBinding && !cancelled) {
       await ackAcpContextEngineBinding({
         bindings: params.contextEngineBindings,
@@ -2070,6 +2088,13 @@ export async function runAcpHarnessAttempt(params: {
     settled = true;
     decideSteerGate("closed");
     clearTimeout(timer);
+    if (nativeCompactedThisTurn && !nativeCompactionBindingCleared) {
+      await invalidateNativeCompactedBinding?.().catch((error: unknown) =>
+        log.warn(
+          `failed to clear ACP context-engine binding after native compaction: ${formatErrorMessage(error)}`,
+        ),
+      );
+    }
     if (failure || signal.aborted) {
       await abandonPreflight();
     }

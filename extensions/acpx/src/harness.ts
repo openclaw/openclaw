@@ -333,9 +333,11 @@ export function createAcpAgentHarness(params: {
   };
   let contextEngineBindings: AcpContextEngineBindingStore | undefined;
   const getContextEngineBindings = () =>
-    (contextEngineBindings ??= openAcpContextEngineBindingStore((options) =>
-      params.api.runtime.state.openKeyedStoreV2(options),
-    ));
+    typeof params.api.runtime?.state?.openKeyedStoreV2 === "function"
+      ? (contextEngineBindings ??= openAcpContextEngineBindingStore((options) =>
+          params.api.runtime.state.openKeyedStoreV2(options),
+        ))
+      : undefined;
   const retire = async (
     input: { agentId: string; sessionId: string; sessionKey: string },
     assertCurrent: () => void,
@@ -346,8 +348,10 @@ export function createAcpAgentHarness(params: {
       await runtime.prepareFreshSession({ handle });
     }
     const bindings = getContextEngineBindings();
-    for (const variant of variants) {
-      await bindings.delete(`${resource(input.agentId, input.sessionId)}${variant}`);
+    if (bindings) {
+      for (const variant of variants) {
+        await bindings.delete(`${resource(input.agentId, input.sessionId)}${variant}`);
+      }
     }
   };
   type SessionRetirementMutation = Parameters<
@@ -400,6 +404,39 @@ export function createAcpAgentHarness(params: {
     authBootstrap: "harness",
     executionEnvironment: "host-only",
     contextEngineHostCapabilities: ACP_CONTEXT_ENGINE_HOST_CAPABILITIES,
+    async resolveSessionContextOwner(input) {
+      generation.signal.throwIfAborted();
+      if (!params.isEnabled() || !input.agentId || !input.sessionId || !input.sessionKey) {
+        return undefined;
+      }
+      const signal = input.abortSignal
+        ? AbortSignal.any([generation.signal, input.abortSignal])
+        : generation.signal;
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        input.assertCurrent?.();
+      };
+      assertCurrent();
+      const {
+        runtime,
+        handles: [handle],
+      } = await findOwnedSessions(
+        {
+          agentId: input.agentId,
+          sessionId: input.sessionId,
+          sessionKey: input.sessionKey,
+          workspaceDir: input.workspaceDir,
+        },
+        [""],
+        assertCurrent,
+      );
+      if (!handle) {
+        return undefined;
+      }
+      const status = await runtime.getStatus({ handle, signal });
+      assertCurrent();
+      return status.sessionOrigin === "resume" ? "native" : "context-engine";
+    },
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
     ...(contained
       ? {
@@ -610,7 +647,7 @@ export function createAcpAgentHarness(params: {
         return { ok: true, compacted: false, reason: "No chat history to compact." };
       }
       const { sendAcpCompact } = await import("./harness-compact.js");
-      return await sendAcpCompact({
+      const result = await sendAcpCompact({
         runtime,
         handle,
         sessionId: input.sessionId,
@@ -620,6 +657,13 @@ export function createAcpAgentHarness(params: {
         signal: timed,
         assertActive,
       });
+      if (
+        result.compacted ||
+        (!result.ok && result.failure?.reason !== "unsupported_harness_compaction")
+      ) {
+        await getContextEngineBindings()?.delete(handle.sessionKey);
+      }
+      return result;
     },
     async reset(input) {
       if (input.agentId && input.sessionId && input.sessionKey) {

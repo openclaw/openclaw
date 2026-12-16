@@ -1558,6 +1558,55 @@ describe("runAgentHarnessAttempt", () => {
     expect(receivedContextEngines).toEqual([undefined]);
   });
 
+  it("skips context engine activation and turn candidate recording when the harness owns session context natively", async () => {
+    const begin = vi.fn();
+    const lease = {
+      engine: { info: { id: "lossless-claw", name: "Lossless Claw" } } as ContextEngine,
+      effectiveEngine: { info: { id: "lossless-claw", name: "Lossless Claw" } } as ContextEngine,
+      effectiveEngineId: "lossless-claw",
+      degraded: false,
+      disposed: false,
+      selectForHost: vi.fn(),
+      degradeBeforeStart: vi.fn(),
+      begin,
+      handOver: vi.fn(async () => {}),
+      rebind: vi.fn(async () => {}),
+      onDispose: vi.fn(),
+      deferDisposalUntil: vi.fn(),
+      dispose: vi.fn(async () => {}),
+    } as unknown as ContextEngineLogicalTurnLease;
+    const resolveSessionContextOwner = vi.fn(async () => "native" as const);
+    const receivedContextEngines: Array<ContextEngine | undefined> = [];
+    registerHarness({
+      resolveSessionContextOwner,
+      runAttempt: async (attemptParams) => {
+        receivedContextEngines.push(attemptParams.contextEngine);
+        return {
+          ...createAttemptResult("session-1"),
+          contextEngineTerminalAnchor: createTranscriptAnchor("assistant-1", 2, 1),
+        };
+      },
+    });
+    const admission = {
+      ...createTranscriptAnchor("user-1", 1, 0),
+      logicalTurnId: "turn-1",
+      role: "user" as const,
+    };
+    const onContextEngineTurnCandidate = vi.fn();
+    const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
+    params.agentHarnessRuntimeOverride = "codex";
+    params.contextEngineLogicalTurnLease = lease;
+    params.userTurnTranscriptRecorder = createTranscriptRecorder(admission);
+    params.onContextEngineTurnCandidate = onContextEngineTurnCandidate;
+
+    await runAgentHarnessAttempt(params);
+
+    expect(resolveSessionContextOwner).toHaveBeenCalledOnce();
+    expect(begin).not.toHaveBeenCalled();
+    expect(receivedContextEngines).toEqual([undefined]);
+    expect(onContextEngineTurnCandidate).not.toHaveBeenCalled();
+  });
+
   it("rejects broad allowlists for private OpenClaw authority", async () => {
     const toolsAllow = ["openclaw", "read"];
     const pluginRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>

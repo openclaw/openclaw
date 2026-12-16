@@ -2276,6 +2276,48 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     );
   });
 
+  it("compacts natively when a context-engine-capable harness owns the session context natively", async () => {
+    resolveAgentHarnessPolicyMock.mockReturnValue({ runtime: "acp-opencode" });
+    const resolveSessionContextOwner = vi.fn(async () => "native" as const);
+    selectAgentHarnessForPreparedModelProvidersMock.mockReturnValue({
+      id: "acp-opencode",
+      label: "OpenCode",
+      contextEngineHostCapabilities: [
+        "bootstrap",
+        "assemble-before-prompt",
+        "after-turn",
+        "maintain",
+        "compact",
+        "runtime-llm-complete",
+        "thread-bootstrap-projection",
+      ],
+      resolveSessionContextOwner,
+    } as unknown as ReturnType<typeof selectAgentHarnessForPreparedModelProvidersMock>);
+    mockContextEngine(true, false, {
+      info: {
+        ownsCompaction: true,
+        hostRequirements: {
+          "agent-run": { requiredCapabilities: ["compact", "thread-bootstrap-projection"] },
+        },
+      },
+    });
+    mockNativeCompactionSuccess();
+
+    const result = await compactQueued({
+      provider: "acp-opencode",
+      model: "test-model",
+      agentHarnessId: "acp-opencode",
+    });
+
+    expect(resolveSessionContextOwner).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok: true, compacted: true, compactionKind: "native-harness" });
+    expect(contextEngineCompactMock).not.toHaveBeenCalled();
+    expect(maybeCompactAgentHarnessSessionMock).toHaveBeenCalledOnce();
+    expect(maybeCompactAgentHarnessSessionMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "nativeCompactionRequest",
+    );
+  });
+
   it("prepares native harness auth without a host profile", async () => {
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "");

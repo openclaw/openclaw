@@ -755,6 +755,217 @@ describe("ACP harness context-engine lifecycle", () => {
       acpSessionId: "acp-backend-2",
     });
   });
+
+  it("reports native session context ownership for explicitly resumed sessions and context-engine otherwise", async () => {
+    let sessionOrigin: "new" | "resume" | undefined = "resume";
+    let hasSession = true;
+    const runtime = {
+      findSession: vi.fn(async ({ sessionKey }: { sessionKey: string }) =>
+        hasSession ? { sessionKey, acpxRecordId: "rec-1" } : undefined,
+      ),
+      getStatus: vi.fn(async () => ({
+        backendSessionId: "native-1",
+        ...(sessionOrigin ? { sessionOrigin } : {}),
+      })),
+    } as unknown as CompleteAcpRuntime;
+    const harness = createAcpAgentHarness({
+      agent: "opencode",
+      label: "OpenCode",
+      isEnabled: () => true,
+      shutdown: () => {},
+      api: {
+        config: {},
+        pluginConfig: {},
+        logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+        runtime: { state: { resolveStateDir: () => "/tmp/test-state" } },
+      } as unknown as Parameters<typeof createAcpAgentHarness>[0]["api"],
+      getRuntime: async () => runtime,
+    });
+
+    await expect(
+      harness.resolveSessionContextOwner?.({
+        agentId: "main",
+        sessionId: "sess-1",
+        sessionKey: "agent:main:sess-1",
+      }),
+    ).resolves.toBe("native");
+
+    sessionOrigin = "new";
+    await expect(
+      harness.resolveSessionContextOwner?.({
+        agentId: "main",
+        sessionId: "sess-1",
+        sessionKey: "agent:main:sess-1",
+      }),
+    ).resolves.toBe("context-engine");
+
+    hasSession = false;
+    await expect(
+      harness.resolveSessionContextOwner?.({
+        agentId: "main",
+        sessionId: "sess-1",
+        sessionKey: "agent:main:sess-1",
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("durably invalidates warm projection bindings on spontaneous compaction even when the turn fails", async () => {
+    const agentId = "main";
+    const sessionId = "sess-spontaneous-compact-fail";
+    const sessionKey = `agent:${agentId}:${sessionId}`;
+    const storePath = resolveStorePath(undefined, { agentId });
+    await upsertSessionEntry({
+      agentId,
+      sessionKey,
+      storePath,
+      entry: { sessionId, updatedAt: 1 },
+    });
+    await appendSqliteSessionTranscriptEventForTest({
+      agentId,
+      sessionId,
+      sessionKey,
+      storePath,
+      event: { type: "session", id: sessionId, version: 3, cwd: state.workspaceDir },
+    });
+
+    const { store, data } = createInMemoryBindingStore();
+    const resourceKey = harnessSessionKey(agentId, "acp-opencode", sessionId);
+    let backendSeq = 0;
+    let currentBackendId = "acp-spont-1";
+    let currentLastRequestId: string | undefined;
+    const sentPrompts: string[] = [];
+    const prepareFreshSession = vi.fn(async () => {
+      backendSeq += 1;
+      currentBackendId = `acp-spont-${backendSeq + 1}`;
+      currentLastRequestId = undefined;
+    });
+    const runtime = {
+      ensureSession: vi.fn(async ({ sessionKey: key }: { sessionKey: string }) => ({
+        backend: "acpx",
+        runtimeSessionName: key,
+        sessionKey: key,
+        backendSessionId: currentBackendId,
+      })),
+      getStatus: vi.fn(async () => ({
+        backendSessionId: currentBackendId,
+        lastRequestId: currentLastRequestId,
+      })),
+      getCapabilities: vi.fn(async () => ({ steer: false })),
+      advertisesHttpMcp: vi.fn(async () => false),
+      advertisesAntigravity: vi.fn(async () => false),
+      advertisesSystemPromptAppend: vi.fn(async () => false),
+      setModel: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      prepareFreshSession,
+    } as unknown as CompleteAcpRuntime;
+
+    const contextEngine = {
+      info: { id: "lossless-claw", name: "Lossless Claw", ownsCompaction: true },
+      bootstrap: vi.fn(async () => ({ bootstrapped: true, importedMessages: 0 })),
+      ingest: vi.fn(async () => ({ ingested: true })),
+      assemble: vi.fn(async () => ({
+        messages: [{ role: "user", content: "SPONT_PROJECTION_CONTEXT", timestamp: 1 }],
+        estimatedTokens: 100,
+        systemPromptAddition: "SPONT_CE_GUIDE",
+        contextProjection: { mode: "thread_bootstrap" as const, epoch: "epoch-1" },
+      })),
+      compact: vi.fn(async () => ({ ok: true, compacted: false })),
+    } as unknown as HarnessContextEngine;
+
+    const runTurn = async (prompt: string) => {
+      const input = {
+        runId: `run-spont-${sentPrompts.length + 1}`,
+        agentId,
+        config: {},
+        sessionId,
+        sessionKey,
+        sessionFile: pathJoin(state.workspaceDir, `${sessionId}.jsonl`),
+        workspaceDir: state.workspaceDir,
+        provider: "acp-opencode",
+        modelId: "test-model",
+        model: { id: "test-model", api: "acp", contextWindow: 128_000 },
+        contextTokenBudget: 128_000,
+        prompt,
+        timeoutMs: 30_000,
+        suppressNextUserMessagePersistence: true,
+        contextEngine,
+        hostCapabilities: {
+          assertActive: () => {},
+          requestApproval: vi.fn(),
+          waitForApproval: vi.fn(),
+        },
+      } as unknown as AgentHarnessAttemptParamsV2;
+      return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+        runAcpHarnessAttempt({
+          input: prepared as AgentHarnessAttemptParamsV2,
+          runtime,
+          agent: "opencode",
+          harnessId: "acp-opencode",
+          label: "OpenCode",
+          command: [process.execPath],
+          generationSignal: new AbortController().signal,
+          contextEngineBindings: store,
+        }),
+      );
+    };
+
+    // Turn 1 establishes an acknowledged warm thread-bootstrap binding.
+    streamMock.consume.mockImplementationOnce(
+      async ({ turn }: { turn: { text: string; requestId: string } }) => {
+        sentPrompts.push(turn.text);
+        currentLastRequestId = turn.requestId;
+        return { sawOutput: true, terminalStatus: "completed" as const };
+      },
+    );
+    const t1 = await runTurn("Warm setup");
+    expect(t1.terminal).toEqual({ kind: "ok" });
+    expect(data.get(resourceKey)?.state).toBe("acked");
+
+    // Turn 2 emits a spontaneous compaction completed event, persists an ordinary requestId,
+    // and then fails mid-stream before transcript append.
+    streamMock.consume.mockImplementationOnce(
+      async ({
+        turn,
+        onEvent,
+      }: {
+        turn: { text: string; requestId: string };
+        onEvent?: (event: {
+          type: "status";
+          compaction?: { status: "in_progress" | "completed" };
+        }) => Promise<void> | void;
+      }) => {
+        sentPrompts.push(turn.text);
+        currentLastRequestId = turn.requestId;
+        await onEvent?.({ type: "status", compaction: { status: "completed" } });
+        throw new Error("simulated backend failure after spontaneous compaction");
+      },
+    );
+    const t2 = await runTurn("Turn that spontaneously compacts then fails");
+    expect(t2.terminal.kind).toBe("failed");
+    // The durable binding must already be gone so the next turn cannot accept a warm match.
+    expect(data.has(resourceKey)).toBe(false);
+
+    // Turn 3 reconciles the ordinary requestId from Turn 2, sees the deleted binding,
+    // and must rotate and re-project.
+    streamMock.consume.mockImplementationOnce(
+      async ({ turn }: { turn: { text: string; requestId: string } }) => {
+        sentPrompts.push(turn.text);
+        currentLastRequestId = turn.requestId;
+        return { sawOutput: true, terminalStatus: "completed" as const };
+      },
+    );
+    const t3 = await runTurn("Turn after failed spontaneous compaction");
+    expect(t3.terminal).toEqual({ kind: "ok" });
+    expect(prepareFreshSession).toHaveBeenCalledTimes(1);
+    expect(sentPrompts[2]).toContain("SPONT_PROJECTION_CONTEXT");
+    expect(sentPrompts[2]).toContain("SPONT_CE_GUIDE");
+    expect(data.get(resourceKey)).toMatchObject({
+      engineId: "lossless-claw",
+      epoch: "epoch-1",
+      state: "acked",
+      acpSessionId: "acp-spont-2",
+    });
+  });
 });
 
 function pathJoin(dir: string, file: string): string {

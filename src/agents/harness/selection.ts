@@ -376,7 +376,34 @@ export async function runAgentHarnessAttempt(
       "Native session runtime changed before dispatch. Reattach the original native session before retrying.";
     throw new AgentHarnessPreflightError(message, { desktopMessage: message });
   }
-  if (internalParams.contextEngineLogicalTurnLease) {
+  let harnessOwnsSessionContext = false;
+  if (typeof harness.resolveSessionContextOwner === "function") {
+    const assertCurrent = resolveAdmittedRunActiveAssertion(
+      internalParams.admittedRunContext,
+      internalParams.abortSignal,
+    );
+    harnessOwnsSessionContext =
+      (await harness.resolveSessionContextOwner({
+        config: internalParams.config,
+        agentId: resolveSessionAgentId({
+          config: internalParams.config,
+          agentId: internalParams.agentId,
+          sessionKey: internalParams.sessionKey,
+        }),
+        sessionId: internalParams.sessionId,
+        sessionKey: internalParams.sessionKey,
+        workspaceDir: internalParams.workspaceDir,
+        abortSignal: internalParams.abortSignal,
+        assertCurrent,
+      })) === "native";
+    assertCurrent?.();
+  }
+  if (harnessOwnsSessionContext) {
+    internalParams = {
+      ...internalParams,
+      contextEngine: undefined,
+    };
+  } else if (internalParams.contextEngineLogicalTurnLease) {
     const effective = await beginContextEngineLogicalTurn({
       lease: internalParams.contextEngineLogicalTurnLease,
       host: {
@@ -593,6 +620,7 @@ export async function runAgentHarnessAttempt(
   }
   const admission = internalParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
   if (
+    !harnessOwnsSessionContext &&
     internalParams.onContextEngineTurnCandidate &&
     admission &&
     result.contextEngineTerminalAnchor

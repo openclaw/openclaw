@@ -544,7 +544,23 @@ async function compactEmbeddedAgentSessionImpl(
         contextEngineSelectionSource: contextEngine.info.id === "legacy" ? "default" : "configured",
         promptTokenBudget: contextTokenBudget,
       });
+      const harnessOwnsSessionContext =
+        !lockedNativeHarness &&
+        preparedHarnessRuntime !== "openclaw" &&
+        typeof preparedAuth?.selectedPreparedHarness.resolveSessionContextOwner === "function"
+          ? (await preparedAuth.selectedPreparedHarness.resolveSessionContextOwner({
+              config: params.config,
+              agentId: runtimeTarget.agentId,
+              sessionId: runtimeTarget.sessionId,
+              sessionKey: runtimeTarget.sessionKey,
+              workspaceDir: resolvedWorkspaceDir,
+              abortSignal: params.abortSignal,
+              assertCurrent: () => assertQueuedCompactionPreparationActive(params, host),
+            })) === "native"
+          : false;
+      assertQueuedCompactionPreparationActive(params, host);
       const contextEngineOwnsCompaction =
+        !harnessOwnsSessionContext &&
         contextEngine.info.ownsCompaction === true &&
         evaluateContextEngineHostSupport({
           contextEngineInfo: contextEngine.info,
@@ -556,7 +572,8 @@ async function compactEmbeddedAgentSessionImpl(
           },
         }).ok;
       const harnessResult =
-        attemptNativeHarnessCompaction && (!contextEngineOwnsCompaction || lockedNativeHarness)
+        (attemptNativeHarnessCompaction && (!contextEngineOwnsCompaction || lockedNativeHarness)) ||
+        harnessOwnsSessionContext
           ? await runPrimaryNativeCompactionInLanes(
               preparedParams,
               expectedEntry,
