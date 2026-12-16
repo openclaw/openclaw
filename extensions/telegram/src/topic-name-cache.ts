@@ -160,7 +160,6 @@ export async function updateTopicMetadata(
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
-  // A historical creation can fill a gap. Only a live event can supersede that hint.
   const applyTitle =
     patch.name !== undefined &&
     (source !== "creation" ||
