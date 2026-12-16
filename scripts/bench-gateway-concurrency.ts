@@ -279,6 +279,7 @@ type FailedBenchmarkAttempt = Extract<BenchmarkAttempt, { status: "failure" }> &
 };
 
 type CliOptions = GatewayBenchRuntimeOptions & {
+  stopCancellation?: { holdMs: number; warm: boolean };
   controlUiLoad?: ControlUiLoadOptions & {
     cgroupParent: string;
     transpilerCache: string;
@@ -368,6 +369,8 @@ const BOOLEAN_FLAGS = new Set([
   "-h",
   "--json",
   "--postgres",
+  "--stop-cancel",
+  "--stop-cancel-warm",
   "--control-plane",
   "--no-diagnostics-timeline",
   "--activity-summary-diagnostics",
@@ -411,6 +414,7 @@ const VALUE_FLAGS = new Set([
   "--session-update-clients",
   "--session-updates",
   "--stream-chunk-delay-ms",
+  "--stop-hold-ms",
   "--subscribers",
   "--timeout-ms",
   "--turns-per-session",
@@ -479,6 +483,43 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
     warmup: boundedInt("--warmup", DEFAULT_WARMUP, MAX_WARMUP, true),
     workspaceFanout: flags.has("--workspace-fanout"),
   };
+  if (
+    !flags.has("--stop-cancel") &&
+    (flags.has("--stop-hold-ms") || flags.has("--stop-cancel-warm"))
+  ) {
+    throw new CliArgumentError("Stop options require --stop-cancel");
+  }
+  if (flags.has("--stop-cancel")) {
+    const allowed = new Set([
+      "--stop-cancel",
+      "--stop-cancel-warm",
+      "--stop-hold-ms",
+      "--postgres",
+      "--entry",
+      "--gateway-runtime",
+      "--gateway-cpus",
+      "--timeout-ms",
+      "--output",
+      "--json",
+      "--runs",
+      "--warmup",
+    ]);
+    for (const flag of flags.keys()) {
+      if (!allowed.has(flag)) {
+        throw new CliArgumentError(`${flag} is not part of the Stop workload`);
+      }
+    }
+    if (!options.postgres || options.runs !== 1 || options.warmup !== 0) {
+      throw new CliArgumentError(
+        "Stop workload requires --postgres --runs 1 --warmup 0; interleave independent invocations",
+      );
+    }
+    options.stopCancellation = {
+      holdMs: boundedInt("--stop-hold-ms", 1750, 5000, true),
+      warm: flags.has("--stop-cancel-warm"),
+    };
+    return options;
+  }
   if (flags.has("--control-ui-clients")) {
     const totalClients = boundedInt("--control-ui-clients", 50, 200);
     const activeClients = boundedInt("--active-clients", Math.min(25, totalClients), totalClients);
@@ -657,6 +698,9 @@ Options:
   --history-clients <n> Concurrent dedicated history-prefetch WebSocket clients
   --history-burst <n> Parallel history requests per prefetch client (default: 5)
   --subscribers <n> Dedicated session-message subscription clients
+  --stop-cancel          Private PostgreSQL Stop case; one invocation per comparison arm
+  --stop-hold-ms <n>     Release unrelated writer after 0–5000ms (default: 1750)
+  --stop-cancel-warm     Run one uncontended cancellation before the sample
   --stream-chunk-delay-ms <n> Mock-provider delay between stream chunks (default: ${MOCK_RESPONSE_CHUNK_DELAY_MS})
   --activity-summary-diagnostics Retain bounded passive recap states/errors (mock only; changes logging, not performance proof)
   --visible-observer Mark subscribed clients visible to exercise session observation
@@ -1302,6 +1346,7 @@ async function connectGateway(
   subscribeSessions = true,
   onEvent?: Parameters<typeof createGatewayWsClient>[0]["onEvent"],
   toolEvents = false,
+  token?: string,
 ) {
   let requestDeadlineAt = deadlineAt;
   const client = createGatewayWsClient({
@@ -1370,6 +1415,7 @@ async function connectGateway(
       role: "operator",
       scopes: ["operator.read", "operator.write", "operator.admin"],
       caps: toolEvents ? ["tool-events"] : [],
+      ...(token ? { auth: { token } } : {}),
     });
     if (subscribeSessions) {
       await requestRpc("sessions.subscribe", {});
@@ -3673,6 +3719,28 @@ async function main(): Promise<void> {
     return;
   }
   const options = parseOptions(argv);
+  if (options.stopCancellation) {
+    const { runGatewayStopBenchmark } = await import("./lib/gateway-bench-stop.ts");
+    const protocolVersion = await readGatewayProtocolVersion(options.entry);
+    const result = await runGatewayStopBenchmark({
+      ...options,
+      ...options.stopCancellation,
+      connect: ({ port, token, deadlineAt, onEvent }) =>
+        connectGateway(port, deadlineAt, protocolVersion, false, onEvent, false, token),
+    });
+    const resultJson = `${redactLiveBenchmarkText(JSON.stringify(result, null, 2))}\n`;
+    if (options.output) {
+      mkdirSync(path.dirname(options.output), { recursive: true });
+      writeFileSync(options.output, resultJson);
+    }
+    if (options.json || !options.output) {
+      console.log(resultJson);
+    }
+    if (!result.valid) {
+      throw new Error("Stop workload failed; inspect the retained result");
+    }
+    return;
+  }
   if (options.controlUiLoad) {
     if (process.versions.bun) {
       throw new CliArgumentError(

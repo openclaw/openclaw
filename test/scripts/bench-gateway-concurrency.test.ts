@@ -25,6 +25,11 @@ import {
   readGatewayCpuProfile,
   readGatewayHeapProfile,
 } from "../../scripts/lib/gateway-bench-profile.ts";
+import {
+  diffPostgresWork,
+  normalizePostgresWork,
+  selectStopHostWindow,
+} from "../../scripts/lib/gateway-bench-stop-metrics.ts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { withTempDir } from "../../src/test-utils/temp-dir.js";
 import { createDeferred } from "../helpers/promise.js";
@@ -2179,4 +2184,180 @@ it("cancels dispatch readiness promptly instead of waiting for a later ready eve
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("Stop benchmark options", () => {
+  it("keeps ordinary benchmark defaults unchanged", () => {
+    expect(testing.parseOptions([]).stopCancellation).toBeUndefined();
+  });
+  it("selects one fixed private PostgreSQL case", () => {
+    expect(testing.parseOptions(["--stop-cancel", "--postgres"]).stopCancellation).toEqual({
+      holdMs: 1750,
+      warm: false,
+    });
+  });
+  it("supports immediate release and an independently reported warmup", () => {
+    expect(
+      testing.parseOptions([
+        "--stop-cancel",
+        "--postgres",
+        "--stop-hold-ms",
+        "0",
+        "--stop-cancel-warm",
+      ]).stopCancellation,
+    ).toEqual({ holdMs: 0, warm: true });
+  });
+  it.each([
+    ["--stop-hold-ms", "1"],
+    ["--stop-cancel-warm"],
+    ["--stop-cancel"],
+    ["--stop-cancel", "--postgres", "--runs", "2"],
+    ["--stop-cancel", "--postgres", "--warmup", "1"],
+    ["--stop-cancel", "--postgres", "--stop-hold-ms", "5001"],
+    ["--stop-cancel", "--postgres", "--provider", "openai"],
+    ["--stop-cancel", "--postgres", "--control-plane"],
+  ])("rejects mixed or unbounded Stop inputs: %j", (...args) => {
+    expect(() => testing.parseOptions(args)).toThrow();
+  });
+});
+
+describe("Stop benchmark phase accounting", () => {
+  const row = {
+    queryid: "1",
+    query: "SELECT private_payload FROM private_table",
+    calls: 2,
+    rows: 3,
+    plan_ms: 1,
+    exec_ms: 4,
+  };
+  const snapshot = () => normalizePostgresWork(123, "fixed-reset", 0, [row]);
+
+  it("retains only structural counters and keeps overlapping layers non-additive", () => {
+    const before = snapshot();
+    const after = normalizePostgresWork(123, "fixed-reset", 0, [
+      { ...row, calls: 3, rows: 5, plan_ms: 2, exec_ms: 7 },
+      { queryid: "2", query: "COMMIT", calls: 1, rows: 0, plan_ms: 0, exec_ms: 1 },
+      {
+        queryid: "3",
+        query: "SELECT pg_advisory_xact_lock(123)",
+        calls: 1,
+        rows: 1,
+        plan_ms: 0,
+        exec_ms: 5,
+      },
+    ]);
+    const result = diffPostgresWork(before, after);
+    expect(result).toEqual({
+      statements: [
+        { queryId: "1", kind: "read", calls: 1, rows: 2, planMs: 1, execMs: 3 },
+        { queryId: "2", kind: "commit", calls: 1, rows: 0, planMs: 0, execMs: 1 },
+        { queryId: "3", kind: "advisory", calls: 1, rows: 1, planMs: 0, execMs: 5 },
+      ],
+      explicitCommitOnly: true,
+      executionIncludesServerWaits: true,
+      additiveAcrossLayers: false,
+    });
+    expect(JSON.stringify({ before, after, result })).not.toMatch(
+      /private_payload|private_table|SELECT|COMMIT/,
+    );
+  });
+
+  it.each([
+    ["reset", { reset: "changed" }],
+    ["role", { roleOid: 124 }],
+    ["eviction", { dealloc: 1 }],
+    ["disappeared", { statements: [] }],
+    [
+      "counter",
+      {
+        statements: [
+          { queryId: "1", kind: "read" as const, calls: 1, rows: 3, planMs: 1, execMs: 4 },
+        ],
+      },
+    ],
+  ])("rejects incomplete statistics: %s", (_name, change) => {
+    const before = snapshot();
+    expect(() => diffPostgresWork(before, { ...before, ...change })).toThrow();
+  });
+
+  it("rejects malformed or duplicate statement counters", () => {
+    for (const rows of [[row, row], [{ ...row, calls: -1 }], [{ ...row, exec_ms: Number.NaN }]]) {
+      expect(() => normalizePostgresWork(123, "reset", 0, rows)).toThrow();
+    }
+  });
+
+  function capture() {
+    return {
+      schemaVersion: 1,
+      pid: 246,
+      threadId: 0,
+      isMainThread: true,
+      dropped: 0,
+      invalid: 0,
+      sampleIntervalMs: 100,
+      events: [
+        { channel: "openclaw.agent-database.reservation", atMonotonicMicros: 150, queueWaitMs: 2 },
+      ],
+      resources: [
+        {
+          atMonotonicMicros: 100,
+          cpu: { user: 20, system: 10 },
+          mainThreadCpu: { user: 10, system: 5 },
+          rssBytes: 200,
+        },
+        {
+          atMonotonicMicros: 200,
+          cpu: { user: 50, system: 20 },
+          mainThreadCpu: { user: 30, system: 8 },
+          rssBytes: 400,
+        },
+        {
+          atMonotonicMicros: 300,
+          cpu: { user: 60, system: 25 },
+          mainThreadCpu: { user: 35, system: 10 },
+          rssBytes: 350,
+        },
+      ],
+    };
+  }
+  it("reports an enclosing sampled resource window, not exact critical-path costs", () => {
+    expect(selectStopHostWindow(capture(), 246, 110, 210)).toMatchObject({
+      events: [{ queueWaitMs: 2 }],
+      cpuMicros: { user: 40, system: 15 },
+      mainThreadCpuMicros: { user: 25, system: 5 },
+      sampledPeakRssBytes: 400,
+      enclosingSampleWindow: { begin: 100, end: 300 },
+      requestedWindow: { begin: 110, end: 210 },
+    });
+  });
+  it.each([
+    ["pid", { pid: 247 }],
+    ["worker", { threadId: 1 }],
+    ["loss", { dropped: 1 }],
+    ["invalid", { invalid: 1 }],
+    ["interval", { sampleIntervalMs: 0 }],
+    ["events", { events: [] }],
+    ["resources", { resources: [] }],
+  ])("rejects incomplete host capture: %s", (_name, change) => {
+    expect(() => selectStopHostWindow({ ...capture(), ...change }, 246, 110, 210)).toThrow();
+  });
+  it("rejects missing or regressing resource counters", () => {
+    const missing = capture();
+    expect(() =>
+      selectStopHostWindow(
+        {
+          ...missing,
+          resources: missing.resources.map((r) => Object.assign({}, r, { mainThreadCpu: null })),
+        },
+        246,
+        110,
+        210,
+      ),
+    ).toThrow();
+    const regressed = capture();
+    regressed.resources[1]!.cpu.user = 1;
+    expect(() => selectStopHostWindow(regressed, 246, 110, 210)).toThrow();
+    expect(() => selectStopHostWindow(capture(), 246, 50, 210)).toThrow();
+    expect(() => selectStopHostWindow(capture(), 246, 110, 400)).toThrow();
+  });
 });
