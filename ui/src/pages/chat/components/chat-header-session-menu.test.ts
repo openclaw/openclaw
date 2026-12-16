@@ -9,7 +9,12 @@ import { profileDirectory } from "../../../lib/profile-directory.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
 import { createSessionOwnerMenuHarness } from "../../../test-helpers/session-owner-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { getChatBranchesQueryState, loadChatBranches } from "../chat-history-branches.ts";
+import {
+  chatBranchesScopeKey,
+  displayedChatSessionBranches,
+  getChatBranchesQueryState,
+  loadChatBranches,
+} from "../chat-history-branches.ts";
 import { makeChatHost } from "../chat-host.test-support.ts";
 import type { HeaderMenuAction } from "../chat-pane-session-menu-contract.ts";
 import { createPaneHeaderWorkspaceFixture, createTestChatPane } from "../chat-pane.test-support.ts";
@@ -105,6 +110,31 @@ async function mountMenu(
     await menu.updateComplete;
   }
   return menu;
+}
+
+async function mountBranchMenu(state: ReturnType<typeof makeChatHost>, compact = false) {
+  const menu = await mountMenu({ compact }, false);
+  const onOpen = () => {
+    void loadChatBranches(state).then(publish);
+  };
+  const onRetry = () => {
+    void loadChatBranches(state, { retry: true }).then(publish);
+  };
+  function publish() {
+    const query = getChatBranchesQueryState(state);
+    menu.versions = {
+      branches: displayedChatSessionBranches(state),
+      query: query.status === "idle" ? { status: "loading" } : query,
+      scopeKey: chatBranchesScopeKey(state),
+      disabledReason: null,
+      onOpen,
+      onRetry,
+      onSelect: vi.fn(),
+    };
+  }
+  publish();
+  await openMenu(menu);
+  return { menu, publish };
 }
 
 async function openMenu(menu: HeaderMenuElement) {
@@ -592,23 +622,7 @@ it.each([false, true])(
       ],
     });
     const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
-    const menu = await mountMenu({ compact }, false);
-    const onOpen = () => {
-      void loadChatBranches(state).then(publish);
-    };
-    function publish() {
-      const query = getChatBranchesQueryState(state);
-      menu.versions = {
-        branches: state.chatBranches ?? [],
-        query: query.status === "idle" ? { status: "loading" } : query,
-        scopeKey: String(state.connectionEpoch),
-        disabledReason: null,
-        onOpen,
-        onSelect: vi.fn(),
-      };
-    }
-    publish();
-    await openMenu(menu);
+    const { menu, publish } = await mountBranchMenu(state, compact);
     expect(list).not.toHaveBeenCalled();
     await select(menu, compact ? "compact:open-versions" : "submenu:versions");
     await waitForSolid(() => expect(list).toHaveBeenCalledOnce());
@@ -658,4 +672,43 @@ it("keeps the first empty Versions result visible, then hides its known-empty tr
   await waitForSolid(() =>
     expect(menu.querySelector('[data-value="submenu:versions"]')).toBeNull(),
   );
+});
+
+it("renders a failed Versions read and retries through the current loader", async () => {
+  const list = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Versions temporarily unavailable"))
+    .mockResolvedValue({
+      branches: [
+        { leafEntryId: "recovered", headline: "Recovered version", messageCount: 1, active: true },
+      ],
+    });
+  const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
+  const { menu } = await mountBranchMenu(state);
+  await select(menu, "submenu:versions");
+  await waitForSolid(() => expect(menu.textContent).toContain("Versions temporarily unavailable"));
+  expect(list).toHaveBeenCalledOnce();
+  await select(menu, "versions-retry");
+  await waitForSolid(() => expect(menu.textContent).toContain("Recovered version"));
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it("renews visible Versions demand when an offline-opened menu reconnects", async () => {
+  const list = vi
+    .fn()
+    .mockResolvedValue({
+      branches: [
+        { leafEntryId: "connected", headline: "Connected version", messageCount: 1, active: true },
+      ],
+    });
+  const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
+  state.connected = false;
+  const { menu, publish } = await mountBranchMenu(state);
+  await select(menu, "submenu:versions");
+  expect(list).not.toHaveBeenCalled();
+  state.connected = true;
+  state.connectionEpoch += 1;
+  publish();
+  await waitForSolid(() => expect(menu.textContent).toContain("Connected version"));
+  expect(list).toHaveBeenCalledOnce();
 });
