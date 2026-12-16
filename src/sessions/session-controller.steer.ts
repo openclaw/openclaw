@@ -23,6 +23,7 @@ import {
   beginSessionControllerSourceInjection,
   notifySessionControllerInputSteering,
   retireSessionControllerInput,
+  shouldQueueChatSend,
   updateSessionControllerSourcePolicy,
 } from "./session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "./session-controller.mailbox.js";
@@ -149,6 +150,9 @@ async function beginSessionControllerInputSteer(
     params.options.assertCurrent?.();
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
+      ...(!params.retryWithdrawnSteer && shouldQueueChatSend(params.input)
+        ? { questionOnly: true }
+        : {}),
       queueIdentity,
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;

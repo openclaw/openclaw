@@ -395,7 +395,7 @@ export function renderChatComposerView(
           {props.disabledBanner?.kind === "above-composer" ? disabledBanner : undefined}
           <regions.ComposerProgress composer={props} shown={context().showComposerProgress} />{" "}
           <Show when={!props.mobileComposer}>
-            <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />
+            <regions.ComposerQueue composer={props} />
           </Show>
           <Show when={!props.mobileActivityPills?.goal && props.selectedSession?.goal}>
             {(goal) => (
@@ -452,7 +452,7 @@ export function renderChatComposerView(
         {props.mobileApprovalContent}
       </div>
       <Show when={props.mobileComposer}>
-        <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />
+        <regions.ComposerQueue composer={props} />
       </Show>
       {showComposerInput() ? (
         <regions.ComposerInputScope>

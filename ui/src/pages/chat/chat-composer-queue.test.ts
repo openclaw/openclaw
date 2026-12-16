@@ -148,10 +148,9 @@ describe("chat composer steering queue", () => {
     expect(onQueueRemove).toHaveBeenCalledWith("reset");
   });
 
-  it("renders one actionable steer control without a duplicate state badge", () => {
+  it("offers Steer on an idle queue without a duplicate state badge", () => {
     const onQueueSteer = vi.fn();
     const { container } = renderQueue({
-      canAbort: true,
       queue: [waiting("steer-1", 1, { queueMode: "steer", sendState: "waiting-idle" })],
       onQueueSteer,
     });
@@ -216,7 +215,6 @@ describe("chat composer steering queue", () => {
     const props = () => ({
       queue: [],
       onQueueRemove: vi.fn(),
-      canAbort: true,
       connected: true,
       displayQueue: buildPendingInputQueueItems(view.queuedInputs, view.cancelling),
       onQueueSteer: host.steerQueuedChatMessage,
@@ -347,7 +345,6 @@ describe("chat composer queue reordering", () => {
     const onQueueRemove = vi.fn();
     const onQueueMove = vi.fn();
     const { container } = renderQueue({
-      canAbort: true,
       queue: items("abc", "waiting-idle"),
       queuedEdit: { editingId: "b", onEdit: vi.fn(), onCancel: vi.fn() },
       onQueueSteer: vi.fn(),
@@ -458,7 +455,6 @@ describe("chat composer queue reordering", () => {
 
   it("projects applying settings once and preserves the steer affordance", () => {
     const { container } = renderQueue({
-      canAbort: true,
       queue: [
         waiting("a", 1, { queueMode: "steer", sendState: "waiting-model" }),
         waiting("b", 2, { sendState: "waiting-model" }),

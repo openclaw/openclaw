@@ -14,7 +14,7 @@ Discord guild channels and threads keep ordinary messages from different authent
 
 This page covers queue-mode steering for normal inbound messages in `steer` mode. In `followup` or `collect` mode, normal messages skip this path and wait until the active run finishes. For the explicit `/steer <message>` command, see [Steer](/tools/steer).
 
-An older followup does not disable steering for later input. OpenClaw tries each new steer against the active run after earlier steering attempts settle. When the runtime cannot accept steering, messages remain queued in their original order; accepted steering goes to the active turn. When collaborative steering is disabled, another requester’s input queues quietly as their own turn. An explicit `collaborativeSteeringFallback: "reject"` instead refuses it.
+In web chat, **Send** and **Queue** keep messages in arrival order by default. Choose **Steer** to move a queued message ahead. Other channels can still steer the active reply while earlier messages wait. When collaborative steering is disabled, another requester’s input queues quietly as their own turn. An explicit `collaborativeSteeringFallback: "reject"` instead refuses it.
 
 ## Runtime boundary
 
@@ -34,10 +34,10 @@ checked before model dispatch, including after a failed Code Mode cell. It does 
 extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
-In the Control UI, **Queue** lets the running tool finish, including an
-interruptible wait. The agent receives your message before its next model
-request. Choose **Steer** on a queued message or **Send now** below a pending
-message to interrupt the step. OpenClaw interrupts supported tools in place.
+With no earlier messages waiting, **Queue** lets the tool finish and sends
+your message before the next model request. Choose **Steer** on a queued
+message or **Send now** below a pending message to interrupt the step.
+OpenClaw interrupts supported tools in place.
 If the reply cannot take the message, OpenClaw interrupts that reply and
 runs the original input after cleanup. A new turn uses the sender's permissions.
 

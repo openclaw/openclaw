@@ -34,7 +34,6 @@ type ChatQueueProps = {
   displayQueue?: ChatQueueDisplayItem[];
   connected?: boolean;
   offline?: boolean;
-  canAbort?: boolean;
   canRemoveServerQueued?: boolean;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
@@ -373,16 +372,13 @@ function ChatQueueItem(rowProps: {
   const editing = () => edit()?.editingId === item().id;
   const mentionText = () => edit()?.editingText ?? item().text;
   const mentions = () => edit()?.editingMentions;
-  const canSteer = () =>
-    Boolean(rowProps.controls.canAbort && rowProps.controls.onQueueSteer) &&
-    isSteerableQueuedMessage(item()) &&
-    !editing();
   const showsSteer = () =>
-    Boolean(rowProps.controls.canAbort && rowProps.controls.onQueueSteer) &&
+    Boolean(rowProps.controls.onQueueSteer) &&
     !editing() &&
     !item().localCommandName &&
     !item().intent &&
     (isSteerableQueuedMessage(item()) || item().sendState === "waiting-model");
+  const canSteer = () => showsSteer() && isSteerableQueuedMessage(item());
   const segment = createMemo(() => reorder().segments.find((ids) => ids.includes(item().id)) ?? []);
   const moveIndex = () => segment().indexOf(item().id);
   const move = () => rowProps.controls.onQueueMove;

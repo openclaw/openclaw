@@ -131,7 +131,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         return extractText(message);
       };
       setQueueProps({
-        canAbort: true,
         queue: host.chatQueue,
         displayQueue: [...buildPendingInputQueueItems(display.queuedInputs), ...display.queue],
         onQueueRemove: vi.fn(),

@@ -48,6 +48,21 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
+export function shouldQueueChatSend(input: SessionControllerInput): boolean {
+  return (
+    input.steer?.timing === "after-tool" &&
+    input.policy.mode !== "interrupt" &&
+    input.mailbox.entries.some(
+      (entry) =>
+        entry.sequence < input.sequence &&
+        isSessionControllerSourceQueued(entry) &&
+        !entry.injection?.accepted &&
+        !entry.retirementRequested &&
+        !entry.abortSignal.aborted,
+    )
+  );
+}
+
 export function settleSessionControllerSourceInjectionOrder(
   input: SessionControllerInput,
   consumed: boolean,

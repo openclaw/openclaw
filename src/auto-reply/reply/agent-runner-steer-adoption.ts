@@ -20,7 +20,10 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
-import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  markSessionControllerInputQueuedBehindStuckRun,
+  shouldQueueChatSend,
+} from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -418,6 +421,7 @@ export async function runActiveReplySteer(
       ),
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
+      questionOnly: followupRun.controllerInput && shouldQueueChatSend(followupRun.controllerInput),
       isInboundUserMessage,
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,

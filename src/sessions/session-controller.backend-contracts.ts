@@ -72,6 +72,7 @@ type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
 export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
   canAdmit?: () => boolean;
+  questionOnly?: boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
     prepareMessage?: () => Promise<string>;
     authorityKind?: "run" | "source-bound";

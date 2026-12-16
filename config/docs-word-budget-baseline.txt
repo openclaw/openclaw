@@ -81,7 +81,7 @@ docs/concepts/models.md	81
 docs/concepts/multi-agent.md	40
 docs/concepts/multi-user.md	72
 docs/concepts/progress-drafts.md	32
-docs/concepts/queue-steering.md	44
+docs/concepts/queue-steering.md	43
 docs/concepts/queue.md	52
 docs/concepts/retry.md	33
 docs/concepts/session-controller.md	37

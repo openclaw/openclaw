@@ -503,15 +503,15 @@ non-success outcomes remain visible even when collapsed, such as
 Still-streaming assistant text stays at the bottom of its run, below saved output, and
 takes its transcript position once saved.
 
-While the agent is working, **Queue** sends your message to the agent for its
-next step. The current tool finishes first. If the agent is writing, it can
-finish its current response. A different queue policy set for the session or
-server can keep follow-ups separate. If a worker cannot wait for the current
-tool, the message stays queued until the reply ends.
+By default, **Send** and **Queue** keep messages in arrival order. If nothing else is
+queued, the agent can read your message after the current tool finishes.
+It may finish writing its reply first. Session settings or a worker that
+can't wait for the current tool can also keep messages in separate turns.
 
-Choose **Steer** on a queued message or **Send now** below a waiting message
-to interrupt the current step. OpenClaw ends the wait when it can. Otherwise
-it interrupts the current reply and starts the correction once cleanup finishes.
+Choose **Steer** to send one queued message first, even when the chat is idle.
+During a reply, **Steer** and **Send now** interrupt the current step.
+If the step can't stop on its own, OpenClaw ends the reply and waits for
+cleanup before starting your message.
 A command already running in the background can continue. If the current reply
 uses different permissions, OpenClaw runs your message under your own permissions.
 

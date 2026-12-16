@@ -12,7 +12,7 @@ const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.ts
   export: "ComposerProgressCard",
 });
 
-export function ComposerQueue(view: { composer: ChatComposerProps; showAbortableUi: boolean }) {
+export function ComposerQueue(view: { composer: ChatComposerProps }) {
   const canAct = () =>
     view.composer.connected && view.composer.canSend && !view.composer.submitDisabledReason;
   return (
@@ -29,7 +29,6 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
           displayQueue={view.composer.displayQueue}
           connected={view.composer.connected}
           offline={view.composer.offline}
-          canAbort={view.showAbortableUi}
           canRemoveServerQueued={canAct()}
           onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
           onQueueSteer={canAct() ? view.composer.onQueueSteer : undefined}

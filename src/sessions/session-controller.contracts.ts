@@ -104,6 +104,7 @@ type ReplyMessageInjectionOwner = {
     personalToolParticipant?: ReplyTurnParticipantInput;
     inboundAudio?: boolean;
     allowPendingUserInputAnswer?: false;
+    questionOnly?: boolean;
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
