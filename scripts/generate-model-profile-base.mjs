@@ -191,7 +191,13 @@ const profileSources = /** @type {const} */ ([
   [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
-    { provider: "deepinfra", task: "speech-synthesis" },
+    {
+      provider: "deepinfra",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/deepinfra/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   [
     "DEEPSEEK_V4_FLASH",
@@ -302,8 +308,10 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
     if (
-      association.outputFormats &&
-      (!outputFormat || !association.outputFormats.includes(outputFormat))
+      association.outputFormats !== undefined &&
+      (!Array.isArray(association.outputFormats) ||
+        !outputFormat ||
+        !association.outputFormats.includes(outputFormat))
     ) {
       throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
     }
