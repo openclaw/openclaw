@@ -14,48 +14,12 @@ import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import type { GoogleChatIngressLifecycle } from "./monitor-ingress.js";
 import type { GoogleChatCoreRuntime, WebhookTarget } from "./monitor-types.js";
 import { createGoogleChatWebhookRequestHandler } from "./monitor-webhook.js";
+import { routing as mocks, stubGoogleHostsFetch } from "./monitor.reply-delivery.test-support.js";
 import type { GoogleChatEvent } from "./types.js";
-import "./monitor.js";
-
-const mocks = vi.hoisted(() => ({
-  processEvent: undefined as
-    | ((
-        event: GoogleChatEvent,
-        target: WebhookTarget,
-        lifecycle?: GoogleChatIngressLifecycle,
-      ) => Promise<void>)
-    | undefined,
-}));
 
 vi.mock("./auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./auth.js")>()),
   verifyGoogleChatRequest: vi.fn(async () => ({ ok: true as const })),
-}));
-// mock-isolation: Pairing and access policy state are outside this delivery lifecycle proof.
-vi.mock("./monitor-access.js", () => ({
-  applyGoogleChatInboundAccessPolicy: async () => ({ ok: true }),
-}));
-// mock-isolation: Capture the event processor without installing global webhook targets.
-vi.mock("./monitor-routing.js", () => ({
-  registerGoogleChatWebhookTarget: vi.fn(),
-  setGoogleChatWebhookEventProcessor: (processEvent: NonNullable<typeof mocks.processEvent>) => {
-    mocks.processEvent = processEvent;
-  },
-}));
-vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()),
-  createChannelInboundEnvelopeBuilderAsync:
-    async () =>
-    ({ body }: { body: string }) =>
-      body,
-}));
-vi.mock("openclaw/plugin-sdk/routing", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/routing")>()),
-  resolveAgentRoute: ({ accountId }: { accountId: string }) => ({
-    agentId: "agent-1",
-    accountId,
-    sessionKey: "session-1",
-  }),
 }));
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -198,23 +162,10 @@ async function runWebhookTurn(
       },
     },
   } as unknown as GoogleChatCoreRuntime;
-  const realFetch = globalThis.fetch;
-  let googleBaseUrl = "";
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      return await realFetch(
-        url.hostname === "chat.googleapis.com" || url.hostname === "oauth2.googleapis.com"
-          ? `${googleBaseUrl}${url.pathname}${url.search}`
-          : input,
-        init,
-      );
-    }),
-  );
+  const fetchControl = stubGoogleHostsFetch();
   let webhookStatus = 0;
   await withServer(stub.handler, async (baseUrl) => {
-    googleBaseUrl = baseUrl;
+    fetchControl.pointAtStub(baseUrl);
     const target: WebhookTarget = {
       account,
       config: {},
