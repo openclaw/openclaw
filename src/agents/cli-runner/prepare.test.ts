@@ -136,6 +136,7 @@ import {
   createModelRoutingTestAdmission,
 } from "../test-helpers/model-routing-decision-e2e-fixtures.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
+import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
@@ -1300,6 +1301,9 @@ describe("prepareCliRunContext", () => {
       expectedText: "this run cannot safely finish full BOOTSTRAP.md",
     },
   ])("renders $name", async ({ nativeToolMode, transportsSystemPrompt, expectedText }) => {
+    registerTestMemoryPromptBuilder(({ availableTools }) =>
+      availableTools.has("write") ? ["Native file save instructions"] : [],
+    );
     const { dir } = fixture.session;
     const bootstrapPath = path.join(dir, "BOOTSTRAP.md");
     const config = {
@@ -1356,6 +1360,10 @@ describe("prepareCliRunContext", () => {
 
     expect(context.systemPrompt).toContain("## Bootstrap Pending");
     expect(context.systemPrompt).toContain(expectedText);
+    expect(context.systemPrompt.includes("Native file save instructions")).toBe(
+      nativeToolMode === "always-on",
+    );
+    expect(context.systemPromptReport.tools.entries).toEqual([]);
     if (nativeToolMode === "always-on") {
       expect(context.systemPrompt).toContain("## " + bootstrapPath);
       expect(context.systemPrompt).toContain("Complete the first-run ritual");
@@ -3014,6 +3022,9 @@ describe("prepareCliRunContext", () => {
   });
 
   it.each([false, true])("limits node Claude to skill_library (%s)", async (intersected) => {
+    using prepareSandbox = vi
+      .spyOn(workspaceSandbox, "preparePluginHarnessWorkspace")
+      .mockRejectedValue(new Error("host sandbox requested"));
     const native = intersected ? [] : ["Read"];
     const skillLibraryAuthoring: SkillLibraryAuthoringCapability = {
       target: "personal",
@@ -3049,6 +3060,8 @@ describe("prepareCliRunContext", () => {
       sessionEntry: { execHost: "node", execNode: "node-a" } as never,
       ...(intersected
         ? {
+            sessionKey: fixture.session.sessionTarget.sessionKey,
+            config: { agents: { defaults: { sandbox: { mode: "all" } } } },
             toolsAllow: intersectSessionEventToolsAllow(["skill_*", "read"], ["*_library", "read"]),
           }
         : { cliToolAvailability: { native, openClaw: ["skill_workshop", "skill_library"] } }),
@@ -3070,6 +3083,7 @@ describe("prepareCliRunContext", () => {
         skillLibraryAuthoring: { ...skillLibraryAuthoring, defaultTarget: "personal" },
       }),
     );
+    expect(prepareSandbox).not.toHaveBeenCalled();
     expect(context.nodeSkillWorkshop?.name).toBe("skill_library");
     expect(context.systemPromptReport.tools.entries.map((tool) => tool.name)).toContain(
       "skill_library",

@@ -18,6 +18,7 @@ import {
 } from "./agent-harness-runtime.js";
 import type * as Harness from "./agent-harness-runtime.js";
 import {
+  applyEmbeddedToolGrant,
   createAgentHarnessToolSurfaceRuntime as createSync,
   createAgentHarnessToolSurfaceRuntimeAsync as createAsync,
   type AgentHarnessToolSurfaceRuntime as Surface,
@@ -68,6 +69,18 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   expectTypeOf<KeysIn<Inputs, PrivateControls>>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<[SurfaceParams], "preparedToolOverrideAllowlist">>().toEqualTypeOf<never>();
   expectTypeOf<Surface>().not.toHaveProperty("plan");
+  expectTypeOf<
+    KeysIn<
+      [
+        ...Attempts,
+        Tools,
+        AsyncTools,
+        HostTools,
+        Options<typeof buildEmbeddedAttemptToolRunContext>,
+      ],
+      "exactToolGrant"
+    >
+  >().toEqualTypeOf<never>();
   type Builders =
     | typeof buildEmbeddedAttemptToolRunContext
     | typeof resolveEmbeddedAttemptToolConstructionPlan;
@@ -77,6 +90,13 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   type CodingFactories = typeof createOpenClawCodingTools | typeof createOpenClawCodingToolsAsync;
   expectTypeOf<Options<CodingFactories>["runtimeToolAllowlist"]>().toEqualTypeOf<
     string[] | undefined
+  >();
+  type Wrapper<F extends (...args: never[]) => unknown> = (...args: Parameters<F>) => ReturnType<F>;
+  expectTypeOf<Wrapper<typeof createOpenClawCodingTools>>().toExtend<
+    typeof createOpenClawCodingTools
+  >();
+  expectTypeOf<Wrapper<typeof createOpenClawCodingToolsAsync>>().toExtend<
+    typeof createOpenClawCodingToolsAsync
   >();
   type Factories = typeof createSync | typeof createAsync;
   type LegacyNames = readonly string[] | undefined;
@@ -218,28 +238,39 @@ it.each([false, true])(
       executeTool: execute,
     });
     onTestFinished(runtime.cleanup);
-    const selected = filterRunTools(
-      ["read", "skills_read", "write"].map(createStubTool),
-      runtime.runtimeToolAllowlist,
-    );
-    expect(runtime.compactTools(selected).tools.map((tool) => tool.name)).toEqual(["read"]);
+    const tools = ["read", "skills_read", "write"].map(createStubTool);
+    expect(runtime.compactTools(tools).tools.map((tool) => tool.name)).toEqual(["read"]);
+  },
+);
+
+it.each([
+  { runtime: ["*"], expected: ["read"] },
+  { runtime: ["write"], expected: [] },
+])(
+  "keeps both the exact selection and the runtime limit $runtime",
+  async ({ runtime, expected }) => {
+    const result = await createAsync({
+      modelToolsEnabled: true,
+      executeTool: execute,
+      toolsAllow: { mode: "exact", allow: ["read"] },
+      runtimeToolAllowlist: runtime,
+    });
+    onTestFinished(result.cleanup);
+    const tools = ["read", "skills_read", "write"].map(createStubTool);
+    expect(
+      applyEmbeddedToolGrant(tools, result.runtimeToolAllowlist).map((tool) => tool.name),
+    ).toEqual(expected);
   },
 );
 
 it("keeps ordinary SDK selectors inert across tool preparation and filtering", () => {
   const tools = [{ name: "read" }, { name: "skills_read" }, { name: "=read" }];
-  for (const exact of [false, true]) {
-    const context = buildEmbeddedAttemptToolRunContext(
-      exact
-        ? { toolsAllow: [], exactToolGrant: { mode: "exact", allow: ["read"] } }
-        : { toolsAllow: ["=read"] },
-    );
-    const plan = resolveEmbeddedAttemptToolConstructionPlan({
-      toolsEnabled: true,
-      toolsAllow: context.runtimeToolAllowlist,
-    });
-    expect(filterRunTools(tools, plan.runtimeToolAllowlist)).toEqual([tools[exact ? 0 : 2]]);
-  }
+  const context = buildEmbeddedAttemptToolRunContext({ toolsAllow: ["=read"] });
+  const plan = resolveEmbeddedAttemptToolConstructionPlan({
+    toolsEnabled: true,
+    toolsAllow: context.runtimeToolAllowlist,
+  });
+  expect(filterRunTools(tools, plan.runtimeToolAllowlist)).toEqual([tools[2]]);
 });
 
 type HostOptions = Options<typeof createOpenClawCodingToolsInternalAsync>;

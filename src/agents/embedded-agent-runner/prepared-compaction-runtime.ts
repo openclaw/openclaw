@@ -48,7 +48,10 @@ import {
 import { prepareRunSessionPermissionPolicy } from "../session-permission-policy.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
-import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import {
+  buildConfiguredAgentSystemPrompt,
+  callableAgentToolNames,
+} from "../system-prompt-config.js";
 import { resolveRuntimeAgentName } from "../system-prompt-params.js";
 import { toolPolicyRestrictsTools } from "../tool-policy.js";
 import {
@@ -64,7 +67,7 @@ import { log } from "./logger.js";
 import { prepareAttemptAccessPrograms } from "./run/access-program.js";
 import { resolvePromptModeForSession } from "./run/attempt-prompt-helpers.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./run/attempt-thread-helpers.js";
-import { applyEmbeddedAttemptToolsAllow } from "./run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "./run/attempt-tool-grant.js";
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "./sandbox-info.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 import { collectAllowedToolNames } from "./tool-name-allowlist.js";
@@ -414,7 +417,7 @@ export async function buildPreparedCompactionRuntime(
       tools: effectiveTools.filter(isAgentToolExecutionAvailable),
     });
     const promptPolicyRestricted = toolPolicyRestrictsTools(toolGrantPolicy(params.toolsAllow));
-    const promptTools = applyEmbeddedAttemptToolsAllow(effectiveTools, params.toolsAllow, {
+    const promptTools = applyEmbeddedToolGrant(effectiveTools, params.toolsAllow, {
       toolMeta: (tool) => getPluginToolMeta(tool),
     });
     const promptAllowedToolNames = collectAllowedToolNames({
@@ -527,7 +530,7 @@ export async function buildPreparedCompactionRuntime(
     );
     const preparedMemoryPrompt = await prepareAgentMemoryPrompt({
       enabled: promptMode === "full",
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       citationsMode: params.config?.memory?.citations,
       agentId: runtimeInfo.agentId,
       agentSessionKey: runtimeInfo.sessionKey,
@@ -538,7 +541,7 @@ export async function buildPreparedCompactionRuntime(
       config: params.config,
       sessionKey: params.sessionKey,
       sandboxed: sandboxInfo?.enabled === true,
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       capabilityToolNames: promptAllowedToolNames,
       assertCurrent: () => params.abortSignal?.throwIfAborted(),
     });

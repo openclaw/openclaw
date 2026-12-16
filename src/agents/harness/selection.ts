@@ -490,8 +490,7 @@ export async function runAgentHarnessAttempt(
               config: readRuntimeConfig(),
             });
           }
-          nativePermissionsConsented =
-            nativePermissions.consented && pluginAttempt.params.exactToolGrant === undefined;
+          nativePermissionsConsented = nativePermissions.consented;
           let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params

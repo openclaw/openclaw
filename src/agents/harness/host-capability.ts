@@ -23,7 +23,12 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
-import { isExactToolGrant, projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
+import {
+  exactToolGrant,
+  isExactToolGrant,
+  projectToolGrant,
+  readToolGrant,
+} from "../../shared/tool-grant.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   prepareSkillReadIndex,
@@ -40,6 +45,7 @@ import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js"
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { log } from "../embedded-agent-runner/logger.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
@@ -51,7 +57,7 @@ import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
-import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
+import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
 import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { isToolResultError } from "../tool-result-error.js";
@@ -488,15 +494,15 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     assertCurrent();
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
     const resourceSnapshot = skillResourceSnapshot(options);
+    const exact = isExactToolGrant(runGrant)
+      ? exactToolGrant(
+          runGrant.allow.filter(createRuntimeToolMatcher(effectiveOptions.runtimeToolAllowlist)),
+        )
+      : undefined;
     return {
       options: {
         ...effectiveOptions,
-        ...(isExactToolGrant(runGrant) && {
-          runtimeToolAllowlist: intersectRuntimeToolGrants(
-            runGrant,
-            effectiveOptions.runtimeToolAllowlist,
-          ),
-        }),
+        ...(exact && { runtimeToolAllowlist: exact.allow, exactToolGrant: exact }),
         readDelegationConfig,
         ...toolConstructionFacts,
         githubPublicationConfigurationAware: undefined,
@@ -535,16 +541,21 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   };
   const bindCreatedTools = (
     sourceTools: AnyAgentTool[],
-    bindingOptions?: Readonly<{ cwd?: string }>,
+    bindingOptions: Readonly<{ cwd?: string }> | undefined,
+    selection: ReturnType<typeof exactToolGrant> | undefined,
   ) => {
-    const tools = bindTools(sourceTools, bindingOptions, (result, toolName) => {
-      observeCoreTtsToolResult(result);
-      conversationScribe?.observe(
-        toolName,
-        result,
-        readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
-      );
-    });
+    const tools = bindTools(
+      applyEmbeddedToolGrant(sourceTools, selection),
+      bindingOptions,
+      (result, toolName) => {
+        observeCoreTtsToolResult(result);
+        conversationScribe?.observe(
+          toolName,
+          result,
+          readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
+        );
+      },
+    );
     for (const tool of tools) {
       if (tool.name === "exec" || tool.name === "process") {
         scheduledToolSources.set(tool, { targetTool: tool.name, execute: tool.execute });
@@ -636,6 +647,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           createOpenClawCodingToolsInternal(inputs.options, inputs.skillReadResources),
         ),
         bindingOptions,
+        inputs.options.exactToolGrant,
       );
     },
     createToolSurfaceAsync: async (options, bindingOptions) => {
@@ -663,7 +675,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           },
         ),
       );
-      return bindCreatedTools(sourceTools, bindingOptions);
+      return bindCreatedTools(sourceTools, bindingOptions, inputs.options.exactToolGrant);
     },
     openToolLoopback: async (requested) => {
       assertActive();

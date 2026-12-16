@@ -640,16 +640,18 @@ it.each([{ turnDetection: null }, { turnDetection: { mode: "none" } }])(
   },
 );
 
-it.each([{ audio: "unknown" }, { inputTranscriptionModel: true }, { interruptResponse: true }])(
-  "rejects unsupported duplex association fields: %j",
-  async (fields) => {
-    const association = { ...duplex[2] };
-    Object.assign(association, fields);
-    await expect(
-      generateStream(duplex, duplexAudio, { inventory: [[duplex[0], duplex[1], association]] }),
-    ).rejects.toThrow("Unsupported realtime audio association");
-  },
-);
+it.each([
+  { audio: "unknown" },
+  { inputTranscriptionModel: true },
+  { createResponse: true },
+  { interruptResponse: true },
+])("rejects unsupported duplex association fields: %j", async (fields) => {
+  const association = { ...duplex[2] };
+  Object.assign(association, fields);
+  await expect(
+    generateStream(duplex, duplexAudio, { inventory: [[duplex[0], duplex[1], association]] }),
+  ).rejects.toThrow("Unsupported realtime audio association");
+});
 
 it("emits endpointing alone for a streaming recognizer that owns its input format", async () => {
   const outputs = await generateStream(stt, endpointing);
@@ -908,6 +910,7 @@ it("validates language and provider formats alongside bounded speech speed", asy
 
 it.each([
   [{ inputTranscriptionModel: true }, { inputTranscriptionModel: "transcribe-test" }],
+  [{ createResponse: true }, { turnDetection: { ...turnDetection, createResponse: false } }],
   [{ interruptResponse: true }, { turnDetection: { ...turnDetection, interruptResponse: false } }],
 ] as const)("requires the conversation leaf to own %j", async (options, field) => {
   const source = [talk[0], talk[1], { ...talk[2], ...options }] as const;

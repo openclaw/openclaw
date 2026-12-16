@@ -1,5 +1,5 @@
---- telegram-direct-codex-message-tool.md	sha256=2bba7655f35020be83557ced52b41ec7bdb5d55cbef23170557f3df49aac6197
-+++ discord-group-codex-message-tool.md	sha256=7ea6a9e130445fd88ba1b428f22b011a5f9ff73f499498de4bfe3c182d9c5838
+--- telegram-direct-codex-message-tool.md	sha256=c881617db13aa890bd7196a1a1dd8069b922bdf7ef76ee0e7b0f13ecf6245d78
++++ discord-group-codex-message-tool.md	sha256=4d05a13da3eab97abf3c7e42eee93977beeafdde3533236667c41d566bf32ab7
 @@ -1,1 +1,1 @@
 -# Telegram Direct Codex Message Tool Turn
 +# Discord Group Codex Message Tool Turn
@@ -34,10 +34,10 @@
 +    "chars": 996,
 +    "roughTokens": 249
 @@ -250,2 +250,2 @@
--    "chars": 104281,
--    "roughTokens": 26071
-+    "chars": 102485,
-+    "roughTokens": 25622
+-    "chars": 104340,
+-    "roughTokens": 26085
++    "chars": 102544,
++    "roughTokens": 25636
 @@ -258,2 +258,2 @@
 -    "chars": 3366,
 -    "roughTokens": 842
@@ -49,10 +49,10 @@
 +    "chars": 12967,
 +    "roughTokens": 3242
 @@ -270,2 +270,2 @@
--    "chars": 115981,
--    "roughTokens": 28996
-+    "chars": 115454,
-+    "roughTokens": 28864
+-    "chars": 116040,
+-    "roughTokens": 29010
++    "chars": 115513,
++    "roughTokens": 28879
 @@ -274,2 +274,2 @@
 -    "chars": 879,
 -    "roughTokens": 220

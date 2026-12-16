@@ -88,7 +88,6 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
     runAttempt: async (params) => {
       const attempt = {
         ...(params as EmbeddedRunAttemptParams),
-        toolsAllow: params.exactToolGrant?.allow ?? params.toolsAllow,
         supportsTurnScopedToolRestrictions: harnessSupportsTurnScopedToolRestrictions(harness),
       };
       const { runEmbeddedAttempt } = await import("../embedded-agent-runner/run/attempt.js");

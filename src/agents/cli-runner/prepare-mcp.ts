@@ -2,6 +2,8 @@ import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js
 import { ensureMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-runtime.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
+import { NODE_CLAUDE_SKILLS_CAPABILITY } from "../../infra/node-claude-skill-protocol.js";
+import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   type ToolGrant,
   exactToolGrant,
@@ -10,7 +12,7 @@ import {
 } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
-import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
@@ -63,7 +65,7 @@ export async function resolveCliNativeMcpPolicy(
     workspaceDir: options.workspaceDir,
     cwd: options.cwd,
     sandboxToolPolicy: sandboxStatus.sandboxed ? sandboxStatus.toolPolicy : undefined,
-    runtimeToolAllowlist: options.runtimeToolsAllowPolicy,
+    runtimeToolAllowlist: toolGrantNames(options.runtimeToolsAllowPolicy),
     inheritRuntimeToolAllowlist: true,
   });
 }
@@ -109,7 +111,7 @@ export async function prepareCliMcpToolProjection(
   const needsSandbox =
     options.defaultMediatedToolNames?.some(isCoreCodingSurfaceToolName) ||
     grant === undefined ||
-    applyEmbeddedAttemptToolsAllow(filesystemTools, grant).length > 0;
+    applyEmbeddedToolGrant(filesystemTools, grant).length > 0;
   const sandboxStatus = needsSandbox
     ? await resolveSandboxRuntimeStatusAsync({
         cfg: options.scope.cfg,
@@ -203,7 +205,10 @@ export function resolveCliMcpToolOwnership(
       options.nodePlacement &&
       !options.skipPreparation &&
       run.disableTools !== true &&
-      run.skillLibraryAuthoring !== undefined,
+      run.skillLibraryAuthoring !== undefined &&
+      getInProcessGatewayRequestContext()
+        ?.nodeRegistry.get(run.sessionEntry?.execNode?.trim() ?? "")
+        ?.caps.includes(NODE_CLAUDE_SKILLS_CAPABILITY) !== false,
   };
 }
 

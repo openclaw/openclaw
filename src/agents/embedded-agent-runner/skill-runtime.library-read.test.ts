@@ -79,7 +79,7 @@ describe("manual library resources through embedded and host-bound reads", () =>
     "reads the pinned revision whole through $toolOwner with a $reuse snapshot without expanding model visibility",
     async ({ toolOwner, reuse }) => {
       const createTools = async (
-        options: NonNullable<Parameters<typeof createOpenClawCodingTools>[0]>,
+        options: NonNullable<Parameters<typeof createOpenClawCodingToolsInternal>[0]>,
         resources: Parameters<typeof createOpenClawCodingToolsInternal>[1],
       ) => {
         if (toolOwner === "embedded") {

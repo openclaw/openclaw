@@ -6,7 +6,6 @@ import { manifestToolPolicyNames } from "../plugins/manifest-tool-operations.js"
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import { type ToolGrant, toolGrantPolicy } from "../shared/tool-grant.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
@@ -96,7 +95,7 @@ export type ConversationCapabilityProfileParams = {
   cwd?: string;
   spawnWorkspaceDir?: string;
   sandboxToolPolicy?: SandboxToolPolicy;
-  runtimeToolAllowlist?: ToolGrant;
+  runtimeToolAllowlist?: string[];
   inheritRuntimeToolAllowlist?: boolean;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
@@ -176,7 +175,9 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     sandboxToolPolicy,
     subagentPolicy,
   ];
-  const runtimeToolPolicy = toolGrantPolicy(params.runtimeToolAllowlist);
+  const runtimeToolPolicy = params.runtimeToolAllowlist
+    ? { allow: params.runtimeToolAllowlist }
+    : undefined;
   const runtimeToolPolicyForInheritance =
     params.inheritRuntimeToolAllowlist === true ? runtimeToolPolicy : undefined;
   const runtimeToolAlsoAllowlist = uniqueStrings(

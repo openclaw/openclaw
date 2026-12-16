@@ -9,6 +9,7 @@ import {
   resolveMainSessionDelegationMode,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { listRegisteredPluginAgentPromptGuidance } from "openclaw/plugin-sdk/plugin-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexConfigValue } from "./config-layer-policy.js";
@@ -71,7 +72,6 @@ export type CodexThreadPromptContext = Pick<
   | "pluginHarnessToolPolicySafeDeniedTools"
   | "requireWorkspaceOnly"
   | "toolsAllow"
-  | "exactToolGrant"
   | "sourceReplyDeliveryMode"
   | "promptMode"
   | "extraSystemPrompt"
@@ -79,7 +79,8 @@ export type CodexThreadPromptContext = Pick<
   | "gitCoauthorPrompt"
   | "runtimePlan"
 > &
-  Partial<Pick<EmbeddedRunAttemptParams, "workspaceDir">>;
+  Partial<Pick<EmbeddedRunAttemptParams, "workspaceDir">> &
+  ToolGrantOptions;
 
 const CODEX_RUNTIME_GUIDANCE = [
   "## Codex Runtime",

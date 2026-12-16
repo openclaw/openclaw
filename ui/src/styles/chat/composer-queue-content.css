@@ -191,7 +191,8 @@
   grid-column: 1;
 }
 
-.chat-queue__grip:focus-visible {
+.chat-queue__grip:focus-visible,
+.chat-queue__edit-input:focus {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
@@ -336,11 +337,6 @@
   line-height: 1.4;
   overflow-y: hidden;
   resize: none;
-}
-
-.chat-queue__edit-input:focus {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
 }
 
 .chat-queue__error {

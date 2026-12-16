@@ -87,6 +87,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
@@ -182,6 +183,7 @@ import {
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
+import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
 import {
   captureCliRunStartTime,
   type CliReusableSession,
@@ -367,7 +369,11 @@ async function prepareCliRunContextWithinReadFence(
       ...params,
       cliToolAvailability: {
         native: params.cliToolAvailability.native,
-        openClaw: params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
+        openClaw: runtimeToolsAllowPolicy
+          ? applyEmbeddedToolGrant([{ name: "skill_library" }], runtimeToolsAllowPolicy).map(
+              ({ name }) => name,
+            )
+          : params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
       },
     };
   }
@@ -713,7 +719,7 @@ async function prepareCliRunContextWithinReadFence(
       skipPreparation: skipsTurnPrefix,
     });
   const shouldMaterializeRuntimePolicy =
-    runtimeToolsAllowPolicy !== undefined && (canUseGatewayTools || nodeWorkshopEnabled);
+    runtimeToolsAllowPolicy !== undefined && canUseGatewayTools;
   const skillLibraryAuthoring: RunCliAgentParams["skillLibraryAuthoring"] =
     resolveStableCliSkillAuthoring(
       params.sessionKey,
@@ -789,7 +795,7 @@ async function prepareCliRunContextWithinReadFence(
     ? await mcp.prepareCliMcpToolProjection(params, {
         agentId: workspaceResolution.agentId,
         context: mcpContextBase,
-        runtimeToolsAllowPolicy,
+        runtimeToolsAllowPolicy: nodeClaudePlacement ? undefined : runtimeToolsAllowPolicy,
         defaultMediatedToolNames: hostOwnedTools,
         resources: callerToolAuthorityResources,
         policySessionKey,
@@ -835,11 +841,7 @@ async function prepareCliRunContextWithinReadFence(
       ...params,
       cliToolAvailability: {
         native: params.cliToolAvailability?.native ?? [],
-        openClaw: nodeClaudePlacement
-          ? hookFilteredProjectedTools
-              .filter((tool) => tool.name === "skill_library")
-              .map((tool) => tool.name)
-          : hookFilteredProjectedTools.flatMap(toolPolicyNames),
+        openClaw: hookFilteredProjectedTools.flatMap(toolPolicyNames),
       },
     };
   }
@@ -915,6 +917,12 @@ async function prepareCliRunContextWithinReadFence(
   const promptToolNames = bundleMcpEnabled
     ? projectedToolNames
     : promptTools.map((tool) => tool.name);
+  const nativeFileTools = hasBootstrapFileAccess
+    ? (params.cliToolAvailability?.native ?? ["read", "write"])
+        .filter((name) => isCliNativeToolCallable(params, name, backendResolved))
+        .map(normalizeCliToolName)
+        .filter((name) => ["read", "write", "edit", "apply_patch"].includes(name))
+    : [];
   const cliMcpSchemaHash =
     bundleMcpEnabled &&
     !nodeExec &&
@@ -1460,6 +1468,7 @@ async function prepareCliRunContextWithinReadFence(
             sourcePath: openClawReferences.sourcePath ?? undefined,
             skillsPrompt: preparedSkills.prompt,
             tools: promptTools,
+            capabilityToolNames: [...promptToolNames, ...nativeFileTools],
             contextFiles,
             bootstrap: bootstrapRouting,
             bootstrapTruncationNotice,

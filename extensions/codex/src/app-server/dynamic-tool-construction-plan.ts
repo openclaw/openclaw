@@ -5,9 +5,11 @@ import type {
 import { runWithCronCreatorAuthorityCapabilityResolver } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isCodexPairedNodeRemoteExecPlacementSandbox } from "./config.js";
 
-type OpenClawCodingToolsOptions = Parameters<
-  NonNullable<EmbeddedRunAttemptParamsV2["hostCapabilities"]["createToolSurfaceAsync"]>
->[0];
+type OpenClawCodingToolsOptions = NonNullable<
+  Parameters<
+    (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"]
+  >[0]
+>;
 type OpenClawSandboxContext = Awaited<ReturnType<typeof resolveSandboxContext>>;
 
 export function createCodexHostToolSurface(

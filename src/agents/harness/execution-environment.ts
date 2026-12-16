@@ -14,9 +14,9 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   type ToolGrant,
+  isExactToolGrant,
   readToolGrant,
   toolGrantNames,
-  toolGrantPolicy,
 } from "../../shared/tool-grant.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
@@ -343,7 +343,9 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     modes.sandboxMode === "off" &&
     !params.disableTools &&
     (grant === undefined ||
-      (toolGrantNames(grant).length > 0 && !toolPolicyRestrictsTools(toolGrantPolicy(grant)))) &&
+      (!isExactToolGrant(grant) &&
+        grant.length > 0 &&
+        !toolPolicyRestrictsTools({ allow: grant }))) &&
     !params.scheduledToolPolicy?.execTarget?.ask &&
     !params.swarmCollector;
   const nativeRuntimeConsent =

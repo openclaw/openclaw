@@ -1033,11 +1033,6 @@ export function inspectDatabaseWorkerBoundaries(
             !handledImports.has(node.parent) &&
             !selectsImportMember(node.parent))) &&
         !declarationNames.has(node) &&
-        !(
-          ts.isFunctionDeclaration(node.parent) &&
-          !node.parent.body &&
-          node.parent.name === node
-        ) &&
         !handledImportBindings.has(node) &&
         !declarations.has(node.parent) &&
         !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&

@@ -48,9 +48,7 @@ export function attachToolAllowlistIntersection(
 export function readToolAllowlistIntersection(
   toolsAllow: ToolGrant<readonly string[]>,
 ): readonly string[][] | undefined {
-  if (isExactToolGrant(toolsAllow)) {
-    return undefined;
-  }
+  if (isExactToolGrant(toolsAllow)) return undefined;
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
 }
 

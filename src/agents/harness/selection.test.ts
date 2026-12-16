@@ -1866,23 +1866,7 @@ describe("runAgentHarnessAttempt", () => {
   });
 
   it("passes partial conversation policy to harnesses that enforce it exactly", async () => {
-    const received: Array<{
-      conversationToolPolicy: EmbeddedRunAttemptParams["conversationToolPolicy"];
-      pluginHarnessToolPolicyRestricted: boolean | undefined;
-      pluginHarnessToolPolicyScope: EmbeddedRunAttemptParams["pluginHarnessToolPolicyScope"];
-      toolsAllow: string[] | undefined;
-      exactToolGrant?: { mode: "exact"; allow: string[] };
-    }> = [];
-    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (attempt) => {
-      received.push({
-        conversationToolPolicy: attempt.conversationToolPolicy,
-        pluginHarnessToolPolicyRestricted: attempt.pluginHarnessToolPolicyRestricted,
-        pluginHarnessToolPolicyScope: attempt.pluginHarnessToolPolicyScope,
-        toolsAllow: attempt.toolsAllow,
-        exactToolGrant: attempt.exactToolGrant,
-      });
-      return createAttemptResult("codex");
-    });
+    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));
     registerHarness({
       conversationToolPolicySupport: "exact",
       supports: (ctx) =>
@@ -1898,7 +1882,7 @@ describe("runAgentHarnessAttempt", () => {
       });
     }
 
-    expect(received).toEqual([
+    expect(runAttempt.mock.calls.map(([attempt]) => attempt)).toMatchObject([
       {
         conversationToolPolicy: { deny: ["exec"] },
         pluginHarnessToolPolicyRestricted: true,

@@ -40,10 +40,10 @@ import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  shouldCreateBundleLspRuntimeForAttempt,
-  shouldCreateBundleMcpRuntimeForAttempt,
-} from "./attempt-tool-construction-plan.js";
+  applyEmbeddedToolGrant,
+  shouldCreateBundleLspRuntimeForGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "./attempt-tool-grant.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -61,7 +61,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const {
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
-    effectiveToolsAllow,
+    effectiveToolsAllow: runtimeAllow,
     fixedListing,
     inheritedToolAllowlist,
     childToolPolicyCapture,
@@ -108,6 +108,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     runtimeCapabilityProfile.policy.globalPolicy?.deny?.some((name) => name.trim() === "*") !==
       true;
   const participationCeiling = readRunOperatorAuthority(params.attempt)?.participationCeiling;
+  const effectiveToolsAllow = params.attempt.exactToolGrant ?? runtimeAllow;
   let clientTools = auxiliaryToolsEnabled ? params.attempt.clientTools : undefined;
   if (clientTools && effectiveToolsAllow) {
     const matchesRuntime = createRuntimeToolMatcher(effectiveToolsAllow);
@@ -160,7 +161,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     });
     return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
   };
-  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
+  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForGrant({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
@@ -229,7 +230,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   let bundleLspRuntime: Awaited<ReturnType<typeof createBundleLspToolRuntime>> | undefined;
   try {
     phases.mark("attempt.bundle-tools.lsp");
-    const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
+    const bundleLspEnabled = shouldCreateBundleLspRuntimeForGrant({
       toolsEnabled: auxiliaryToolsEnabled,
       toolsAllow: bundleLspAllow,
     });
@@ -248,7 +249,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       : undefined;
     phases.mark("attempt.bundle-tools.policy");
     const applyRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
-      applyEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
+      applyEmbeddedToolGrant(bundleTools, effectiveToolsAllow, {
         toolMeta: (tool) => getPluginToolMeta(tool),
       });
     const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
@@ -312,7 +313,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       if (childToolPolicyCapture?.refresh || inheritedToolAllowlist?.length) {
         const finalTools = [
           ...executable,
-          ...applyEmbeddedAttemptToolsAllow(
+          ...applyEmbeddedToolGrant(
             toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
             effectiveToolsAllow,
           ),

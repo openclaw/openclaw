@@ -193,6 +193,7 @@ type EmbeddedRunAttemptParamsBase = Omit<
   | "thinkingExplicit"
   | "admittedRunContext"
   | "disableToolSearch"
+  | "exactToolGrant"
   | "sessionReadScopeKey"
   | "blindPrompt"
   | "authoredContextTokenCap"

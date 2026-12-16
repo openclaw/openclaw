@@ -104,6 +104,7 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "thinkingExplicit"
   | "admittedRunContext"
   | "disableToolSearch"
+  | "exactToolGrant"
   | "sessionReadScopeKey"
   | "blindPrompt"
   | "assistantErrorTranscript"

@@ -1,9 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { TestContext } from "vitest";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  resolveEmbeddedAttemptToolConstructionPlan,
-} from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+  applyEmbeddedToolGrant,
+  resolveHostToolConstructionPlan,
+} from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createEmbeddedRunProgressController } from "../../agents/embedded-agent-runner/run/progress-controller.js";
@@ -12,7 +12,7 @@ import { resolveAttemptWorkspaceSandbox } from "../../agents/workspace-sandbox.j
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { recordSessionStateEventAsync } from "../../sessions/session-state-events.js";
-import { projectToolGrant } from "../../shared/tool-grant.js";
+import { projectToolGrant, isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   withOpenClawTestState,
@@ -78,8 +78,9 @@ export function runEventFixture(
 }
 
 export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
-  const { runtimeToolAllowlist, ...context } = buildEmbeddedAttemptToolRunContext({
+  const context = buildEmbeddedAttemptToolRunContext({
     ...params,
+    toolsAllow: toolGrantNames(params.toolsAllow),
     fastMode: createEmbeddedRunProgressController({
       attempt: params,
       startedAtMs: Date.now(),
@@ -89,11 +90,10 @@ export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
       params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
   });
   return {
-    runtimeToolAllowlist,
-    surface: {
-      ...context,
-      runtimeToolAllowlist: Array.isArray(runtimeToolAllowlist) ? runtimeToolAllowlist : undefined,
-    },
+    runtimeToolAllowlist: isExactToolGrant(params.toolsAllow)
+      ? params.toolsAllow
+      : context.runtimeToolAllowlist,
+    surface: context,
   };
 }
 
@@ -138,10 +138,10 @@ export async function openEventToolHost(
     "managed tool surface",
   );
   const toolRunContext = buildEventToolRunContext(params);
-  const construction = resolveEmbeddedAttemptToolConstructionPlan({
+  const construction = resolveHostToolConstructionPlan({
     toolsAllow: toolRunContext.runtimeToolAllowlist,
   });
-  const tools = applyEmbeddedAttemptToolsAllow(
+  const tools = applyEmbeddedToolGrant(
     createToolSurface({
       ...toolRunContext.surface,
       config: params.config,

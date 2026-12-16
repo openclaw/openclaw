@@ -1,6 +1,6 @@
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
-import type { ArrayCodingToolsOptions, PluginCodingToolsOptions } from "./agent-tools.options.js";
+import type { PluginCodingToolsOptions } from "./agent-tools.options.js";
 import { prepareCodingToolAssembly } from "./agent-tools.preparation-sync.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { resolveSessionToolListingClientCaps } from "./openclaw-tools.client-caps.js";
@@ -26,8 +26,6 @@ export function createOpenClawCodingToolsInternal(
 }
 
 /** @deprecated Use createOpenClawCodingToolsAsync to prepare policy through the worker. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
-export function createOpenClawCodingTools(options?: PluginCodingToolsOptions): AnyAgentTool[];
-export function createOpenClawCodingTools(options?: ArrayCodingToolsOptions): AnyAgentTool[];
 export function createOpenClawCodingTools(options?: PluginCodingToolsOptions): AnyAgentTool[] {
   warnPluginSdkDeprecation({
     family: "tool-surface",
