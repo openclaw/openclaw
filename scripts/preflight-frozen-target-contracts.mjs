@@ -43,6 +43,7 @@ const workflowToolingClosure = [
   "scripts/lib/direct-run.mjs",
   "scripts/lib/plugin-prerelease-test-plan.mts",
   "scripts/plan-targeted-docker-lane-groups.mjs",
+  "scripts/lib/update-compat-contract.mjs",
   "scripts/lib/numeric-options.mjs",
 ];
 const maxRecordBytes = 256 * 1024;
@@ -514,8 +515,6 @@ async function planWorkflowAdmission(input) {
   }
   if (possibleLanes.some(isUpdateFirstHopCompatLane)) {
     if (input.workflow === "reusable") {
-      const path = "scripts/lib/update-compat-contract.mjs";
-      verifyToolingFile(path, Buffer.from(required(verified.source, path)));
       sourcePaths.add("package.json");
     }
     sourcePaths.add("scripts/lib/update-compat-inventory.json");
