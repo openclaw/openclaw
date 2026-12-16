@@ -65,10 +65,20 @@ any call outside the participant's tool list. Under Node, or when the selected
 QuickJS executor is unavailable, participant turns run without Code Mode, and
 the session owner's turns keep it.
 
+The **Remote access** page warns when guests of a role would lose Code Mode. It
+names each agent whose participant turns run without it, and why: the agent uses
+the Node executor, or QuickJS is selected but cannot load. Administrators can
+choose **Switch to QuickJS…** to set
+`agents.entries.<agent>.tools.codeMode.executor` to `quickjs` for the listed
+agents. The switch leaves Code Mode activation unchanged. After the change the
+page checks again and keeps the warning, with the reason, if QuickJS still
+cannot load.
+
 ## Set the executor
 
 In the web interface, open **Settings → Agents & Tools → Labs** and use
 **Code Mode executor** to choose **Node.js (default)** or **QuickJS (isolated)**.
+QuickJS also lets invited guests use Code Mode.
 Activation and executor selection are separate:
 choosing an executor does not enable Code Mode.
 
