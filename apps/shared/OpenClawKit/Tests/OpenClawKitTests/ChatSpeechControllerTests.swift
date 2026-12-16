@@ -155,7 +155,10 @@ struct ChatSpeechControllerTests {
 
     @Test func `capture starting during synthesis cancels playback`() async {
         let synthesis = AsyncStream<Void>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
         let harness = SpeechHarness { _ in
+            started.continuation.yield()
+            started.continuation.finish()
             for await _ in synthesis.stream {}
             return OpenClawChatSpeechClip(data: Data([3]), mimeType: nil)
         }
@@ -163,8 +166,14 @@ struct ChatSpeechControllerTests {
         let capture = Capture()
         let messageID = UUID()
 
+        defer {
+            synthesis.continuation.finish()
+            harness.controller.stop()
+        }
         harness.controller.toggle(messageID: messageID, text: "Hello", playbackAllowed: { !capture.isActive })
         #expect(harness.controller.phase == .preparing(messageID))
+        var starts = started.stream.makeAsyncIterator()
+        _ = await starts.next()
         capture.isActive = true
         synthesis.continuation.finish()
 
