@@ -102,8 +102,12 @@ async function startAdvisor(
   const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
     | Hook
     | undefined;
-  const admit = (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") =>
-    beforeReply?.({}, { sessionKey, runId, trigger });
+  const admit = (
+    runId = "run-1",
+    trigger = "user",
+    sessionKey = "agent:main:main",
+    inputProvenance?: { kind: string },
+  ) => beforeReply?.({}, { sessionKey, runId, trigger, inputProvenance });
   const startRun = async (runId?: string, trigger?: string) => {
     await admit(runId, trigger);
     await send("lifecycle", "start", {}, undefined, runId);
@@ -425,4 +429,15 @@ it("keeps tool calls made during a review that the run end cancels", async () =>
   await review;
   await run.startRun("next");
   await run.tool(2, "next");
+});
+
+it("continues the task when a subagent completion arrives as a user turn", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.admit("announce", "user", "agent:main:main", { kind: "inter_session" });
+  await run.send("lifecycle", "start", {}, undefined, "announce");
+  await run.flush();
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledOnce();
 });

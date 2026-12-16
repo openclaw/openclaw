@@ -255,13 +255,18 @@ export default definePluginEntry({
       "before_agent_reply",
       (_event, ctx) => {
         if (ctx.sessionKey && ctx.runId) {
+          // Subagent and other session handoffs run as user turns; they continue the task.
+          const handoff =
+            ctx.inputProvenance !== undefined && ctx.inputProvenance.kind !== "external_user";
           api.runContext.setRunContext({
             runId: ctx.runId,
             namespace: RUN_CONTEXT_NAMESPACE,
             value:
-              ctx.trigger === "user"
-                ? { sessionKey: ctx.sessionKey, startedAt: Date.now() }
-                : { sessionKey: ctx.sessionKey, skip: true },
+              ctx.trigger !== "user"
+                ? { sessionKey: ctx.sessionKey, skip: true }
+                : handoff && sessions.has(ctx.sessionKey)
+                  ? { sessionKey: ctx.sessionKey }
+                  : { sessionKey: ctx.sessionKey, startedAt: Date.now() },
           });
         }
       },

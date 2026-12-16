@@ -37,8 +37,9 @@ permissions. If the run already ended, the correction is dropped. When the agent
 is on track, nothing happens.
 
 Each review is an extra model call on the session's model. With the default
-`everyToolCalls: 0`, that is at most one per `everyMinutes` of work in a run.
-Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
+`everyToolCalls: 0`, that is about one per `everyMinutes` of a task. A review
+cancelled because its run ended is retried when work resumes, so a task whose
+runs are all very short can start several reviews in a row. Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
 and more often. A review that misses the provider cache
 processes the whole conversation again, which on a long session can be hundreds
 of thousands of tokens.
@@ -82,7 +83,8 @@ Behavior and limits:
   message.
 
 - User-triggered runs are reviewed, including subagent runs, each in its own
-  session. Heartbeat and cron runs are not, but subagents they spawn are, like
+  session. A subagent's completion reaching its parent continues the parent's
+  task rather than starting a new one. Heartbeat and cron runs are not, but subagents they spawn are, like
   any other subagent. A heartbeat run does not end or restart the task.
 - After a correction steers a run, later reviews in that task are told what was
   already said and stay quiet unless they find a different problem.
