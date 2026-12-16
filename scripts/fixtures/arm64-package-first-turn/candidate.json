@@ -1,30 +1,34 @@
 {
   "schema": 1,
   "repository": "openclaw/openclaw",
-  "commit": "ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d",
+  "commit": "4910d1510d1a4c15e14460db1062933ba435b2ba",
   "version": "2026.12.12",
-  "buildId": "2026.12.12-ffcdbb337bef-2026-12-16T13-36-55.513Z",
+  "buildId": "2026.12.12-4910d1510d1a-2026-12-16T15-47-23.357Z",
   "buildInfo": {
     "version": "2026.12.12",
-    "commit": "ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d",
-    "builtAt": "2026-12-16T13:36:55.513Z",
+    "commit": "4910d1510d1a4c15e14460db1062933ba435b2ba",
+    "builtAt": "2026-12-16T15:47:23.357Z",
     "modelCatalogUpdatedAt": "2026-12-16T09:56:59.000Z",
-    "buildId": "2026.12.12-ffcdbb337bef-2026-12-16T13-36-55.513Z"
+    "buildId": "2026.12.12-4910d1510d1a-2026-12-16T15-47-23.357Z"
   },
-  "tgzSha256": "1bc4c5f349bd49c6a2ef1209f1cadefcc33812ef06dd57671ebed7b7f3fc8fac",
-  "tgzBytes": 155336382,
+  "tgzSha256": "5b58c7c69e6a5298bea371a7f08b04a437838a4daa9ef3c635cf29380085269b",
+  "tgzBytes": 155384420,
   "producer": {
-    "runId": 49808851900,
+    "runId": 49836202018,
     "runAttempt": 1,
-    "artifactId": 17007196929,
-    "artifactName": "package-under-test-49808851900-1",
-    "artifactDigest": "sha256:de57a767f9a4abdebb6cbb375a75d4d639470c0833e3622cd320173739bebfed",
-    "artifactBytes": 155337168,
-    "url": "https://github.com/openclaw/openclaw/actions/runs/49808851900"
+    "artifactId": 17019052586,
+    "artifactName": "package-under-test-49836202018-1",
+    "artifactDigest": "sha256:fd081b7045a9a1986b5430bbe2c9500ed4070ddcb02950b617117c4e05747616",
+    "artifactBytes": 155385194,
+    "url": "https://github.com/openclaw/openclaw/actions/runs/49836202018",
+    "toolingCommit": "cf4660edf4a678afbebe69c3a7b495bbc337d876",
+    "packageFileName": "openclaw-current.tgz"
   },
   "requiredAncestors": [
     "a702c827f433a6be030ded86f8a1e0028b4b6eb4",
-    "baeb8b1f1c3eef63ee2c18e665eeb3b3775d72d1"
+    "baeb8b1f1c3eef63ee2c18e665eeb3b3775d72d1",
+    "56b2108db3e81a900fbcd31dd4dff83388076e2e",
+    "4910d1510d1a4c15e14460db1062933ba435b2ba"
   ],
   "requiredFiles": [
     "dist/entry.js",
@@ -38,19 +42,19 @@
   "packagedFiles": {
     "dist/entry.js": {
       "bytes": 13641,
-      "sha256": "28e7d937d2c3a04c090e334012b07cff09e55e9b5d055c79fe2e2b094c40f33f"
+      "sha256": "1f34ae28b1ceedbd39ac9b2645dd0eb9b9a42166d3a02b4e8973439d58b95267"
     },
     "dist/control-ui/index.html": {
-      "bytes": 59087,
-      "sha256": "a868edeaac2502a79e2e9a25f9d43bf13b1edf01d7c2f33e10d271dd7f96470c"
+      "bytes": 59046,
+      "sha256": "579d94771055a877ca5d0f3d4ee2b7219e21ba76e2386dbfd2934df733c6a954"
     },
     "dist/extensions/openai/index.js": {
       "bytes": 3385,
-      "sha256": "62bc250c0b0d0ba74903bc782cf18b33f7dcf0bcd1586f16904e72d432f032c4"
+      "sha256": "63fb1d27dfd3dfce8ff2ff2b6da430555745a88e7eb0b00b94ccadebeed36c16"
     },
     "dist/extensions/openai/model-catalog-config.js": {
       "bytes": 374,
-      "sha256": "8ae1bfd6d41733b155c16bfe28928b2fbd47227fb32634db310a7f53a1a27c63"
+      "sha256": "5d5feadc125cd39607a33973ab12d752befde4fd52f326cb3945785b1f46ad31"
     },
     "dist/extensions/openai/provider-discovery.js": {
       "bytes": 367,
@@ -58,18 +62,19 @@
     },
     "dist/infra/sqlite-store.worker.js": {
       "bytes": 21751,
-      "sha256": "377d548c9369484a0241a5b1eeab6b40ecb42f30b61a5fd694ea3e216d31ed2c"
+      "sha256": "dbfd500a59ae0635acbdfee52b0489ce25957f1e349e5dca07d4555eb4ddfbd9"
     },
     "dist/infra/sqlite-readonly-location.worker.js": {
       "bytes": 24944,
-      "sha256": "c8be167868bc2a209d4b441f3ac7e3804c13af5d52128ccaf1f8954d06136b7c"
+      "sha256": "324cec31e95721e33328cfb59cb7b6378ecc99f603a6225a27cf2988a5831f8d"
     }
   },
   "comparison": {
-    "productPr": "https://github.com/openclaw/openclaw/pull/224877",
-    "finalCommit": "30bb95d49e5e50f35a2c673027d6f6e3cd00dc01",
-    "finalDelta": "Only src/cli/update-cli.option-collisions.test.ts and src/cli/update-dry-run-state.process.test.ts differ from the packaged commit.",
-    "priorPackageCommit": "b58f0f72d0c6044a357b19d15d00193b62857ff9",
-    "limitation": "Intervening unrelated source changes prevent an isolated performance comparison."
+    "productPr": "https://github.com/openclaw/openclaw/pull/224975",
+    "finalCommit": "4910d1510d1a4c15e14460db1062933ba435b2ba",
+    "finalDelta": "The package source is the exact merged fourth-fix commit.",
+    "priorPackageCommit": "ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d",
+    "limitation": "Intervening unrelated source changes prevent an isolated performance comparison.",
+    "fixtureBase": "8169859dc6d500c3a05ca4c8c7ef92c851f16205"
   }
 }
