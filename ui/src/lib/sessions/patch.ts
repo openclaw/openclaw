@@ -84,6 +84,15 @@ export type SessionPatchOptions = {
 export type SessionPatchResult = SessionsPatchResult & { listRefreshError?: string };
 export type SessionPatchOutcome = SessionPatchResult | { queued: true };
 
+export function isPlacementExpectation(field: string) {
+  return (
+    field === "expectedSidebarRoot" ||
+    field === "expectedSidebarParentKey" ||
+    field === "expectedArchived" ||
+    field === "expectedCategory"
+  );
+}
+
 export function isSessionDeferredPatch(patch: Record<string, unknown>): boolean {
   const fields = Object.keys(patch);
   return (
@@ -91,7 +100,11 @@ export function isSessionDeferredPatch(patch: Record<string, unknown>): boolean 
     (fields.length > 0 &&
       fields.every(
         (field) =>
-          field === "label" || field === "icon" || field === "color" || field === "category",
+          field === "label" ||
+          field === "icon" ||
+          field === "color" ||
+          field === "category" ||
+          (patch.category !== undefined && isPlacementExpectation(field)),
       ))
   );
 }

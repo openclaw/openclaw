@@ -448,9 +448,8 @@ export async function createSessionGroup(
         session,
         {
           category: name,
-          ...(needsGroupPromotion(session)
-            ? { ...expectedSessionPlacement(session), sidebarRoot: true }
-            : {}),
+          ...expectedSessionPlacement(session),
+          ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}),
         },
         scope,
         { onConfirmed: () => deps.pruneSidebarSessionEntry(session.key) },
@@ -505,9 +504,8 @@ export async function assignSessionCategory(
     currentSession,
     {
       category,
-      ...(needsGroupPromotion(currentSession)
-        ? { ...expectedSessionPlacement(currentSession), sidebarRoot: true }
-        : {}),
+      ...expectedSessionPlacement(currentSession),
+      ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}),
     },
     scope,
     { onConfirmed: unpin },

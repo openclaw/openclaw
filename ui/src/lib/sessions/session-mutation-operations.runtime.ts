@@ -12,11 +12,12 @@ import {
   type SessionCreateParams,
   type SessionCreateRequestOptions,
 } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  isPlacementExpectation,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import { resolveSessionCreateParams } from "./session-create-params.ts";
@@ -249,12 +250,7 @@ export async function runSessionPatch(
       options.expectedSessionId === pendingTarget.sessionId &&
       patchParams.sidebarRoot === true &&
       Object.keys(patchParams).every(
-        (field) =>
-          field === "sidebarRoot" ||
-          field === "expectedSidebarRoot" ||
-          field === "expectedSidebarParentKey" ||
-          field === "expectedArchived" ||
-          field === "expectedCategory",
+        (field) => field === "sidebarRoot" || isPlacementExpectation(field),
       )
     ) {
       const roots = (owner.placement.roots ??= createRootPreviews(host, owner.placement));

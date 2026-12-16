@@ -255,7 +255,13 @@ describe("AppSidebar section reordering", () => {
     await waitForFast(() =>
       expect(harness.patch).toHaveBeenCalledWith(
         "agent:main:group-0",
-        { category: null },
+        {
+          category: null,
+          expectedArchived: false,
+          expectedCategory: "Done",
+          expectedSidebarParentKey: null,
+          expectedSidebarRoot: false,
+        },
         { agentId: "main", expectedSessionId: "session:agent:main:group-0" },
       ),
     );

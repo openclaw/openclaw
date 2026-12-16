@@ -203,7 +203,7 @@ export async function patchSessionRows(
         ...(row.sessionId ? { expectedSessionId: row.sessionId } : {}),
         ...(patch.archived === true
           ? row.archiveGuard
-          : patch.sidebarRoot === true
+          : patch.category !== undefined || patch.sidebarRoot === true
             ? expectedSessionPlacement(row)
             : {}),
       })),
