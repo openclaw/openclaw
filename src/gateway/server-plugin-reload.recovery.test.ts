@@ -953,10 +953,30 @@ it("starts the first configured capture and resumes it on re-enable", async ({ s
       const store = new TranscriptsStore(path.join(stateDir, "transcripts"), {
         env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
       });
-      await original.onUtterance({ text: "Before disable", final: true });
-
       const disabled = { ...config, transcripts: { ...config.transcripts, enabled: false } };
-      await fixture.reload(disabled, [], ["transcripts.enabled"]);
+      const owner = activeSessions.get(original.session.sessionId);
+      assert(owner);
+      using persist = vi.spyOn(TranscriptsStore.prototype, "writeSession");
+      const appended = vi.fn();
+      const release = createDeferredCore();
+      const hold = owner.appends.run(() => release.promise);
+      const speech = Promise.resolve(
+        original.onUtterance({ text: "Before disable", final: true }),
+      ).then(appended);
+      const disabling = fixture.reload(disabled, [], ["transcripts.enabled"]);
+      const reload = observeSettlement(disabling);
+      try {
+        await vi.waitFor(() => expect(owner.phase).toBe("terminal"));
+        expect(reload.state.settled).toBe(false);
+      } finally {
+        release.resolve();
+        await Promise.all([hold, speech, disabling]);
+      }
+      expect(persist.mock.calls[0]?.[0]).toMatchObject({
+        sessionId: original.session.sessionId,
+        stoppedAt: expect.any(String),
+      });
+      expect(appended).toHaveBeenCalledBefore(persist);
       expect(provider.unwatch).toHaveBeenCalledOnce();
       expect(provider.stop).toHaveBeenCalledOnce();
       expect(provider.watches).toHaveLength(1);
