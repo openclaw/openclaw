@@ -154,7 +154,7 @@ function addressRecord(value: SessionActorMemoryConversationAddress): Conversati
     lastSeenAt,
   } = value;
   return { ...identity, target: deliveryTarget, firstSeenAt, lastSeenAt,
-    ...(metadata?.threadSource === "imported" ? { importedThread:true } : {}),
+    ...(metadata?.threadSource === "imported" || metadata?.threadSource === "observed" ? { threadSource:metadata.threadSource } : {}),
   };
 }
 

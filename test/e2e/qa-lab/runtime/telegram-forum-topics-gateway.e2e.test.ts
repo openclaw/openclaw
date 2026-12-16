@@ -55,8 +55,13 @@ test("a Telegram topic keeps its address through operator actions and a General 
             idempotencyKey: `forum-${++request}`,
           });
         const to = String(chat.id);
+        const catalog = () => gateway.call("conversations.list", {agentId:"qa"});
+        const scoped = expect.objectContaining({channel:"telegram",accountId:"proof",threadId:"77"});
+        expect(await catalog()).not.toMatchObject({conversations:expect.arrayContaining([scoped])});
         const created = await act("topic-create", { to, name: "Builds" });
         expect(created).toMatchObject({ ok: true, topicId: 77 });
+        expect(created).not.toHaveProperty("threadDiscoveryWarning");
+        expect(await catalog()).toMatchObject({conversations:expect.arrayContaining([scoped])});
         const list = () =>
           gateway.call("conversations.list", {
             agentId: "qa",
@@ -83,6 +88,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
         await act("thread-delete",{...topic,confirmDelete:"proof:-1001:topic:77"});
         const remaining = await list() as { conversations: {target: string}[] };
         expect(remaining.conversations.map(row=>row.target)).not.toContain(topic.to);
+        expect(await catalog()).toMatchObject({conversations:expect.arrayContaining([scoped])});
         const importBatch = (apply:boolean, id="78") => gateway.call("conversations.list",{
           agentId:"qa", channel:"telegram", threads:{accountId:"proof",parent:to,
             import:{apply,entries:[{id,name:"Archive"},{id},{id:"79"}]}}

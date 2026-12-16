@@ -35,7 +35,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { runGatewayConversationList } from "./conversation-list.js";
+import { registerConfirmedThread, runGatewayConversationList } from "./conversation-list.js";
 
 function outboundRoute(
   channel: string,
@@ -220,6 +220,32 @@ describe("runGatewayConversationList", () => {
       ]);
     },
   );
+
+  it("registers a confirmed native thread with its eligible owner before any listing",async()=>{
+    const fixture = directoryFixture("reef",{},async ({target})=>({...outboundRoute("reef",target),threadId:"12"}),"capture");
+    const input={
+      agentId:"main", accountId:"default", config:{},
+      plugin:createChannelTestPluginBase({id:"reef"}),
+      entry:{id:"chat/12",kind:"user" as const,threadId:"12",name:"Builds"},
+      assertCurrent:vi.fn(),
+    };
+    await expect(registerConfirmedThread({...input,entry:{...input.entry,threadId:"13"}})).rejects.toThrow(/original address/);
+    await expect(registerConfirmedThread({...input, config:{
+      agents:{entries:{main:{},other:{}}},
+      bindings:[{type:"route",agentId:"other",match:{channel:"reef",accountId:"default"}}],
+    }})).rejects.toThrow(/does not own/);
+    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+    await registerConfirmedThread(input);
+    expect(fixture.discovered).toMatchObject([{
+      deliveryTarget:"chat/12",threadId:"12",accountId:"default",metadata:{threadSource:"observed"},label:"Builds",
+    }]);
+    expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledWith(
+      expect.anything(),expect.anything(),expect.any(Number),expect.any(Function),
+      {query:{conversationRef:fixture.discovered[0]?.conversationRef},preserveExisting:true},
+    );
+    input.assertCurrent.mockImplementationOnce(()=>{}).mockImplementationOnce(()=>{}).mockImplementation(()=>{throw new Error("owner changed")});
+    await expect(registerConfirmedThread(input)).rejects.toThrow("owner changed");
+  });
 
   it("previews scoped imports without registration and checks every address before applying", async () => {
     const onRegistered = vi.fn(async () => {});

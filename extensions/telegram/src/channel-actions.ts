@@ -36,7 +36,8 @@ import {
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
-import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
+import { normalizeTelegramChatId, parseTelegramTarget, telegramThreadParent } from "./targets.js";
+import { buildTelegramConversationId } from "./topic-conversation.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
 
@@ -130,6 +131,51 @@ export function telegramMessageToolHints({
       ]
     : [];
 }
+
+export const resolveConfirmedTelegramThread: NonNullable<NonNullable<ChannelPlugin["threading"]>["resolveConfirmedThread"]> =
+  ({action, params, result}) => {
+    const value = asNonArrayRecord(result);
+    if (value?.ok !== true || typeof value.chatId !== "string") {
+      return undefined;
+    }
+    const chatId = normalizeTelegramChatId(value.chatId);
+    if (!chatId || chatId === "0") {
+      return undefined;
+    }
+    let id: number | undefined;
+    let inbox = false;
+    if (action === "send") {
+      const target = readStringValue(params.to) ?? readStringValue(params.target);
+      if (!target) {
+        return undefined;
+      }
+      const parsed = parseTelegramTarget(target);
+      const embedded = parsed.messageThreadId ?? parsed.directMessagesTopicId;
+      const separate = parseStrictPositiveInteger(params.messageThreadId ?? params.threadId);
+      id = embedded ?? separate;
+      if (parsed.chatId !== chatId || (separate && separate !== id) ||
+        parseStrictPositiveInteger(asNonArrayRecord(value.receipt)?.threadId) !== id) {
+        return undefined;
+      }
+      inbox = parsed.directMessagesTopicId !== undefined;
+    } else if (action === "topic-create") {
+      id = parseStrictPositiveInteger(value.topicId);
+    } else if (action === "topic-edit") {
+      id = parseStrictPositiveInteger(value.messageThreadId);
+    } else if (isTelegramThreadControl(action)) {
+      id = parseStrictPositiveInteger(value.threadId);
+    }
+    if (!id) {
+      return undefined;
+    }
+    const direct = !chatId.startsWith("-");
+    return {
+      kind: direct ? "user" : "group",
+      id: buildTelegramConversationId({chatId, thread:{id,scope:inbox ? "direct-messages" : direct ? "dm" : "forum"}}),
+      threadId: String(id),
+      name: readStringValue(value.name),
+    };
+  };
 
 export const telegramThreadOperations = {
   create: "topic-create",

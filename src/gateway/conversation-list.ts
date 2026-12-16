@@ -5,6 +5,7 @@ import type {
 import { resolveChannelAccount } from "../channels/account-resolution.js";
 import type { ChannelThreadListing } from "../channels/plugins/types.adapters.js";
 import type { ChannelDirectoryEntry } from "../channels/plugins/types.core.js";
+import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   buildConversationIdentity,
   type ConversationIdentity,
@@ -27,6 +28,87 @@ import {
 } from "./conversation-route-ownership.js";
 
 const log = createSubsystemLogger("gateway/conversations");
+
+type DirectoryScope = {
+  config: OpenClawConfig;
+  agentId: string;
+  plugin: AnyChannelPlugin;
+  accountId: string;
+};
+
+async function resolveDirectoryIdentity(
+  params: DirectoryScope,
+  entry: ChannelDirectoryEntry,
+  threadSource?: "imported" | "observed",
+) {
+  const { plugin, accountId } = params;
+  const target = entry.id.trim();
+  const display = entry.name?.trim() || entry.handle?.trim() || undefined;
+  const route = await resolveOutboundSessionRoute({
+    cfg: params.config,
+    channel: plugin.id,
+    plugin,
+    agentId: params.agentId,
+    accountId,
+    target,
+    resolvedTarget: {
+      to: target,
+      kind: entry.kind,
+      ...(display ? { display } : {}),
+      source: "directory",
+      resolutionSource: "directory",
+    },
+  });
+  if (!route) {
+    return null;
+  }
+  return buildConversationIdentity({
+    channel: plugin.id,
+    accountId,
+    kind: route.chatType,
+    peerId: route.from,
+    deliveryTarget: route.to,
+    ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),
+    ...(route.peer.kind === "direct"
+      ? { nativeDirectUserId: route.peer.id }
+      : { nativeChannelId: route.peer.id }),
+    ...(display ? { label: display } : {}),
+    ...(threadSource ? {metadata:{threadSource}} : {}),
+  });
+}
+
+export async function registerConfirmedThread(params: DirectoryScope & {
+  entry: ChannelDirectoryEntry & { threadId:string };
+  assertCurrent: () => void;
+}) {
+  params.assertCurrent();
+  const observedAt = Date.now();
+  const identity = await resolveDirectoryIdentity(params, params.entry, "observed");
+  if (!identity || identity.threadId !== params.entry.threadId) {
+    throw new Error("A confirmed thread could not be routed to its original address.");
+  }
+  const prepared = await prepareConversationRouteEligibilitiesForAgent({
+    config: params.config,
+    agentId: params.agentId,
+    conversations: [{...identity, target:identity.deliveryTarget}],
+  });
+  try {
+    const authorize = () => {
+      params.assertCurrent();
+      if (prepared.read()[0] !== "eligible") {
+        throw new Error("The selected agent does not own this thread.");
+      }
+      return [true];
+    };
+    authorize();
+    const scope = await prepareConversationRegistryScope(params);
+    await registerConversationAddresses(scope,[identity],observedAt,authorize,{
+      query:{conversationRef:identity.conversationRef}, preserveExisting:true,
+    });
+  } finally {
+    prepared.dispose();
+  }
+}
 
 function projectThreadPage(
   rows: readonly ConversationRecord[],
@@ -55,8 +137,8 @@ function projectThreadPage(
       firstSeenAt: row.firstSeenAt,
       lastSeenAt: row.lastSeenAt,
       thread: {
-        source: entry.source ?? (row.observedFromSession ? "session" : row.importedThread ? "imported" : "registry"),
-        observedAt: entry.observedAt ?? (row.observedFromSession ? row.lastSeenAt : undefined),
+        source: entry.source ?? (row.observedFromSession ? "session" : row.threadSource ?? "registry"),
+        observedAt: entry.observedAt ?? (row.observedFromSession || row.threadSource === "observed" ? row.lastSeenAt : undefined),
         closed: entry.closed,
         hidden: entry.hidden,
       },
@@ -215,38 +297,11 @@ export async function runGatewayConversationList(params: {
           if (!target || (listing && !listing.resolve({ target }))) {
             continue;
           }
-          const display = entry.name?.trim() || entry.handle?.trim() || undefined;
-          const route = await resolveOutboundSessionRoute({
-            cfg: params.config,
-            channel: plugin.id,
-            plugin,
-            agentId: params.agentId,
-            accountId,
-            target,
-            resolvedTarget: {
-              to: target,
-              kind: entry.kind,
-              ...(display ? { display } : {}),
-              source: "directory",
-              resolutionSource: "directory",
-            },
-          });
-          if (!route) {
-            continue;
-          }
-          const identity = buildConversationIdentity({
-            channel: plugin.id,
-            accountId,
-            kind: route.chatType,
-            peerId: route.from,
-            deliveryTarget: route.to,
-            ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),
-            ...(route.peer.kind === "direct"
-              ? { nativeDirectUserId: route.peer.id }
-              : { nativeChannelId: route.peer.id }),
-            ...(display ? { label: display } : {}),
-            ...(batch ? {metadata:{threadSource:"imported"}} : {}),
-          });
+          const identity = await resolveDirectoryIdentity(
+            {config:params.config,agentId:params.agentId,plugin,accountId},
+            entry,
+            batch ? "imported" : undefined,
+          );
           if (
             identity &&
             (!listing ||
