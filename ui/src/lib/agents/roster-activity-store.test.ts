@@ -256,7 +256,7 @@ describe("roster activity lifecycle", () => {
         lastAssistantMessage: reply,
       });
       const write = createDeferred();
-      const dispatched = createDeferred<void>();
+      const dispatched = createDeferred();
       const outside = action === "hide outside the window" || action === "confirm hide";
       const { store, sessions } = createStoreForRequest(
         createGatewayRequestMock(async (method, params) => {
