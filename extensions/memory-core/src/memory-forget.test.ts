@@ -439,6 +439,8 @@ describe("memory forget", () => {
         corpusSnippets: new Set(),
       }).content;
     const example = `[main/sessions/main/target#L1] Private ${marker} My correction.`;
+    const note = "  Session ID: survivor; Interview moved\n  to Friday morning.\n";
+    expect(scrub(`- ${example}\n\n${note}`)).toBe(note);
     for (const content of [
       `~~~\n${example}\n~~~`,
       "~~~\nSession ID: target\nkeep this sample\n~~~\nHandwritten note.\n",

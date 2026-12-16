@@ -131,15 +131,19 @@ function importSourceSpans(content: string) {
       const contentLines = token.content.split("\n");
       let limit = ranges.get(start)?.end ?? end;
       for (let offset = contentLines.length - 1; offset >= 0; offset--) {
+        const index = start + offset;
+        if (!ranges.has(index)) {
+          ranges.set(index, { end: Math.min(end, limit), topLevel: false });
+        }
         const line = contentLines[offset]!.trimStart();
         const citation = line.matchAll(IMPORT_CITATION).next().value;
         if (citation?.index === 0) {
-          citations.set(start + offset, {
+          citations.set(index, {
             end: offset === 0 ? limit : Math.min(limit, end),
             quoteDepth,
             citation,
           });
-          limit = start + offset;
+          limit = index;
         }
       }
     }
