@@ -31,6 +31,7 @@ export function ChatRunFailureNotice(props: {
   title: string;
   description?: string;
   details?: string;
+  files?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
@@ -64,6 +65,12 @@ export function ChatRunFailureNotice(props: {
             <p class="chat-run-failure__description" dir="auto">
               {props.description}
             </p>
+          </Show>
+          <Show when={props.files}>
+            <details class="chat-run-failure__details">
+              <summary>{t("common.showDetails")}</summary>
+              <div style={{ "white-space": "pre-wrap" }}>{props.files}</div>
+            </details>
           </Show>
           <Show when={props.details}>
             <p class="chat-run-failure__details" dir="auto">

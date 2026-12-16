@@ -1,9 +1,15 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
+import {
+  readPluginNoticeData,
+  readPluginNoticeView,
+} from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
-import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
+import {
+  isOpenClawAutomationResultMessage,
+  isOpenClawDeliveryMirrorAssistantMessage,
+} from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
@@ -19,8 +25,10 @@ import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
 import {
-  resolveSystemNoticeKind,
-  projectSystemNoticeSummary,
+  automationAlert,
+  customNotice,
+  eventNotice,
+  restartNotice,
   type PendingInputStatus,
 } from "./system-notice-kinds.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
@@ -252,8 +260,27 @@ export function projectChatSystemNotice(
     return notice(readMessage()?.timestamp ?? 0, { text: runError.summary, runError });
   }
   const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
+  const mirror = isOpenClawDeliveryMirrorAssistantMessage(item.message);
+  if (mirror && typeof noticeKey === "string" && noticeKey.startsWith("restart-sentinel-notice:")) {
+    const outcome = restartNotice(extractTextCached(item.message) ?? "");
+    return outcome ? notice(readMessage()?.timestamp ?? 0, outcome) : [];
+  }
+  if (
+    (typeof noticeKey === "string" &&
+      noticeKey.startsWith("cron-failure-alert:") &&
+      isOpenClawAutomationResultMessage(item.message)) ||
+    (mirror && readPluginNoticeData(item.message, "cron", "system-notice"))
+  ) {
+    return notice(readMessage()?.timestamp ?? 0, {
+      ...automationAlert(
+        extractTextCached(item.message) ?? "",
+        asRecord(raw?.openclawAutomation)?.jobId,
+      ),
+      startsTurn: true,
+    });
+  }
   const legacySkillNotice =
-    isOpenClawDeliveryMirrorAssistantMessage(item.message) &&
+    mirror &&
     typeof noticeKey === "string" &&
     noticeKey.startsWith("skill-workshop-notice:") &&
     noticeKey.length > "skill-workshop-notice:".length;
@@ -285,7 +312,7 @@ export function projectChatSystemNotice(
     const custom = readMessage();
     const text = extractTextCached(item.message)?.trim();
     if (text && custom?.role === "custom") {
-      return notice(custom.timestamp, { icon: "cpu", label: t("common.system"), text });
+      return notice(custom.timestamp, customNotice(raw, text, noticeKey));
     }
   }
   if (provenance?.kind !== "internal_system") {
@@ -296,56 +323,60 @@ export function projectChatSystemNotice(
     return [item, ...pendingItems];
   }
   const sourceTool = typeof provenance.sourceTool === "string" ? provenance.sourceTool : undefined;
-  if (sourceTool === "restart") {
+  if (sourceTool === "restart" || sourceTool === "cron_failure_repair") {
     return [];
   }
-  if (sourceTool === "cli_harness_context") {
-    return [
-      {
-        kind: "notice",
-        key: item.key,
-        timestamp: message.timestamp,
-        text: "",
-        activityBoundary: true,
-      },
-      ...pendingItems,
-    ];
+  const text =
+    extractTextCached(item.message)
+      ?.replace(/^\[System\] /u, "")
+      .trim() ?? "";
+  const fields = eventNotice(sourceTool, text, item.key);
+  if (sourceTool === "plugin" && !fields) {
+    return notice(message.timestamp, {
+      text: "",
+      startsTurn: true,
+      handoffBoundary: true,
+      ...optionalBoundaryIdentity(userTurnRunId(item.message)),
+    });
   }
-  const noticeKind = resolveSystemNoticeKind(sourceTool);
-  const pluginSteering = sourceTool?.startsWith("plugin:")
-    ? asRecord(asRecord(raw?.["__openclaw"])?.pluginSteering)
-    : null;
-  const pluginName =
-    typeof pluginSteering?.pluginName === "string" && pluginSteering.pluginName.trim()
-      ? pluginSteering.pluginName
-      : typeof pluginSteering?.pluginId === "string" && pluginSteering.pluginId.trim()
-        ? pluginSteering.pluginId
-        : sourceTool?.slice("plugin:".length);
-  const summaryKey = noticeKind?.summaryKey;
-  const text = summaryKey
-    ? t(summaryKey)
-    : (extractTextCached(item.message)?.replace(/^\[System\] /u, "") ?? "");
-  if (!text.trim()) {
+  if (sourceTool === "cli_harness_context" || !fields) {
+    return notice(message.timestamp, { text: "", activityBoundary: true });
+  }
+  if (!text) {
     return pendingItems;
   }
-  const summary = projectSystemNoticeSummary({
-    label: !noticeKind
-      ? t("common.system")
-      : noticeKind.labelKey
-        ? t(noticeKind.labelKey)
-        : (pluginName ?? ""),
-    text,
-    detailed: Boolean(noticeKind?.collapsedBody),
-    statusOnly: Boolean(summaryKey),
-  });
+  if ("activity" in fields) {
+    return showToolCalls
+      ? [
+          {
+            ...item,
+            message: {
+              role: "assistant",
+              timestamp: message.timestamp,
+              content: [],
+              activity: [fields.activity],
+            },
+          },
+          ...pendingItems,
+        ]
+      : pendingItems;
+  }
+  const plugin = sourceTool?.startsWith("plugin:") ? sourceTool.slice("plugin:".length) : undefined;
+  const steering = plugin ? asRecord(asRecord(raw?.["__openclaw"])?.pluginSteering) : null;
+  const name =
+    typeof steering?.pluginName === "string" && steering.pluginName.trim()
+      ? steering.pluginName
+      : typeof steering?.pluginId === "string" && steering.pluginId.trim()
+        ? steering.pluginId
+        : plugin;
   return notice(message.timestamp, {
-    icon: noticeKind?.icon ?? "cpu",
-    ...(pending ? {} : { systemEvent: "info" as const }),
-    label: summary.label,
-    ...(noticeKind?.startsTurn === false ? {} : { startsTurn: true }),
-    ...(summary.collapsedBody ? { collapsedBody: true } : {}),
-    ...(noticeKind?.showTimestamp ? { showTimestamp: true } : {}),
-    text: summary.text,
+    ...fields,
+    ...(sourceTool === "cron"
+      ? { label: t("chat.messages.forwardedAutomation"), icon: "cpu", collapsedBody: true }
+      : {}),
+    ...(name ? { icon: "compass", label: name, collapsedBody: true, showTimestamp: true } : {}),
+    ...(pending || fields.failure || sourceTool === "task" ? {} : { systemEvent: "info" as const }),
+    ...(name || sourceTool === "claude_cli_task_notification" ? {} : { startsTurn: true }),
     ...optionalBoundaryIdentity(userTurnRunId(item.message)),
   });
 }

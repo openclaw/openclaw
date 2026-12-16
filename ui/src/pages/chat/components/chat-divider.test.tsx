@@ -125,6 +125,6 @@ it("retains actionable update outcomes rather than collapsing them", () => {
     throw new Error("Expected update outcome");
   }
   const view = mountSolid(() => <ChatNotice item={item} />);
-  expect(view.container.textContent).toContain(text);
-  expect(view.container.querySelector("details")).toBeNull();
+  expect(view.container.textContent).toContain("OpenClaw couldn’t finish the update");
+  expect(view.container.textContent).not.toContain("doctor");
 });
