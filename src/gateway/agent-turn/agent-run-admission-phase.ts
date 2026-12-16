@@ -20,6 +20,7 @@ import type {
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -650,8 +651,18 @@ export async function prepareAgentRunDispatch(
       const config = context.getRuntimeConfig();
       const projection = requireSessionRowProjection(context);
       const current = projection.sharingTarget({ key: caller.sessionKey, agentId: caller.agentId });
-      if (!current || current.entry.sessionId !== params.getAdmittedSessionId()) {
-        throw new Error("Coordinator session changed before worker completion.");
+      if (
+        !current ||
+        !matchesSessionGeneration(
+          {
+            sessionId: params.getAdmittedSessionId(),
+            lifecycleRevision: params.sessionEntry?.lifecycleRevision,
+            exact: "transcript",
+          },
+          current.entry,
+        )
+      ) {
+        throw new Error("Worker completion requires the original coordinator conversation.");
       }
       const { sandboxed } = resolveSessionResourceToolPolicy({
         config,

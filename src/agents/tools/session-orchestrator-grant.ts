@@ -1,3 +1,4 @@
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
@@ -28,8 +29,7 @@ export function resolveWorkerContinuation(
   if (
     worker.agentId !== target.agentId ||
     worker.sessionKey !== target.sessionKey ||
-    worker.sessionId !== target.entry?.sessionId ||
-    worker.lifecycleRevision !== target.entry.lifecycleRevision
+    !matchesSessionGeneration({ ...worker, exact: "transcript" }, target.entry)
   ) {
     return false;
   }

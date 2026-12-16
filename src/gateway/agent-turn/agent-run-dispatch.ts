@@ -6,7 +6,10 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
+import {
+  normalizeAgentRunTerminalReceipt,
+  terminalReceiptForRun,
+} from "../../agents/agent-run-terminal-receipt.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.js";
 import type { PreparedAgentCommandRuntimeContext } from "../../agents/command/prepare.js";
 import {
@@ -73,7 +76,7 @@ type AgentRunMediaCustody = Pick<
       NonNullable<Parameters<typeof agentCommandFromGatewayIngress>[0]["beforeTerminalDelivery"]>
     >[0],
     appendReview?: AppendReviewedMedia,
-  ) => Promise<boolean | undefined>;
+  ) => Promise<boolean>;
 };
 
 export function dispatchAgentRunFromGateway(params: {
@@ -293,9 +296,7 @@ export function dispatchAgentRunFromGateway(params: {
     },
   };
   let mediaVisible = false;
-  let finalizeReviewMedia:
-    | ((append: AppendReviewedMedia) => Promise<boolean | undefined>)
-    | undefined;
+  let finalizeReviewMedia: ((append: AppendReviewedMedia) => Promise<boolean>) | undefined;
   const activateAgent = (media?: AgentRunMediaCustody) => {
     assertCurrent();
     const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
@@ -315,7 +316,7 @@ export function dispatchAgentRunFromGateway(params: {
               if (registeredRunEntry?.adapter.workerContinuation) {
                 finalizeReviewMedia = (append) => media.finalize(reply, append);
               } else {
-                mediaVisible = (await media.finalize(reply)) === true;
+                mediaVisible = await media.finalize(reply);
               }
             }
           } finally {
@@ -453,7 +454,7 @@ export function dispatchAgentRunFromGateway(params: {
         terminalReply?.disposition === "visible"
           ? (result?.meta?.finalAssistantVisibleText ?? terminalReply.text)
           : undefined;
-      const sourceDelivered = receipt?.runId === params.runId && receipt.sourceReplyDelivered;
+      const sourceDelivered = terminalReceiptForRun(receipt, params.runId)?.sourceReplyDelivered;
       if (
         registeredRunEntry &&
         review &&

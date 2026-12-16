@@ -112,13 +112,13 @@ export function dispatchAgentRunWithMedia(
           ingressOpts.deliver === true ||
           !isInternalMessageChannel(ingressOpts.channel ?? ingressOpts.messageChannel)
         ) {
-          return;
+          return false;
         }
         const plan = createOutboundPayloadPlan(reply.payloads).filter(
           ({ payload }) => payload.sensitiveMedia !== true,
         );
         if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-          return;
+          return false;
         }
         const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
         return finalizeAgentRunMedia(mediaParams, reply, plan, appendReview);

@@ -300,12 +300,10 @@ function queueProcessChange(session: ProcessSession) {
 
 export function canAwaitWorkerCommand(
   session: ProcessSession,
-  scope?: { signal: AbortSignal; workerRunId?: string },
+  scope?: { signal: AbortSignal; acceptsLaunch?: (launcher: string | undefined) => boolean },
 ) {
   const owner = yieldOwners.get(session);
-  return owner
-    ? owner === scope?.signal
-    : !scope?.workerRunId || session.startedByRunId === scope.workerRunId;
+  return owner ? owner === scope?.signal : (scope?.acceptsLaunch?.(session.startedByRunId) ?? true);
 }
 
 export function waitForExecYieldWake(
@@ -390,14 +388,6 @@ export function waitForExecYieldWake(
     finish(false);
     return undefined;
   }
-  const ownsWake = (id: string) => {
-    for (const session of pending.keys()) {
-      if (session.execWakeRunId === id) {
-        return true;
-      }
-    }
-    return false;
-  };
   return {
     settled: wake.promise,
     reservesOnly: () => waitFor === "reserve",
@@ -405,13 +395,15 @@ export function waitForExecYieldWake(
       waitFor = mode;
       addRun(id);
     },
-    ownsWake,
-    claimChildYield: (id: string) => {
-      if (!ownsWake(id)) {
-        return false;
+    *pendingWakes() {
+      for (const session of pending.keys()) {
+        if (session.execWakeRunId) {
+          yield session.execWakeRunId;
+        }
       }
+    },
+    recordChildYield(id: string) {
       childHandoffs.add(id);
-      return true;
     },
   };
 }
@@ -439,7 +431,7 @@ function detachYieldWaiter(session: ProcessSession) {
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
   if (yieldOwners.has(session)) {
-    return;
+    return undefined;
   }
   detachYieldWaiter(session);
   if (runId) {

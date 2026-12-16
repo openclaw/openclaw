@@ -5,7 +5,10 @@ import {
   mergeAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
+import {
+  normalizeAgentRunTerminalReceipt,
+  terminalReceiptForRun,
+} from "../../agents/agent-run-terminal-receipt.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
@@ -817,7 +820,7 @@ export function enqueueSessionEventForHost(
               );
               const delivered =
                 (deliveryEvidence && hasCompletedSourceReplyDeliveryEvidence(deliveryEvidence)) ||
-                (receipt?.runId === runId && receipt.sourceReplyDelivered === true);
+                terminalReceiptForRun(receipt, runId)?.sourceReplyDelivered === true;
               execWake = deliveryEvidence?.meta?.yielded
                 ? { yieldedRunId: runId, ...(delivered ? { silent: false } : {}) }
                 : {
