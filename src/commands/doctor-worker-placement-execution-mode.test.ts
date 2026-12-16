@@ -103,6 +103,34 @@ function seed(sessionId: string, placementState: State, mode: Mode, claim?: "loc
     );
 }
 
+function seedEnvironment(environmentId: string, executionMode: "worker-turn" | "remote-exec") {
+  db()
+    .prepare(
+      `INSERT INTO worker_environments (
+        environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
+        state, created_at_ms, updated_at_ms, state_changed_at_ms
+      ) VALUES (?, 'node', 'device', ?, ?, 'provisioning', 1, 2, 3)`,
+    )
+    .run(
+      environmentId,
+      JSON.stringify({ provider: "node", settings: {}, executionMode }),
+      `op-${environmentId}`,
+    );
+}
+
+function environmentModes() {
+  return Object.fromEntries(
+    db()
+      .prepare("SELECT environment_id, profile_snapshot_json FROM worker_environments")
+      .all()
+      .map((entry) => [
+        entry.environment_id,
+        (JSON.parse(String(entry.profile_snapshot_json)) as { executionMode?: string })
+          .executionMode,
+      ]),
+  );
+}
+
 function rows() {
   return db().prepare("SELECT * FROM worker_session_placements ORDER BY session_id").all();
 }
@@ -230,7 +258,7 @@ describe("Doctor worker placement execution mode migration", () => {
         `UPDATE worker_session_placements
           SET turn_claim_owner = NULL, turn_claim_id = NULL, turn_claim_run_id = NULL,
             turn_claim_generation = NULL, turn_claim_owner_epoch = NULL, updated_at_ms = 9
-          WHERE session_id IN ('worker-claim', 'failed-local-claim')`,
+          WHERE session_id IN ('worker-claim', 'worker-claim-unset', 'failed-local-claim')`,
       )
       .run();
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
@@ -238,18 +266,74 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(await runDoctorStep()).toEqual({
       changes: [
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
-        "Moved 1 unclaimed worker session placement(s) without an execution_mode to remote-exec.",
+        "Moved 2 unclaimed worker session placement(s) without an execution_mode to remote-exec.",
       ],
       warnings: [],
     });
     expect(modes()).toEqual({
       "worker-claim": "remote-exec",
-      "worker-claim-unset": null,
+      "worker-claim-unset": "remote-exec",
       "local-claim": "worker-turn",
       "failed-local-claim": "remote-exec",
       "remote-local-claim": "remote-exec",
       unclaimed: "remote-exec",
     });
+  });
+
+  it("moves attached environment snapshots with their placements and holds pinned environments", async () => {
+    seedEnvironment("env-1", "worker-turn");
+    seedEnvironment("env-2", "worker-turn");
+    seedEnvironment("env-3", "remote-exec");
+    seed("free", "active", "worker-turn");
+    seed("pinned", "active", "worker-turn", "worker");
+    seed("pinned-peer", "active", "worker-turn");
+    db()
+      .prepare(
+        "UPDATE worker_session_placements SET environment_id = 'env-2' WHERE session_id IN ('pinned', 'pinned-peer')",
+      )
+      .run();
+
+    expect(await runDoctorStep()).toEqual({
+      changes: [
+        "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+      ],
+      warnings: [],
+    });
+    expect(modes()).toEqual({
+      free: "remote-exec",
+      pinned: "worker-turn",
+      "pinned-peer": "worker-turn",
+    });
+    expect(environmentModes()).toEqual({
+      "env-1": "remote-exec",
+      "env-2": "worker-turn",
+      "env-3": "remote-exec",
+    });
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+
+    db()
+      .prepare(
+        `UPDATE worker_session_placements
+          SET turn_claim_owner = NULL, turn_claim_id = NULL, turn_claim_run_id = NULL,
+            turn_claim_generation = NULL, turn_claim_owner_epoch = NULL
+          WHERE session_id = 'pinned'`,
+      )
+      .run();
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
+    expect(await runDoctorStep()).toEqual({
+      changes: [
+        "Moved 2 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+      ],
+      warnings: [],
+    });
+    expect(environmentModes()).toEqual({
+      "env-1": "remote-exec",
+      "env-2": "remote-exec",
+      "env-3": "remote-exec",
+    });
+    expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
   });
 
   it("makes no change on a second run", async () => {

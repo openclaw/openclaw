@@ -116,7 +116,7 @@ test.each([false, true])(
               requiredProfile: {
                 id: "dedicated",
                 providerId: "device",
-                executionModes: ["worker-turn"],
+                executionModes: ["worker-turn", "remote-exec"],
                 inference: "worker",
               },
             }

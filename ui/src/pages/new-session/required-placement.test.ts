@@ -20,13 +20,13 @@ const profile = {
 };
 const catalog = { requiredProfile: profile.id, profiles: [profile], environments: [] };
 const optionalCatalog = { profiles: [], environments: [] };
-const model = (): ModelCatalogEntry => ({
+const model = (agentRuntime = runtime): ModelCatalogEntry => ({
   id: "default",
   provider: "openai",
   name: "Default",
   available: false,
   unavailableReason: "missing-auth",
-  agentRuntime: runtime,
+  agentRuntime,
   runtimeChoices: [
     hostedRuntime,
     { ...runtime, id: "external-runtime", cloudPlacementExecutionMode: "remote-exec" as const },
@@ -36,15 +36,16 @@ function fixture(
   request: (method: string) => Promise<unknown> = async () => catalog,
   modelSelectionPolicy?: { restricted: true; defaultModel: string | null },
   modelReady: Promise<void> = Promise.resolve(),
+  agentRuntime = runtime,
 ) {
-  return placementFixture(model(), {
+  return placementFixture(model(agentRuntime), {
     methods: ["environments.list", "sessions.create", "sessions.send", "sessions.describe"],
     scopes: ["operator.read", "operator.write"],
     modelCatalog: async () => {
       await modelReady;
       return {
         ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}),
-        models: [model()],
+        models: [model(agentRuntime)],
       };
     },
     placementPolicy: async () => {
@@ -108,6 +109,25 @@ it.each(["idle", "rejected"] as const)(
     );
     expect(f.request).not.toHaveBeenCalledWith("sessions.dispatch", expect.anything());
     expect(f.request.mock.calls.filter(([method]) => method === "sessions.send")).toHaveLength(0);
+  },
+);
+
+it.each([
+  [["worker-turn", "remote-exec"], true],
+  [["worker-turn"], false],
+])(
+  "gates a remote-exec runtime on the required profile modes %j",
+  async (executionModes, allowed) => {
+    const f = await ready(
+      fixture(
+        async () => ({ ...catalog, profiles: [{ ...profile, executionModes }] }),
+        undefined,
+        undefined,
+        nativeRuntime("openclaw", "remote-exec"),
+      ),
+    );
+    expect(f.place.cloudProfileId).toBe(profile.id);
+    expect(f.flow.canSubmit()).toBe(allowed);
   },
 );
 

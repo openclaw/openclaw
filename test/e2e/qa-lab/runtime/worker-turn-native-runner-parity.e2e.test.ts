@@ -338,9 +338,13 @@ it.skipIf(process.platform === "win32")(
           try {
             return db
               .prepare(
-                "SELECT execution_mode AS mode, turn_claim_owner AS claim FROM worker_session_placements WHERE session_key = ?",
+                `SELECT p.execution_mode AS mode, p.turn_claim_owner AS claim,
+                  json_extract(e.profile_snapshot_json, '$.executionMode') AS environment
+                FROM worker_session_placements AS p
+                LEFT JOIN worker_environments AS e ON e.environment_id = p.environment_id
+                WHERE p.session_key = ?`,
               )
-              .get(paired) as { mode: string | null; claim: string | null };
+              .get(paired) as { mode: string | null; claim: string | null; environment: unknown };
           } finally {
             db.close();
           }
@@ -373,11 +377,16 @@ it.skipIf(process.platform === "win32")(
 
         // Store the row the way an older release wrote it.
         await gateway.restartAfterStateMutation(async ({ stateDir }) => {
-          expect(modeOf(stateDir)).toEqual({ mode: "remote-exec", claim: null });
+          expect(modeOf(stateDir)).toMatchObject({ mode: "remote-exec", claim: null });
           const db = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
           try {
             db.prepare(
               "UPDATE worker_session_placements SET execution_mode = 'worker-turn' WHERE session_key = ?",
+            ).run(paired);
+            db.prepare(
+              `UPDATE worker_environments
+                SET profile_snapshot_json = json_set(profile_snapshot_json, '$.executionMode', 'worker-turn')
+                WHERE environment_id = (SELECT environment_id FROM worker_session_placements WHERE session_key = ?)`,
             ).run(paired);
           } finally {
             db.close();
@@ -393,11 +402,16 @@ it.skipIf(process.platform === "win32")(
 
         // Doctor migrates the unclaimed row; a second run changes nothing.
         await gateway.restartAfterStateMutation(async ({ stateDir, runtimeEnv }) => {
-          expect(modeOf(stateDir)).toEqual({ mode: "worker-turn", claim: null });
+          const migrated = { mode: "remote-exec", claim: null, environment: "remote-exec" };
+          expect(modeOf(stateDir)).toEqual({
+            ...migrated,
+            mode: "worker-turn",
+            environment: "worker-turn",
+          });
           await doctor(runtimeEnv);
-          expect(modeOf(stateDir)).toEqual({ mode: "remote-exec", claim: null });
+          expect(modeOf(stateDir)).toEqual(migrated);
           await doctor(runtimeEnv);
-          expect(modeOf(stateDir)).toEqual({ mode: "remote-exec", claim: null });
+          expect(modeOf(stateDir)).toEqual(migrated);
         });
         await reconnect();
 
