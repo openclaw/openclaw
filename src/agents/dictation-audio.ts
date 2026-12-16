@@ -54,10 +54,17 @@ export async function withDictationAudio<T>(
   }
 }
 
-function supportedRoute(model: Model, entry: ModelCatalogEntry | undefined, transport: unknown) {
+function supportedRoute(
+  model: Model & { endpointCapabilities?: Pick<ModelCatalogEntry, "api" | "baseUrl" | "input"> },
+  entry: ModelCatalogEntry | undefined,
+  transport: unknown,
+) {
+  const capabilities = model.endpointCapabilities ?? entry;
   return (
-    entry?.input?.includes("text") &&
-    entry.input.includes("audio") &&
+    entry &&
+    capabilities?.input?.includes("text") &&
+    capabilities.input.includes("audio") &&
+    modelTransportRoutesPhysicallyMatch(capabilities, model) &&
     entry.inference?.chat !== false &&
     !entry.compat?.requiresStringContent &&
     !(
@@ -111,7 +118,7 @@ export async function supportsDictationAudio(
       return false;
     }
     const { entry, runtime } = await selectedEntry(cfg, agentId, params);
-    if (!entry?.input?.includes("audio") || !entry.input.includes("text")) {
+    if (!entry) {
       return false;
     }
     const { resolveEffectiveAgentRuntime } = await import("./thinking-runtime.js");
@@ -155,12 +162,27 @@ export async function supportsDictationAudio(
       selectedModelStores: true,
       modelIdSource: "selected",
     });
-    const { resolvePreparedExtraParams } = await import("./embedded-agent-runner/extra-params.js");
-    if (
-      !model ||
-      !supportedRoute(
-        model,
-        entry,
+    if (!model) {
+      return false;
+    }
+    let transport: unknown;
+    if (model.api === "openai-responses") {
+      const { resolveAgentRunCwd } = await import("./agent-scope.js");
+      const { readAgentSettingsSnapshot } = await import("./agent-project-settings-prepared.js");
+      const { SettingsManager } = await import("./sessions/settings-manager.js");
+      const { resolveExplicitSettingsTransport, resolvePreparedExtraParams } =
+        await import("./embedded-agent-runner/extra-params.js");
+      const { settings } = readAgentSettingsSnapshot({
+        cfg,
+        agentDir,
+        cwd: resolveAgentRunCwd(cfg, agentId) ?? workspaceDir,
+      });
+      const settingsManager = SettingsManager.inMemory(settings);
+      transport =
+        resolveExplicitSettingsTransport({
+          settingsManager,
+          sessionTransport: settingsManager.getTransport(),
+        }) ??
         resolvePreparedExtraParams({
           cfg,
           agentId,
@@ -169,9 +191,9 @@ export async function supportsDictationAudio(
           agentDir,
           workspaceDir,
           model,
-        })?.transport,
-      )
-    ) {
+        }).transport;
+    }
+    if (!supportedRoute(model, entry, transport)) {
       return false;
     }
     const { registerProviderStreamForModel } = await import("./provider-stream.js");

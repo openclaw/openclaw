@@ -8,7 +8,7 @@ import {
   createOpenAIResponsesTransportStreamFn,
 } from "@openclaw/ai/transports";
 import type { StreamFn } from "@openclaw/llm-core";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import "../llm/ai-transport-host.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -189,6 +189,34 @@ it.each(routes)(
 it("recognizes a provider delegating to the Google transport", async () => {
   const { cfg } = fixture("google-generative-ai", "https://fixture.example/v1beta");
   expect(await supportsDictationAudio({ cfg, agentId: "main", ...turn })).toBe(true);
+});
+it("uses current endpoint input for both preflight and dispatch on an unchanged route", async () => {
+  const { resolveRuntimeHooks } = await import("./embedded-agent-runner/model.provider-hooks.js");
+  const hooks = resolveRuntimeHooks({ skipAgentDiscovery: true });
+  const { cfg, row, model, run } = fixture("openai-completions", "https://fixture.example/v1");
+  const params = { cfg, agentId: "main", ...turn };
+  const endpointCapabilities = { api: model.api, baseUrl: model.baseUrl, input: ["text"] };
+  const resolved = { ...model, endpointCapabilities };
+  const prefer = vi.spyOn(hooks, "shouldPreferProviderRuntimeResolvedModel").mockReturnValue(true);
+  const prepare = vi.spyOn(hooks, "prepareProviderDynamicModel").mockResolvedValue(resolved);
+  try {
+    const dispatch = () =>
+      withDictationAudio(turn, () =>
+        prepareDictationRoute({ ...run, model: resolved }, "main", "openai-completions", undefined),
+      );
+    expect(await supportsDictationAudio(params)).toBe(false);
+    await expect(dispatch()).rejects.toThrow(/again as text/);
+    row.input = ["text"];
+    endpointCapabilities.input = ["text", "audio"];
+    expect(await supportsDictationAudio(params)).toBe(true);
+    await expect(dispatch()).resolves.toBeUndefined();
+    endpointCapabilities.baseUrl = "https://sibling.example/v1";
+    expect(await supportsDictationAudio(params)).toBe(false);
+    await expect(dispatch()).rejects.toThrow(/again as text/);
+  } finally {
+    prepare.mockRestore();
+    prefer.mockRestore();
+  }
 });
 it("checks explicit thinking, advertised modalities and string-only routes", async () => {
   const { cfg, row } = fixture("openai-completions", "https://fixture.example/v1");

@@ -42,6 +42,7 @@ type ComposerDictationOwnerOptions = {
   readDictationReady?: () => boolean | Promise<boolean | undefined>;
   realtimeTalkActive: boolean;
   recovery?: ComposerDictationRecoveryTarget;
+  idleForAudio?: boolean;
   readDraft?: () => string;
   canRestore?: () => boolean;
   onRecovered?: () => void;
@@ -327,7 +328,9 @@ export class ComposerDictationOwner extends EventTarget {
     }
     this.discardClip();
     const consent =
-      this.options.readDraft?.() === "" && !this.transcribing ? dictationAudioConsent() : undefined;
+      this.options.idleForAudio && this.options.readDraft?.() === "" && !this.transcribing
+        ? dictationAudioConsent()
+        : undefined;
     const captureStart = {};
     this.captureStart = captureStart;
     this.setPhase("connecting");
@@ -370,7 +373,10 @@ export class ComposerDictationOwner extends EventTarget {
       describeStartError = describeDictationStartError;
       const commits = (this.commits ??= new ComposerDictationCommits());
       this.clip =
-        consent && !consent.aborted && this.options.readDraft?.() === ""
+        consent &&
+        !consent.aborted &&
+        this.options.idleForAudio &&
+        this.options.readDraft?.() === ""
           ? new DictationClip(consent)
           : undefined;
       const session = new ComposerDictationSession(

@@ -382,10 +382,21 @@ suite.define(() => {
     "off",
     "unsupported",
     "existing",
+    "busy-start",
     "typed",
   ])("sends only unedited opt-in dictation: %s", (mode) =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+        ...(mode === "busy-start"
+          ? {
+              sessionInfo: {
+                key: "agent:main:main",
+                activeRunIds: ["busy-dictation"],
+                hasActiveRun: true,
+              },
+              inFlightRun: { runId: "busy-dictation", text: "Working on it." },
+            }
+          : {}),
         methodResponses: { "chat.dictationSupport": { supported: mode !== "unsupported" } },
         deferredMethods: ["talk.session.create", "chat.send"],
       });
@@ -405,12 +416,19 @@ suite.define(() => {
         );
         return;
       }
+      if (mode === "busy-start") {
+        await button(page, "Stop", true).waitFor();
+      }
       if (mode === "existing") {
         await textarea.fill("Draft:");
       }
       await button(page, "Dictation", true).click();
       await admit();
       await gateway.waitForRequest("talk.session.appendAudio");
+      if (mode === "busy-start") {
+        await gateway.emitChatFinal({ runId: "busy-dictation", text: "Finished." });
+        await page.locator(".chat-bubble").getByText("Finished.", { exact: true }).waitFor();
+      }
       const draft = mode === "existing" ? `Draft: ${words}` : words;
       await emit(words);
       await expectDraft(textarea, draft);

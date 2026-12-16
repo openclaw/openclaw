@@ -49,6 +49,25 @@ export function clearPreparedEmbeddedAgentSettings(sessionIds: Iterable<string |
   }
 }
 
+export function readAgentSettingsSnapshot(params: Omit<PreparedSettingsParams, "sessionId">) {
+  const globalSettings = readSettingsScope(join(params.agentDir, "settings.json"));
+  const projectSettings = readSettingsScope(join(params.cwd, CONFIG_DIR_NAME, "settings.json"));
+  const metadata =
+    params.pluginMetadataSnapshot ??
+    loadPluginMetadataSnapshot({ workspaceDir: params.cwd, config: params.cfg ?? {} });
+  const pluginSettings = loadEnabledBundleAgentSettingsSnapshot({
+    ...params,
+    pluginMetadataSnapshot: metadata,
+  });
+  const settings = buildEmbeddedAgentSettingsSnapshot({
+    globalSettings,
+    pluginSettings,
+    projectSettings,
+    policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
+  });
+  return { globalSettings, projectSettings, metadata, pluginSettings, settings };
+}
+
 export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): PreparedSettings {
   const configKey = params.cfg ? resolveRuntimeConfigCacheKey(params.cfg) : undefined;
   let prepared = preparedSessionSettings.get(params.sessionId);
@@ -59,30 +78,14 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
     prepared.configKey !== configKey ||
     prepared.pluginMetadataSnapshot !== params.pluginMetadataSnapshot
   ) {
-    const globalSettings = readSettingsScope(join(params.agentDir, "settings.json"));
-    const projectSettings = readSettingsScope(join(params.cwd, CONFIG_DIR_NAME, "settings.json"));
-    const metadata =
-      params.pluginMetadataSnapshot ??
-      loadPluginMetadataSnapshot({ workspaceDir: params.cwd, config: params.cfg ?? {} });
-    const pluginSettings = loadEnabledBundleAgentSettingsSnapshot({
-      ...params,
-      pluginMetadataSnapshot: metadata,
-    });
+    const { settings, ...layers } = readAgentSettingsSnapshot(params);
     prepared = {
+      ...layers,
       cwd: params.cwd,
       agentDir: params.agentDir,
       configKey,
       pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-      metadata,
-      globalSettings,
-      projectSettings,
-      pluginSettings,
-      providerRetryCount: buildEmbeddedAgentSettingsSnapshot({
-        globalSettings,
-        pluginSettings,
-        projectSettings,
-        policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
-      }).retry?.provider?.maxRetries,
+      providerRetryCount: settings.retry?.provider?.maxRetries,
     };
   }
   preparedSessionSettings.delete(params.sessionId);

@@ -10,6 +10,7 @@ export function createComposerDictationOptions(
   state: ChatComposerState,
   devicePicker: ComposerMicrophoneOwner,
   setError: (error: string | null) => void,
+  idleForAudio = false,
 ) {
   return {
     client: props.gatewayClient ?? null,
@@ -17,6 +18,7 @@ export function createComposerDictationOptions(
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,
+    idleForAudio,
     readDictationReady: devicePicker.readDictationReady,
     realtimeTalkActive: props.realtimeTalkActive === true,
     recovery: props.dictationRecovery,
