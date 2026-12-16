@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import { stripAssistantInternalScaffolding } from "../../shared/text/assistant-internal-scaffolding.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { createChannelMentionProjector } from "../chat-display-projection.channel-mentions.js";
 import {
@@ -46,10 +47,13 @@ function titleMessages(messages: unknown[]): TitleMessage[] {
       return [];
     }
     const content = message.content;
-    const text = extractProjectedText(
+    const raw = extractProjectedText(
       Array.isArray(content)
         ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))
         : content,
+    );
+    const text = (
+      message.role === "assistant" ? stripAssistantInternalScaffolding(raw) : raw
     ).trim();
     return text ? [{ role: message.role, text }] : [];
   });
@@ -61,7 +65,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
     validateSessionsTitleRegenerateParams,
     async (options) => {
       const {
-        params: { key, sessionId },
+        params: { key },
         respond,
         context,
         client,
@@ -83,14 +87,9 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
       }
       let operator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
       try {
-        const { entry, selectedSession, rowProjection, readCurrentSharing } = selection;
+        const { entry, selectedSession, readCurrentSharing } = selection;
         const { cfg, agentId, storePath, canonicalKey } = selectedSession;
-        if (
-          !entry ||
-          entry.sessionId !== sessionId ||
-          entry.incognito ||
-          isIncognitoSessionKey(canonicalKey)
-        ) {
+        if (!entry || entry.incognito || isIncognitoSessionKey(canonicalKey)) {
           respondError(
             respond,
             ErrorCodes.INVALID_REQUEST,
@@ -101,45 +100,56 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
         const assertCurrent = () => {
           requestAuthority.assertCurrent();
           sessionMutationAuthorization?.assertCurrent();
-          const row = rowProjection.describe(
-            { key: canonicalKey, agentId, storePath },
-            selectedSession.record,
-          );
-          const current = row?.storedEntry ?? row?.entry;
-          if (
-            current?.sessionId !== sessionId ||
-            current.lifecycleRevision !== entry.lifecycleRevision ||
-            current.sessionStartedAt !== entry.sessionStartedAt
-          ) {
-            throw new SessionMutationAuthorizationChangedError(
-              errorShape(
-                ErrorCodes.INVALID_REQUEST,
-                "Session changed; reopen it before suggesting a title.",
-              ),
-            );
-          }
         };
         assertCurrent();
-        const history = await readChatHistoryPage(
-          {
-            entry,
-            sessionId,
-            storePath,
-            sessionAgentId: agentId,
-            canonicalKey,
-            provider: undefined,
-            max: 500,
-            maxHistoryBytes: 1_000_000,
-            responseHistoryBytes: 1_000_000,
-            effectiveMaxChars: 8_000,
-            toolResultMaxChars: 0,
-            offset: undefined,
-            messageId: undefined,
-          },
-          signal,
-          createChannelMentionProjector(context, client, canonicalKey),
-        );
+        const projector = createChannelMentionProjector(context, client, canonicalKey);
+        const readPage = (max: number, offset?: number) =>
+          readChatHistoryPage(
+            {
+              entry,
+              sessionId: entry.sessionId,
+              storePath,
+              sessionAgentId: agentId,
+              canonicalKey,
+              provider: undefined,
+              max,
+              maxHistoryBytes: 1_000_000,
+              responseHistoryBytes: 1_000_000,
+              effectiveMaxChars: 8_000,
+              toolResultMaxChars: 0,
+              offset,
+              messageId: undefined,
+            },
+            signal,
+            projector,
+          );
+        const maxMessages = 500;
+        const history = await readPage(maxMessages);
         assertCurrent();
+        const messages = titleMessages(history.messages);
+        const page = history.pagination;
+        if (
+          page &&
+          (history.anchor?.hasOlder ||
+            page.totalMessages > page.rawPageMessages ||
+            history.messages.length === maxMessages)
+        ) {
+          const count = Math.min(32, page.totalMessages);
+          const opening = await readPage(count, page.totalMessages - count);
+          assertCurrent();
+          const first = titleMessages(opening.messages).find((message) => message.role === "user");
+          if (first && first.text !== messages.find((message) => message.role === "user")?.text) {
+            messages.unshift(first);
+          }
+        }
+        if (!messages.some((message) => message.role === "user")) {
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "Send a message before regenerating the title, or choose Rename to enter one yourself.",
+          );
+          return;
+        }
         operator = await prepareGatewayOperatorRunAuthority({
           client,
           context,
@@ -154,7 +164,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
           cfg,
           agentId,
           entry,
-          messages: titleMessages(history.messages),
+          messages,
           abortSignal: signal,
           assertCurrent,
           operatorAuthority: operator?.authority,
@@ -168,7 +178,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
             respondError(
               respond,
               ErrorCodes.UNAVAILABLE,
-              "No title suggestion is available for this conversation.",
+              "Couldn’t generate a title. Try again or choose Rename to enter one yourself.",
             );
             return;
           }

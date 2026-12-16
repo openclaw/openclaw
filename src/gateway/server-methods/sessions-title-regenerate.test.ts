@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
+  appendTranscriptMessages,
   loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
@@ -16,11 +17,14 @@ import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 
 const { suggest } = vi.hoisted(() => ({ suggest: vi.fn() }));
-vi.mock("../dashboard-session-title.js", () => ({ suggestSessionTitleFromHistory: suggest }));
+vi.mock(import("../dashboard-session-title.js"), async (original) => ({
+  ...(await original()),
+  suggestSessionTitleFromHistory: suggest,
+}));
 
 const scope = { agentId: "main", sessionKey: "agent:main:title", sessionId: "title-session" };
 const suggestion = { title: "Plan a garden", needsRefinement: false };
-async function fixture() {
+async function fixture(empty = false) {
   const cfg = rolePolicyConfig();
   setRuntimeConfigSnapshot(cfg);
   const client = roleClient("write", "title-owner");
@@ -35,19 +39,21 @@ async function fixture() {
       id: expectDefined(client.authenticatedUserProfile, "profile").profileId,
     },
   });
-  for (const message of [
-    { role: "system", content: "hidden system" },
-    { role: "user", content: "Internal event", provenance: { kind: "internal_system" } },
-    { role: "user", content: "Plan a garden" },
-    { role: "toolResult", content: "tool output" },
-    {
-      role: "assistant",
-      content: [
-        { type: "thinking", thinking: "hidden reasoning" },
-        { type: "text", text: "What grows locally?" },
-      ],
-    },
-  ]) {
+  for (const message of empty
+    ? []
+    : [
+        { role: "system", content: "hidden system" },
+        { role: "user", content: "Internal event", provenance: { kind: "internal_system" } },
+        { role: "user", content: "Plan a garden" },
+        { role: "toolResult", content: "tool output" },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "hidden reasoning" },
+            { type: "text", text: "<think>private</think><final>What grows locally?</final>" },
+          ],
+        },
+      ]) {
     await appendTranscriptMessage(scope, { message });
   }
   const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
@@ -55,14 +61,16 @@ async function fixture() {
   return (params: Record<string, unknown> = {}, caller = client) =>
     chatRpc(context, caller, "sessions.title.regenerate", {
       key: scope.sessionKey,
-      sessionId: scope.sessionId,
       ...params,
     });
 }
-function withTitleTest(run: (rpc: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
+function withTitleTest(
+  run: (rpc: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
+  empty = false,
+) {
   return withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     try {
-      await run(await fixture());
+      await run(await fixture(empty));
     } finally {
       await disposeSessionReadContexts();
     }
@@ -95,7 +103,11 @@ it("refuses invalid, stale and read-only requests before inference", () =>
 it("does not publish missing suggestions or results for a replaced session", () =>
   withTitleTest(async (rpc) => {
     suggest.mockResolvedValueOnce(null);
-    expect(await rpc()).toMatchObject([false, undefined, { code: "UNAVAILABLE" }]);
+    expect(await rpc()).toMatchObject([
+      false,
+      undefined,
+      { code: "UNAVAILABLE", message: expect.stringContaining("Try again") },
+    ]);
     suggest.mockImplementationOnce(async () => {
       await patchSessionEntryCore(scope, () => ({ sessionId: "replacement" }));
       return suggestion;
@@ -116,3 +128,30 @@ it("discards the suggestion if a writer loses access during generation", () =>
     expect((await rpc({}, writer))[0]).toBe(false);
     expect(suggest).toHaveBeenCalledOnce();
   }));
+
+it("keeps the first visible user request when the tail contains only assistant replies", () =>
+  withTitleTest(async (rpc) => {
+    await appendTranscriptMessages(scope, {
+      messages: Array.from({ length: 501 }, (_, index) => ({
+        eventId: `reply-${index}`,
+        message: {
+          role: "assistant",
+          content: `<think>private</think><final>Update ${index}</final>`,
+        },
+      })),
+    });
+    expect(await rpc()).toMatchObject([true, suggestion]);
+    const messages = suggest.mock.calls[0]?.[0].messages;
+    expect(messages[0]).toEqual({ role: "user", text: "Plan a garden" });
+    expect(messages.at(-1)).toEqual({ role: "assistant", text: "Update 500" });
+    expect(JSON.stringify(messages)).not.toContain("private");
+  }));
+it("explains how to name an empty chat without invoking the model", () =>
+  withTitleTest(async (rpc) => {
+    expect(await rpc()).toMatchObject([
+      false,
+      undefined,
+      { code: "INVALID_REQUEST", message: expect.stringContaining("Send a message") },
+    ]);
+    expect(suggest).not.toHaveBeenCalled();
+  }, true));

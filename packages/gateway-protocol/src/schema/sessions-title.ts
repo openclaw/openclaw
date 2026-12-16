@@ -13,7 +13,6 @@ export const SessionsTitlePrepareParamsSchema = closedObject({
 
 export const SessionsTitleRegenerateParamsSchema = closedObject({
   key: NonEmptyString,
-  sessionId: NonEmptyString,
 });
 
 export const SessionsTitleRegenerateResultSchema = closedObject({

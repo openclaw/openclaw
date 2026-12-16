@@ -387,7 +387,7 @@ export async function renameSession(
     }
     const result = await scope.client.request<SessionsTitleRegenerateResult>(
       "sessions.title.regenerate",
-      { key, sessionId },
+      { key },
     );
     if (
       signal.aborted ||
