@@ -68,15 +68,12 @@ export async function createEmbeddedRunSessionPromptState(input: {
   let sessionTargetAdopted = false;
   let committedCompactionSuccessor: AcceptedCompactionSuccessor | undefined;
   const committedCompactionTransitions: SessionAdmissionTransition[] = [];
-  // Only retries after this run mutates its transcript may wait for deferred projection work.
-  // Fresh attempts retain the projection owner's bounded, retryable failure contract.
   let settleOwnedTranscriptProjection = false;
   let suppressNextUserMessagePersistence = params.suppressNextUserMessagePersistence ?? false;
   let basePromptOverride: string | undefined;
   let continuation: EmbeddedRunAttemptParams["continuation"];
   const releaseContinuation = () => {
     if (continuation) {
-      // Harness parameter copies may retain the envelope after its run-owned payload expires.
       continuation.messages = [];
       continuation.prompt = "";
       continuation = undefined;
@@ -99,7 +96,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
   };
 
   const notifySessionIdChanged = (previousSessionId: string) => {
-    // Update host provenance before callbacks can close the exact run owner.
     registerAgentRunContext(params.runId, { sessionId: activeSessionId, lifecycleGeneration });
     adoptExecRequestSession({ runId: params.runId, previousSessionId, sessionId: activeSessionId });
     params.replyOperation?.updateSessionId(activeSessionId);
@@ -122,8 +118,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
     sessionTargetAdopted = true;
   };
   const recordCommittedCompactionSuccessor = (accepted: AcceptedCompactionSuccessor) => {
-    // Commit-edge bookkeeping only: observers may cancel before the patch promise
-    // returns, so neither notification callbacks nor another await belongs here.
     if (accepted.admissionTransition && committedCompactionSuccessor !== accepted) {
       committedCompactionTransitions.push(accepted.admissionTransition);
     }
@@ -135,7 +129,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
       notifySessionIdChanged(previousSessionId);
     }
   };
-  // Internal control prompts are model-only context, never operator-authored transcript turns.
   const activateInternalPrompt = (prompt: string, afterRepetition?: true) => {
     basePromptOverride = prompt;
     Object.assign(activePrompt, {
@@ -157,7 +150,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
   const onUserMessagePersisted: NonNullable<
     RunEmbeddedAgentParamsWithSessionFile["onUserMessagePersisted"]
   > = (message) => {
-    // A persisted internal prompt replays its compaction instruction from history.
     if (activePrompt.internal) {
       clearCompactionContinuation();
     }
@@ -175,7 +167,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
       return;
     }
     if (blockedBeforeAgentRun !== undefined) {
-      // The policy gate already appended the redacted message under the runtime writer.
       recorder.markBlocked();
       markCurrentUserMessagePersisted();
       return;
@@ -195,8 +186,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
       });
     recorder.markRuntimePersistencePending(observedPersistence);
   };
-  // Only a persisted operator turn with an idempotency key is replayed in place;
-  // anything else would append a second copy of the original request.
   const canReplayCurrentUserTurn = () => {
     const recorder = params.userTurnTranscriptRecorder;
     return (
@@ -206,10 +195,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
       Boolean((recorder.getPersistedMessage?.() ?? recorder.message)?.idempotencyKey)
     );
   };
-  // Every transcript retry resends a persisted keyed turn in place with its completed tools:
-  // a hidden prompt would append another user turn and runtime carrier on each retry and
-  // break the provider prompt cache. Only a turn that cannot be replayed, or an attempt
-  // whose tail is not a request to resend, continues through the hidden prompt.
   const continueTranscript = (options?: {
     unsettledTail?: boolean;
     includeToolFailureInstruction?: boolean;
@@ -236,8 +221,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
       await params.userTurnTranscriptRecorder.waitForRuntimePersistence();
     }
   };
-  // An earlier model candidate handed this turn off after its tools settled. Start like
-  // that candidate's own transcript retry: never as a new submission of the request.
   if (
     handedOffTranscript &&
     !params.pluginRuntimeRefreshContinuation &&
@@ -280,8 +263,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
     get committedCompactionSuccessor() {
       return committedCompactionSuccessor;
     },
-    // Context engines receive only portable session identity. Keep the admitted
-    // writer fact private while carrying it across rebased/adopted targets.
     get sessionWriterFence() {
       return existingWriterFence ?? initialWriter?.committedFence;
     },
@@ -362,8 +343,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
       abortSignal?: AbortSignal,
     ) => {
       const sessionId = target?.sessionId ?? activeSessionId;
-      // A caller's manager owns the transcript even when metadata has a durable target.
-      // Waiting on that borrowed identity can block an unrelated in-memory retry.
       if (settleOwnedTranscriptProjection && !params.sessionManager && target && sessionId) {
         settleOwnedTranscriptProjection = false;
         const { waitForSessionTranscriptProjection } =
@@ -372,13 +351,11 @@ export async function createEmbeddedRunSessionPromptState(input: {
       }
     },
     continueFromCurrentTranscript: (options?: {
-      /** The attempt left partial output or unsettled work, so its tail is not a request to resend. */
       unsettledTail?: boolean;
       includeToolFailureInstruction?: boolean;
       afterRepetition?: true;
       messages?: NonNullable<EmbeddedRunAttemptParams["continuation"]>["messages"];
     }) => {
-      // Raw model runs load no transcript history; the original prompt is their only task context.
       if (params.modelRun === true || params.promptMode === "none") {
         return;
       }

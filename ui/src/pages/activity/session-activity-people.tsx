@@ -37,7 +37,6 @@ function compactPersonLabel(person: PresenceViewer): string {
     : presenceViewerLabel(person);
 }
 
-/** Someone with no name or picture: a raw id's first character would say nothing. */
 export function UnknownPersonAvatar() {
   return (
     <span

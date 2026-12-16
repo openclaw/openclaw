@@ -40,8 +40,6 @@ export function classifyAssistantFailoverReason(
   if (!msg || msg.stopReason !== "error" || isTerminalAssistantError(msg)) {
     return null;
   }
-  // Runtime preparation carries the resolved owner here so packaged runs do
-  // not rediscover provider policy through a source-relative loader.
   const providerOwner = opts?.providerOwner;
   const classification = classifyFailoverSignal(
     buildAssistantFailoverSignal(msg, { provider: providerOwner?.id ?? opts?.provider }),

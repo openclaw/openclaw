@@ -1,5 +1,3 @@
-// Legacy workspace state paths remain here solely for Doctor discovery and a
-// presence-only runtime upgrade gate. Runtime state never parses these files.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -31,8 +29,6 @@ export const LEGACY_WORKSPACE_ATTESTATION_HEADER = "openclaw-workspace-attestati
 export const LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES = 2048;
 export const WORKSPACE_DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 
-// Legacy files are upgrade-time inputs. Cache only verified absence so every
-// agent turn does not poll retired paths; Doctor/restart owns later changes.
 const checkedWorkspaceSourceSets = new Set<string>();
 
 type LegacyWorkspaceSourcePaths = {
@@ -47,9 +43,7 @@ function uniqueSiblingPaths(paths: readonly string[]): string[] {
     let key = path.resolve(candidate);
     try {
       key = path.join(fs.realpathSync.native(path.dirname(candidate)), path.basename(candidate));
-    } catch {
-      // Missing parents stay distinct lexical migration inputs.
-    }
+    } catch {}
     return key;
   });
 }
@@ -72,8 +66,6 @@ function createLegacyWorkspaceSourcePaths(
   canonicalDirectoryPath: string,
   options?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
 ): LegacyWorkspaceSourcePaths {
-  // Legacy sibling/hash paths used the lexical root; setup lives at the raw
-  // canonical root. NFC state identities must never select filesystem paths.
   const workspacePath = path.resolve(resolveUserPath(workspaceDir));
   const canonicalIdentity = createWorkspaceStateIdentity(
     normalizeWorkspaceIdentityPath(canonicalDirectoryPath),
@@ -106,7 +98,6 @@ function createLegacyWorkspaceSourcePaths(
   };
 }
 
-/** Share presence-only sibling ownership checks between runtime and Doctor. */
 export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boolean {
   try {
     const before = fs.lstatSync(filePath);
@@ -118,7 +109,6 @@ export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boo
     try {
       fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
     } catch {
-      // An unreadable regular file could be an owned marker. Doctor must surface it.
       return true;
     }
     try {
@@ -175,15 +165,12 @@ function workspaceMigrationError(
   );
 }
 
-/** Recheck lifecycle readiness without reusing a running turn's verified-absence cache. */
 export function assertWorkspaceStateMigrationReady(params: {
   workspaceDirs: readonly string[];
-  /** Sandbox-writable dirs: only state-dir attestations, which sandboxes cannot write, count. */
   sandboxWritableDirs?: ReadonlySet<string>;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   operation?: "doctor";
-  /** An earlier migration refusal prevented the workspace importer from running. */
   blockedByStepId?: string;
 }): void {
   const blocked = params.workspaceDirs.flatMap((workspaceDir) => {
@@ -198,7 +185,6 @@ export function assertWorkspaceStateMigrationReady(params: {
   }
 }
 
-/** Fail closed on unmigrated owned state without reading it as runtime data. */
 export async function assertNoUnmigratedWorkspaceState(params: {
   workspaceDir: string;
   canonicalPath?: string;
@@ -272,7 +258,6 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
     { resetLegacyWorkspaceStateCheckForTest };
 }
 
-/** Capture canonical legacy paths before a destructive workspace removal. */
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
 ): Promise<LegacyWorkspaceResetPlan> {
@@ -291,7 +276,6 @@ export async function prepareLegacyWorkspaceStateReset(
   sources.siblingAttestationPaths = dedupeByKey(siblingKeys, ([, key]) => key).map(
     ([candidate]) => candidate,
   );
-  // Hashed paths are reserved state; sibling markers outside owned roots need a header.
   const groups = [
     [sources.setupStatePaths, "workspace"],
     [sources.stateDirAttestationPaths, "state-dir"],
@@ -311,8 +295,6 @@ export async function prepareLegacyWorkspaceStateReset(
       {
         ...candidate,
         sourcePath: `${candidate.sourcePath}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`,
-        // Sibling claims remain outside OpenClaw-owned roots. Renaming a claimed
-        // marker preserves its header, so require that ownership proof there too.
         requireAttestationHeader: candidate.requireAttestationHeader,
       },
     ]);
@@ -339,7 +321,6 @@ export async function prepareLegacyWorkspaceStateReset(
   };
 }
 
-/** Discard retired workspace files from a pre-removal reset plan. */
 export async function removeLegacyWorkspaceStateForReset(
   plan: LegacyWorkspaceResetPlan,
   options?: { dryRun?: boolean; assertCurrent?: () => void },

@@ -265,7 +265,6 @@ describe("chat composer suggestion accessibility", () => {
 
   it("does not revive a finished composer after a queued selection event", () => {
     let verifyFinished: () => void = () => undefined;
-    // Finish hooks unwind in reverse registration order.
     onTestFinished(() => verifyFinished());
     const { container } = createReactiveDraftHarness();
     onTestFinished(cleanupSolid);
@@ -339,7 +338,6 @@ it.each([
   },
 );
 
-// A slash token at the draft start is the draft's command, not an inline shortcut.
 it.each([{ dispatchable: true }, { dispatchable: false }])(
   "offers native commands for a leading slash token before prose (dispatchable: $dispatchable)",
   async ({ dispatchable }) => {
@@ -348,7 +346,6 @@ it.each([{ dispatchable: true }, { dispatchable: false }])(
     const { container, readDraft } = createReactiveDraftHarness({
       onSend,
       onSlashCommand,
-      // The inline dispatch gate must not hide the draft's own command.
       ...(dispatchable ? {} : { submitDisabledReason: "Loading conversation" }),
     });
     const textarea = getComposerTextarea(container);

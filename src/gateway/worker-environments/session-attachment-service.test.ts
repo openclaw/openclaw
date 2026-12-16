@@ -457,7 +457,6 @@ it("keeps concurrent portal connections open while attachment activity commits",
   const observer = probe.admission(workerAdmission, (admission, grant, admit) => {
     admit(admission, () => {
       if (admission.stage === "commit" && !concurrent) {
-        // The first connection has fenced its activity write but not committed it yet.
         concurrent = outcome(portal.connect(captured.assertCurrent, captured.touch));
       }
       return grant();

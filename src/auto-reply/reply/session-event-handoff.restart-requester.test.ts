@@ -27,8 +27,6 @@ const scope = { agentId: "main", sessionKey: "agent:main:restart-requester" };
 const latest = { channel: "telegram", to: "-100002" };
 const requester = { channel: "telegram", to: "123" };
 
-// Only a restart resume admitted on the interrupted requester's saved route may let its own
-// shell calls save that route; a resume on the session's latest route must not.
 it.for([
   {
     name: "a restart resume on the requester's saved route",

@@ -46,7 +46,6 @@ panelTestStorage(
     }
     await Promise.all(mounted.map((panel) => panel.updateComplete));
     if (verifyDisposal) {
-      // Include controllers produced by delayed replies in the restore teardown proof.
       for (const result of createTerminal.mock.results) {
         if (result.type === "return") {
           const terminal = await result.value;

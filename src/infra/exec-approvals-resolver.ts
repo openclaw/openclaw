@@ -1,4 +1,3 @@
-// Resolves normalized exec approval policy without persistence side effects.
 import {
   DEFAULT_ASK,
   DEFAULT_AUTO_ALLOW_SKILLS,

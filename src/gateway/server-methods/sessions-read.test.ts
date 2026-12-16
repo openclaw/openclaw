@@ -540,7 +540,6 @@ test("sessions history reads a configured ACP owner without an explicit agent id
   expect(
     history.payload?.messages.some((message) => message.content === "ACP owner history needle"),
   ).toBe(true);
-  // The explicit roster-gated id stays rejected so redundant callers keep failing loudly.
   const rejected = await directSessionReq("chat.history", { sessionKey, agentId, limit: 10 });
   expect(rejected).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
 });

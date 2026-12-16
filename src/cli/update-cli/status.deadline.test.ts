@@ -28,7 +28,6 @@ const overrides = {
     formatGitInstallLabel: () => undefined,
   },
   "../../infra/update-run-status.js": {
-    // History settles first; owed-step enrichment may outlive it.
     readUpdateRunStatusWithOwedSteps: async (onStatus: (status: unknown) => void) => {
       const status = await mocks.run();
       onStatus(status);

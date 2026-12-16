@@ -211,7 +211,6 @@ defineDiscordVoiceTests(
           fixture.setAllowed(true);
           await vi.advanceTimersByTimeAsync(1_000);
           expect(agentCommandMock).not.toHaveBeenCalled();
-          // A later, independently admitted utterance still reaches the agent.
           await fixture.beginUtterance();
           fixture.bridge.onTranscript?.("user", "Read the agenda", true);
           await vi.advanceTimersByTimeAsync(0);

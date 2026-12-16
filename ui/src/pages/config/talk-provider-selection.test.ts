@@ -26,7 +26,6 @@ it("blocks Voice provider choices the Gateway would reject", async () => {
   await waitForSolid(() => expect(voice()).toBeDefined());
   const byValue = (value: string) =>
     voice()!.params.options.find((option) => option.value === value);
-  // Two entries: unsetting the provider is invalid, and so is a provider outside the map.
   expect(byValue("")?.disabled).toBe(true);
   expect(byValue("tts-local-cli")?.disabled).not.toBe(true);
   voice()!.params.onChange("tts-local-cli");

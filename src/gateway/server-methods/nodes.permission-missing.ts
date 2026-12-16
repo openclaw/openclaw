@@ -21,7 +21,6 @@ const CAPABILITY_NAMES: Record<string, string> = {
   canvas: "Canvas",
 };
 
-/** A native refusal belongs to the requesting run, never a payload-supplied session. */
 export function publishNodePermissionMissing(params: {
   error: unknown;
   nodeId: string;

@@ -256,7 +256,7 @@ describe("createTelegramSendChatActionHandler", () => {
 
     for (let attempt = 0; attempt < 10; attempt += 1) {
       await expect(send(123)).rejects.toThrow("429");
-      now += 402_000; // Advance past Telegram's 401-second transient cooldown.
+      now += 402_000;
     }
 
     expect(handler.isSuspended()).toBe(false);

@@ -9,8 +9,6 @@ import {
   createRuntimeProcessScriptFileAsync,
 } from "../../runtime-process-scripts.generated.mjs";
 
-// Tooling imports this bootstrap directly in Node before a TypeScript loader is available.
-
 const NODE_RUNTIME_PROBE_TIMEOUT_MS = 5_000;
 const NODE_RUNTIME_CACHE_MAX_ENTRIES = 16;
 
@@ -105,7 +103,6 @@ function recordNodeRuntimeResolution(cacheKey: string, resolved: string | undefi
   return resolved;
 }
 
-/** Synchronous compatibility for CLI tooling and the published process-runtime SDK. */
 export function resolveNodeRuntimeExecutable(options?: NodeRuntimeOptions): string | undefined {
   const resolution = prepareNodeRuntimeResolution(options);
   if (!("cacheKey" in resolution)) {
@@ -128,9 +125,7 @@ export function resolveNodeRuntimeExecutable(options?: NodeRuntimeOptions): stri
           resolved = nodePath;
           break;
         }
-      } catch {
-        // Missing, non-executable, incompatible, and Bun shim candidates are skipped.
-      }
+      } catch {}
     }
   } finally {
     script.dispose();
@@ -139,7 +134,6 @@ export function resolveNodeRuntimeExecutable(options?: NodeRuntimeOptions): stri
   return recordNodeRuntimeResolution(cacheKey, resolved);
 }
 
-/** Runtime requests must not create probe files or wait for child exit on the main thread. */
 export async function resolveNodeRuntimeExecutableAsync(
   options?: NodeRuntimeOptions,
 ): Promise<string | undefined> {
@@ -166,9 +160,7 @@ export async function resolveNodeRuntimeExecutableAsync(
           resolved = stdout.trim();
           break;
         }
-      } catch {
-        // Missing, non-executable, incompatible, and Bun shim candidates are skipped.
-      }
+      } catch {}
     }
   } finally {
     await script.dispose();

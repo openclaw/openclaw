@@ -335,7 +335,6 @@ it.each(["publication", "activation"])(
       code: "service-authority-revoked",
       outcome: undefined,
     });
-    // The central receipt owner must restore these together in its own order.
     expect(await fs.readFile(unit, "utf8")).toContain("/prefix-b/");
     expect(await fs.readFile(environment, "utf8")).toContain("SERVICE_VALUE=candidate");
     expect(await fs.readFile(`${unit}.bak`, "utf8")).toBe(originals.get(unit));

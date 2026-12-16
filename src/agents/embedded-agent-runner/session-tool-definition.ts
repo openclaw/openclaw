@@ -5,7 +5,6 @@ import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-j
 import { retainOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 
-// One current descriptor per live schema publication; retired schemas release their slot.
 const publishedToolDefinitions = new WeakMap<
   object,
   Pick<AnyAgentTool, "name" | "description" | "parameters">
@@ -23,7 +22,6 @@ export function describeSessionToolDefinition(
   const definition = { name, description, parameters };
   if (published) {
     retainOwnedTranscriptPayload(parameters);
-    // Detach name/description backing once and seal the descriptor at the transcript boundary.
     normalizeTranscriptJsonValue({ definition }, "");
     publishedToolDefinitions.set(published, definition);
   }
@@ -36,7 +34,6 @@ export function sameToolParameters(left: unknown, right: unknown): boolean {
   }
   const a = getPublishedRuntimeToolInputSchema(left);
   const b = getPublishedRuntimeToolInputSchema(right);
-  // Restored transcript pins have no publication fact; derive only their side.
   return a || b
     ? (a?.canonicalFingerprint ?? sha256Hex(stableStringify(left))) ===
         (b?.canonicalFingerprint ?? sha256Hex(stableStringify(right)))

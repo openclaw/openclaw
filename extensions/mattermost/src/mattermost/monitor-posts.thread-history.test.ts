@@ -25,7 +25,6 @@ import type { HistoryEntry, OpenClawConfig } from "./runtime-api.js";
 const dispatch = vi.hoisted(() => vi.fn());
 vi.mock("./monitor-turn.js", () => ({ dispatchMattermostInboundTurn: dispatch }));
 
-// Real loopback requests can leave Undici timers retaining the retired fake clock.
 const undiciTimers: { reset: () => void } = createRequire(import.meta.url)(
   "undici/lib/util/timers.js",
 );
@@ -343,7 +342,6 @@ it("does not retry permanent provider failure on an absent history key", async (
 it("bounds the full authorization deadline and retains capacity across marker eviction", async () => {
   const f = await setup("direct");
   f.monitor.account.config.dmPolicy = "pairing";
-  // Keep socket and session-store I/O real; scheduling delay is not recovery time.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const entered = createDeferred<void>();
   const release = createDeferred<void>();

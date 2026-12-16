@@ -76,7 +76,6 @@ it.each(["keyboard", "last", "pointer", "external", "closed", "reopened"] as con
     } else {
       keydown(view.trigger, mode === "last" ? "ArrowUp" : "ArrowDown");
     }
-    // Cold module work precedes Solid's DOM settlement window.
     await entered.promise;
     await view.expectOpen();
     expect(
@@ -187,7 +186,6 @@ it("keeps root actions current after closing a pending capability view", async (
   const imported = createDeferred();
   const ready = createDeferred();
   onTestFinished(() => ready.resolve());
-  // Hold the real chunk boundary so closing the menu races actual lazy settlement.
   vi.doMock("./chat-composer-plus-menu-subview.tsx", async () => {
     entered.resolve();
     await ready.promise;

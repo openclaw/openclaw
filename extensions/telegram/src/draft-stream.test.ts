@@ -202,9 +202,6 @@ describe("createTelegramDraftStream", () => {
   it("converts <br> joins to newlines before parse_mode=HTML transport", async () => {
     const api = createMockDraftApi();
     const stream = createDraftStream(api, {
-      // Progress drafts join rendered lines with <br>; Bot API parse_mode=HTML
-      // has no <br> tag, so sending it verbatim 400s every multi-line edit and
-      // drops the preview to the unformatted plain fallback.
       renderText: (text) => ({
         text: `<b>Shelling</b><br>🧠 <i>${text}</i>`,
         parseMode: "HTML",
@@ -245,8 +242,6 @@ describe("createTelegramDraftStream", () => {
         expect(api.deleteMessage).toHaveBeenCalledWith(123, 17);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
 
-        // The old message remains visible, so later pages must not reuse its
-        // single-use reply target after cleanup rejection.
         stream.forceNewMessage();
         await updateAndFlush(stream, "Later preview");
         expectNthPreviewSend(api, 3, "Later preview", { message_thread_id: 42 });
@@ -420,7 +415,6 @@ describe("createTelegramDraftStream", () => {
     stream.update("Hello final");
     await stream.stop();
 
-    // Skipped previews do not spend the failure budget that stops the stream.
     expect(api.editMessageText).toHaveBeenLastCalledWith(123, 17, "Hello final");
     expect(stream.lastDeliveredText()).toBe("Hello final");
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("preview failed"));
@@ -538,8 +532,6 @@ describe("createTelegramDraftStream", () => {
     const onSupersededPreview = vi.fn();
     const text = telegramDraftCodeFixture;
     const stream = createDraftStream(api, {
-      // Plain code body is shorter than HTML-wrapped rich text; keep the limit
-      // under the pre body so pagination still splits across messages.
       maxChars: 30,
       richMessages: true,
       onRetainedPage: onSupersededPreview,

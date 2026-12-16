@@ -36,8 +36,8 @@ function chat(gateway: Gateway, runId: string, state: string, payload: Payload) 
 function paragraph(page: Page, text: string) {
   return page.locator(".chat-thread").getByRole("paragraph").filter({ hasText: text });
 }
-async function openRun(page: Page) {
-  const gateway = await installMockGateway(page, { sessionKey });
+async function openRun(page: Page, installedGateway?: Gateway) {
+  const gateway = installedGateway ?? (await installMockGateway(page, { sessionKey }));
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await page.locator(".agent-chat__input textarea").fill(prompt);
   await page.getByRole("button", { name: "Send message" }).click();
@@ -65,9 +65,74 @@ async function receipt(
 }
 
 suite.define(() => {
+  it("keeps a parked message queued while the pane can stop a scheduled retry", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const now = Date.now();
+      const resetAt = now + 120_000;
+      await page.clock.install({ time: now });
+      const gateway = await installMockGateway(page, { sessionKey });
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
+      const { runId } = await openRun(page, gateway);
+      const composer = page.locator(".agent-chat__input textarea");
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      const parked = "Keep this message queued.";
+      const row = page.locator(".chat-queue__item").filter({ hasText: parked });
+      const steer = row.getByRole("button", { name: /Steer/i });
+      await stop.waitFor();
+      await composer.fill(parked);
+      await composer.press("Enter");
+      await steer.waitFor({ state: "attached" });
+      await gateway.setMethodDelay("sessions.abort", "forever");
+      await stop.click();
+      await page.getByText("Queue paused", { exact: true }).waitFor();
+      const failed = {
+        key: sessionKey,
+        kind: "direct",
+        updatedAt: now,
+        status: "failed",
+        lastRunId: runId,
+      };
+      await gateway.setSessionsListResponse({ sessions: [failed] });
+      await gateway.setHistoryMessages([
+        message("user", prompt, now - 1, ["input", 1, runId]),
+        message("custom", summary, now, ["failure", 2, runId], {
+          customType: "run-failed-before-reply",
+          openclawRunError: {
+            runId,
+            summary,
+            cause: { provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt: resetAt },
+          },
+        }),
+      ]);
+      await chat(gateway, runId, "error", { errorMessage: summary });
+      await gateway.setMethodDelay("sessions.abort", null);
+      const offer = page.getByRole("button", { name: /^Try at / });
+      await offer.waitFor();
+      await gateway.setMethodDelay("sessions.messages.subscribe", "forever");
+      await offer.click();
+      await page.getByText(/^Trying again at /).waitFor();
+      expect.soft(await steer.count(), "Steer on an idle chat").toBe(0);
+      await composer.press("Enter");
+      await page.clock.runFor(250);
+      expect(
+        await gateway.getRequests("chat.send", { message: parked }),
+        "parked sends after empty Enter",
+      ).toHaveLength(0);
+      await stop.click();
+      await offer.click();
+      await composer.press("Escape");
+      await gateway.setMethodDelay("sessions.messages.subscribe", null);
+      await page.clock.fastForward(121_000);
+      await page.clock.runFor(250);
+      expect(await gateway.getRequests("chat.send"), "only the original request").toHaveLength(1);
+      await row.waitFor();
+      await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+    });
+  });
+
   it("preserves restart partials and the ordinary resume input through reload", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
-      // Synthetic Gateway I/O: this proves the UI contract, not an actual Gateway restart.
       const { gateway, runId } = await openRun(page);
       const successorRunId = "restart-recovery-successor";
       const now = Date.now();
@@ -107,7 +172,6 @@ suite.define(() => {
       expect(await partialOutput.count()).toBe(1);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
 
-      // Recovery is admitted by the Gateway's durable system input, never a UI retry/send.
       await gateway.setHistoryMessages(historyMessages.slice(0, 3));
       await receipt(gateway, successorRunId, historyMessages[2], "restart-recovery-input", 3);
       const notice = thread.locator(".chat-notice", { hasText: resumeText });
@@ -162,7 +226,6 @@ suite.define(() => {
         },
       });
       const status = page.locator(".chat-working-indicator__status");
-      // The first live event can load its owner before scheduling the presentation frame.
       await expect
         .poll(async () => {
           await page.clock.runFor(32);
@@ -238,7 +301,6 @@ suite.define(() => {
           },
         ],
       });
-      // Failure receipts commit before chat.error; custom reports do not emit session.message.
       await gateway.setHistoryMessages(historyMessages);
       await chat(gateway, runId, "error", { errorMessage: summary });
       const notice = page.locator(".chat-run-failure");
@@ -307,7 +369,6 @@ suite.define(() => {
           expect(await touchCopy.evaluate((node) => node.getBoundingClientRect().width)).toBe(32);
         },
       );
-      // Persist the mock Gateway response, not just its current document state.
       await gateway.setMethodResponse("chat.history", { messages: historyMessages });
       await page.reload();
       await notice.waitFor();

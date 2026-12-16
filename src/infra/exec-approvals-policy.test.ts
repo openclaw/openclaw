@@ -1,4 +1,3 @@
-// Tests execution approval policy matching and persistence.
 import path from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -52,7 +51,6 @@ function collectScopes(
 }
 
 describe("exec approvals policy helpers", () => {
-  // Reload once to isolate this suite from facade mocks left by other test files.
   beforeAll(loadActualExecApprovalModules);
 
   it("normalizes exec target whitespace", () => {

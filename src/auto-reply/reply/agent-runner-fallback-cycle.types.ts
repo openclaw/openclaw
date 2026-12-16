@@ -36,7 +36,6 @@ type AgentFallbackRunContext = {
   timing: AgentTurnTimingTracker;
 };
 
-/** Inputs prepared once per fallback candidate and consumed by either runtime adapter. */
 export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
   AgentFallbackRunContext & {
     messageActionTurnCapability?: string;
@@ -71,10 +70,8 @@ export type AgentFallbackCycleState = {
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager;
   lifecycleGeneration: string;
-  /** Turn admission time; terminal backstops must not stamp failure time as the start. */
   turnStartedAtMs: number;
   compaction: AgentTurnCompaction;
-  /** Failure attribution only; model start does not prove current token freshness. */
   postCompactionModelAttempted: boolean;
   attemptedRuntimeProvider: string;
   attemptedRuntimeModel: string;

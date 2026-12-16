@@ -118,7 +118,7 @@ public enum AsyncTimeout {
             operation: operation)
     }
 
-    private static func withTimeout<T: Sendable>(
+    static func withTimeout<T: Sendable>(
         seconds: Double,
         sleep: @escaping @Sendable (Double) async throws -> Void,
         onTimeout: @escaping @Sendable () -> Error,

@@ -1,4 +1,3 @@
-// Resolves plugin-owned legacy session-key behavior from selected setup entries.
 import fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { shouldIncludeChannelSetupFeatureForConfig } from "../channels/plugins/bundled-setup-policy.js";
@@ -140,7 +139,6 @@ function loadLegacySessionSurface(params: {
   return resolveLegacySessionSurface(moduleExport);
 }
 
-/** Resolves immutable session surfaces from the exact configured channel-owner snapshot. */
 export function prepareLegacySessionSurfaces(params: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -165,7 +163,6 @@ export function prepareLegacySessionSurfaces(params: {
       ) {
         return true;
       }
-      // Already eligible migration owners do not need persisted-auth presence probes.
       selectedPluginIds ??= new Set(
         resolveConfiguredChannelPluginIds({
           config: context.config,

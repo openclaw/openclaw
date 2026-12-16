@@ -144,7 +144,6 @@ describe("createCopilotToolBridge", () => {
     expect(options.includeToolSearchControls).toBe(true);
     expect(options.toolSearchConfig).toEqual({
       ...settings,
-      // Only registered declarations have Copilot SDK handlers.
       mode: "tools",
     });
     expect(config.tools.toolSearch.mode).toBe("directory");
@@ -449,7 +448,6 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
-  // The SDK forwards content unbounded; the shared bound keeps head, tail and a saved file.
   it("bounds an oversized tool result before the SDK sees it", async () => {
     const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
     const sourceTool = makeTool({}, { content: [{ type: "text", text: full }], details: {} });
@@ -711,7 +709,6 @@ describe("createCopilotToolBridge tool conversion", () => {
       ),
     );
     try {
-      // The pooled SDK connection was opened during turn 1 and dispatches from there.
       await turn.run("turn-1", () => run(bridge, "probe"));
       expect(seen).toBe("turn-2");
     } finally {

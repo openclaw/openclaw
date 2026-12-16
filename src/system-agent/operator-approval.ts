@@ -1,4 +1,3 @@
-// Host-owned authorization for exact delegated OpenClaw changes.
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SystemAgentOperation, SystemAgentOperatorProposal } from "./operation-types.js";
@@ -18,7 +17,6 @@ export const SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES = {
   failed: `OpenClaw change failed to complete. ${SYSTEM_AGENT_APPROVAL_APPLICATION_UNCONFIRMED_TEXT}`,
 };
 
-/** Canonical operation fingerprint used to bind approval to one exact mutation. */
 export function hashSystemAgentOperation(operation: SystemAgentOperation): string {
   return sha256Hex(stableStringify(operation));
 }
@@ -29,7 +27,6 @@ const APPROVE_RE =
   /^(?:y|yes|yeah|yep|yup|sure|ok|okay|approve|approved|apply|confirm|confirmed|do it|go ahead|sounds good|yes please|please do)$/i;
 const DECLINE_RE = /^(?:n|no|nope|nah|skip|not now|cancel|stop|abort|later|decline|don'?t)\b/i;
 
-/** Deterministic whole-message approvals and prefix declines. */
 export function classifySystemAgentApprovalText(message: string): SystemAgentApprovalIntent {
   const normalized = message
     .trim()
@@ -78,8 +75,6 @@ export async function resolveOperatorApprovalDecision<T>(params: {
     params.clear();
     return params.denied();
   }
-  // Consume authority before applying so duplicate callbacks and failures
-  // cannot replay an already-approved operation.
   params.clear();
   return await params.apply(proposal.operation);
 }

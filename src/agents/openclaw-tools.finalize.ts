@@ -14,7 +14,6 @@ import { listsFixedToolSet } from "./tool-search-config.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createGatewayToolCallerWrapper } from "./tools/gateway-caller-context.js";
 
-/** Apply the final policy before binding caller identity and invocation hooks. */
 export function finalizeOpenClawTools(params: {
   tools: AnyAgentTool[];
   options: OpenClawToolsOptions | undefined;

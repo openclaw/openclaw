@@ -254,7 +254,7 @@ holder.module._resolveFilename = original;
       parse: createStandaloneSourceParser(),
       preserveTypes: true,
     });
-    const load = vm.runInNewContext(rewritten, {
+    const load = vm.runInNewContext(stripTypeScriptTypes(rewritten), {
       target: "./next.js",
       __openclawStandaloneRootUrl: relocatedRoot,
       __openclawStandaloneImport: async (parent: string, target: string) =>
@@ -284,7 +284,7 @@ holder.module._resolveFilename = original;
     let specifiers = 0;
     let options = 0;
     const value = { answer: 42 };
-    const load = vm.runInNewContext(rewritten, {
+    const load = vm.runInNewContext(stripTypeScriptTypes(rewritten), {
       __openclawStandaloneRootUrl: relocatedRoot,
       next: () => {
         specifiers++;
@@ -308,7 +308,29 @@ holder.module._resolveFilename = original;
     });
     expect(await load()).toEqual(value);
     expect([specifiers, options]).toEqual([1, 1]);
-    expect(rewritten).toContain("() => import(next(), options())");
+    expect(rewritten).toContain("() => import((next()) as string, options())");
+  });
+
+  it("keeps a narrowed optional specifier type-correct", () => {
+    const rewritten = rewriteStandaloneImports({
+      contents: `export async function load(options: { url?: string }) {
+  return options.url ? await import(options.url) : undefined;
+}
+`,
+      filename,
+      runtimeRoot,
+      embeddedPaths,
+      moduleAliases,
+      workerThreadsShim,
+      parse: createStandaloneSourceParser(),
+      preserveTypes: true,
+    });
+    expect(
+      typeCheckSources({
+        "main.ts": `/// <reference types="node" />\n${rewritten}`,
+        "globals.d.ts": createStandaloneSourceGlobals(),
+      }),
+    ).toEqual([]);
   });
 
   it.each<[string, string[]]>([

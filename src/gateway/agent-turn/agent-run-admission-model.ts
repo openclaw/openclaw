@@ -9,7 +9,6 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
 
-/** Resolves the run's model; with none configured, rejects the request and returns undefined. */
 export async function resolveAgentRunAdmissionModel(
   params: Pick<
     PrepareAgentRunDispatchParams,
@@ -33,7 +32,6 @@ export async function resolveAgentRunAdmissionModel(
   const effectiveThinking = params.request.thinking;
   const effectiveAllowModelOverride = params.allowModelOverride;
   const runtimeConfig = params.cfgForAgent ?? params.cfg;
-  // A request naming both provider and model never consults the session's selection.
   const sessionModel =
     effectiveProviderOverride?.trim() && effectiveModelOverride?.trim()
       ? undefined
@@ -43,7 +41,6 @@ export async function resolveAgentRunAdmissionModel(
           sessionKey: params.resolvedSessionKey,
           entry: params.sessionEntry,
         })) ??
-        // With no session or agent model, a subagent completion runs on its spawning run's model.
         subagentRuns.getCompletionProducingRunModel(params.resolvedSessionKey, {
           internalEvents: params.request.internalEvents,
           inputProvenance: params.inputProvenance,

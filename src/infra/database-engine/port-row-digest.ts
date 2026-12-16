@@ -4,14 +4,8 @@ import { encodeSqliteValue } from "../../snapshot/sqlite-cell-codec.js";
 import { DatabasePortDataError } from "./port-descriptor.js";
 import type { PortRow, PortTable } from "./port-types.js";
 
-/** Recorded with table digests; proofs from older builds omit it and use the legacy JSON digest. */
 export const PORT_ROW_DIGEST = "typed-v1";
 
-/**
- * typed-v1 writes each value as a tag byte and 8 bytes (int64, float64 or byte length), then raw
- * TEXT/BLOB bytes. Integral numbers hash as integers because drivers differ (PostgreSQL int4 and
- * boolean arrive as numbers, SQLite and int8 as bigints), the legacy JSON number domain.
- */
 export function createPortTableDigest(columns: PortTable["columns"], legacy: boolean) {
   const hash = createHash("sha256").update(JSON.stringify(columns) + "\n");
   const chunk = Buffer.allocUnsafe(64 * 1024);

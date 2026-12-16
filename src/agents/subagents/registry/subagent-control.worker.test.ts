@@ -1,4 +1,3 @@
-// Preserve the real registry fixture before importing its runtime consumers.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { existsSync } from "node:fs";
@@ -118,7 +117,6 @@ async function subagentsTool(config = getRuntimeConfig(), agentSessionKey = "age
   return tool;
 }
 
-// Native fixture handles must remain attached to their admitted controller turn until cleanup.
 async function admitNativeRun(runId: string, sessionKey: string, detachOnAbort = true) {
   const sessionId = `${runId}-session`;
   const admitted = sync.createDeferred();
@@ -182,13 +180,11 @@ it.each(["caller admission", "session generation", "session rotation"] as const)
       },
     });
     const tool = await subagentsTool();
-    // The session-rotation cell deliberately writes through the native fixture owner.
     const sql = retirement === "caller admission" ? observeMainThreadSql() : undefined;
     sql?.calibrate();
     let counts: number[] | undefined;
     try {
       const cancellation = tool.execute("stop", { action: "cancel", runId }, caller.signal);
-      // The durable claim retains the original target across caller or session retirement.
       expect((await cancellation).details).toMatchObject({ found: true, killed: true });
       expect((await cancellation).details).not.toHaveProperty("error");
       await fixture.settle();
@@ -249,7 +245,6 @@ it.each(["same-ID replacement", "cold hydration"] as const)(
         if (kind === "same-ID replacement") {
           await registerSubagentRun({ ...params, task: "successor" });
         } else {
-          // The existing startup owner hydrates the persisted row; this is not an absence witness.
           expect(
             await persistence.restoreSubagentRunsFromDisk({ runs: subagentRuns }),
           ).toBeGreaterThan(0);
@@ -431,7 +426,6 @@ it.each([
     }
     await fixture.settle();
     registryState.clearSubagentRunsReadCacheForTest();
-    // Observe host APIs through Stop settlement; restore before independent durable readbacks.
     const sql = sqlite.observeParentSqlite();
     let counts: ReturnType<typeof sqlite.emptySqliteCounts>;
     let unexpectedHold: ReturnType<typeof holdQueuedSwarmRun>;
@@ -569,7 +563,6 @@ describe("subagent progress drafts", () => {
     await fixture.settle();
   }
 
-  /** Each requester wake turn answers with the next reply; `onWake` runs inside that turn. */
   function answerWakes(
     draft: TestDraft,
     replies: readonly string[],
@@ -654,7 +647,6 @@ describe("subagent progress drafts", () => {
     const draft = await adoptCohort(["a", "b"], requesterOrigin);
     const wakes = answerWakes(draft, [reply, reply]);
 
-    // Each result wakes the requester; the card stays while a sibling still owes one.
     await endRun("a");
     expect(wakes).toEqual([{ runId: expect.any(String), retiredBefore: 0 }]);
     expect(draft.retire).not.toHaveBeenCalled();
@@ -706,7 +698,6 @@ describe("subagent progress drafts", () => {
     "retires the card only when %s commits stop of a completed and a %s child (%s)",
     async (stop, sibling, write) => {
       const draft = await adoptCohort();
-      // Completed children still owe their pending requester wake when Stop arrives.
       fixture.wake.mockResolvedValue(false);
       await endRun("a");
       if (sibling === "completed") {

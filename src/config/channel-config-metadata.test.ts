@@ -139,7 +139,6 @@ describe("collectChannelSchemaMetadataWithOwnership", () => {
     },
   );
 
-  // The producer's traversal bound must not depend on the runtime stack limit.
   it("surfaces the raw deeply nested external schema after bounded traversal", () => {
     const schema = deepSchema();
 

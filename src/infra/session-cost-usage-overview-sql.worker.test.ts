@@ -14,7 +14,6 @@ it("decodes only the window's sessions, and only the fields the overview reads",
   await withOpenClawTestState({ label: "usage-overview-scope" }, async (state) => {
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
     const now = Date.now();
-    // Session metadata the overview never reads; whole-entry decoding would carry it.
     const unread = "unread-".repeat(64);
     const target = (sessionId: string) => ({
       agentId: "main",
@@ -31,7 +30,6 @@ it("decodes only the window's sessions, and only the fields the overview reads",
       });
       await writeUsage(scope, state.workspaceDir, 100, now - 60_000 - index * 1_000);
     }
-    // Sessions without transcript activity in the range are outside the report population.
     const idle = Array.from({ length: 12 }, (_, index) => `idle-${index}`);
     for (const sessionId of idle) {
       await upsertSessionEntryCore(target(sessionId), {
@@ -90,7 +88,6 @@ it("sums a store whose cron job and run keys share a session id in SQL", async (
       sessionId: "run-1",
       storePath,
     });
-    // Cron continuation keeps the job key and its run key on one session id.
     const run = target("agent:main:cron:job-1:run:run-1");
     for (const scope of [target("agent:main:cron:job-1"), run]) {
       await upsertSessionEntryCore(scope, { sessionId: "run-1", updatedAt: now - 60_000 });
@@ -179,8 +176,6 @@ it("keeps the date-selection statement under SQLite's CTE expansion cursor limit
     } finally {
       prepare.mockRestore();
     }
-    // SQLite 3.54 refuses a statement once expanding its CTE references reaches 1000 cursors
-    // ("VIEWs and/or subqueries nested too deep"); older engines run it, so measure it.
     const statement = prepared.reduce((longest, text) =>
       text.length > longest.length ? text : longest,
     );
@@ -203,7 +198,6 @@ it("pages exactly the page size of sessions tied in table order, in session key 
       await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: now - 60_000 });
       await writeUsage(scope, state.workspaceDir, 100, now - 60_000);
     }
-    // Bulk-written sessions share one `updatedAt`.
     openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
       `UPDATE session_nodes SET updated_at = ${now}, entry_json = json_set(entry_json, '$.updatedAt', ${now})`,
     );
@@ -235,7 +229,6 @@ it("pages exactly the page size of sessions tied in table order, in session key 
       });
       return "report" in result ? result.report.page.map((row) => row.sessionKey).toSorted() : [];
     };
-    // `usageOverviewPage` orders tied rows by session key, ascending in a descending table.
     expect(await page(2, "recent", false)).toEqual(keys.slice(0, 2));
     expect(await page(4, "recent", false)).toEqual(keys.slice(0, 4));
     expect(await page(2, "tokens", true)).toEqual(keys.slice(3));

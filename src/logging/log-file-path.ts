@@ -37,7 +37,6 @@ function resolveLogProfileSegment(): string | null {
   return `-3${createHash("sha256").update(profile).digest("hex")}`;
 }
 
-/** Captures today's default filename without qualifying a filesystem directory. */
 export function resolveDefaultRollingLogFileName(): string {
   const date = new Date();
   const profileSegment = resolveLogProfileSegment();
@@ -45,7 +44,6 @@ export function resolveDefaultRollingLogFileName(): string {
   return `${LOG_PREFIX}${profileSuffix}-${formatLocalDate(date)}${LOG_SUFFIX}`;
 }
 
-/** Resolves the configured log file or today's rolling default log path. */
 export async function resolveConfiguredLogFilePath(
   config?: OpenClawConfig | null,
 ): Promise<string> {
@@ -57,7 +55,6 @@ export async function resolveConfiguredLogFilePath(
   );
 }
 
-/** Returns whether a configured path had the legacy default rolling filename shape. */
 export function isLegacyRollingLogFilePath(file: string): boolean {
   const base = path.basename(file);
   return (
@@ -66,7 +63,6 @@ export function isLegacyRollingLogFilePath(file: string): boolean {
   );
 }
 
-/** Advances a rolling log path to the requested date while preserving its profile family. */
 export function resolveRollingLogFilePathForDate(file: string, date: Date): string {
   const match = ROLLING_LOG_FILE_RE.exec(path.basename(file));
   if (!match) {
@@ -77,7 +73,6 @@ export function resolveRollingLogFilePathForDate(file: string, date: Date): stri
   return path.join(path.dirname(file), `${match[1]}-${formatLocalDate(date)}${LOG_SUFFIX}`);
 }
 
-/** Returns whether two dated rolling paths belong to the same profile family. */
 export function isSameRollingLogFileFamily(left: string, right: string): boolean {
   const leftMatch = ROLLING_LOG_FILE_RE.exec(path.basename(left));
   const rightMatch = ROLLING_LOG_FILE_RE.exec(path.basename(right));

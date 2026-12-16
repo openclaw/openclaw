@@ -42,7 +42,6 @@ function createMatrixWizard({
   ...answers
 }: NonNullable<Parameters<typeof createQueuedWizardPrompter>[0]>) {
   const wizard = createQueuedWizardPrompter(answers);
-  // Fail on exhaustion instead of feeding blank input to the allowlist retry loop.
   wizard.text.mockRejectedValue(new Error("unexpected Matrix wizard text prompt"));
   for (const answer of textValues) {
     wizard.text.mockResolvedValueOnce(answer);
@@ -223,7 +222,6 @@ describe("matrix onboarding", () => {
   });
 
   it("accepts a room version 12 auto-join target (no :server suffix) on the first entry", async () => {
-    // Room version 12 (MSC4291) dropped the trailing ":server" from room IDs.
     const { prompter, text } = updatePrompter(
       "allowlist",
       "!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70",

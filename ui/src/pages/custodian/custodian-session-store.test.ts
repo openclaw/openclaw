@@ -82,11 +82,6 @@ function healthFixture(healthRequest: Parameters<typeof createContext>[0], onboa
   return setupStore(request, variant, undefined, { healthRequest });
 }
 
-/**
- * Drops sockets the way the real stack does: the client rejects pending requests,
- * then publishes the phase change. A socket close keeps the client instance; a
- * Safari wake replaces it, which makes the real agent capability reload its list.
- */
 async function flakyGateway() {
   const stored: History["turns"] = [];
   const inFlight = new Set<(error: Error) => void>();
@@ -160,7 +155,6 @@ async function flakyGateway() {
     },
     reconnect: () => {
       harness.setGatewaySnapshot({ phase: "connected" });
-      // The app shell reloads a list the capability cleared for a replaced client.
       void agents.ensureList();
     },
     chatCalls: () => request.mock.calls.filter(([method]) => method === "openclaw.chat"),
@@ -499,7 +493,6 @@ describe.each([
     gateway.drop(wake);
     gateway.reconnect();
     await waitForFast(() => expect(gateway.chatCalls().length).toBeGreaterThan(2));
-    // Turns persist only when they finish, so the running turn has no stored rows yet.
     expect(text(store)).toContain("Install it");
 
     gateway.finishTurn();

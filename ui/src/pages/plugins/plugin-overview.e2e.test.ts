@@ -309,7 +309,6 @@ describeControlUiE2e("Plugin overview", () => {
           .getAttribute("disabled"),
       ).not.toBeNull();
       await captureScreenshot(page, `direct-settings-${entry}-permissions.png`, "viewport");
-      // The detail's Settings action opens Settings; an existing inline link still renders.
       expect(new URL(page.url())).toMatchObject(
         entry === "refresh"
           ? { pathname: `/settings/plugins/${plugin.id}`, search: "?view=settings&from=plugins" }
@@ -564,7 +563,6 @@ describeControlUiE2e("Plugin overview", () => {
     expect(modalBounds!.height).toBeLessThanOrEqual(804);
     await captureScreenshot(page, "overview-tool-mobile.png", "viewport");
     const body = page.locator(".plugin-tool-preview__body");
-    // Inputs lead, so a long description never pushes them out of the first view.
     expect(
       await body.evaluate(
         (element) =>
@@ -600,7 +598,6 @@ describeControlUiE2e("Plugin overview", () => {
     }
     await role(page.locator(".plugin-catalog-detail__actions"), "link", "Settings").click();
     await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("settings");
-    // Settings stay in Settings, which returns to the Plugins workspace.
     expect(new URL(page.url()).pathname).toBe("/settings/plugins/calendar-plus");
     expect(new URL(page.url()).searchParams.get("from")).toBe("plugins");
   });

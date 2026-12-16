@@ -269,7 +269,6 @@ it("denies a slow tool call and consumes only its first late reply on the same s
   await expect(decision).resolves.toMatchObject({ blocked: true, disposition: "timed_out" });
   assertCurrent();
 
-  // A successful heartbeat proves the worker processed the preceding late allow.
   peer.once("message", (message) => {
     const pulse = JSON.parse(rawDataToString(message));
     reply(peer, pulse.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
@@ -313,7 +312,6 @@ it("bounds unacknowledged observations while normal RPCs continue on the same so
   await expect(heartbeat()).resolves.toMatchObject({ ok: true });
   expect(frames).toHaveLength(8);
   expect(warning).toHaveBeenCalledOnce();
-  // A malformed observation ACK returns its slot and never closes the turn socket.
   reply(peer, frames[0]!, { recorded: false });
   await heartbeat();
   connection.rpc.sendModelObservation({ ...observation, stage: "succeeded" });
@@ -347,7 +345,6 @@ it("cancels only the dispatched admissions and keeps the socket available for la
     if (method === "worker.tool.admit.cancel") {
       cancelled.push(ids.get(params.requestId)!);
       reply(peer, id, { cancelled: true });
-      // The original request still gets a terminal reply, even if it raced cancellation.
       reply(peer, params.requestId, { outcome: "allow" });
     } else if (method === "worker.tool.admit") {
       calls.push(params.toolCallId);
@@ -381,7 +378,6 @@ it("cancels only the dispatched admissions and keeps the socket available for la
 
 it("does not send worker.tool.admit.cancel when connected to a v1-only Gateway", async () => {
   const { server, endpoint } = await listen();
-  // A v1-only Gateway echoes the worker's protocolFeatures but omits admitToolCallsInteractive.
   const admitted = new Promise<WebSocket>((resolve) => {
     server.once("connection", (socket) => {
       socket.once("message", (data) => {
@@ -756,14 +752,12 @@ describe("worker connection endpoint failures", () => {
       peerClosed = once(socket, "close").then(() => {});
       socket.once("message", (data) => {
         const frame = JSON.parse(rawDataToString(data)) as { id: string };
-        // Coalesce the invalid frame and hello to exercise already-buffered delivery.
         request.socket.cork();
         if (boundary === "late hello") {
           terminate();
         } else if (boundary === "invalid frame") {
           socket.send("{");
         }
-        // The real socket can deliver this in-flight hello before its close handshake ends.
         sendWorkerHello(socket, frame.id, FRAME_CONNECT_PARAMS.admission);
         request.socket.uncork();
       });
@@ -839,7 +833,6 @@ it("backs off repeatedly admitted but disconnected sockets within one retry budg
     kind: "reconnecting",
     attempt: 3,
   });
-  // The next backoff cannot outlive the remaining admission budget.
   await vi.advanceTimersByTimeAsync(350);
   await expect(connection.waitForExit()).resolves.toMatchObject({
     kind: "failed",
@@ -855,7 +848,6 @@ it("clears an unstable reconnect streak after a successful heartbeat", async () 
   const releaseHeartbeat = createDeferred();
   const connection = makeConnection({
     endpoint,
-    // The original budget expires before the readmitted socket's heartbeat.
     admissionDeadlineMs: 60_050,
     reconnectBackoff: { initialMs: 100, maxMs: 400, factor: 2, jitter: 0 },
     onHeartbeat: async () => {

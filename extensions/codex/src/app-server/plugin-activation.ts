@@ -49,7 +49,6 @@ type EnsureCodexPluginActivationParams = {
   configCwd?: string;
   metadataCache?: CodexPluginMetadataCache;
   installEvenIfActive?: boolean;
-  /** Thread setup batches app refresh once after all plugin activations. */
   deferAppInventoryRefresh?: boolean;
   targetAppIds?: readonly string[];
 };
@@ -58,7 +57,6 @@ type CodexPluginRuntimeRefreshResult = {
   diagnostics: CodexPluginActivationDiagnostic[];
 };
 
-/** Activates legacy curated plugins without granting install authority to other marketplaces. */
 export async function ensureCodexPluginActivation(
   params: EnsureCodexPluginActivationParams,
 ): Promise<CodexPluginActivationResult> {
@@ -145,8 +143,6 @@ export async function ensureCodexPluginActivation(
     ) {
       throw error;
     }
-    // The catalog can be stale by install time. Isolate only Codex's exact
-    // terminal remote-install contract; unrelated RPC failures abort the turn.
     return {
       ok: false,
       reason: "install_failed",
@@ -224,7 +220,6 @@ export async function refreshCodexPluginRuntimeState(params: {
   return { diagnostics };
 }
 
-/** Refreshes hosted app tools without reloading unrelated active threads. */
 export async function refreshCodexAppRuntimeState(params: {
   request: CodexPluginRuntimeRequest;
   appCache: CodexAppInventoryCache;
@@ -233,7 +228,6 @@ export async function refreshCodexAppRuntimeState(params: {
   targetAppIds?: readonly string[];
   deferAppInventoryRefresh?: boolean;
 }): Promise<void> {
-  // Keep the previous snapshot stale if the refresh fails.
   params.appCache.invalidate(params.appCacheKey);
   if (params.deferAppInventoryRefresh) {
     return;

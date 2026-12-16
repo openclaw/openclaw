@@ -1,4 +1,3 @@
-// Covers agent harness selection, fallback behavior, and compaction routing.
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Model } from "openclaw/plugin-sdk/llm";
@@ -21,6 +20,7 @@ import {
   rotateAgentRunRegistryLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../../infra/turn-object-census.js";
 import { createOpenClawCodingTools } from "../../plugin-sdk/agent-harness.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
@@ -329,8 +329,6 @@ function registerHarness(overrides: Partial<AgentHarness> = {}) {
 }
 
 function registerFailingCodexHarness(): void {
-  // Forces the selected plugin runtime to throw so fallback behavior is
-  // exercised through runAgentHarnessAttempt, not only selectAgentHarness.
   registerHarness({
     id: "codex",
     label: "Failing Codex",
@@ -353,8 +351,6 @@ function registerSuccessfulCodexHarness(): void {
 }
 
 function groupSenderDenyAllConfig(): OpenClawConfig {
-  // Mirrors Telegram sender policy shape used when selection must preserve
-  // channel/group sender tool constraints across fallback attempts.
   return {
     channels: {
       telegram: {
@@ -730,6 +726,45 @@ describe("runAgentHarnessAttempt", () => {
     },
   );
 
+  it("attributes a native ACP attempt using its registered owner", async () => {
+    registerAgentHarness(
+      {
+        id: "acp-opencode",
+        label: "Native ACP fixture",
+        supports: () => ({ supported: true, priority: 100 }),
+        runAttempt: async () => createAttemptResult("acp-opencode"),
+      },
+      { ownerPluginId: "acpx" },
+    );
+    enableTurnObjectCensus();
+    const registered = getRegisteredAgentHarness("acp-opencode");
+    if (!registered) {
+      throw new Error("Expected the registered ACP harness");
+    }
+    const attempts = () =>
+      readTurnObjectCensus()
+        .filter(
+          (row) => row.kind === "attempt_context" && row.harness === "acp" && row.outcome === "ok",
+        )
+        .reduce((count, row) => count + row.created, 0);
+    const before = attempts();
+    const result = await runAgentHarnessAttempt(createAttemptParams(), {
+      auth: "native",
+      harness: registered.harness,
+      assertCurrent: async () => {},
+    });
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.agentHarnessId).toBe("acp-opencode");
+    expect(readTurnObjectCensus()).toContainEqual(
+      expect.objectContaining({
+        kind: "attempt_context",
+        harness: "acp",
+        outcome: "ok",
+        created: before + 1,
+      }),
+    );
+  });
+
   it("uses registry ownership rather than declared harness metadata for approvals", async () => {
     let observedApprovalOwner: string | undefined;
     mockCallGatewayTool.mockImplementationOnce(async () => {
@@ -810,7 +845,6 @@ describe("runAgentHarnessAttempt", () => {
             if (!invoke) {
               throw new Error("Expected the selected harness's admitted node invocation scope");
             }
-            // Plugin initialization cannot widen the descriptor captured before its handoff.
             if (descriptor === "expanded") {
               requiredNodeCommands.push(unrelatedCommand);
             }
@@ -2595,8 +2629,6 @@ describe("selectAgentHarness", () => {
   });
 
   it("lets harness-owned compaction proceed without ambient auth when auth preparation fails", async () => {
-    // Model resolution must succeed so this test exercises the auth-preparation
-    // catch, not the model-resolution fallback covered above.
     compactAuthMocks.resolveModelAsync.mockResolvedValue({
       model: {
         id: "proxy-model",

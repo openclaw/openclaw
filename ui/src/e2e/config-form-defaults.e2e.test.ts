@@ -1,5 +1,3 @@
-// Control UI tests cover schema defaults and restoring inherited config values.
-
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway, type MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
@@ -34,7 +32,6 @@ const capture = proof.capture;
 async function expectApplyChanges(page: Page) {
   await expect
     .poll(async () => {
-      // Let each real config.get settle before advancing the next polling window.
       await page.clock.runFor(1_000);
       return page.locator("openclaw-settings-save-indicator").textContent();
     })
@@ -281,7 +278,6 @@ suite.define(() => {
       await modeRow.locator("select").selectOption("__unset__");
       await retriesRow.getByRole("spinbutton").fill("");
 
-      // Form mutations schedule config.set automatically; form mode has no manual Save control.
       const saved = requestRaw(await gateway.waitForRequest("config.set"));
       expect(saved).toEqual({
         runtime: {

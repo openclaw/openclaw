@@ -204,7 +204,6 @@ describe("broadcast dispatch", () => {
     const retryTransport = createIngressLifecycle();
     await dispatchBroadcast("redelivery", { cfg, turnAdoptionLifecycle: retryTransport });
 
-    // The adopted main lane stays committed; only failed Susan re-dispatches.
     expect(mockDispatchReply).toHaveBeenCalledTimes(1);
     expect(retryTransport.onAdopted).toHaveBeenCalledTimes(1);
     expect(retryTransport.onAbandoned).not.toHaveBeenCalled();

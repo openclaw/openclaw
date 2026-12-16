@@ -32,7 +32,6 @@ import type {
 } from "./doctor-maintenance-pending.js";
 import { retireSkillWorkshopProposals } from "./doctor-skill-workshop-retire-proposals.js";
 
-// The migration graph steps that run on every Doctor pass, in graph order.
 const LEGACY_STATE_STEPS = [
   "config-machine-state",
   "transcript-directives",
@@ -56,7 +55,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-/** A home with its own state directory and a current config naming one agent. */
 function makeInstall(config: Record<string, unknown> = {}) {
   const home = tempDirs.make("config-flow-pending-");
   const stateDir = path.join(home, ".openclaw");
@@ -69,7 +67,6 @@ function makeInstall(config: Record<string, unknown> = {}) {
   return { home, stateDir, env };
 }
 
-/** Creates the state database, closes it and removes its sidecars, as a stopped Gateway leaves it. */
 async function createStateDatabase(env: NodeJS.ProcessEnv) {
   const databasePath = openOpenClawStateDatabase({ env }).path;
   await closeOpenClawStateDatabaseAsync();
@@ -77,7 +74,6 @@ async function createStateDatabase(env: NodeJS.ProcessEnv) {
   return databasePath;
 }
 
-/** Holds a store open as the serving Gateway does, so its WAL sidecars exist. */
 function holdOpen(databasePath: string) {
   const gateway = new DatabaseSync(databasePath);
   gateway.prepare("SELECT count(*) FROM sqlite_schema").get();
@@ -114,7 +110,6 @@ describe("doctor config-flow pending", () => {
       await traceAll({ env, integrityCheck: "quick", agentDatabaseMigrationDiscovery }),
     );
 
-    // One trace per owner, in the order the flow reaches them, then the step.
     expect([...traced.keys()]).toEqual([
       ...[
         "state-write-admission",
@@ -136,7 +131,6 @@ describe("doctor config-flow pending", () => {
       ].map((id) => `config-flow.${id}`),
       "config-flow",
     ]);
-    // An input without a read-only predicate is work, so the step cannot answer none.
     expect(traced.get("config-flow.config-repairs")).toBe("work");
     expect(traced.get("config-flow.agent-databases")).toBe("none");
     expect(traced.get("config-flow.update-history")).toBe("none");
@@ -171,7 +165,6 @@ describe("doctor config-flow pending", () => {
     expect(await decide("legacy-config", { env: current.env, integrityCheck: "quick" })).toBe(
       "none",
     );
-    // `routing` is a retired root key the preflight migrates.
     const legacy = makeInstall({ routing: { transcribeAudio: { command: ["whisper"] } } });
     expect(await decide("legacy-config", { env: legacy.env, integrityCheck: "quick" })).toBe(
       "work",
@@ -188,7 +181,6 @@ describe("doctor config-flow pending", () => {
 
   it("answers work for a retired cron store and none without one", async () => {
     const { stateDir, env } = makeInstall();
-    // The partition selection and job reads go through the held state database.
     holdOpen(await createStateDatabase(env));
     const before = storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true });
     expect(await decide("cron", { env, integrityCheck: "quick" })).toBe("none");
@@ -281,7 +273,6 @@ describe("doctor config-flow pending", () => {
   });
 
   describe("legacy state steps", () => {
-    /** Holds the state database and every discovered agent database, as a serving Gateway does. */
     async function heldParams(env: NodeJS.ProcessEnv): Promise<DoctorConfigFlowPendingParams> {
       await releaseStores(env);
       holdOpen(path.join(env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite"));
@@ -292,7 +283,6 @@ describe("doctor config-flow pending", () => {
       return { env, integrityCheck: "quick", agentDatabaseMigrationDiscovery };
     }
 
-    /** Closes every connection, as a stopped Gateway leaves the stores. */
     async function releaseStores(env: NodeJS.ProcessEnv) {
       for (const handle of handles.splice(0)) {
         handle.close();
@@ -302,7 +292,6 @@ describe("doctor config-flow pending", () => {
       storeFiles.removeEmptySqliteSidecars(env.OPENCLAW_STATE_DIR!);
     }
 
-    /** Decides one step and proves the check changed no store file. */
     async function decideStep(step: (typeof LEGACY_STATE_STEPS)[number], env: NodeJS.ProcessEnv) {
       const params = await heldParams(env);
       const before = storeFiles.snapshotStoreFiles(env.OPENCLAW_STATE_DIR!, {
@@ -321,7 +310,6 @@ describe("doctor config-flow pending", () => {
     it("decides runtime pins and machine-owned config fields from their own receipts", async () => {
       const { stateDir, env } = makeInstall();
       await createStateDatabase(env);
-      // No completed runtime pin receipt yet: the handoff still runs.
       expect(await decideStep("config-machine-state", env)).toBe("work");
       await closeOpenClawStateDatabaseAsync();
       expect(await migrateDaemonRuntimePins(env)).toEqual({ changes: [], warnings: [] });
@@ -337,7 +325,6 @@ describe("doctor config-flow pending", () => {
       const { env } = makeInstall();
       await createStateDatabase(env);
       openOpenClawAgentDatabase({ agentId: "main", env });
-      // A database whose migration cursor was never written still needs the pass.
       expect(await decideStep("transcript-directives", env)).toBe("work");
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
@@ -365,7 +352,6 @@ describe("doctor config-flow pending", () => {
     it("decides the shared auth store from the detection the writer acts on", async () => {
       const { stateDir, env } = makeInstall();
       await createStateDatabase(env);
-      // Without an ownership record the main agent's store still owns shared credentials.
       expect(await decideStep("shared-auth-store", env)).toBe("work");
       await closeOpenClawStateDatabaseAsync();
       const detected = await detectLegacyStateMigrations({
@@ -391,7 +377,6 @@ describe("doctor config-flow pending", () => {
     it("decides workspace aliases only for the process's own state root", async () => {
       const { home, stateDir, env } = makeInstall();
       await createStateDatabase(env);
-      // The alias inspection resolves workspaces from the process environment.
       expect(await decideStep("workspace-aliases", env)).toBe("undecidable");
       vi.stubEnv("HOME", home);
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -410,7 +395,6 @@ describe("doctor config-flow pending", () => {
       expect(
         await retireSkillWorkshopProposals({ config: { agents: { entries: { main: {} } } }, env }),
       ).toEqual({ changes: [], warnings: [] });
-      // A writable open re-admits the store and removes its clean-close seal.
       expect(
         storeFiles.changedStoreFiles(
           before,
@@ -424,7 +408,6 @@ describe("doctor config-flow pending", () => {
       await createStateDatabase(env);
       const config = { agents: { entries: { main: {} } } };
       expect(await decideStep("skill-workshop", env)).toBe("none");
-      // An older release's retired table.
       openOpenClawStateDatabase({ env }).db.exec(
         "CREATE TABLE skill_workshop_collection_reviews (review_id TEXT NOT NULL PRIMARY KEY) STRICT",
       );

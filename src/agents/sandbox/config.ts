@@ -62,13 +62,16 @@ export function resolveSandboxBrowserDockerCreateConfig(params: {
   const browserNetwork = params.browser.network.trim();
   const base: SandboxDockerConfig = {
     ...params.docker,
-    // Browser container needs network access for Chrome, downloads, etc.
     network: browserNetwork || DEFAULT_SANDBOX_BROWSER_NETWORK,
-    // For hashing and consistency, treat browser image as the docker image even though we
-    // pass it separately as the final `docker create` argument.
     image: params.browser.image,
   };
-  return params.browser.binds !== undefined ? { ...base, binds: params.browser.binds } : base;
+  return params.browser.binds !== undefined
+    ? {
+        ...base,
+        binds: params.browser.binds,
+        agentBindSource: base.agentBindSource && { ...base.agentBindSource, startIndex: undefined },
+      }
+    : base;
 }
 
 export { resolveSandboxScope } from "./config-contract.js";
@@ -77,6 +80,7 @@ function resolveSandboxDockerConfig(
   scope: SandboxScope,
   globalDocker?: Partial<SandboxDockerConfig>,
   agentDocker?: Partial<SandboxDockerConfig>,
+  agentId?: string,
 ): SandboxDockerConfig {
   const env = resolveSandboxDockerEnv({
     scope,
@@ -113,6 +117,15 @@ function resolveSandboxDockerConfig(
     dns: agentDocker?.dns ?? globalDocker?.dns,
     extraHosts: agentDocker?.extraHosts ?? globalDocker?.extraHosts,
     binds: binds.length ? binds : undefined,
+    agentBindSource:
+      agentId && agentDocker
+        ? {
+            agentId,
+            startIndex: agentDocker.binds?.length ? (globalDocker?.binds?.length ?? 0) : undefined,
+            externalSourcesDisabled: agentDocker.dangerouslyAllowExternalBindSources === false,
+            reservedTargetsDisabled: agentDocker.dangerouslyAllowReservedContainerTargets === false,
+          }
+        : undefined,
     ...resolveDangerousSandboxDockerBooleans(agentDocker, globalDocker),
   };
 }
@@ -122,7 +135,6 @@ function resolveSandboxBrowserConfig(
   agentBrowser?: Partial<SandboxBrowserConfig>,
 ): SandboxBrowserConfig {
   const binds = [...(globalBrowser?.binds ?? []), ...(agentBrowser?.binds ?? [])];
-  // Treat `binds: []` as an explicit override, so it can disable `docker.binds` for the browser container.
   const bindsConfigured = globalBrowser?.binds !== undefined || agentBrowser?.binds !== undefined;
   return {
     enabled: agentBrowser?.enabled ?? globalBrowser?.enabled ?? false,
@@ -197,7 +209,6 @@ function resolveSandboxSshConfig(
   };
 }
 
-/** Snapshot resolved policy without losing its in-process default-allow provenance. */
 export function captureSandboxConfig(config: SandboxConfig): SandboxConfig {
   const captured = structuredClone(config);
   const defaultAllow = config.tools[SANDBOX_DEFAULT_TOOL_ALLOW];
@@ -208,7 +219,6 @@ export function captureSandboxConfig(config: SandboxConfig): SandboxConfig {
   return captured;
 }
 
-/** Classification needs policy facts, not materialized container settings. */
 export function resolveSandboxRuntimeSettings(
   globalSandbox?: AgentSandboxConfig,
   agentSandbox?: AgentSandboxConfig,
@@ -219,7 +229,6 @@ export function resolveSandboxRuntimeSettings(
     scope,
     mode: agentSandbox?.mode ?? globalSandbox?.mode ?? "off",
     workspaceAccess: agentSandbox?.workspaceAccess ?? globalSandbox?.workspaceAccess ?? "none",
-    // Preserve the classification boundary's rejection of invalid SSH roots.
     sshWorkspaceRoot: normalizeRemoteRoot(
       scopedAgentSandbox?.ssh?.workspaceRoot ?? globalSandbox?.ssh?.workspaceRoot,
       DEFAULT_SANDBOX_SSH_WORKSPACE_ROOT,
@@ -261,7 +270,7 @@ export function resolveSandboxConfigForAgent(
       scopedAgentSandbox?.docker?.tmpfs === undefined && agent?.docker?.tmpfs === undefined
         ? "default"
         : "configured",
-    docker: resolveSandboxDockerConfig(scope, agent?.docker, scopedAgentSandbox?.docker),
+    docker: resolveSandboxDockerConfig(scope, agent?.docker, scopedAgentSandbox?.docker, agentId),
     ssh: resolveSandboxSshConfig(runtime.sshWorkspaceRoot, agent?.ssh, scopedAgentSandbox?.ssh),
     browser: resolveSandboxBrowserConfig(agent?.browser, scopedAgentSandbox?.browser),
     tools: toolPolicy,

@@ -592,6 +592,14 @@ If `candidate-snapshot-failed` lists Workboard card-child rows referencing missi
 `workboard_cards`, stop the Gateway, run `openclaw doctor --fix` with Workboard
 enabled on a build with the [Workboard repair](/reference/database-schemas/integrity-and-recovery#workboard-orphaned-card-rows), then retry the update.
 
+### Windows candidate snapshot fails with `mkdir ENOENT`
+
+Older Windows updaters, including 2026.9.4, can fail during the candidate
+snapshot with `mkdir ENOENT` and a `?\` segment inside the snapshot path.
+The installed updater takes this snapshot before the target release starts.
+Follow the [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
+once to install a compatible release with the fix, first shipped in 2026.9.5.
+
 ### Snapshot cleanup could not be confirmed
 
 An update can stop with `Update snapshot cleanup could not be confirmed` (reason

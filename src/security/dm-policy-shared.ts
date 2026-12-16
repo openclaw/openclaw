@@ -1,13 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Shares direct-message policy normalization for channel audits.
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveChannelIngressEffectiveAllowFromLists as resolveEffectiveAllowFromLists } from "../channels/message-access/effective-allow-from.js";
 import type { GroupPolicy } from "../config/types.base.js";
 
-/**
- * Derive a stable main-DM owner from a single-entry allowlist.
- * Wildcards, multi-owner lists, and non-main DM scopes stay unpinned so callers keep route-specific sessions.
- */
 export function resolvePinnedMainDmOwnerFromAllowlist(params: {
   dmScope?: string | null;
   allowFrom?: Array<string | number> | null;
@@ -35,10 +30,8 @@ export function resolvePinnedMainDmOwnerFromAllowlist(params: {
 /** @deprecated Use `resolveChannelMessageIngress` from `openclaw/plugin-sdk/channel-ingress-runtime`. */
 export { resolveEffectiveAllowFromLists };
 
-/** Admission decision returned by legacy DM/group access helpers. */
 export type DmGroupAccessDecision = "allow" | "block" | "pairing";
 
-/** Stable reason codes used by channel plugins, command auth, and diagnostics. */
 export const DM_GROUP_ACCESS_REASON = {
   GROUP_POLICY_ALLOWED: "group_policy_allowed",
   GROUP_POLICY_DISABLED: "group_policy_disabled",
@@ -50,7 +43,6 @@ export const DM_GROUP_ACCESS_REASON = {
   DM_POLICY_PAIRING_REQUIRED: "dm_policy_pairing_required",
   DM_POLICY_NOT_ALLOWLISTED: "dm_policy_not_allowlisted",
 } as const;
-/** Machine-readable reason code for a DM/group access decision. */
 export type DmGroupAccessReasonCode =
   (typeof DM_GROUP_ACCESS_REASON)[keyof typeof DM_GROUP_ACCESS_REASON];
 type DmGroupAccessResult = {

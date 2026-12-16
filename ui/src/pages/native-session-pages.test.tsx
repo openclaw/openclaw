@@ -59,7 +59,6 @@ describe("native session pages", () => {
         ),
         { container: content, wrapper: provider.wrapper },
       );
-      // Settings Agents keeps the toolbar-row title; Activity uses the stacked page header.
       const headerTrait = page === "agents" ? "content--toolbar-header" : "content--hub-header";
       try {
         await waitForSolid(() => expect(content.classList.contains(headerTrait)).toBe(true));

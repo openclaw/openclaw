@@ -96,7 +96,6 @@ export function createTlonApprovalRuntime(params: {
 
   const setClubRule = async (clubId: string, rule: "allow" | "deny"): Promise<void> => {
     const clubRules = { ...state.effectiveClubRules, [clubId]: rule };
-    // Publish the grant only after the settings owner accepts it. A failed write leaves it pending.
     await putTlonSetting(api, "clubRules", JSON.stringify(clubRules));
     state.effectiveClubRules = clubRules;
     state.currentSettings = { ...state.currentSettings, clubRules };
@@ -190,14 +189,12 @@ export function createTlonApprovalRuntime(params: {
     });
 
     if (existing) {
-      // One conversation prompt retains the first message and does not notify on every new claim.
       if (approval.type === "club") {
         return true;
       }
       if (approval.originalMessage) {
         existing.originalMessage = approval.originalMessage;
         existing.messagePreview = approval.messagePreview;
-        // The stored message now comes from this request, so its provenance must follow it.
         if (approval.verifiedDirect === true) {
           existing.verifiedDirect = true;
         } else {
@@ -237,7 +234,6 @@ export function createTlonApprovalRuntime(params: {
     return true;
   };
 
-  // Different ingress lanes can request approval together; serialize their shared settings row.
   let pendingRequestWrite = Promise.resolve();
   const queueApprovalRequest = (approval: PendingApproval): Promise<boolean> => {
     const result = pendingRequestWrite.then(() => queueApprovalRequestUnqueued(approval));
@@ -266,7 +262,6 @@ export function createTlonApprovalRuntime(params: {
       return true;
     }
 
-    // A queued decision checks the current policy when it starts. In-flight work may finish.
     if (
       approval.clubId !== undefined &&
       (state.effectiveClubPolicy === "disabled" ||

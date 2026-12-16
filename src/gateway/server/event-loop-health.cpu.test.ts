@@ -114,7 +114,6 @@ async function createMonitor() {
 async function sample(elapsedMs = 1_000) {
   now += elapsedMs;
   await clock.advanceTo(now);
-  // CPU replies publish asynchronously; settle them before advancing the injected clock again.
   await setImmediate();
 }
 
@@ -301,8 +300,6 @@ describe("Linux host CPU sampling", () => {
     const monitor = await createMonitor();
     stat = "cpu  120 30 40 460 1900 15 1800 1700 70 20\ncpu0 0 0 0 0 0 0 0 0 0 0\n";
     await sample();
-    // user+nice+sys+irq = 50 busy ticks; idle = 60. Ignore iowait,
-    // softirq and steal; guest times are already included in user/nice.
     expect(monitor.snapshot()?.cpuBreakdown).toMatchObject({
       hostUtilization: 0.455,
       hostCpuCount: 5,
@@ -319,7 +316,6 @@ describe("Linux host CPU sampling", () => {
     for (const size of readSizes) {
       expect(size).toBeLessThanOrEqual(256);
     }
-    // Both transports above serve valid data; only main-thread synchronous calls are forbidden.
     expect([
       vi.mocked(openSync).mock.calls.length,
       vi.mocked(readSync).mock.calls.length,
@@ -330,10 +326,6 @@ describe("Linux host CPU sampling", () => {
 
   it("matches per-core utilization on recorded 128-core Linux samples within rounding", async () => {
     online = "0-127\n";
-    // Recorded /proc/stat aggregate rows, one second apart. Summing the
-    // corresponding per-core deltas gives user=114, nice=16, sys=86,
-    // idle=12571, irq=0: 216 / 12787 = 0.017 after diagnostic rounding.
-    // The kernel rounds aggregate and individual-core ticks separately.
     stat = "cpu  298164289 127260169 341723678 9996274020 45356420 0 785276 0 0 0\n";
     const monitor = await createMonitor();
     stat = "cpu  298164402 127260185 341723768 9996286597 45356428 0 785276 0 0 0\n";

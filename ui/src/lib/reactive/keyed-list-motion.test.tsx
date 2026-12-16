@@ -10,7 +10,6 @@ it("retires the last animated content target without another resize or publicati
   const animations: Array<{ element: Element; onfinish: (() => void) | null; cancel(): void }> = [];
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
   vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
-  // No resize delivery: the owner's retained state must schedule final retirement.
   class Observer {
     readonly targets = new Set<Element>();
     readonly observe = (target: Element) => this.targets.add(target);
@@ -86,7 +85,6 @@ it("retires the last animated content target without another resize or publicati
   flush();
   vi.advanceTimersToNextFrame();
   flush();
-  // Drain the row-removal read before finishing the animation.
   vi.advanceTimersToNextFrame();
   expect(content.isConnected).toBe(true);
   const exit = animations.find((animation) => animation.element === envelope);

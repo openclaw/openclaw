@@ -64,9 +64,6 @@ import type { CodexAppServerTurnRouter, CodexThreadRouteReservation } from "./tu
 
 const CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS = {
   exitTimeoutMs: 6_000,
-  // A clean Codex shutdown can spend several seconds flushing its state database
-  // after stdin closes under release-path load. Preserve a bounded grace period
-  // so that work is not converted into a forced, uncertain cleanup receipt.
   forceKillDelayMs: 5_000,
 } as const;
 
@@ -91,7 +88,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     : undefined;
   let nativeModelAdmission: CodexStartOrResumeThreadParams["nativeModelAdmission"];
   try {
-    // Private completions keep the owner's optional hook configuration without its source grant.
     nativeModelAdmission =
       runtime.nativeToolSurfaceEnabled && params.hostCapabilities.retainSourceAuthority
         ? modelAdmissionSource && modelAdmissionSource.modelPolicyRequired !== false
@@ -104,8 +100,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     modelAdmissionSource?.release();
   }
   let nativeProcessAuthorityReleased = false;
-  // Cancellation still owes cleanup. Keep host/lineage authority until this
-  // resource owner closes, without inheriting the foreground abort signal.
   const cleanupAuthority = connection.authority.withLiveness(() => {
     CodexNativeProcessAuthority.assertCleanup(nativeProcessAuthority, params.hostCapabilities);
     if (nativeProcessAuthorityReleased) {
@@ -174,19 +168,15 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     release?.();
   };
   const retireSharedCodexClientForOneShotCleanup = async () => {
-    // Gateway background turns release their own resources, not the shared process.
     if (!params.oneShotCliRun || state.sharedCodexClientRetiredForOneShotCleanup) {
       return;
     }
     state.sharedCodexClientRetiredForOneShotCleanup = true;
     const client = state.client;
-    // The first close starts the memoized transport shutdown; joining it cannot extend grace.
     const retired = clearSharedCodexAppServerClientIfCurrentAndUnclaimed(
       client,
       CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS,
     );
-    // Retained peers prevent retirement; preserve their client without treating
-    // missing close evidence as a completed one-shot cleanup.
     const result =
       client && retired.closed
         ? await client.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS)
@@ -204,11 +194,8 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
   };
   const releaseSharedClientLeaseAndRetireOneShotClient = async () => {
     if (connection.callerOwnedAttemptClient) {
-      // Close the authorized node lease first; losing its socket first is a real disconnect.
       await releaseSandboxExecEnvironment();
       const ownedClient = state.releaseSharedClientLease ? state.client : undefined;
-      // Releasing an isolated lease calls close(). Start shutdown with the
-      // one-shot policy while this run still owns the first close.
       const oneShotClose = params.oneShotCliRun
         ? ownedClient?.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS)
         : undefined;
@@ -398,8 +385,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     state.routeActivated = false;
     await unregisterNativeSubagentMonitor();
   };
-  // Startup transfers the claim with state.thread. Both pre-turn failure and
-  // active-turn cleanup settle it here; neither may unsubscribe a successor.
   let subscriptionSettlement:
     | { thread: CodexAppServerThreadLifecycleBinding; retained: boolean }
     | undefined;
@@ -418,7 +403,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     if (afterConfirmedStop && unsettled && !hasNativeRetentionAuthority()) {
       return false;
     }
-    // Expired settlement cannot start optional retention or queue a row read.
     if (state.nativeSettlementExpired) {
       return false;
     }
@@ -442,8 +426,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         ) {
           return;
         }
-        // Decide at publication, after lease and any row-admission wait.
-        // Concrete native work may outlive the foreground row that created it.
         if (hasNativeRetentionAuthority()) {
           cleanupAuthority.assertCurrent();
         } else {
@@ -464,8 +446,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         });
       };
       try {
-        // Child protection is subscription custody, not session authority. Even
-        // after foreground cancellation, publish only under the original lineage.
         await (hasNativeRetentionAuthority()
           ? cleanupAuthority.withCurrent(publish)
           : connection.withCurrent(publish));
@@ -475,7 +455,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         }
         await cleanupAuthority.withCurrent(publish);
       } finally {
-        // A reader-release failure after publication still owes its retention join.
         await pending;
       }
       return pending ?? false;
@@ -490,13 +469,9 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     if (!client || !thread || subscriptionSettlement?.thread === thread) {
       return true;
     }
-    // Record the attempted settlement before awaiting; failed acknowledgments
-    // retire the client, not a second unsubscribe from a competing cleanup path.
     subscriptionSettlement = { thread, retained: false };
     if (thread.liveThreadOwnership) {
       try {
-        // This branded handle fences the exact physical client/thread/claim.
-        // Releasing it is required cleanup, not a new foreground-row operation.
         await thread.liveThreadOwnership.release(thread.threadId);
         return true;
       } catch (error) {
@@ -505,7 +480,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       }
     }
     if (state.nativeSettlementExpired) {
-      // Untracked cleanup has no exact claim to prove release authority.
       await closeCodexStartupClientBestEffort(client);
       return false;
     }
@@ -531,8 +505,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       }
       let retained = false;
       try {
-        // Only a pre-write failure may restore an unchanged warm claim. A
-        // rejected/ambiguous turn start keeps its existing release semantics.
         retained = Boolean(
           !state.turnStartAttempted &&
           !runAbortController.signal.aborted &&
@@ -594,8 +566,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       : undefined;
     const requiresWorkspaceAdmission =
       workspaceReadiness !== undefined && decision.nativeModelInputTools !== undefined;
-    // Optional hook admission can be unavailable on supported native installations.
-    // Finish checkout before starting those threads instead of requiring a new hook policy.
     if (workspaceReadiness && !requiresWorkspaceAdmission) {
       await workspaceReadiness.waitUntilReady();
       connection.assertCurrent();
@@ -704,7 +674,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
             relay: state.nativeHookRelay,
             nativeToolNames,
             events: relayEvents,
-            // The workspace owner bounds readiness; its wait must fit inside the hook transport.
             hookTimeoutSec: requiresWorkspaceAdmission
               ? Math.max(options.nativeHookRelay?.hookTimeoutSec ?? 0, params.timeoutMs / 1_000)
               : options.nativeHookRelay?.hookTimeoutSec,

@@ -13,9 +13,7 @@ function isRealUserInput(item: ChatItem): boolean {
   return provenance?.kind !== "inter_session" && provenance?.kind !== "internal_system";
 }
 
-/** Keep the latest matching failure without changing transcript or intervening rows. */
 export function projectRunFailureStreaks(items: ChatItem[]): ChatItem[] {
-  // Walk backward so a superseded notice can be skipped without splicing the list.
   const result: ChatItem[] = [];
   result.length = items.length;
   let start = items.length;

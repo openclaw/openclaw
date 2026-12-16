@@ -15,8 +15,6 @@ import {
 } from "./crabbox-staging-writer.mts";
 import { finalizeManagedChild } from "./lib/managed-child-process.mts";
 
-// Use the opened root, never a pathname that can be replaced after producer loss.
-// Reopen close-on-exec before spawning the native writer.
 const rootFd = openSync("/proc/self/fd/3", constants.O_RDONLY | constants.O_DIRECTORY);
 closeSync(3);
 const directory = "/proc/self/fd/" + rootFd;
@@ -37,7 +35,6 @@ function admitted(generation: string) {
 
 function attestClosure(generation: string) {
   const path = directory + "/" + writerClosureName(generation);
-  // Creation publishes the complete, empty generation marker in one operation.
   try {
     const fd = openSync(path, "wx", 0o600);
     try {
@@ -50,7 +47,6 @@ function attestClosure(generation: string) {
       closeSync(fd);
     }
   } catch (error) {
-    // A live producer can still act on joined ownership and record settlement.
     console.error("[crabbox] staging settlement receipt failed: " + (error as Error).message);
   }
 }
@@ -96,8 +92,6 @@ async function ownWriter() {
       }
     });
   });
-  // A producer can die between admitting this generation and sending start.
-  // Verify receipt even without launch; do not touch a merely prepared copy.
   if (!admitted(generation)) {
     if (launch) {
       throw new Error("Staging writer generation was not admitted");
@@ -112,7 +106,6 @@ async function ownWriter() {
       stdio: [...writerStdio],
     });
     child = root;
-    // The owner can outlive the wrapper but must not hold native I/O open.
     for (const fd of writerStdio) {
       closeSync(fd);
     }
@@ -131,7 +124,6 @@ async function ownWriter() {
       void finalizeGroup(root, outcome.signal ?? undefined);
     }
   }
-  // Only explicit cancellation authorizes signaling adopted escaped writers.
   while (
     !tree.drain(
       cancelDeadline === undefined
@@ -153,8 +145,6 @@ async function ownWriter() {
 }
 
 try {
-  // Only the path past ECHILD can return a joined status. The marker, not the
-  // status of this process, is the authority for later recovery.
   process.exitCode = await ownWriter();
 } catch (error) {
   console.error("[crabbox] staging writer ownership failed: " + (error as Error).message);

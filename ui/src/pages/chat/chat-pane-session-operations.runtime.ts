@@ -20,9 +20,7 @@ type SessionOperation = {
 
 export type HarnessUpdateSessionTarget = {
   agentId: string;
-  /** The failed conversation; an incognito source keeps the recovery session incognito. */
   sourceSessionKey: string;
-  /** The failed conversation's effective model, as `provider/model`. */
   model: string | undefined;
   create: ApplicationContext["sessions"]["createResult"];
   open: (key: string) => boolean | void;

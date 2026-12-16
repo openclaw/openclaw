@@ -15,7 +15,6 @@ const prompt = {
   content: "Original question",
   __openclaw: { id: "prompt", senderId: "alice", senderName: "Alice" },
 };
-// A 1:1 turn whose own prompt is loaded: a reference to anything else is older.
 const turnSource = { replyTurnSource: { key: "prompt-render-key", message: prompt } };
 let container: HTMLDivElement;
 afterEach(() => {
@@ -33,7 +32,6 @@ function draw(
   loaded = true,
   presentation: "group" | "frame" = "group",
   context: Partial<MessageGroup> & {
-    /** Originals a `chat.message.get` lookup returned outside the loaded history. */
     fetched?: Record<string, unknown>;
     missing?: string[];
     oversized?: string[];
@@ -189,7 +187,6 @@ it.each([
     senderName: "OpenClaw",
   },
   {
-    // A peer's strip sits on the message itself, so the footer keeps their name.
     replier: "a typed participant replying to their own earlier message",
     role: "user",
     sender: typedJordan,

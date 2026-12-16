@@ -45,7 +45,6 @@ function isAwaited(session: ProcessSession): boolean {
   return session.resumesYieldedRun === true;
 }
 
-/** Live row metadata must not inherit the process panel's output and row limits. */
 export function readBackgroundProcessActivity(
   scope: ProcessObservationScope,
 ): BackgroundProcessActivity {
@@ -55,7 +54,6 @@ export function readBackgroundProcessActivity(
   return { count: sessions.length, waiting: sessions.some(isAwaited) };
 }
 
-/** One synchronous presentation shares a snapshot; recreate after yielding. */
 export function prepareBackgroundProcessActivity() {
   const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
   for (const session of listRunningSessions()) {
@@ -91,7 +89,6 @@ export function prepareBackgroundProcessActivity() {
   };
 }
 
-/** Non-consuming observation: never drains poll output or acknowledges an exit notification. */
 export function readBackgroundProcesses(scope: ProcessObservationScope): {
   processes: SessionProcessSummary[];
   truncated: boolean;
@@ -192,7 +189,6 @@ export function describeEndedTaskCommands(
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
-/** The session authority is checked by the caller; this owner checks the exact process object. */
 export function stopBackgroundProcess(
   scope: ProcessObservationScope,
   target: { processId: string; instanceId: string },

@@ -1,4 +1,3 @@
-// Install the existing synthetic GitHub transport before loading publication owners.
 // oxfmt-ignore
 import {
   createPublicationActionFixture,
@@ -236,7 +235,6 @@ describe("session PR actions through the agent tool and registered Gateway metho
 
   it("reports uncertain re-reviews without retrying the POST", async () => {
     const f = await fixture();
-    // The fixture's lost-response switch is one-way, so exercise it last.
     for (const failure of ["rejected", "invalid receipt", "lost response"]) {
       f.writes.length = 0;
       f.reviewResponse(

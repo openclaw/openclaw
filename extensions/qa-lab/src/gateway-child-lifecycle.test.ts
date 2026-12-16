@@ -16,8 +16,6 @@ vi.mock("./gateway-process-boundary.js", async (original) => ({
   ...(await original<typeof import("./gateway-process-boundary.js")>()),
   createQaGatewayProcessBoundaryController: boundary.create,
 }));
-// These tests own child lifetime, not the Gateway WebSocket protocol. HTTP
-// readiness, spawning, termination, liveness probes, and artifacts stay real.
 vi.mock("./gateway-rpc-client.js", () => ({
   startQaGatewayRpcClient: async () => ({ request: async () => ({}), stop: rpcStop }),
 }));
@@ -238,7 +236,6 @@ describe.skipIf(process.platform === "win32")("QA gateway lifetime ownership", (
       vi.spyOn(gatewaySetup, "prepareQaGatewayChild").mockImplementation(async (...args) => {
         const setup = await prepare(...args);
         sink = label === "stdout" ? setup.stdoutLog : setup.stderrLog;
-        // Cork the real file stream: disk never accepts the child's diagnostic burst.
         sink.cork();
         const write = sink.write.bind(sink);
         vi.spyOn(sink, "write").mockImplementation((chunk: Buffer) => {
@@ -499,8 +496,6 @@ http.createServer((request, response) => {`,
       const setup = await prepare(...args);
       const write = setup.stdoutLog.write.bind(setup.stdoutLog);
       let flushed = "";
-      // The owner writes Buffers without callbacks. Observe its real write callback,
-      // so readiness means the forwarded output has reached the file, not just stdout.
       vi.spyOn(setup.stdoutLog, "write").mockImplementation((chunk: Buffer) =>
         write(chunk, (error) => {
           if (error) {

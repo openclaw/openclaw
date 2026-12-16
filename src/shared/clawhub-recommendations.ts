@@ -3,11 +3,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 export const CLAWHUB_RECOMMENDATION_LIMIT = 3;
 export const CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY = "openclawClawHubRecommendations";
 
-/**
- * Gateway-authored catalog identity and install facts; models supply only a search query or an
- * exact plugin package name. Search yields official entries; an exactly named plugin may be a
- * community one, which the card presents without the official badge or direct install action.
- */
 export type ClawHubRecommendation = {
   type: "clawhub";
   id: string;
@@ -51,7 +46,6 @@ function readUrl(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
-  // Match the wire reader's URL normalization before applying its length limit.
   const normalized = value.trim().replace(/[\t\n\r]/g, "");
   return URL.canParse(normalized) && boundedText(normalized, 2048) ? normalized : undefined;
 }

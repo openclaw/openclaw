@@ -416,7 +416,6 @@ describe("agent harness runtime SDK facade", () => {
       Omit<ForkV2, "assertCurrent"> extends ForkV2 ? true : false
     >().toEqualTypeOf<false>();
 
-    // V1 injection remains supported inside a host-admitted harness attempt.
     const queueMessage = async (_text: string, _options?: QueueOptions) => {};
     expectTypeOf({
       queueMessage,
@@ -553,7 +552,6 @@ describe("agent harness active-run SDK controls", () => {
     const abort = vi.fn();
     const handle = nativeSink(kind, queueMessage, true, { abort });
     const effect = await aliasEffect("sdk-detached");
-    // The alias must be released before checking detached abort, not at test teardown.
     try {
       register("sdk-detached", handle);
       expect(queue("sdk-detached", "steer")).toBe(true);

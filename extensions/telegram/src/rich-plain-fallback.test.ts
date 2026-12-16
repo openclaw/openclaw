@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { isTelegramEmptyContentError, withTelegramPlainFallback } from "./rich-plain-fallback.js";
 
-// message, rich fallback, HTML fallback
 const fallbackCases = [
   ["Bad Request: RICH_MESSAGE_URL_INVALID", "rich-entity-invalid", undefined],
   ["Bad Request: RICH_MESSAGE_BLOCKS_TOO_MANY", "rich-structure-invalid", undefined],

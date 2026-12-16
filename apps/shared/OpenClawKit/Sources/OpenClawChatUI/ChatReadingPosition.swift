@@ -19,7 +19,7 @@ enum ChatReadingRowKey: Hashable {
     }
 
     init(_ cell: ChatAssistantListCell) {
-        if let runID = cell.group.runID {
+        if let runID = cell.group.runID, !cell.hasLaterAnswer {
             if cell.part == nil {
                 self = .answer(runID)
                 return
@@ -82,6 +82,7 @@ struct ChatReadingGeometry: Equatable {
 struct ChatReadingRow: Equatable {
     var key: ChatReadingRowKey
     var frame: CGRect
+    var answerMessageID: UUID?
     var answerTop: CGFloat?
     var liveAnswerWidth: CGFloat?
     /// Top of the row's own content in content coordinates, inside the cell's spacing and run frame.
@@ -158,6 +159,7 @@ struct ChatReadingPolicy {
         var key: ChatReadingRowKey
         /// Row top in content coordinates.
         var top: CGFloat
+        var answerMessageID: UUID?
         var answerTop: CGFloat?
         var liveAnswerWidth: CGFloat?
         var contentTop: CGFloat?
@@ -170,6 +172,7 @@ struct ChatReadingPolicy {
         init(_ row: ChatReadingRow, offsetY: CGFloat) {
             self.key = row.key
             self.top = row.frame.minY
+            self.answerMessageID = row.answerMessageID
             self.answerTop = row.answerTop
             self.liveAnswerWidth = row.liveAnswerWidth
             self.contentTop = row.contentTop
@@ -345,6 +348,13 @@ struct ChatReadingPolicy {
             self.disclosure = nil
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
         }
+    }
+
+    mutating func resumeAnswer(_ run: String, id: UUID) -> Bool {
+        guard self.prepend == nil, self.anchor?.key == .cell(.row(id)) else { return false }
+        self.anchor?.key = .answer(run)
+        self.anchor?.answerMessageID = id
+        return true
     }
 
     /// A disclosure is a user content edit: the rows above the tapped header, and so the header,
@@ -619,11 +629,16 @@ struct ChatReadingPolicy {
         row: (ChatReadingRowKey) -> ChatReadingRow?,
         topRow: () -> ChatReadingRow?) -> ChatReadingWrite?
     {
-        guard let anchor else {
+        guard var anchor else {
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
             return nil
         }
-        guard let current = row(anchor.key) else {
+        var current = row(anchor.key)
+        if let id = anchor.answerMessageID, current?.answerMessageID != id, let earlier = row(.cell(.row(id))) {
+            anchor.top = anchor.answerTop ?? anchor.top
+            current = earlier
+        }
+        guard let current else {
             if case let .answerBlock(run, _) = anchor.key {
                 // The block can be absent during replacement or change text. Keep the owning
                 // answer in place while waiting for a matching laid-out block.
@@ -747,12 +762,10 @@ final class ChatReadingPosition {
     var seekPrependRow: ((ChatAssistantListCell.ID) -> Void)?
     /// ForEach identities of the captured prepend anchors, read while they were laid out.
     private var prependListIDs: [ChatReadingRowKey: ChatAssistantListCell.ID] = [:]
-    /// The List's current cells, for finding captured rows the older page re-identified.
-    var listCells: (() -> [ChatAssistantListCell])?
+    var listHistory: ChatAssistantListCell.History?
     /// What each captured anchor showed (`ChatAssistantListCell.readingMembers`).
     private var prependMembers: [ChatReadingRowKey: Set<String>] = [:]
-    /// Cell identities when re-identification last ran; it runs again only when the cells change.
-    private var prependCellIDs: [ChatAssistantListCell.ID]?
+    private var prependRevision: UInt64?
     private var prependSignpost = ChatScrollSignpostInterval("OlderPagePrepend")
     /// Space owned by the sent turn. SwiftUI owns the rest of each inset (header, keyboard and dock).
     private var room = UIEdgeInsets.zero
@@ -794,6 +807,12 @@ final class ChatReadingPosition {
             return
         }
         self.policy.readerSettled(geometry, topRow: self.topRow(in: collection, geometry))
+    }
+
+    func timelineDidChange() {
+        guard self.policy.anchor != nil, self.policy.prepend == nil,
+              let collection = self.scroller, !self.readerOwnsScroll(collection) else { return }
+        self.sentinel?.setNeedsLayout()
     }
 
     func imageWillResize() {
@@ -853,20 +872,26 @@ final class ChatReadingPosition {
         let anchors = ((primary.map { [$0] } ?? []) + Array(neighbors.prefix(5)))
             .map { self.withContentTop($0, in: collection) }
         self.policy.olderPageWillPrepend(capture, rows: anchors, finishesCachedPage: finishesCachedPage)
+        guard self.policy.prepend != nil else { return }
         self.prependListIDs = [:]
         self.prependMembers = [:]
-        self.prependCellIDs = nil
-        let cells = self.listCells?() ?? []
+        self.prependRevision = nil
+        var wanted = Set<ChatReadingRowKey>()
         for anchor in anchors {
             var key = anchor.key
-            if case let .answerBlock(run, _) = key { key = .answer(run) }
+            if case let .answerBlock(run, _) = key {
+                key = .answer(run)
+            } else {
+                wanted.insert(key)
+            }
             if let id = self.rows[key]?.marker?.listID { self.prependListIDs[key] = id }
-            // A block key is re-found inside its answer already; only whole rows are re-identified.
-            if key == anchor.key, let cell = cells.first(where: { ChatReadingRowKey($0) == key }) {
-                self.prependMembers[anchor.key] = cell.readingMembers
+        }
+        for cell in self.listHistory?.cells ?? [] {
+            if wanted.isEmpty { break }
+            if let key = Self.takeKey(for: cell, from: &wanted) {
+                self.prependMembers[key] = cell.readingMembers
             }
         }
-        guard self.policy.prepend != nil else { return }
         self.prependSignpost.begin()
         self.prependClock?.stop()
         self.prependClock = JumpClock { [weak self] elapsed in
@@ -885,31 +910,45 @@ final class ChatReadingPosition {
         self.sentinel?.setNeedsLayout()
     }
 
+    private static func takeKey(
+        for cell: ChatAssistantListCell,
+        from wanted: inout Set<ChatReadingRowKey>) -> ChatReadingRowKey?
+    {
+        if !wanted.contains(.cell(cell.id)) {
+            guard let runID = cell.group.runID, wanted.contains(.answer(runID)) else { return nil }
+        }
+        return wanted.remove(ChatReadingRowKey(cell))
+    }
+
     /// The older page can give a captured row a new identity (an activity run named by its first
     /// call gains earlier calls). Re-key such anchors before the pass reads their frames, so the
     /// hold and the seek follow the row the reader was on.
     private func renameReidentifiedAnchors() {
-        guard let prepend = self.policy.prepend, let cells = self.listCells?() else { return }
-        let ids = cells.map(\.id)
-        guard ids != self.prependCellIDs else { return }
-        self.prependCellIDs = ids
-        let current = cells.map { (key: ChatReadingRowKey($0), members: $0.readingMembers, id: $0.id) }
-        // A row can keep its key and change its List identity (a live answer becoming final).
-        for key in Array(self.prependListIDs.keys) {
-            if let cell = current.first(where: { $0.key == key }) { self.prependListIDs[key] = cell.id }
+        guard self.policy.prepend != nil, let history = self.listHistory,
+              history.revision != self.prependRevision else { return }
+        self.prependRevision = history.revision
+        var missing = Set(self.prependListIDs.keys).union(self.prependMembers.keys)
+        guard !missing.isEmpty else { return }
+        let cells = history.cells
+        for cell in cells {
+            guard let key = Self.takeKey(for: cell, from: &missing) else { continue }
+            if self.prependListIDs[key] != nil { self.prependListIDs[key] = cell.id }
+            if missing.isEmpty { return }
         }
-        let pending = prepend.anchors.compactMap { anchor in
-            self.prependMembers[anchor.key].map { (anchor.key, $0) }
-        }
+        let pending = self.prependMembers.filter { missing.contains($0.key) && !$0.value.isEmpty }
         guard !pending.isEmpty else { return }
-        let renames = ChatPrependIdentity.renames(
-            captured: Dictionary(pending, uniquingKeysWith: { first, _ in first }),
-            current: current.map { (key: $0.key, members: $0.members) })
+        let sought = Set(pending.values.joined())
+        let current = cells.compactMap { cell -> (key: ChatReadingRowKey, members: Set<String>)? in
+            let members = cell.readingMembers
+            guard !sought.isDisjoint(with: members) else { return nil }
+            return (ChatReadingRowKey(cell), members)
+        }
+        let renames = ChatPrependIdentity.renames(captured: pending, current: current)
         guard !renames.isEmpty else { return }
         for (old, new) in renames {
             if let members = self.prependMembers.removeValue(forKey: old) { self.prependMembers[new] = members }
             self.prependListIDs.removeValue(forKey: old)
-            if let cell = current.first(where: { $0.key == new }) { self.prependListIDs[new] = cell.id }
+            if let cell = cells.first(where: { ChatReadingRowKey($0) == new }) { self.prependListIDs[new] = cell.id }
         }
         self.policy.renamePrependAnchors(renames)
     }
@@ -967,8 +1006,8 @@ final class ChatReadingPosition {
         return false
     }
 
-    /// Keyboard avoidance may move only the safe area; measure after it.
-    func keyboardFrameChanged() {
+    /// A notice or keyboard can shift the visible rows without changing the content size.
+    func safeAreaChanged() {
         self.sentinel?.setNeedsLayout()
     }
 
@@ -1274,6 +1313,11 @@ final class ChatReadingPosition {
         // A sent turn's row registers after the layout pass that added it; that pass found no
         // row to place, so place it now instead of leaving it under the composer.
         var awaited = key == self.policy.sentTurn?.key
+        if case let .answer(run) = key, case let .row(id)? = marker.listID,
+           self.policy.resumeAnswer(run, id: id)
+        {
+            awaited = true
+        }
         if case let .turn(id) = self.policy.mode, key == .cell(.row(id)) { awaited = true }
         if awaited { self.sentinel?.setNeedsLayout() }
     }
@@ -1323,7 +1367,9 @@ final class ChatReadingPosition {
               collection.cellForItem(at: index) === cell,
               let frame = collection.layoutAttributesForItem(at: index)?.frame,
               !frame.isEmpty else { return nil }
-        return ChatReadingRow(key: key, frame: frame)
+        var row = ChatReadingRow(key: key, frame: frame)
+        if case .answer = key, case let .row(id)? = marker.listID { row.answerMessageID = id }
+        return row
     }
 
     /// The topmost keyed row reaching into the viewport. Unkeyed rows (the older-history
@@ -1362,6 +1408,7 @@ final class ChatReadingPosition {
             return ChatReadingRow(
                 key: key,
                 frame: frame,
+                answerMessageID: answer.answerMessageID,
                 answerTop: answer.frame.minY,
                 liveAnswerWidth: marker.isLiveAnswer ? answer.frame.width : nil)
         }
@@ -1452,7 +1499,9 @@ final class ChatReadingPosition {
         } else {
             self.policy.anchor?.key
         }
-        let referenceRow: ChatReadingRow? = if reference == sentKey {
+        let referenceRow: ChatReadingRow? = if interacting || self.policy.prepend != nil {
+            nil
+        } else if reference == sentKey {
             sentRow
         } else if let reference, let row = self.row(reference, in: collection) {
             row

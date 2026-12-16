@@ -1,4 +1,3 @@
-/** Compiled manifest policy for one exact metadata snapshot and config object. */
 import type { ModelApi } from "../config/types.models.js";
 
 export type ManifestModelSuppressionResolver = {

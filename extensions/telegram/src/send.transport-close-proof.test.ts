@@ -22,14 +22,12 @@ describe("Telegram request contracts through real clients", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { botToken, apiRoot } = fixture.cfg.channels.telegram;
     const bot = new Bot(botToken, { client: { apiRoot } });
-    // No send-context authority hook: the send owner must recheck after the limiter.
     bot.api.config.use(getOrCreateAccountThrottler(botToken).transformer);
     return bot;
   };
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
-    // Flood gates are per-token process state; never leak one test's wait into the next.
     resetTelegramAccountThrottlersForTest();
   });
 
@@ -59,7 +57,6 @@ describe("Telegram request contracts through real clients", () => {
       await stream.flush();
       const hold = { arrived: createDeferred<void>(), release: createDeferred<void>() };
       fixture.requestHold = hold;
-      // A replaceable blocker lets the preview queue without yielding to a final reply.
       const blocker = runReplaceableTelegramRequest(() =>
         bot.api.sendMessage(-1001, "queue blocker", { message_thread_id: 1 }),
       );
@@ -95,7 +92,6 @@ describe("Telegram request contracts through real clients", () => {
       const bot = limitedClient();
       const entered = createDeferred<void>();
       if (queued) {
-        // Installed last: observes topic 2 before it queues in the account limiter.
         bot.api.config.use((prev, method, payload, signal) => {
           if ((payload as { message_thread_id?: unknown }).message_thread_id === 2) {
             entered.resolve();

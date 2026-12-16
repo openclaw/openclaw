@@ -108,8 +108,6 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     const runtimeMatchesSelectedModel =
       normalizeLowercaseStringOrEmpty(runtimeModelRaw) ===
       normalizeLowercaseStringOrEmpty(modelRefs.selected.label || "unknown");
-    // A slash can be part of a provider-local model ID. Prefer its current
-    // catalog identity before interpreting a legacy provider-qualified ID.
     if (findModelInCatalog(args.thinkingCatalog ?? [], activeProvider, runtimeModelRaw)) {
       contextLookupModel = runtimeModelRaw;
     } else if (
@@ -131,8 +129,6 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     entry?.totalTokensFresh !== false && freshTotalTokens === undefined;
   let totalTokens = freshTotalTokens;
 
-  // Explicitly stale session/cache usage can still hydrate Tokens/Cache lines
-  // but must not become Context.
   if (args.transcriptUsage) {
     const logUsage = formatTranscriptUsage(args.transcriptUsage);
     if (logUsage) {
@@ -161,13 +157,11 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
             const catalogEntry = findModelInCatalog(args.thinkingCatalog ?? [], provider, model);
             activeProvider = provider;
             activeModel = model;
-            // Bind exact catalog identities; keep cross-route namespaced ids raw.
             contextLookupProvider = catalogEntry ? provider : undefined;
             contextLookupModel = catalogEntry ? model : logUsage.model;
           }
         } else {
           activeModel = logUsage.model;
-          // Bare IDs and catalog-owned slash IDs retain the known provider.
           contextLookupProvider = activeProvider;
           contextLookupModel = logUsage.model;
         }

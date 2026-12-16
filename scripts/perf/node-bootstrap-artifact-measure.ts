@@ -1,14 +1,3 @@
-/**
- * Measure one real bootstrap preparation against an already-built source checkout on Linux.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/node-bootstrap-artifact-measure.ts \
- *   --package-root /absolute/built/gateway --output /absolute/new-run
- * Add --plugins id,id for explicitly selected plugins, --prebuilt to permit archive reuse,
- * or --allocations for a separate sampled-allocation pass (never compare traced timings).
- * Repeat baseline/candidate in alternating order at least three times each. Acceptance:
- * identical archive and manifest hashes, lower peak RSS/allocation, no adverse CPU change.
- * A parent samples /proc RSS every 100 ms even during synchronous parsing in the child.
- * This measures the artifact owner, not whole-Gateway startup or the install-lock resolver.
- */
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -148,7 +137,6 @@ if (!values.child) {
       }
       await fs.writeFile(path.join(output, "allocation-profile.json"), JSON.stringify(profile));
     }
-    // Verification is outside the measured preparation and RSS sampling window.
     const manifest = await readWorkerBundleArchiveManifest(
       artifact.tarballPath,
       DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,

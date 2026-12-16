@@ -1,4 +1,3 @@
-// Codex tests cover attempt context plugin behavior.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -170,7 +169,6 @@ describe("Codex app-server attempt context", () => {
       },
     ]);
 
-    // Codex's recorded base instructions and AGENTS.md fragment count toward the prompt.
     const nativeText = "# Parent rules\n\nnative instructions\n";
     const fragment = `# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\n${nativeText}\n</INSTRUCTIONS>`;
     const native = buildCodexSystemPromptReport({
@@ -196,7 +194,6 @@ describe("Codex app-server attempt context", () => {
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
-    // Base text taken from configuration rather than the loaded thread is marked estimated.
     const estimated = buildCodexSystemPromptReport({
       ...reportParams,
       nativeModelContext: { baseInstructions: "base policy", baseInstructionsEstimated: true },
@@ -204,7 +201,6 @@ describe("Codex app-server attempt context", () => {
     expect(estimated.systemPrompt.estimatedChars).toBe("base policy".length);
     expect(native.systemPrompt).not.toHaveProperty("estimatedChars");
 
-    // Codex recorded no AGENTS.md: confirmed absent, not unknown.
     const absent = buildCodexSystemPromptReport({
       ...reportParams,
       nativeModelContext: { agentsMd: { directory: null, text: null } },
@@ -212,7 +208,6 @@ describe("Codex app-server attempt context", () => {
     expect(absent.systemPrompt.chars).toBe(reportParams.developerInstructions.length);
     expect(absent.injectedWorkspaceFiles[0]).toMatchObject({ injectedChars: 0, truncated: false });
 
-    // Content Codex did not record (edited since, or truncated) stays unverified.
     const stale = buildCodexSystemPromptReport({
       ...reportParams,
       nativeModelContext: { agentsMd: { directory: "/workspace", text: "older rules" } },
@@ -522,7 +517,6 @@ describe("Codex app-server attempt context", () => {
       }),
     ).toContain("## Watched Sessions");
 
-    // No ambient watches (and no state) must render nothing, not an empty section.
     expect(
       await prepareCodexWatchedSessionsContext({
         attempt,

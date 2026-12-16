@@ -61,7 +61,6 @@ type DoctorChannelAccountIds = {
   runtime: string[];
 };
 
-/** Resolve configured and runtime account ids through the channel plugin's own semantics. */
 export async function resolveDoctorChannelAccountIds(
   channelName: string,
   cfg: OpenClawConfig,
@@ -92,7 +91,6 @@ export async function resolveDoctorChannelAccountIds(
     const runtime = await resolveAccountIds(plugin.config.listAccountIds(cfg));
     return configured && runtime ? { configured, runtime } : undefined;
   } catch {
-    // Keep doctor warnings conservative when a plugin cannot inspect its account set.
     return undefined;
   }
 }

@@ -114,7 +114,6 @@ function gitText(location: string[], args: string[], deadline: number) {
   return value.toString("utf8").trim();
 }
 
-/** Read a disposable transport index without using its repository configuration. */
 export function verifyCapsuleIndex(
   gitDir: string,
   indexPath: string,
@@ -177,7 +176,6 @@ function resolveRef(location: string[], ref: string, deadline: number) {
   return { oid, commit };
 }
 
-/** Capture only an existing branch or exact ref, without searching commit history. */
 export function captureSourceWitness(
   repoRoot: string,
   sourceSha: string,
@@ -216,13 +214,10 @@ export function captureSourceWitness(
         return { gitDir, ref, commit: sourceSha };
       }
     }
-  } catch {
-    // A missing or ambiguous retained ref is a preservation hold, never a new ref.
-  }
+  } catch {}
   return undefined;
 }
 
-/** Select an operator-owned retained ref without creating refs or copying source. */
 export function selectSourceWitness(repository: string, ref: string): SourceWitness {
   if (!retainedRef(ref)) {
     throw new Error(
@@ -289,7 +284,6 @@ function validateSource(source: FrozenSource) {
   }
 }
 
-/** First eligibility tier: an ordinary self-contained local object store. */
 function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadline: number) {
   const digest = createHash("sha256");
   let count = 0;
@@ -331,7 +325,6 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
     "info/grafts",
     ref,
   ]) {
-    // Loose refs and metadata must not route back into the payload through an ancestor link.
     const parts = name.split("/");
     for (let end = 1; end < parts.length; end += 1) {
       const parent = record(join(gitDir, ...parts.slice(0, end)));
@@ -456,7 +449,6 @@ async function verifyBlobs(
     }
   } catch (error) {
     if (failure && failure !== error) {
-      // A parser-triggered abort can also fail to settle the Git child tree.
       throw new AggregateError([failure, error], failure.message, { cause: error });
     }
     throw error;
@@ -464,7 +456,6 @@ async function verifyBlobs(
 }
 
 function fsckFailure(status: number): string | undefined {
-  // ERROR_OBJECT/ERROR_REACHABLE/ERROR_PACK use 0o7; ERROR_REFS uses 0o10; >=128 overlaps fatal/usage exits.
   if (status < 128 && (status & 0o7) !== 0) {
     return "source witness Git fsck found missing, corrupt, or unconnected objects; choose a complete --witness-repo/--witness-ref";
   }
@@ -482,7 +473,6 @@ function supportsNoReferences(location: string[], deadline: number) {
   );
 }
 
-/** Read-only proof of another retained copy; the stage owner still owns disposal. */
 export async function verifySourceWitness(params: {
   source: FrozenSource;
   directories?: string[];
@@ -529,8 +519,6 @@ export async function verifySourceWitness(params: {
     }
     const ref = resolveRef(location, refName, deadline);
     gitRead(location, ["merge-base", "--is-ancestor", commit, ref.commit], deadline);
-    // Git 2.50 added fsck ref-database checks that judge unrelated refs (e.g. Finder .DS_Store
-    // under refs/); older Git never checks refs for explicit objects, so omitting the flag keeps the same proof.
     const noReferences = supportsNoReferences(location, deadline);
     gitRead(
       location,
@@ -589,8 +577,6 @@ export async function verifySourceWitness(params: {
     );
     const revalidate = () => {
       params.signal?.throwIfAborted();
-      // Payload verification may consume the initial budget. Disposal still needs
-      // a fresh, bounded metadata check immediately before removing source.
       const revalidationDeadline = Date.now() + baseBudgetMs;
       const currentStorage = storageIdentity(gitDir, payloadRoot, refName, revalidationDeadline);
       const after = resolveRef(location, refName, revalidationDeadline);
@@ -603,7 +589,6 @@ export async function verifySourceWitness(params: {
       }
     };
     revalidate();
-    // The owner must repeat this check after its final payload pass, immediately before disposal.
     return { ok: true, witness: { gitDir, ref: refName, commit }, revalidate };
   } catch (error) {
     return {

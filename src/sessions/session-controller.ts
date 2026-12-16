@@ -16,7 +16,6 @@ export {
   beginReplyMessageInjectionTarget,
   finalizeReplyMessageInjectionAttempt,
 } from "./session-controller.message-injection.js";
-export { beginSessionControllerSteer } from "./session-controller.steer.js";
 export { createReplyOperation } from "./session-controller.operation.js";
 export {
   abortActiveReplyRuns,

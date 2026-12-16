@@ -191,7 +191,6 @@ function createSynologyChatSendResult(params: {
 }) {
   return {
     channel: CHANNEL_ID,
-    // A bare acknowledgment stays identityless; only recipient-matched post IDs confirm a send.
     messageId: params.messageIds[0] ?? "",
     target: { kind: "chat" as const, id: params.chatId },
     receipt: createMessageReceiptFromOutboundResults({
@@ -272,8 +271,6 @@ async function sendSynologyChatMedia(ctx: SynologyMediaContext & { mediaUrl: str
     throw new Error("Synology Chat rejected the attachment request");
   }
   if (sendResult.status === "indeterminate") {
-    // A timeout or lost response is indeterminate: the NAS may already have
-    // queued this capability. Retain it until bounded expiry for delayed fetches.
     throw new Error("Synology Chat attachment request acceptance could not be confirmed");
   }
   const result = createSynologyChatSendResult({
@@ -351,8 +348,6 @@ export const synologyChatPlugin = {
         agentId,
         channel: CHANNEL_ID,
         accountId: resolvedAccountId,
-        // Chat API IDs and outgoing-webhook IDs are separate namespaces. Keep the
-        // outbound identity stable without ever claiming it is the inbound sender.
         peer: { kind: "direct", id: `chat-api-${chatUserId}` },
         dmScope: "per-account-channel-peer",
       });
@@ -414,7 +409,6 @@ export const synologyChatPlugin = {
       log?.info?.(`Registered HTTP route: ${account.webhookPath} for Synology Chat`);
       ctx.setStatus?.(channelReadyPatch({ accountId }));
 
-      // Resolving before abort would make the Gateway restart this account.
       return waitUntilAbort(abortSignal, async () => {
         log?.info?.(`Stopping Synology Chat channel (account: ${accountId})`);
         await cleanup();

@@ -21,7 +21,6 @@ const ensureNativeSessionTranscriptArchiveSchema = createSqliteSchemaEnsurer(
   },
 );
 
-/** Lazily installs SQLite archives; PostgreSQL admits them with the agent schema. */
 export function ensureSessionTranscriptArchiveSchema(database: EngineConnection): void {
   if (!isPostgresSqlConnection(database)) {
     ensureNativeSessionTranscriptArchiveSchema(database);

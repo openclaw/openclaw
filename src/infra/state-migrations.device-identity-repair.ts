@@ -1,4 +1,3 @@
-// Owner-authorized detection and Doctor-only replacement for invalid device identity rows.
 import path from "node:path";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
 import { runClientCredentialOperationForDoctor } from "./client-credential-store.js";
@@ -19,7 +18,6 @@ import type { MigrationMessages } from "./state-migrations.types.js";
 const DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 const NATIVE_CLAIM_SUFFIX = ".native-importing";
 
-/** Detect retired paths for an authorized importer; only Doctor may rotate invalid SQLite state. */
 export function detectLegacyDeviceIdentity(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
@@ -39,7 +37,6 @@ export function detectLegacyDeviceIdentity(params: {
     let hasInvalidCanonical = false;
     if (doctorAuthorized) {
       try {
-        // Planning must preserve WAL/SHM files as well as SQLite rows.
         withArtifactPreservingStateReads(() =>
           readStoredDeviceIdentityReadOnly({
             env: { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir },
@@ -78,7 +75,6 @@ export function hasLegacyDeviceIdentityPath(detected: LegacyDeviceIdentitySource
   );
 }
 
-/** Generate a replacement only after the caller acquires Doctor's exclusive state lock. */
 export async function repairInvalidCanonicalIdentity(
   env: NodeJS.ProcessEnv,
   identityKey: LegacyDeviceIdentitySource["identityKey"],

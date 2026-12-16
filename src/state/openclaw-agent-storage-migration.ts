@@ -13,9 +13,6 @@ export function migrateAgentStorageInTransaction(
   warnings: string[],
 ): void {
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
-  // Transcript rebuilds reparse every trigger. Canonical body FTS triggers can
-  // already address chunk_rowid while the published chunks table lacks it, so
-  // the memory owner admits, converts, and reinstalls them first.
   migrateMemoryIndexStorage(db, {
     renewAuthority: maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent,
     onWarning: (warning) => warnings.push(warning),
@@ -39,7 +36,6 @@ export function migrateAgentStorageInTransaction(
   );
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   db.exec(schemaSql);
-  // Keep native 64-bit rowids, duplicate message IDs and FTS tie ordering intact.
   if (previousVersion !== TRANSCRIPT_FTS_ROW_SCHEMA_VERSION) {
     db.exec(`
     INSERT INTO session_transcript_fts_rows (id, session_id, message_id)

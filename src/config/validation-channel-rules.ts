@@ -24,7 +24,6 @@ export const bundledChannelIds = Object.freeze(
     .filter((channelId) => channelId.length > 0),
 );
 
-// Channel map keys that are not channels and must be skipped while scanning DM policy.
 const DM_POLICY_PSEUDO_CHANNEL_KEYS = new Set(["defaults", "modelByChannel", "tools"]);
 
 function hasDefinedConfigValue(record: Record<string, unknown>, key: string): boolean {
@@ -51,10 +50,6 @@ export function hasChannelDmPolicyDependencyWarningCandidates(config: OpenClawCo
   );
 }
 
-/**
- * Warn about DM policy/allowlist dependencies without rejecting otherwise usable
- * configs. Shared readers resolve account inheritance; paths follow canonical fields.
- */
 export function collectChannelDmPolicyDependencyWarnings(
   config: OpenClawConfig,
   options: {
@@ -86,8 +81,6 @@ export function collectChannelDmPolicyDependencyWarnings(
       if (nested && (accountDm?.enabled ?? parentDm?.enabled) === false) {
         return;
       }
-      // Doctor reads legacy aliases for migration, but nested-only runtimes ignore
-      // them. Project canonical fields so aliases cannot conceal a runtime denial.
       const access = {
         account: nested ? { dm: accountDm } : account,
         parent: nested ? { dm: parentDm } : parent,

@@ -463,7 +463,6 @@ describe("owner-native execution lifecycle receipts", () => {
         }),
       ).toThrow("owner lifecycle cursor is no longer retained");
       expect(prepare).not.toHaveBeenCalled();
-      // An admitted table disappearing is not absence; SQLite failure must reach the owner.
       expect(() => page(db)).toThrow(/no such table/i);
     } finally {
       prepare.mockRestore();

@@ -20,7 +20,8 @@ enum ChatInternalContext {
         var kept: [Substring] = []
         var depth = 0
         var inCurrent = false
-        for line in text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" })
+        for line in lines {
             let token = self.token(line)
             if inCurrent {
                 if token == self.footer { inCurrent = false }
@@ -41,6 +42,7 @@ enum ChatInternalContext {
             }
             kept.append(line)
         }
+        guard kept.count != lines.count else { return text }
         return kept.joined(separator: "\n")
             .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

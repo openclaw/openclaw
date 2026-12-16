@@ -133,7 +133,6 @@ describe("broadcast groups", () => {
           await vi.waitFor(() => expect(peak).toBe(2));
         }
       } finally {
-        // A failed concurrency assertion must release the first recipient before teardown.
         gate.resolve();
         await delivery;
       }

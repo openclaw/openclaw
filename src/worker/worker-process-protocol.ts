@@ -12,7 +12,6 @@ import {
   WorkerProcessObservationResultSchema,
 } from "./worker-process-observation.js";
 
-/** Private JSONL protocol between one node supervisor and its environment-owned worker. */
 export type WorkerProcessInput = ReturnType<typeof parseWorkerProcessRequest>;
 
 export function buildWorkerProcessTurn<T extends WorkerLaunchPlan>(
@@ -27,7 +26,6 @@ export function buildWorkerProcessTurn<T extends WorkerLaunchPlan>(
     descriptor,
     ...(idleRetention ? { idleRetention: true as const } : {}),
     ...(canonicalWorkspace ? { canonicalWorkspace: true as const } : {}),
-    // Both sides must opt in: older supervisors reject unknown stdout frames.
     ...(processChanges &&
     descriptor.admission.handshake.protocolFeatures.includes(
       NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
@@ -41,8 +39,6 @@ export function measureWorkerProcessTurnBytes(
   plan: WorkerLaunchPlan,
   idleRetention = false,
 ): number {
-  // The node supplies the endpoint privately. Replace only its JSON null placeholder
-  // with the parser-owned bound and reserve the node-owned feature markers.
   return (
     Buffer.byteLength(
       JSON.stringify(

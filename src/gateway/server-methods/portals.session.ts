@@ -68,7 +68,6 @@ function sessionPortalOwner(options: GatewayRequestHandlerOptions, environmentId
           return {
             assertCurrent: () => session.assertCurrent(),
             ownerSignal: AbortSignal.any([session.signal, target.signal]),
-            // Bearer connections retain resource authority, not the initiating actor or turn.
             connect: () =>
               connection.connect(() => {
                 session.assertCurrent();
@@ -103,7 +102,6 @@ export function broadcastPortalChange(
   context: Pick<GatewayRequestHandlerOptions["context"], "broadcast">,
   service: GatewayPortalService,
 ) {
-  // Keep bearer credentials out of broad events. Existing authorized clients refetch them.
   context.broadcast(
     "portal.changed",
     {

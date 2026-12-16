@@ -98,8 +98,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   constructor(private readonly getContext: () => ApplicationContext) {}
 
   get errors(): readonly PluginControlUiDiagnostic[] {
-    // Warnings belong to live registrations, so ordinary catalog refreshes retain
-    // them and retiring a contribution removes them without hiding activation errors.
     const warnings = [...this.owners.values(), ...this.loadingOwners].flatMap((owner) =>
       // SAFETY: the canonical mapping satisfies exactly the contribution registry keys.
       (Object.keys(UI_CAPABILITY_BY_CONTRIBUTION) as (keyof ControlUiContributions)[])
@@ -215,7 +213,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         void this.refresh(true);
       }
     };
-    // Owner publications drive asset preloads and revoke obsolete plugin activations synchronously.
     this.stops.push(
       context.config.subscribe(preload),
       context.gateway.subscribe(() => this.syncConnection()),
@@ -234,16 +231,18 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
       ? snapshot.client
       : null;
-    // Plugin generations can change while the server connection and UI owners survive.
     const connectionId =
       snapshot.phase === "connected" ? (snapshot.hello?.server?.connId ?? "") : null;
     const recoveryScope = readOfflineStorageScope({
       client,
       connected: snapshot.phase === "connected",
     });
-    const recoveryChanged = this.recoveryScope !== recoveryScope;
+    const previousScope = this.recoveryScope;
     this.recoveryScope = recoveryScope;
-    if (this.client === client && this.connectionId === connectionId && !recoveryChanged) {
+    const sameConnection = this.client === client && this.connectionId === connectionId;
+    const firstScopeDuringLoad =
+      previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
+    if (sameConnection && (previousScope === recoveryScope || firstScopeDuringLoad)) {
       return;
     }
     this.retireOwners();
@@ -267,8 +266,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
     const context = this.getContext();
     const generation = ++this.refreshGeneration;
-    // Explicit reload supersedes pending activation even when a plugin's async
-    // initializer never settles; retained host closures are revoked immediately.
     for (const owner of this.loadingOwners) {
       this.disposeOwner(owner);
     }
@@ -347,12 +344,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           this.startGrantRenewal();
         }
       }
-      // Each plugin owns its deadline. A slow initializer must not prevent
-      // unrelated plugins from becoming available or keep Reload pending.
       const activations = catalog.plugins
         .filter((descriptor) => installed.has(descriptor.pluginId))
         .map((descriptor) =>
-          // A superseding refresh retains published owners whose receipt has not been sent yet.
           this.owners.get(descriptor.pluginId)?.descriptor.revision === descriptor.revision
             ? Promise.resolve({
                 pluginId: descriptor.pluginId,
@@ -361,8 +355,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               })
             : this.activate(descriptor, client, current),
         );
-      // Loading becomes activation-owned before awaiting peers, so a ready or
-      // failed page never waits for another plugin's initializer.
       this.loadingCatalog = null;
       this.publish();
       for (const report of await Promise.all(activations)) {
@@ -452,7 +444,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         ACTIVATION_TIMEOUT_MS,
         () => {
           const message = i18n.t("pluginUi.activationTimedOut");
-          // A stalled loader has not registered its lazy copy; keep the deadline synchronous.
           throw new Error(
             message === "pluginUi.activationTimedOut"
               ? i18n.t("pluginUi.inlineUnavailable")
@@ -464,8 +455,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         this.disposeOwner(owner);
         return undefined;
       }
-      // Validate the whole staged selection before retiring a working activation.
-      // A rejected revision must leave both its predecessor and the current choices intact.
       const selections = [...complete.selections].map(([surface, id]) => {
         if (id === null) {
           return [surface, null] as const;
@@ -480,12 +469,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         ] as const;
       });
       const previous = this.owners.get(descriptor.pluginId);
-      // Publication completes activation before the catalog's receipts are sent.
-      // A concurrent catalog refresh may revoke only owners still initializing.
       this.loadingOwners.delete(owner);
       this.owners.set(descriptor.pluginId, complete);
-      // A successful revision can inherit a live choice. Retirement or reuse of
-      // the same contribution ID alone must never resurrect a previous choice.
       if (previous) {
         for (const [surface, selection] of this.selected) {
           const id = selection.key.slice(descriptor.pluginId.length + 1);
@@ -551,7 +536,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       throw new Error("This plugin UI activation has ended.");
     }
     const entries = owner.contributions[kind];
-    // A disposer owns the registered ID even if the plugin later mutates its definition.
     const id = registrationId;
     if (!CONTRIBUTION_ID.test(value.id) || entries.has(id)) {
       throw new Error(`Invalid or duplicate plugin UI contribution: ${id}`);
@@ -560,7 +544,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const entry = { value, signal: AbortSignal.any([owner.abort.signal, abort.signal]) };
     entries.set(id, entry);
     const dispose = () => {
-      // Reusing the same definition must not revive an earlier disposer.
       if (!owner.disposers.delete(dispose)) {
         return;
       }
@@ -577,8 +560,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.publish();
     };
     owner.disposers.add(dispose);
-    // Listeners may retire or replace the activation during this publication.
-    // Its registration and cleanup must already have the same owner.
     this.publish();
     return dispose;
   }

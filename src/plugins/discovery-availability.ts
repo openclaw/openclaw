@@ -116,7 +116,6 @@ export function inspectPluginLoadPath(
     if (!stat && !pluginCacheExistsSync(source)) {
       diagnostics.push(pluginPathFailureDiagnostic(source, origin, undefined));
     }
-    // Inspect selected directories before bundled provenance can replace their config origin.
     if (origin === "config" && stat) {
       if (stat.isDirectory()) {
         readPluginCacheDirectory(source);
@@ -133,12 +132,10 @@ export function inspectPluginLoadPath(
   }
 }
 
-/** Consumers consult discovery's disposition without reclassifying availability. */
 export function findUninspectedPluginDiagnostic(diagnostics: readonly PluginDiagnostic[]) {
   return diagnostics.find((diagnostic) => diagnostic.configDisposition === "preserve");
 }
 
-/** Project the recorded fact onto a config surface whose owner could not be inspected. */
 export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, configPath: string) {
   return {
     path: configPath,
@@ -150,14 +147,12 @@ export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, co
   };
 }
 
-/** Missing metadata cannot prove that authored plugin configuration is stale. */
 export function hasIncompletePluginDiscovery(diagnostics: readonly PluginDiagnostic[]): boolean {
   return diagnostics.some(
     (diagnostic) => diagnostic.level === "error" || diagnostic.configDisposition === "preserve",
   );
 }
 
-/** Blocked candidates are present, not stale. Explicit identity excludes path-name guesses. */
 export function createBlockedPluginDiagnosticLookup(params: {
   diagnostics: readonly PluginDiagnostic[];
   config?: OpenClawConfig;

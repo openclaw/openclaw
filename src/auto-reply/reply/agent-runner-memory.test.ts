@@ -1,4 +1,3 @@
-// Tests agent runner memory flush and persisted memory context handling.
 import fsCore from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -181,9 +180,6 @@ describe("runMemoryFlushIfNeeded", () => {
   });
 
   afterAll(async () => {
-    // Session writes leave deferred maintenance and history Workers on each case's agent
-    // database; an open during removal recreates files and fails rmdir with ENOTEMPTY.
-    // One suite-level drain avoids paying Worker shutdown in every case.
     await closeOpenClawAgentDatabasesAsync(suiteRoot);
     await fs.rm(suiteRoot, { recursive: true, force: true });
   });
@@ -453,7 +449,6 @@ describe("runMemoryFlushIfNeeded", () => {
 
   it.each([
     { failure: "error payload", outcome: "failed", initialFailures: 0 },
-    // Caller cancellation must not consume a flush attempt.
     { failure: "user abort", outcome: "failed", initialFailures: 0 },
     { failure: "exhaustion", outcome: "exhausted", initialFailures: TEST_MAX_FLUSH_FAILURES - 1 },
   ] as const)(

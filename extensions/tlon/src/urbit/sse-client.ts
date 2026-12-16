@@ -29,7 +29,6 @@ type UrbitSseOptions = {
 
 const MAX_SSE_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const MAX_RECONNECT_ATTEMPTS = 10;
-// Eyre sends a heartbeat every 20 s; treat three missed heartbeats as a stalled stream.
 const SSE_STALL_TIMEOUT_MS = 60_000;
 
 function parseUrbitSsePayload(data: string): { id?: number; json?: unknown; response?: string } {
@@ -77,12 +76,9 @@ export class UrbitSSEClient {
   ssrfPolicy?: SsrFPolicy;
   streamRelease: (() => Promise<void>) | null = null;
 
-  // Event ack tracking keeps each HTTP channel's delivered window bounded.
   private lastHeardEventId = -1;
   private lastAcknowledgedEventId = -1;
   private readonly ackThreshold = 20;
-  // The monitor stops ingress before it closes the channel; cancel both retry
-  // delays at that first shutdown edge so stale work cannot outlive its owner.
   private readonly reconnectAbortController = new AbortController();
 
   constructor(url: string, cookie: string, options: UrbitSseOptions = {}) {
@@ -160,7 +156,6 @@ export class UrbitSSEClient {
     try {
       if (!response.ok && response.status !== 204) {
         const errorText = await readResponseTextLimited(response, 16 * 1024).catch(() => "");
-        // Ship/proxy error bodies can reflect the session cookie; mask before throwing.
         const detail = errorText ? redactUrbitErrorText(errorText) : "";
         throw new Error(`Subscribe failed: ${response.status}${detail ? ` - ${detail}` : ""}`);
       }
@@ -170,7 +165,6 @@ export class UrbitSSEClient {
   }
 
   async connect() {
-    // A fresh HTTP channel owns an independent event-id and ack sequence.
     this.lastHeardEventId = -1;
     this.lastAcknowledgedEventId = -1;
     await this.createCurrentChannel();
@@ -204,8 +198,6 @@ export class UrbitSSEClient {
         auditContext: "tlon-urbit-sse-stream",
       });
     } finally {
-      // The deadline only covers waiting for response headers. Always disarm it
-      // before response handling so failed connects cannot retain the process.
       clearTimeout(timeoutId);
     }
 
@@ -239,13 +231,11 @@ export class UrbitSSEClient {
     if (!body) {
       return;
     }
-    // Bridge DOM fetch stream types to Node's stream/web declaration on newer TS/node combos.
     const stream =
       body instanceof ReadableStream
         ? Readable.fromWeb(body as never)
         : (body as NodeJS.ReadableStream);
     const streamController = this.streamController;
-    // End a stalled stream so the reconnect below reopens the same channel.
     const watchdog = createArmableStallWatchdog({
       label: "tlon-sse",
       timeoutMs: SSE_STALL_TIMEOUT_MS,
@@ -274,8 +264,6 @@ export class UrbitSSEClient {
         previousCodeUnit <= 0xdbff &&
         firstCodeUnit >= 0xdc00 &&
         firstCodeUnit <= 0xdfff;
-      // Buffer.byteLength counts either lone surrogate as three bytes. When
-      // chunks join a pair, correct the retained total to the combined four bytes.
       const nextBytes =
         bufferBytes + Buffer.byteLength(text, "utf8") - (joinsSurrogatePair ? 2 : 0);
       if (nextBytes > MAX_SSE_PAYLOAD_BYTES) {
@@ -288,7 +276,6 @@ export class UrbitSSEClient {
       if (rawText.length === 0) {
         return;
       }
-      // Normalize SSE line endings without treating a split CRLF as two lines.
       const startsWithPendingLineFeed = pendingCarriageReturn && rawText.startsWith("\n");
       pendingCarriageReturn = rawText.endsWith("\r");
       const text = (startsWithPendingLineFeed ? rawText.slice(1) : rawText).replace(/\r\n?/g, "\n");
@@ -301,8 +288,6 @@ export class UrbitSSEClient {
           bufferBytes = 0;
           offset = 1;
         } else {
-          // A trailing newline stays outside the budget until the next byte
-          // distinguishes an event delimiter from retained event data.
           appendPending("\n");
         }
       }
@@ -327,7 +312,6 @@ export class UrbitSSEClient {
         if (this.aborted) {
           break;
         }
-        // Only waiting on the network counts; slow event handling is not a stall.
         watchdog.disarm();
         if (typeof chunk === "string") {
           await consumeText(decoder.decode());
@@ -360,7 +344,6 @@ export class UrbitSSEClient {
     let eventId: number | null = null;
 
     for (const line of lines) {
-      // SSE permits both `field:value` and `field: value`; parse them identically.
       if (line.startsWith("id:")) {
         eventId = parseUrbitSseEventId(line.slice("id:".length).trim());
       }
@@ -379,8 +362,6 @@ export class UrbitSSEClient {
     try {
       parsed = parseUrbitSsePayload(data);
     } catch (error) {
-      // Malformed transport payloads are permanent. Count them handled so one
-      // poison event cannot pin the Urbit channel forever.
       this.logger.error?.(`Error parsing SSE event: ${String(error)}`);
       await this.acknowledgeHandledEventIfNeeded(eventId);
       return;
@@ -405,7 +386,6 @@ export class UrbitSSEClient {
         }
       }
     }
-    // Handler failures propagate without ack. Durable callbacks resolve only after append.
     await this.acknowledgeHandledEventIfNeeded(eventId);
   }
 
@@ -417,8 +397,6 @@ export class UrbitSSEClient {
     if (this.lastHeardEventId - this.lastAcknowledgedEventId <= this.ackThreshold) {
       return;
     }
-    // The acknowledged watermark advances only after PUT succeeds. A replay
-    // therefore retries a failed ack instead of leaving the subscription clogged.
     await this.ack(this.lastHeardEventId);
   }
 
@@ -501,15 +479,11 @@ export class UrbitSSEClient {
       }
 
       try {
-        // Reopen the same Eyre channel. Its queue retains every unacked event;
-        // switching ids here would discard the cursor and strand failed admission.
         await this.openStream();
       } catch (error) {
         if (!(error instanceof UrbitHttpError) || error.status !== 404) {
           throw error;
         }
-        // Eyre deletes idle channels. Only a definitive missing-channel response
-        // permits losing the old cursor and rebuilding every subscription.
         this.resetChannelIdentity();
         await this.createCurrentChannel();
         await this.openStream();

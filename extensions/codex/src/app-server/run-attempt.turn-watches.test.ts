@@ -1,4 +1,3 @@
-// Native terminal authority, elapsed execution limits, and bounded local settlement.
 import path from "node:path";
 import { resolveActiveEmbeddedRunSessionId } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -162,7 +161,6 @@ it.each(["asynchronous assistant output", "tool events buffered during turn star
         started.resolve();
       }
     });
-    // Codex owns liveness for this quiet wait only through core's tool-authority boundary.
     const { run, settled } = startAttempt(
       makeTestParams({
         timeoutMs: buffered ? 60 * 60_000 : MAX_TIMER_TIMEOUT_MS,
@@ -240,7 +238,6 @@ it("joins queued image projection when timeout aborts the turn", async () => {
     expect(settled).not.toHaveBeenCalled();
     expect(harness.requests.some(({ method }) => method === "thread/unsubscribe")).toBe(false);
 
-    // Confirmed stop enters the drain grace; unsubscribe follows that drain.
     projection.resolve();
     vi.useRealTimers();
     await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), fastWait);
@@ -371,8 +368,6 @@ it("bounds pre-bind terminal projection after client closure at the settlement d
     await vi.advanceTimersByTimeAsync(TURN_FINALIZE_DRAIN_ABORT_GRACE_MS + 1);
     vi.useRealTimers();
     await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), fastWait);
-    // A closed transport cannot confirm background-terminal cleanup. That
-    // explicit failure must escape even while projection remains blocked.
     await expect(run).rejects.toThrow("Codex cancellation could not confirm the turn stopped");
     expect(resolveActiveEmbeddedRunSessionId(params.sessionKey!)).toBeUndefined();
   } finally {
@@ -391,12 +386,10 @@ it("lets queued terminal projection finish within its settlement window", async 
   const params = makeTestParams({ timeoutMs: 60_000, onReasoningStream });
   const { run, settled } = startAttempt(params);
   try {
-    // The controller reports the session active from admission; native events need the turn.
     await run.waitForTurnAccepted();
     const blockedProjection = harness.notify(reasoningDelta());
     await vi.waitFor(() => expect(onReasoningStream).toHaveBeenCalledOnce(), fastWait);
     const queuedTerminal = harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-    // Native receipt ends execution, while the local two-minute settlement still owns this tail.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(settled).not.toHaveBeenCalled();
     expect(harness.requests.some(({ method }) => method === "turn/interrupt")).toBe(false);
@@ -442,7 +435,6 @@ it("bounds blocked terminal delivery from receipt even when a queued hook comple
       finalizationHookNotification("hook/completed", "completed"),
     );
     void harness.notify(makeAgentMessageDelta("Done.", "msg-final-1"));
-    // Receipt sees the unsettled hook; its completion is still behind the first projection.
     void harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await vi.advanceTimersByTimeAsync(TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS / 2);
     projection.resolve();
@@ -619,10 +611,6 @@ it("does not treat a user prompt containing the interrupted marker as terminal",
 });
 
 it("releases completion when a projector callback throws during turn/completed", async () => {
-  // A throw inside the projector's
-  // turn/completed handler must not strand resolveCompletion, otherwise the
-  // gateway session lane stays locked and every follow-up message queues
-  // behind a run that will never resolve.
   const turnStartRequested = createDeferred<void>();
   let turnStarted = false;
   const { request, notify } = createStartedThreadHarness(async (method) => {
@@ -633,9 +621,6 @@ it("releases completion when a projector callback throws during turn/completed",
   });
   const params = createTestParams();
   params.onAgentEvent = () => {
-    // Only explode once the turn is live: pre-turn run-lifecycle events
-    // would otherwise kill the attempt before the projector path under
-    // test (turn/completed handling) ever runs.
     if (!turnStarted) {
       return;
     }

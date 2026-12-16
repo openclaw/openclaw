@@ -361,7 +361,7 @@ describe("packaged worker freshness", () => {
 ROOT_DIR="$1"
 APP_DESTINATION="$ROOT_DIR/dist/OpenClaw.app"
 APP_BUNDLE_NAME=OpenClaw.app
-${scriptBlock("# pnpm build owns the Control UI", 'echo "🔨 Building $PRODUCT')}
+${scriptBlock('mkdir -p "$(dirname "$APP_DESTINATION")"', 'echo "🔨 Building $PRODUCT')}
 printf '%s' "$APP_STAGE_DIR"
 `,
         [root],

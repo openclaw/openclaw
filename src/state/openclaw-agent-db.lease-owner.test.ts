@@ -154,7 +154,6 @@ describe("agent database lease acquisition owner", () => {
     const owner = createOwner();
     const options = { agentId: "worker", env: owner.env };
     const original = openOpenClawAgentDatabase(options);
-    // A missing uniqueness constraint still requires the yielding full-integrity gate.
     original.db.exec(`
       INSERT INTO cache_entries (scope,key,value_json,expires_at,updated_at)
         VALUES ('admission','retained','{"retained":true}',100,1);
@@ -322,7 +321,6 @@ describe("agent database lease acquisition owner", () => {
         if (location === database.path) {
           open.mockRestore();
           vi.spyOn(connection, "close").mockImplementationOnce(() => {
-            // Change the caller's environment after claim, during failed-open cleanup.
             owner.env.OPENCLAW_STATE_DIR = owner.nextStateDir;
             throw new Error("fixture close failure");
           });
@@ -567,7 +565,6 @@ describe("openclaw agent database handle cache", () => {
           ),
         ),
       );
-      // Idle callbacks run detached from the CLI's still-held maintenance scope.
       vi.advanceTimersByTime(30_000);
       expect(databases.map((database) => database.db.isOpen)).toEqual([true, true]);
       vi.useRealTimers();

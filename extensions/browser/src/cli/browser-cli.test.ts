@@ -1,4 +1,3 @@
-// Browser tests cover browser cli plugin behavior.
 import { Command } from "commander";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, describe, expect, it, vi } from "vitest";

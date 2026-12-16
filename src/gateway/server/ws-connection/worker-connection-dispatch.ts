@@ -103,7 +103,6 @@ type WorkerRespond = (
     | WorkerTranscriptCommitErrorShape,
 ) => void;
 
-/** Closed worker dispatcher. It never calls the generic gateway method registry. */
 export async function dispatchWorkerRequest(params: {
   request: RequestFrame;
   identity: WorkerConnectionIdentity;
@@ -155,7 +154,6 @@ export async function dispatchWorkerRequest(params: {
       const outcome = await operation(params.request.params);
       if (outcome.ok) {
         params.respond(true, outcome.result);
-        // Reply before a synchronous provider can emit.
         outcome.launch?.();
       } else if ("closeReason" in outcome) {
         reject(outcome.closeReason);
@@ -164,7 +162,6 @@ export async function dispatchWorkerRequest(params: {
       }
     }
   };
-  // Inference validates its context before rejecting an unavailable handler.
   const unavailableInference = async () => ({
     ok: false as const,
     closeReason: "method-not-allowed" as const,
@@ -194,7 +191,6 @@ export async function dispatchWorkerRequest(params: {
         validateWorkerToolAdmissionParams,
         operation &&
           ((request) => operation.call(service, params.identity, request, params.signal)),
-        // Return a structured error rather than closing the socket on malformed LLM tool params.
         workerProtocolError("invalid-frame"),
         () => workerProtocolError("gateway-unavailable"),
       );

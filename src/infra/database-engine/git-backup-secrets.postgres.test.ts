@@ -270,7 +270,6 @@ describe.skipIf(!connection)("Git backup secret exclusion across engines", () =>
                 )
                 .get()?.n,
             ).toBe(1);
-            // The default still captures credentials; exclusion must be an explicit choice.
             const unredacted = state.path("pg-full");
             await dumpGitBackupDatabase({
               snapshotPath: anchorPath,

@@ -373,7 +373,6 @@ it("refreshes account defaults and appends later pages without losing earlier ch
   await waitForSolid(() => expect(h.query(auth("accounts-more"))).toBeNull());
   const choices = await h.accountChoices();
   expect(choices).toHaveLength(4);
-  // Identical labels are told apart by their stored profile ids.
   expect(choices[0]).toContain(first.authProfileId);
   expect(choices[2]).toContain(later.authProfileId);
   expect(choices[1]).not.toContain(updated.authProfileId);

@@ -1,7 +1,3 @@
-/**
- * Hosts the local OpenClaw sandbox exec-server that Codex app-server native
- * execution can register as an external environment.
- */
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { IncomingMessage } from "node:http";
@@ -31,7 +27,6 @@ import type {
 } from "./sandbox-exec-server/types.js";
 import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
-/** Codex environment metadata registered for one sandbox exec-server lease. */
 export type CodexSandboxExecEnvironment = {
   environmentId: string;
   cwd: string;
@@ -73,14 +68,10 @@ export async function ensureCodexSandboxExecServerEnvironment(params: {
     ...params,
     sandbox: params.sandbox,
   });
-  // Codex retains a thread's environment instance when its id and cwd stay equal.
-  // A single-use paired-node channel therefore needs a fresh selected identity.
   const processAuthority =
     params.requireProcessAuthority && !("node" in execServer)
       ? getCodexNativeProcessClient(params.client)
       : undefined;
-  // A released listener's URL can still be dialed by Codex. Its capability
-  // must not authorize requests on another listener owned by the same client.
   const processAuthorityPath = processAuthority
     ? `${execServer.authPath}${processAuthority.authPath}`
     : undefined;
@@ -90,16 +81,11 @@ export async function ensureCodexSandboxExecServerEnvironment(params: {
       retained = { unsubscribe: () => {} };
       execServer.clients.set(params.client, retained);
       const ownership = retained;
-      // Codex can retain selected environments and background processes after a
-      // turn ends, including when environment/add's response was lost. Keep
-      // their endpoint until the physical client transport has exited.
       const externalProcess =
         params.appServerStartOptions?.transport === "websocket" ||
         params.appServerStartOptions?.transport === "unix";
       ownership.unsubscribe = params.client.addTransportExitHandler(() => {
         ownership.unsubscribe();
-        // External Codex processes retain their environment registry across
-        // connection loss. Only our registry shutdown can retire this endpoint.
         if (externalProcess) {
           return;
         }
@@ -203,9 +189,6 @@ async function acquireOpenClawExecServer(params: {
   onExecutionDisconnect?: (error: Error) => void;
 }): Promise<{ server: OpenClawLeasedExecServer; nodeLease?: CodexNodeExecServerLease }> {
   const { sandbox, runtime, signal, onExecutionDisconnect } = params;
-  // Local backend/filesystem handles and the listener's async context belong
-  // to this admitted sandbox context. A later turn on the same runtime needs
-  // its own environment; retained processes keep their original endpoint.
   const key = readCodexPlacementNodeId(sandbox) ? sandbox.runtimeId : sandbox;
   while (true) {
     let promise = sandboxExecServerRegistry.servers.get(key);
@@ -231,7 +214,6 @@ async function acquireOpenClawExecServer(params: {
       }
       try {
         const placementIdentity = readCodexPlacementWorkspaceIdentity(sandbox);
-        // Capture the admitted caller's exact async scope before a detached WebSocket event.
         const channel = await runtime.nodes.openDuplex({
           nodeId: server.node.id,
           command: "codex.exec-server.stdio.v1",
@@ -258,8 +240,6 @@ async function acquireOpenClawExecServer(params: {
           onDisconnected: onExecutionDisconnect,
         };
         server.node.leases.set(nodeLease.id, nodeLease);
-        // The approved child can exit before app-server claims its loopback socket.
-        // Observe that lifetime immediately instead of losing its terminal fact.
         void channel.closed
           .then(
             () => handleClosedCodexNodeExecServerLease(server, nodeLease, { failed: false }),
@@ -305,13 +285,10 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
   const server = new websocket.WebSocketServer({
     host: "127.0.0.1",
     port: 0,
-    // Match ws' historical default: Codex fs/writeFile sends one base64 JSON-RPC
-    // frame, while the socket error handler below makes oversize frames nonfatal.
     maxPayload:
       connection.kind === "node"
         ? CODEX_NODE_EXEC_SERVER_MAX_MESSAGE_BYTES
         : CODEX_SANDBOX_EXEC_SERVER_MAX_INBOUND_MESSAGE_BYTES,
-    // A graceful WebSocket close still receives frames; reject before allocating its receiver.
     verifyClient: ({ req }: { req: IncomingMessage }) => {
       const requestUrl = URL.parse(req.url ?? "", "ws://127.0.0.1");
       return Boolean(
@@ -326,8 +303,6 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
   if (!address || typeof address === "string") {
     throw new Error("OpenClaw Codex exec-server did not bind to a TCP port.");
   }
-  // Codex retains an environment while its selected ID and cwd stay equal.
-  // A replacement listener must select a new instance with its own live URL.
   const environmentId = `openclaw-sandbox-${randomUUID()}`;
   const authPath = `/openclaw-${randomUUID()}`;
   const url = `ws://127.0.0.1:${address.port}${authPath}`;
@@ -350,17 +325,14 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
           clients: new Map(),
           backend: connection.backend,
           fsBridge: connection.fsBridge,
-          // Bind isolation to this provisioned runtime, not mutable config or request claims.
           networkIsolated:
             (connection.backend.id === "docker" || connection.backend.id === "podman") &&
             sandbox.docker.network.trim().toLowerCase() === "none",
         };
   server.on("connection", (socket, request) => {
-    // ws emits error for maxPayload rejections before auth or JSON-RPC sees the frame.
     socket.on("error", (error) => {
       embeddedAgentLog.debug("codex sandbox exec-server websocket failed", { error });
     });
-    // URL.parse: a throw here would escape ws' synchronous upgrade handler and end the process.
     const requestUrl = URL.parse(request.url ?? "", "ws://127.0.0.1");
     if (!requestUrl || !isExecServerCapabilityPath(execServer, requestUrl.pathname)) {
       socket.close(1008, "unauthorized");
@@ -483,7 +455,6 @@ function handleNodeConnection(
     socket.close(1008, "execution channel unavailable");
     return;
   }
-  // stdio has exactly one connection; a fresh attempt always owns a fresh channel.
   lease.claimed = true;
   trackExecServerCleanup(
     execServer,

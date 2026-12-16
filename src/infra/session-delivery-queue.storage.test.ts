@@ -190,7 +190,6 @@ describe("session-delivery queue storage", () => {
   });
 
   it("preserves prepared media through delivery retries", async () => {
-    // Keep the one-time SQLite capability check outside the queue observation window.
     requireNodeSqlite();
     const sqlCalls = observeMainThreadSql();
     try {

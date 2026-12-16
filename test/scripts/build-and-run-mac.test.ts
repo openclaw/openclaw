@@ -300,7 +300,7 @@ const portableScripts = [
 ];
 
 const guard =
-  '# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.\nif [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then\n  exec /bin/bash "$0" "$@"\nfi\n';
+  'if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then\n  exec /bin/bash "$0" "$@"\nfi\n';
 
 // bash -n accepts unknown builtins and expansions that only fail at runtime.
 // This deliberately conservative scan includes embedded shell payloads, ignores
@@ -409,7 +409,8 @@ describe("macOS Bash selection", () => {
 
   it.each(portableScripts)("guards %s before any heredoc can run", (filename) => {
     const source = readFileSync(filename, "utf8");
-    expect(source.slice(source.indexOf("\n") + 1).startsWith(guard)).toBe(true);
+    const executable = source.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)+/u, "");
+    expect(executable.startsWith(guard)).toBe(true);
   });
 
   it.skipIf(process.platform !== "darwin")(

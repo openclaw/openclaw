@@ -31,8 +31,6 @@ export async function verifyStartupArtifact(params: {
       params.startOptions,
     ))
   ) {
-    // Never let an unattested physical generation reach Computer Use,
-    // plugin discovery, or a native thread request.
     retireSharedCodexAppServerClientIfCurrent(params.client);
     throw new Error(
       expected

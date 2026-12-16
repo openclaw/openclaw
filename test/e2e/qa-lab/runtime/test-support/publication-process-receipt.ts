@@ -26,6 +26,7 @@ export function publicationProcessReceipt(env: NodeJS.ProcessEnv, requestId: str
           "head_commit",
           "branch",
           "error_code",
+          "next_action",
         ])
         .where("request_id", "=", requestId),
     ),

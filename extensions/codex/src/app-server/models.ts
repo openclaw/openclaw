@@ -18,8 +18,6 @@ type CyberAccessProgram = NonNullable<
   import("openclaw/plugin-sdk/provider-catalog-shared").ProviderCatalogOutcome["modelAccessPrograms"]
 >[number]["cyber"][number];
 
-// Allow Codex's five-second remote catalog refresh to finish or fall back,
-// with headroom for client acquisition, response transit, and account/read.
 export const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 10_000;
 
 export type CodexAppServerModel = {
@@ -44,7 +42,6 @@ export type CodexAppServerModelListResult = {
 };
 
 type CodexAppServerListModelsOptions = {
-  /** Caller-owned request scope for related catalog/account reads. */
   request?: CodexAppServerScopedRequest;
   limit?: number;
   cursor?: string;
@@ -98,8 +95,6 @@ async function withCodexAppServerModelRequest<T>(
   const { getLeasedSharedCodexAppServerClient, releaseLeasedSharedCodexAppServerClient } =
     await loadSharedClient();
   const { requestCodexAppServerClientJson } = await loadRequest();
-  // Standalone listing retains the initialize diagnostic and per-page budget;
-  // catalog/account callers supply their shared operation scope above.
   const client = await getLeasedSharedCodexAppServerClient({
     startOptions: options.startOptions,
     timeoutMs,

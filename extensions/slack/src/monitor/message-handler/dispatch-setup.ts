@@ -41,7 +41,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   const cfg = ctx.cfg;
   const runtime = ctx.runtime;
 
-  // Resolve agent identity for Slack chat:write.customize overrides.
   const outboundIdentity = resolveAgentOutboundIdentity(cfg, route.agentId);
   const slackIdentity = outboundIdentity
     ? {
@@ -101,8 +100,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   const sourceRepliesAreToolOnly = sourceReplyDeliveryMode === "message_tool_only";
   const suppressRoomEventTyping = prepared.ctxPayload.InboundEventKind === "room_event";
 
-  // Shared context for the `message_sent` plugin hook emitted on each delivered
-  // reply (both the `deliverReplies` paths and the native-streaming finalizer).
   const messageSentHookTarget =
     prepared.ctxPayload.OriginatingTo ?? prepared.ctxPayload.To ?? prepared.replyTarget;
   const messageSentHookContext = {
@@ -150,8 +147,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     void statusReactions.setQueued();
   }
 
-  // Shared mutable ref for "replyToMode=first". Both tool + auto-reply flows
-  // mark this to ensure only the first reply is threaded.
   const hasRepliedRef = { value: false };
   const replyPlan = createSlackReplyDeliveryPlan({
     replyToMode: replyDeliveryMode,
@@ -171,8 +166,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     quietProgress && account.config.typingReaction === undefined
       ? "hourglass_flowing_sand"
       : ctx.typingReaction;
-  // Session status is a state write, not a typing keepalive. Start it once
-  // before visible output; the dispatcher owns the delivered/preview gate.
   const threadStatusGate = { hasVisibleOutput: () => false };
   const onTypingError = (action: "start" | "stop", error: unknown) => {
     logTypingFailure({
@@ -197,7 +190,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             channelId: message.channel,
             threadTs: statusThreadTs,
             status: "processing",
-            // Initialize new sessions with core's derived label; later title changes use rename.
             title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel,
             eventScope: prepared.eventScope,
           });
@@ -229,8 +221,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             );
           }
         }
-        // Tracked apart from the status write: a suppressed status refresh
-        // still adds the reaction, and that reaction must still be removed.
         if (didAddTypingReaction && typingReaction && message.ts) {
           didAddTypingReaction = false;
           await updateReaction(removeSlackReaction, message.ts, typingReaction).catch(
@@ -249,8 +239,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   const modifyingHooksRegistered =
     (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
     (hookRunner?.hasHooks("message_sending") ?? false);
-  // Portable previews and native progress cards exist before outbound modifiers accept the
-  // payload. Native answer streaming stays enabled because it begins after both hook gates.
   const allowPreHookProviderStreaming =
     !prepared.ctxPayload.GroupThread && !modifyingHooksRegistered;
   const previewStreamingEnabled =

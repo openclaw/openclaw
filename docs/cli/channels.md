@@ -127,6 +127,12 @@ openclaw channels dead-letters resubmit <event-id> --channel telegram --account 
 
 Run these commands on the Gateway host so they access the same shared state database as the channel runtime. Resubmission preserves the payload, metadata, and lane, but resets the attempt counter and queue age. It atomically replaces that event's failed marker, so repeating the command while the event is pending or claimed refuses instead of creating a second dispatch. The running channel picks it up on its next ingress drain. Completed events remain terminal and cannot be resubmitted. Failed rows created before payload retention was added can still appear in the list, but resubmission refuses them because their payload is unavailable.
 
+Telegram reconciles previously queued plain-text stop shortcuts from their historical
+control lane into the current ordinary chat/topic lane. This does not make plain text
+an abort command again; use `/stop` to cancel. An event already marked `invalid-event`
+by an earlier replay still needs inspection and explicit resubmission after updating.
+Failed events are not automatically replayed.
+
 `openclaw health` reports dead-letter counts and oldest failure age per channel account. `openclaw doctor` names affected accounts and points back to the inspection command.
 
 Resubmission writes directly to the queue without waking the channel. A running channel picks it up on its next recovery sweep, within five minutes by default plus scheduling and execution time (longer if its plugin configures a larger interval). A stopped channel sweeps immediately when it starts.

@@ -76,7 +76,6 @@ function mockMountCommand(output: string): void {
     throw new Error("no proc mountinfo");
   });
   vi.spyOn(childProcess, "execFileSync").mockReturnValue(Buffer.from(output));
-  // Mount fixtures describe non-APFS volumes even when the temp directory is on APFS.
   vi.mocked(probeTreeClone).mockReturnValue(undefined);
 }
 
@@ -193,7 +192,6 @@ describe("sqlite WAL maintenance", () => {
 
     const sizeLimit = Number(db.prepare("PRAGMA journal_size_limit;").get()?.journal_size_limit);
     expect(sizeLimit).toBe(64 * 1024 * 1024);
-    // A sparse extension models a retained high-water WAL without writing a 65 MiB fixture.
     fs.truncateSync(walPath, sizeLimit + 1024 * 1024);
 
     db.prepare("INSERT INTO payload (value) VALUES (?)").run("after-checkpoint");
@@ -315,7 +313,6 @@ describe("sqlite WAL maintenance", () => {
           maintenance = configureSqliteWalMaintenance(db, { checkpointIntervalMs: 5 });
           expect(requestScope.getStore()).toBe(request);
           expect(sessionScope.getStore()).toBe(session);
-          // The native resource must be detached at allocation, not only when its callback runs.
           expect(timerContexts).toEqual([[undefined, undefined]]);
           await vi.advanceTimersByTimeAsync(5);
           expect(await periodic.promise).toEqual([undefined, undefined]);

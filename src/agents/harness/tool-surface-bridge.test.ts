@@ -199,7 +199,6 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       });
       const applied = policy.apply();
       expect(warn).not.toHaveBeenCalled();
-      // Reachability diagnostics and guidance do not alter stable offered definitions.
       expect(applied.tools.map((tool) => tool.name)).toEqual(
         surface.tools.map((tool) => tool.name),
       );

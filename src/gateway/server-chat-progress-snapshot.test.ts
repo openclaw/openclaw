@@ -212,7 +212,6 @@ it.each([
   );
 });
 
-// The owner has detached these flat fields; native JSON has nothing left to normalize.
 it("retains scalar progress without encoding a recovery copy", () => {
   const state = createChatRunState();
   const data = {
@@ -241,7 +240,6 @@ it("retains scalar progress without encoding a recovery copy", () => {
   expect(state.runs.get("scalar-run")?.progressSnapshot?.byteLength).toBe(
     Buffer.byteLength(JSON.stringify(events![0])),
   );
-  // Native JSON drops symbol keys even when their values are canonical scalars.
   state.recordProgressEvent("scalar-run", {
     runId: "scalar-run",
     seq: 2,

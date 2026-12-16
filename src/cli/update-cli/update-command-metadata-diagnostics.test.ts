@@ -136,7 +136,6 @@ it.each([
           ? tag
           : "2026.9.4";
     return {
-      // A mutable package override can move after target selection.
       version: override && requests.length > 1 ? "2026.9.6" : version,
       engines: { node: tag === "beta" ? ">=24.0.0" : ">=22.0.0" },
       openclaw: { schemaVersions: { state: tag === "beta" ? 18 : 17, agent: 19 } },

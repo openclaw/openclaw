@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import "../../lib/toast-host.tsx";
-// Register the toast renderer’s document-scoped avatar listener before per-test leak tracking.
 import "../../lib/toast-view.tsx";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -22,7 +21,6 @@ import { createDetail } from "./templates-catalog.test-helpers.ts";
 beforeEach(setupAgentsHomePageTest);
 afterEach(cleanupAgentsHomePageTest);
 
-/** jsdom has no image decoding; tests decide when catalog artwork becomes ready. */
 function stubImageDecode(decode: () => Promise<void>) {
   const stub = vi.fn(decode);
   HTMLImageElement.prototype.decode = stub;
@@ -30,6 +28,28 @@ function stubImageDecode(decode: () => Promise<void>) {
     Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
   });
   return stub;
+}
+
+function mockDetailReads(request: ReturnType<typeof createDetail>["request"]) {
+  const original = request.getMockImplementation()!;
+  const read = vi.fn(original);
+  request.mockImplementation((method, params, options) =>
+    method === "templates.catalog.detail"
+      ? read(method, params, options)
+      : original(method, params, options),
+  );
+  return { read, original };
+}
+
+async function prepareDetailRefresh() {
+  const { request, setPhase, find } = createDetail({ templatesEnabled: true });
+  await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
+  const { read, original } = mockDetailReads(request);
+  const stale = createDeferredCore<unknown>();
+  read.mockReturnValueOnce(stale.promise);
+  setPhase("reconnecting");
+  flush();
+  return { request, setPhase, find, read, original, stale };
 }
 
 function openCertifiedShelf() {
@@ -240,7 +260,6 @@ describe("Templates discovery", () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(Date.now() + 60_000);
       } else if (selection === "retired connection") {
-        // The old row can still receive a click before Solid flushes the new connection.
         setPhase("reconnecting");
         setPhase("connected");
       } else if (selection === "superseded shelf") {
@@ -365,7 +384,6 @@ describe("Templates discovery", () => {
       expect(chip("Productivity")?.getAttribute("aria-pressed")).toBe("true");
       expect(chip("All")?.getAttribute("aria-pressed")).toBe("false");
       expect((find("[data-templates-search]") as HTMLInputElement).value).toBe("workflow");
-      // Returning reads the retained selection directly, without reloading the overview.
       expect(searches().slice(before)).toEqual([
         ["templates.catalog.search", { query: "workflow", category: "productivity" }],
       ]);
@@ -374,18 +392,12 @@ describe("Templates discovery", () => {
 
   it("retries the selected package's detail read while retaining its route", async () => {
     const { request, setTemplatesEnabled, find } = createDetail({ templatesEnabled: false });
-    const original = request.getMockImplementation()!;
+    const { read, original } = mockDetailReads(request);
     const pending = createDeferredCore<unknown>();
     const recovered = createDeferredCore<unknown>();
-    let attempts = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail") {
-        return ++attempts === 1 ? pending.promise : recovered.promise;
-      }
-      return original(method, params, options);
-    });
+    read.mockReturnValueOnce(pending.promise).mockReturnValue(recovered.promise);
     setTemplatesEnabled(true);
-    await waitForSolid(() => expect(attempts).toBe(1));
+    await waitForSolid(() => expect(read).toHaveBeenCalledTimes(1));
     const back = find(".plugin-catalog-detail__back");
     expect(back?.getAttribute("href")).toBe("/templates");
     expect(find(".plugin-catalog-detail--loading")).not.toBeNull();
@@ -395,7 +407,7 @@ describe("Templates discovery", () => {
       expect(find("[role=alert]")?.textContent).toContain("Catalog temporarily unavailable"),
     );
     find("[role=alert] button")!.click();
-    await waitForSolid(() => expect(attempts).toBe(2));
+    await waitForSolid(() => expect(read).toHaveBeenCalledTimes(2));
     expect(find("[role=alert]")).toBeNull();
     expect(find(".plugin-catalog-detail__back")).toBe(back);
     expect(find("[data-templates-confirm]")).toBeNull();
@@ -445,21 +457,9 @@ describe("Templates discovery", () => {
   });
 
   it("refreshes a selected Template after reconnect and ignores the retired detail reply", async () => {
-    const { request, setPhase, find } = createDetail({ templatesEnabled: true });
-    await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
-    const original = request.getMockImplementation()!;
-    const stale = createDeferredCore<unknown>();
-    let searches = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail" && ++searches === 1) {
-        return stale.promise;
-      }
-      return original(method, params, options);
-    });
-    setPhase("reconnecting");
-    flush();
+    const { request, setPhase, find, read, original, stale } = await prepareDetailRefresh();
     setPhase("connected");
-    await waitForSolid(() => expect(searches).toBe(1));
+    await waitForSolid(() => expect(read).toHaveBeenCalledTimes(1));
     setPhase("reconnecting");
     flush();
     setPhase("connected");
@@ -526,21 +526,16 @@ describe("Templates discovery", () => {
     const { request, setPhase, find } = createDetail({ templatesEnabled: true });
     await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
     const addButton = find("[data-templates-confirm] button");
-    const original = request.getMockImplementation()!;
+    const { read, original } = mockDetailReads(request);
     const retry = createDeferredCore<unknown>();
-    let attempts = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail") {
-        if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Detail temporarily unavailable",
-          });
-        }
-        return retry.promise;
-      }
-      return original(method, params, options);
-    });
+    read
+      .mockImplementationOnce(() => {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Detail temporarily unavailable",
+        });
+      })
+      .mockReturnValue(retry.promise);
     setPhase("reconnecting");
     flush();
     setPhase("connected");
@@ -557,25 +552,13 @@ describe("Templates discovery", () => {
     expect(addButton).toHaveProperty("disabled", true);
     retry.resolve(await original("templates.catalog.detail", {}));
     await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
-    expect(attempts).toBe(2);
+    expect(read).toHaveBeenCalledTimes(2);
     expect(find("[data-templates-confirm] button")).toBe(addButton);
     expect(addButton).toHaveProperty("disabled", false);
   });
 
   it("retires pending detail loading immediately on disconnect and ignores its late failure", async () => {
-    const { request, setPhase, find } = createDetail({ templatesEnabled: true });
-    await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
-    const original = request.getMockImplementation()!;
-    const stale = createDeferredCore<unknown>();
-    let reads = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.catalog.detail" && ++reads === 1) {
-        return stale.promise;
-      }
-      return original(method, params, options);
-    });
-    setPhase("reconnecting");
-    flush();
+    const { setPhase, find, read, stale } = await prepareDetailRefresh();
     expect(find(".plugin-capabilities")).not.toBeNull();
     setPhase("connected");
     await waitForSolid(() => expect(find(".templates-content-skeleton")).not.toBeNull());
@@ -589,7 +572,7 @@ describe("Templates discovery", () => {
     stale.reject(new Error("Retired detail failed"));
     await stale.promise.catch(() => {});
     flush();
-    expect(reads).toBe(2);
+    expect(read).toHaveBeenCalledTimes(2);
     expect(find("[role=alert]")).toBeNull();
     expect(find(".plugin-capabilities")).not.toBeNull();
     expect(find("[data-templates-confirm] button")).toHaveProperty("disabled", false);
@@ -785,7 +768,6 @@ it.each(["decoded", "failed"] as const)(
     const { page } = createPage({ templateIconUrl, templatesEnabled: true });
     await waitForSolid(() => expect(decode).toHaveBeenCalledOnce());
     const preloaded = decode.mock.contexts[0] as HTMLImageElement;
-    // The preload must share the card image's request mode to reuse its response.
     expect(preloaded.src).toBe(templateIconUrl);
     expect(preloaded.crossOrigin).toBe("anonymous");
     expect(preloaded.referrerPolicy).toBe("no-referrer");

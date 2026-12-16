@@ -53,7 +53,6 @@ async function runFixture(
   context.params.abortSignal = abortSignal;
   context.authBindingFingerprint = "fixture-owner";
   context.executionTarget = { kind: "plugin", execute };
-  // Freeze the helper's watchdog; Vitest still aborts and reaps the real child.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   return executePreparedCliRun(context);
 }

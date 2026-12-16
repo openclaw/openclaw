@@ -26,7 +26,6 @@ export type TelegramTextDeliveryPage = {
   sourceTextMode: "html" | "markdown";
   fullSourceText?: string;
   htmlText?: string;
-  /** A code-only page must remain inert even when formatted delivery is rejected. */
   literalOnly?: true;
   richMessage?: TelegramInputRichMessage;
   degradationReasons?: readonly TelegramRichBlocksDegradationReason[];
@@ -172,13 +171,10 @@ type TelegramTextPageSender<TPlain, THtml, TRich> = {
     sendHtml: (html: string) => Promise<THtml>;
     sendRich: (richMessage: TelegramInputRichMessage) => Promise<TRich>;
   };
-  /** Drafts keep HTML transport for source-mode pages even when the rendered text is empty. */
   html?: boolean;
   fallbackLimit?: number;
 };
 
-// Yield outside the transport fallback catch. Observing an accepted message may
-// fail, but must never turn that visible message into another send attempt.
 export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
   params: TelegramTextPageSender<TPlain, THtml, TRich>,
 ): AsyncGenerator<{ result: TPlain | THtml | TRich; page: TelegramTextDeliveryPage }> {

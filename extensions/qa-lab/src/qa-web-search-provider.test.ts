@@ -1,4 +1,3 @@
-// Qa Lab tests cover deterministic web_search provider behavior.
 import { describe, expect, it } from "vitest";
 import { createQaLabWebSearchProvider as createQaLabWebSearchContractProvider } from "../web-search-contract-api.js";
 import {

@@ -16,8 +16,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { model as createModel } from "../agents/model-catalog-fixtures.test-support.js";
 import { captureEnv } from "../test-utils/env.js";
 
-// Native plugins share the actual host graph, outside Vitest's transformed graph.
-// Prepare deferred runtime during collection, outside the recovery deadline.
 const requireHost = createRequire(import.meta.url);
 requireHost("../agents/prepared-model-runtime.ts");
 requireHost("./server-start.ts");
@@ -48,8 +46,6 @@ const { GATEWAY_STARTUP_MUTATED_ENV_KEYS } = requireHost(
   "./test-helpers.env.ts",
 ) as typeof import("./test-helpers.env.js");
 
-// Native ESM exports cannot be spied on for retained-listener adoption.
-// Use the real listener with the same port-claim and client owners instead.
 async function startNativeGatewayWithClient(
   params: Pick<
     Parameters<typeof import("./test-helpers.e2e.js").startGatewayWithClient>[0],
@@ -93,14 +89,12 @@ type ReadyThread = { threadId: string; clientId: string; action: string };
 type NativeProcess = EventEmitter &
   Pick<ChildProcess, "stdin" | "stdout" | "pid" | "exitCode" | "signalCode" | "kill">;
 
-// Capture an own function before spying; forwarding calls supply their live receiver.
 function originalMethod<T, K extends keyof T>(owner: T, key: K): T[K] {
   const prop: TypedPropertyDescriptor<T[K]> = Object.getOwnPropertyDescriptor(owner, key) ?? {};
   assert(typeof prop.value === "function");
   return prop.value;
 }
 
-// Mirrors the Codex plugin's private CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS.
 const CODEX_UNLOAD_CONFIRMATION_MS = 10_000;
 const RECOVERY_FAILURE_TEXT =
   "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
@@ -174,8 +168,6 @@ module.exports = {
         event,
         ...args
       ) {
-        // The transport facade shares the real Worker's input, but owns native
-        // pid/exit facts. Holding the Worker itself would prove the wrong exit.
         const child = this as NativeProcess;
         if (event === "spawn" && child.stdin && workerInputs.has(child.stdin)) {
           const captured = { output: "" };
@@ -193,7 +185,6 @@ module.exports = {
         transferList,
       ) {
         if (isRecord(message) && message.type === "launch" && Array.isArray(message.args)) {
-          // Keep native retention only in replacement controls, so no unload receipt arrives.
           message.args = message.args.map((arg: unknown) =>
             arg === "thread_unload_delay_secs=0" ? "thread_unload_delay_secs=1800" : arg,
           );
@@ -213,7 +204,6 @@ module.exports = {
     const releaseSibling = createDeferred();
     const server = http.createServer((req, res) => {
       if (req.method !== "POST" || req.url !== "/v1/responses") {
-        // 426 negotiates native HTTP fallback without retrying WebSocket handshakes.
         res.writeHead(req.method === "GET" && req.url === "/v1/responses" ? 426 : 404).end();
         return;
       }
@@ -273,7 +263,6 @@ module.exports = {
       OPENCLAW_SKIP_PROVIDERS: "0",
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
       OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(process.cwd(), "dist/extensions"),
-      // Keep the SDK on the running source host; the plugin artifact remains compiled.
       OPENCLAW_DEV_SOURCE_ROOT: process.cwd(),
       OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
       HTTP_PROXY: "http://127.0.0.1:9",
@@ -314,7 +303,6 @@ module.exports = {
         },
       },
       plugins: {
-        // Keep unrelated memory retries off the fixture's held transport clock.
         slots: { memory: "none" },
         allow: ["codex", "openai", "recovery-instructions"],
         load: { paths: [plugin] },
@@ -495,8 +483,6 @@ module.exports = {
     const continued = await start("Continue with changed instructions.", "second");
     let abortRequest: ReturnType<typeof gateway.client.request> | undefined;
     if (exitGate) {
-      // The retained thread never confirms its unload, so closure starts only after Codex's
-      // 10s unload confirmation window (thread-lifecycle-adoption.ts) expires.
       await withTestTimeout(
         exitGate.waiting,
         CODEX_UNLOAD_CONFIRMATION_MS + 10_000,
@@ -567,7 +553,6 @@ module.exports = {
   },
 );
 
-/** Hold only the observed native child's exit; protocol, writer lock and run cancellation stay real. */
 function holdNativeExit(
   processes: Map<NativeProcess, { output: string }>,
   threadId: string,
@@ -583,16 +568,12 @@ function holdNativeExit(
   let closing = false;
   child.once("exit", () => exited.resolve());
   const onListener = (event: string) => {
-    // close() installs its exit handler before ending stdin. closeAndWait()
-    // subsequently subscribes to physical exit, after closure has begun.
     if (event === "exit" && closing) {
       waiting.resolve();
     }
   };
   child.on("newListener", onListener);
   const end = vi.spyOn(stdin, "end").mockImplementation(() => {
-    // Pause only controls that release the child explicitly. Missing-exit proof
-    // needs real deadlines across asynchronous native containment.
     if (!closing && !withholdExitConfirmation) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
@@ -600,8 +581,6 @@ function holdNativeExit(
     return stdin;
   });
   const destroy = vi.spyOn(stdin, "destroy").mockImplementation(() => stdin);
-  // Lost exit notification and stale child status must not become a successful
-  // shutdown receipt. Keep actual Node exit state separately for teardown.
   let restoreExitConfirmation = () => {};
   if (withholdExitConfirmation) {
     const restoreStatus = (["exitCode", "signalCode"] as const).map((key) => {
@@ -630,8 +609,6 @@ function holdNativeExit(
       restoreStatus.forEach((restore) => restore());
     };
   }
-  // Containment stops the launcher before killing its native child. Keep it
-  // stopped after stdin closes: on resume it mirrors the child's fatal signal.
   const kill = nodeProcess.kill.bind(nodeProcess);
   const signal = vi.spyOn(nodeProcess, "kill").mockImplementation((targetPid, value) => {
     if (

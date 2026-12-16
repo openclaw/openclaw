@@ -10,15 +10,10 @@ import { createSkillWorkshopTool } from "./tool.js";
 
 const WORKSHOP_PLUGIN_ID = "skill-workshop";
 
-/**
- * Builds the Workshop tool for one run, or none. Sandboxed runs get none: Workshop writes the
- * host-side skills root. The run owner withholds the tool in personal-default library turns.
- */
 function createConfiguredSkillWorkshopTool(ctx: OpenClawPluginToolContext<2>) {
   if (resolveSkillWorkshopToolConstructionBlock({ sandboxed: ctx.sandboxed })) {
     return null;
   }
-  // Only this plugin's own background fork is a review; core forks carry no plugin owner.
   const reviewOf =
     ctx.backgroundRun?.ownerPluginId === WORKSHOP_PLUGIN_ID
       ? ctx.backgroundRun.sourceSessionKey
@@ -37,7 +32,6 @@ function createConfiguredSkillWorkshopTool(ctx: OpenClawPluginToolContext<2>) {
   });
 }
 
-/** Registers `skill_workshop` with the Workshop system-prompt section as its guidance. */
 export function registerSkillWorkshopTool(api: OpenClawPluginApi): void {
   api.registerTool(
     { contextVersion: 2, create: (ctx) => createConfiguredSkillWorkshopTool(ctx) },

@@ -4,7 +4,6 @@ import { execNodeEvalSync } from "../../../../src/test-utils/node-process.ts";
 import type { ActivityTimeFilter } from "./session-activity.ts";
 
 function readBoundaries(time: ActivityTimeFilter, now: number, zone: string): number[] {
-  // Native Date captures the host time zone per process; Vitest workers cannot switch it.
   const moduleUrl = new URL("./activity-pulse-window.ts", import.meta.url).href;
   const output = execNodeEvalSync(
     `import { activityPulseBoundaries } from ${JSON.stringify(moduleUrl)};
@@ -15,7 +14,6 @@ function readBoundaries(time: ActivityTimeFilter, now: number, zone: string): nu
 }
 
 it("keeps the current hour inside the 24h pulse after a repeated DST hour", () => {
-  // 01:30 EST on Nov 2: 24 hours earlier is the repeated 01:30 of Nov 1.
   const boundaries = readBoundaries("24h", Date.UTC(2026, 10, 2, 6, 30), "America/New_York");
 
   expect(boundaries).toHaveLength(26);

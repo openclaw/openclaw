@@ -8,6 +8,8 @@ import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { waitForSolid as waitForFast } from "../test-helpers/solid-settle.ts";
 import {
+  deferredDetail,
+  type DetailRequest,
   item,
   itemUrl,
   reader,
@@ -21,14 +23,18 @@ import {
 } from "./link-reader-panel.test-support.ts";
 import { LINK_READER_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 
+function itemRequest() {
+  return vi.fn(async (_method: string, params?: unknown) => requestedItem(params));
+}
+
 describe("Plugin link reader panel", () => {
   setupLinkReaderPanelTests();
 
   it("shows the overview while independent sections wait and loads files on selection", async () => {
-    const overview = createDeferred<ControlUiLinkReaderDocument>();
-    const checks = createDeferred<ControlUiLinkReaderDocument>();
-    const discussion = createDeferred<ControlUiLinkReaderDocument>();
-    const files = createDeferred<ControlUiLinkReaderDocument>();
+    const overview = deferredDetail();
+    const checks = deferredDetail();
+    const discussion = deferredDetail();
+    const files = deferredDetail();
     const request = vi.fn((_method: string, params?: unknown) => {
       const section = (params as { section: string }).section;
       return ({ overview, checks, discussion, files }[section] ?? overview).promise;
@@ -79,7 +85,6 @@ describe("Plugin link reader panel", () => {
     const loadedFiles = panel.querySelector(".lr-files");
     expect(scrollPorts.has(panel.querySelector(".lr-content")!)).toBe(true);
     expect(scrollPorts.has(panel.querySelector(".lr-diff")!)).toBe(true);
-    // The section keeps its place and heading; only its body was waiting.
     expect(loadedFiles).toBe(deferredFiles);
     filesButton.click();
     expect(document.activeElement).toBe(loadedFiles);
@@ -191,7 +196,6 @@ describe("Plugin link reader panel", () => {
     );
     expect(panel.querySelector(".lr-document-header time")).toBeNull();
     expect(panel.querySelector(".lr-document")).toBe(document);
-    // A changed identity or denied repository must never keep admitted pixels.
     request.mockRejectedValueOnce(
       new GatewayRequestError({ code: "UNAVAILABLE", message: "Access denied", retryable: false }),
     );
@@ -228,7 +232,7 @@ describe("Plugin link reader panel", () => {
       const composer = document.createElement("textarea");
       document.body.append(composer);
       composer.focus();
-      const pending = createDeferred<ControlUiLinkReaderDocument>();
+      const pending = deferredDetail();
       const request = vi
         .fn()
         .mockReturnValueOnce(pending.promise)
@@ -276,7 +280,7 @@ describe("Plugin link reader panel", () => {
   );
 
   it("receives embedded intents only from its owner and never writes standalone geometry", async () => {
-    const request = vi.fn(async (_method: string, params?: unknown) => requestedItem(params));
+    const request = itemRequest();
     const first = await mount(request, {
       embedded: true,
       presented: true,
@@ -315,8 +319,8 @@ describe("Plugin link reader panel", () => {
   });
 
   it("retains embedded tabs while hidden, and fences work from a previous session", async () => {
-    const stale = createDeferred<ControlUiLinkReaderDocument>();
-    const request = vi.fn(async (_method: string, params?: unknown) => requestedItem(params));
+    const stale = deferredDetail();
+    const request = itemRequest();
     const panel = await mount(request, {
       embedded: true,
       presented: true,
@@ -370,7 +374,6 @@ describe("Plugin link reader panel", () => {
     expect(panel.hostedTabs).toMatchObject([{ label: "Item 1", url: itemUrl(1) }]);
     expect(panel.hostedActions).toBeUndefined();
     const originalTabId = panel.activeHostedTabId;
-    // The region's header owns "+" here; the panel adds no second one.
     expect(panel.querySelector('button[aria-label="New reader tab"]')).toBeNull();
     open(panel, null);
     await panel.updateComplete;
@@ -404,7 +407,7 @@ describe("Plugin link reader panel", () => {
   });
 
   it("carries only the current session into a session-scoped detail reader", async () => {
-    const request = vi.fn(async (_method: string, params?: unknown) => requestedItem(params));
+    const request = itemRequest();
     const panel = await mount(request, { sessionKey: "agent:main:private" });
     panel.readers = [{ ...reader, linkReader: { ...reader.linkReader, sessionScoped: true } }];
     open(panel);
@@ -453,7 +456,7 @@ describe("Plugin link reader panel", () => {
   });
 
   it("opens another item in its own tab and refreshes the selected one in place", async () => {
-    const request = vi.fn(async (_method: string, params: unknown) => requestedItem(params));
+    const request = itemRequest();
     const panel = await mount(request);
     open(panel);
     await expectTitle(panel, "Item 1");
@@ -465,7 +468,6 @@ describe("Plugin link reader panel", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
     await expectTitle(panel, "Item 2");
     expect(panel.hostedTabs).toHaveLength(2);
-    // The same item with another fragment stays in its tab.
     open(panel, itemUrl(1) + "#comment-1");
     await expectTitle(panel, "Item 1");
     expect(panel.hostedTabs.map((tab) => tab.url)).toEqual([itemUrl(1) + "#comment-1", itemUrl(2)]);
@@ -510,7 +512,7 @@ describe("Plugin link reader panel", () => {
   });
 
   it("leaves the selected tab intact at the tab limit", async () => {
-    const request = vi.fn(async (_method: string, params: unknown) => requestedItem(params));
+    const request = itemRequest();
     const panel = await mount(request);
     for (let number = 1; number <= 10; number++) {
       open(panel, itemUrl(number));
@@ -529,7 +531,7 @@ describe("Plugin link reader panel", () => {
   });
 
   it("validates the new-tab address bar before requesting a document", async () => {
-    const request = vi.fn(async (_method: string, params: unknown) => requestedItem(params));
+    const request = itemRequest();
     const panel = await mount(request);
     open(panel);
     await expectTitle(panel, "Item 1");
@@ -539,25 +541,21 @@ describe("Plugin link reader panel", () => {
     const input = panel.querySelector<HTMLInputElement>(".lr-url")!;
     expect(document.activeElement).toBe(input);
     const form = panel.querySelector<HTMLFormElement>(".lr-initial-form")!;
-    input.value = "https://example.com/not-supported";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.setSelectionRange(8, 15);
-    await panel.updateComplete;
-    expect(panel.querySelector(".lr-url")).toBe(input);
-    expect(document.activeElement).toBe(input);
-    expect([input.selectionStart, input.selectionEnd]).toEqual([8, 15]);
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    async function submitAddress(url: string) {
+      input.value = url;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.setSelectionRange(8, 15);
+      await panel.updateComplete;
+      expect(panel.querySelector(".lr-url")).toBe(input);
+      expect(document.activeElement).toBe(input);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([8, 15]);
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    }
+    await submitAddress("https://example.com/not-supported");
     await panel.updateComplete;
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(request).toHaveBeenCalledTimes(1);
-    input.value = itemUrl(7);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.setSelectionRange(8, 15);
-    await panel.updateComplete;
-    expect(panel.querySelector(".lr-url")).toBe(input);
-    expect(document.activeElement).toBe(input);
-    expect([input.selectionStart, input.selectionEnd]).toEqual([8, 15]);
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await submitAddress(itemUrl(7));
     await expectTitle(panel, "Item 7");
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -584,10 +582,8 @@ describe("Plugin link reader panel", () => {
   });
 
   it("clears reservations and cancels work on close, restores focus, and stays idle while hidden", async () => {
-    const pending = createDeferred<ControlUiLinkReaderDocument>();
-    const request = vi.fn(
-      (_method: string, _params?: unknown, _options?: { signal?: AbortSignal }) => pending.promise,
-    );
+    const pending = deferredDetail();
+    const request = vi.fn<DetailRequest>(() => pending.promise);
     const trigger = document.createElement("button");
     document.body.append(trigger);
     trigger.focus();
@@ -616,7 +612,7 @@ describe("Plugin link reader panel", () => {
   });
 
   it("suspends hidden work and resumes once, then cleans up on removal", async () => {
-    const pending = createDeferred<ControlUiLinkReaderDocument>();
+    const pending = deferredDetail();
     const request = vi
       .fn<
         (
@@ -695,7 +691,7 @@ describe("Plugin link reader panel", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
   it("retains the loaded document and selected tab through a transport blip", async () => {
-    const refreshed = createDeferred<ControlUiLinkReaderDocument>();
+    const refreshed = deferredDetail();
     const request = vi.fn().mockResolvedValueOnce(item()).mockReturnValueOnce(refreshed.promise);
     const panel = await mount(request);
     open(panel);
@@ -716,7 +712,7 @@ describe("Plugin link reader panel", () => {
     refreshed.resolve({ ...item(), title: "Refreshed item" });
     await expectTitle(panel, "Refreshed item");
 
-    const replacement = createDeferred<ControlUiLinkReaderDocument>();
+    const replacement = deferredDetail();
     panel.client = {
       request: vi.fn().mockReturnValue(replacement.promise),
     } as unknown as GatewayBrowserClient;
@@ -729,7 +725,7 @@ describe("Plugin link reader panel", () => {
     const imageUrl = "https://images.example/document.png";
     const oldImage = "data:image/png;base64,b2xk";
     const freshImage = "data:image/png;base64,bmV3";
-    const interrupted = createDeferred<ControlUiLinkReaderDocument>();
+    const interrupted = deferredDetail();
     let refreshed = false;
     let delayFirstRefresh = true;
     let generation = 1;
@@ -850,10 +846,8 @@ describe("Plugin link reader panel", () => {
   });
 
   it("drops disabled plugin tabs and fences a response that resolves after removal", async () => {
-    const pending = createDeferred<ControlUiLinkReaderDocument>();
-    const request = vi.fn(
-      (_method: string, _params?: unknown, _options?: { signal?: AbortSignal }) => pending.promise,
-    );
+    const pending = deferredDetail();
+    const request = vi.fn<DetailRequest>(() => pending.promise);
     const panel = await mount(request);
     open(panel);
     await waitForFast(() => expect(request).toHaveBeenCalledOnce());

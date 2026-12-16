@@ -94,7 +94,6 @@ function expectedRoute(model: string, provider = "custom") {
 
 beforeEach(() => {
   vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
-  // Only the persistence boundary is substituted; the selector decides every patch.
   vi.spyOn(sessionPersistence, "persistAgentSession").mockImplementation(async (params) => {
     const saved = structuredClone(params.entry);
     params.sessionStore[params.sessionKey] = saved;
@@ -227,7 +226,6 @@ describe("subagent completion turn with its spawning run's model", () => {
     fixture.store[sessionKey] = entry;
     return fixture;
   };
-  // The spawn records its run's model in the child's completion custody.
   const spawnChild = (requesterSessionKey = sessionKey) => {
     const child = createSubagentRunRecord({
       runId: childRunId,
@@ -359,7 +357,6 @@ describe("command selection with configured model facts", () => {
     { previous: "max", observed: null, configured: undefined, supported: false },
     { previous: null, observed: "max", configured: null, supported: false },
     { previous: "max", observed: null, configured: "max", supported: true },
-    // A one-run level the caller allows to clamp (realtime voice consults) runs at the closest.
     { previous: "max", observed: null, configured: undefined, supported: true, closest: true },
     { previous: "max", observed: undefined, configured: undefined, supported: true },
   ])(
@@ -455,7 +452,6 @@ describe("command selection with configured model facts", () => {
         .spyOn(authProfiles, "ensureAuthProfileStoreAsync")
         .mockImplementation(async (...args) => {
           const store = await ensureStore(...args);
-          // Shared-store preparation retains native compatibility reads; selection uses its facts.
           sql.clear();
           return store;
         });

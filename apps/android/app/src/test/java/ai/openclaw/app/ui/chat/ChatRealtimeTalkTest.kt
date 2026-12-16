@@ -8,6 +8,7 @@ import ai.openclaw.app.PermissionRequester
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.voice.TalkChime
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -48,6 +49,8 @@ class ChatRealtimeTalkTest {
   fun setUp() {
     app = RuntimeEnvironment.getApplication() as NodeApp
     prefs = SecurePrefs(app, app.getSharedPreferences("chat-realtime-talk-test", Context.MODE_PRIVATE))
+    // Robolectric's MediaPlayer never completes; chime gating has its own TalkModeManager coverage.
+    TalkChime.entries.forEach { prefs.setTalkChimeEnabled(it, false) }
     runtime = NodeRuntime(app, prefs, initialForeground = false, initialReconnectSuppressed = true)
     gateway = NodeRuntimeGatewayTestFixture(runtime)
     originalRuntime = app.peekRuntime()

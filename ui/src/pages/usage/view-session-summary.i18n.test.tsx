@@ -14,7 +14,7 @@ it("uses whole templates for message-role counts and unique tools", () => {
   const expectedMessages = i18n.t("usage.overview.messageCounts", messageParams);
   const expectedTools = i18n.t("usage.overview.uniqueToolsCount", { count: "4" });
   translate.mockClear();
-  const { container, unmount } = mountSolid(() =>
+  const { container } = mountSolid(() =>
     renderSessionSummary({
       key: "agent:main:test",
       usage: {
@@ -24,12 +24,8 @@ it("uses whole templates for message-role counts and unique tools", () => {
       },
     }),
   );
-  try {
-    expect.soft(translate).toHaveBeenCalledWith("usage.overview.messageCounts", messageParams);
-    expect.soft(translate).toHaveBeenCalledWith("usage.overview.uniqueToolsCount", { count: "4" });
-    expect(container.textContent).toContain(expectedMessages);
-    expect(container.textContent).toContain(expectedTools);
-  } finally {
-    unmount();
-  }
+  expect.soft(translate).toHaveBeenCalledWith("usage.overview.messageCounts", messageParams);
+  expect.soft(translate).toHaveBeenCalledWith("usage.overview.uniqueToolsCount", { count: "4" });
+  expect(container.textContent).toContain(expectedMessages);
+  expect(container.textContent).toContain(expectedTools);
 });

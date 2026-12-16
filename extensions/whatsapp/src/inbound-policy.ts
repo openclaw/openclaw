@@ -18,9 +18,6 @@ import { isSelfChatMode } from "./targets-runtime.js";
 
 type ResolvedWhatsAppInboundPolicy = ReturnType<typeof resolveWhatsAppInboundPolicy>;
 
-// Brazilian mobiles gained a ninth digit (+55, area code, 9, eight digits), but WhatsApp still
-// identifies many older accounts by the eight-digit form. Mobile numbers began with 6-9 before
-// the change and landlines never do, so dropping that 9 cannot match a different line.
 const BRAZIL_NINTH_DIGIT_MOBILE_RE = /^\+55(\d{2})9([6-9]\d{7})$/;
 
 function normalizeWhatsAppIngressPhone(value: string): string | null {
@@ -99,8 +96,6 @@ export async function resolveWhatsAppIngressAccess(params: {
     accountId: params.policy.account.accountId,
     identity: {
       key: "whatsapp-sender-phone",
-      // Baileys reads the sender from WhatsApp's authenticated stanza metadata (Noise-pinned
-      // linked-device session), never from message text or display names.
       authentication: "verified",
       normalize: normalizeWhatsAppIngressPhone,
       sensitivity: "pii",
@@ -120,7 +115,6 @@ export async function resolveWhatsAppIngressAccess(params: {
       groupAllowFromFallbackToAllowFrom: false,
     },
     providerMissingFallbackApplied: params.policy.providerMissingFallbackApplied,
-    // Keep implicit self access direct-only; groups reuse this list for command ownership.
     allowFrom:
       !params.isGroup &&
       params.policy.account.selfChatMode !== false &&

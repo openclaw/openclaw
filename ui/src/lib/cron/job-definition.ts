@@ -2,7 +2,6 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 
-/** The editor and inline controls update the definition they actually displayed. */
 export function patchCronJobDefinition(
   client: GatewayBrowserClient,
   job: Pick<CronJob, "id" | "configRevision">,

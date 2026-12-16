@@ -31,7 +31,6 @@ const disconnect = process.disconnect.bind(process);
 const preparedStateSchema = process.argv.includes("--preload-state-schema")
   ? import("./openclaw-state-schema-preflight.js")
   : undefined;
-// The first real request owns a loader failure. An unused preload owns no database.
 void preparedStateSchema?.catch(() => undefined);
 type InspectionRequest =
   | {
@@ -103,7 +102,6 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       if (!agentId) {
         throw new Error("PostgreSQL schema inspection requires an established agent owner");
       }
-      // Inspection establishes runtime admission, so it cannot borrow a runtime writer.
       const inspected = withDatabaseEngineSelection(request.databaseEngineSelection, () =>
         withEngineStoreAdmission(() =>
           withFreshOpenClawAgentDatabaseReadOnly(
@@ -126,7 +124,6 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       send({ requestId, ok: true, inspection: inspected.found ? inspected.value : null });
       return;
     }
-    // PostgreSQL inspection does not need the SQLite migration and integrity graph.
     const [{ inspectAgentDatabaseSchema }, { configureSqliteMaintenanceCache }] = await Promise.all(
       [
         import("./openclaw-agent-schema-inspection.js"),
@@ -149,7 +146,6 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
     };
     let inspection;
     if (snapshot) {
-      // The parent retains its prepared copy until this reader closes the native handle.
       readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
       inspection = withSqliteSourceReadDatabase(snapshot.pathname, "snapshot", (database) => {
         readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);

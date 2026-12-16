@@ -16,7 +16,6 @@ const key = "ui.modelFavorites:research";
 const model = "openai/small";
 const favoritesTabKey = "openclaw.control.modelPickerFavoritesTab.v1";
 
-// Cold loading is covered by browser proof; these cases exercise the loaded picker.
 beforeAll(async () => {
   await import("./chat-model-picker-panel.tsx");
 });
@@ -216,7 +215,6 @@ it("reopens on Favorites when last chosen, even with an unstarred model selected
   expect(localStorage.getItem(favoritesTabKey)).toBe("0");
   await reopenWith(model);
   await waitForSolid(() => expect(activeTab()).toBe("openai"));
-  // Another provider never reopens when it lacks the selected model.
   await selectProvider(view.container, "anthropic");
   await reopenWith(model);
   await waitForSolid(() => expect(activeTab()).toBe("openai"));

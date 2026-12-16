@@ -1,4 +1,3 @@
-/** Mock checkpoint replies keyed by markers in the checkpoint request. */
 import { CHECKPOINT_SECTIONS } from "openclaw/plugin-sdk/qa-runtime";
 
 export const QA_COMPACTION_RETRY_DURABLE_MARKER = "QA-COMPACTION-DURABLE-MARKER";
@@ -14,7 +13,6 @@ const QA_COMPACTION_REASONING_RECOVERY_SUMMARY_MARKER = "QA-COMPACTION-REASONING
 
 type Section = (typeof CHECKPOINT_SECTIONS)[number];
 
-/** A complete checkpoint: every section in order, `(none)` where nothing is listed. */
 function checkpoint(sections: Partial<Record<Section, readonly string[]>>): string {
   return CHECKPOINT_SECTIONS.map((section) => {
     const items = sections[section];
@@ -79,7 +77,6 @@ export function resolveCompactionRecoverySummary(allInputText: string) {
   });
 }
 
-/** Recovery scenarios overflow at a smaller request size and own their summary body. */
 export function hasCompactionOutputRecoveryMarker(allInputText: string) {
   return (
     QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE.test(allInputText) ||

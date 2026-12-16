@@ -3,7 +3,6 @@ type TerminalProducerFence = (
   options?: { persistTerminal?: true },
 ) => Promise<boolean>;
 
-/** Tracks exact persisted-writer fences while their producers can still commit. */
 export function createTerminalProducerFenceRegistry(isOwnerSettled: () => boolean) {
   const fences = new Set<TerminalProducerFence>();
   let blocked = false;

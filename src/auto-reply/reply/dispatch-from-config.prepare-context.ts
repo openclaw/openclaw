@@ -160,10 +160,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     return blockedOwner(lastOwner?.expectedSessionId);
   };
 
-  // Resolve automatic source-delivery suppression early so every outbound path
-  // below (plugin-binding notices, fast-abort, normal dispatch) honors it. The
-  // agent still processes inbound, but automatic replies/notices/indicators are
-  // blocked; explicit message tool sends remain available.
   const sendPolicy = resolveSendPolicy({
     cfg,
     entry: sessionStoreEntry.entry,
@@ -219,10 +215,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       prefersMessageToolDelivery,
     }),
   );
-  // The stable mode's tool-only downgrade must be sender-independent, or a
-  // sender-scoped message denial hashes a different binding policy than the
-  // sender-less synthetic turns on the same session. Only tool-only candidates
-  // can downgrade, so skip the second policy pass otherwise.
   const sessionStableMessageToolAvailable =
     effectiveVisibleReplies === "message_tool"
       ? await withPreparedSessionCapabilityRead(() =>
@@ -270,7 +262,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
         ...sourceReplyPolicyParams,
         requested: mode,
       });
-      // A candidate can change live ownership, but not the reusable CLI session prompt.
       sourceReplyPolicy.sessionStableSourceReplyDeliveryMode = stableMode;
       Object.assign(state, sourceReplyPolicy, { sourceReplyPolicy });
     },
@@ -331,7 +322,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid),
         })
       : undefined);
-  // Compute once before hooks. The prepared agent turn reuses this exact route-scoped id.
   setChannelSourceTurnId(ctx, durableSourceTurnId);
   const sourceRunId = normalizeOptionalString(ctx.MessageSid);
   const recorder = params.replyOptions?.userTurnTranscriptRecorder;
@@ -365,7 +355,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       ? await recorder.withPendingInputCurrent(claimInput)
       : claimInput();
   const lifecycle = params.replyOptions?.turnAdoptionLifecycle;
-  // Recovery can arrive before the retired source finishes cleanup.
   if (inboundDedupeClaim.status === "inflight" && lifecycle?.admission === "exclusive") {
     throw new InboundDedupePendingError();
   }
@@ -374,7 +363,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   }
   const commitInboundDedupeIfClaimed = () => {
     const admission = state.replyOperationRunState.admission;
-    // Queued admission is pending; its source still owns the input receipt.
     if (
       lifecycle?.admission === "exclusive" &&
       admission?.status === "accepted" &&
@@ -395,13 +383,11 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     };
     const onSettled = lifecycle.onSettled;
     lifecycle.onSettled = () => {
-      // Abandonment released its exact owner; only consumption can still commit.
       inboundDedupeClaim.commit();
       return onSettled?.();
     };
     const onAbandoned = lifecycle.onAbandoned;
     lifecycle.onAbandoned = () => {
-      // Release before ingress retries, including abandonment before commit.
       if (!state.inboundDedupeReplayUnsafe && !state.turnAdoptionState?.adopted) {
         inboundDedupeClaim.release();
       }
@@ -436,9 +422,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   const finishReplyOperationAbortedDispatch = (): DispatchFromConfigResult => {
     const operation = state.getDispatchReplyOperation();
     recordReplyOperationAgentTurn([state.replyOperationRunState], operation);
-    // Feedback only for pre-run drops: the user never saw output. Finalization or
-    // terminal-settle stalls already produced/settled output, so a notice is noise.
-    // Last resort: an armed run owner first hands the request to the follow-up lane.
     const queuedFinal =
       isReplyOperationStalledBeforeOutput(operation) &&
       state.replyOperationRunState.continueStalledTurn?.() !== true
@@ -464,8 +447,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
-    // A run that started before this abort was stopped, unless the operation
-    // recorded a failure first (a watchdog stall) or the run already failed.
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
     if (agentRunOutcome) {
       recordAgentRunTerminalOutcome(

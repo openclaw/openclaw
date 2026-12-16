@@ -32,7 +32,7 @@ if [ "$OPENCLAW_ONBOARD_SCENARIO_SOURCE_ONLY" != "1" ]; then
   trap cleanup_onboard_artifacts EXIT
 fi
 
-# Provide a minimal trash shim to avoid noisy "missing trash" logs in containers.
+
 if [ "$OPENCLAW_ONBOARD_SCENARIO_SOURCE_ONLY" != "1" ]; then
   openclaw_e2e_install_trash_shim
 fi
@@ -40,7 +40,7 @@ fi
 send() {
   local payload="$1"
   local delay="${2:-0.4}"
-  # Let prompts render before sending keystrokes.
+
   sleep "$delay"
   printf "%b" "$payload" >&3 2>/dev/null || true
 }
@@ -156,15 +156,15 @@ run_wizard_cmd() {
   local log_path="$OPENCLAW_E2E_LOG_DIR/${case_name}.log"
   WIZARD_LOG_PATH="$log_path"
   export WIZARD_LOG_PATH
-  # Anchor the FIFO before forking so a fast-exiting reader cannot strand open().
+
   if ! exec 3<>"$input_fifo"; then
     cleanup_wizard_case
     return 1
   fi
-  # Open stdin before dropping the inherited anchor; only the driver keeps a writer.
+
   openclaw_e2e_run_script_with_pty "$command" "$log_path" <"$input_fifo" 3>&- >/dev/null 2>&1 &
   wizard_pid=$!
-  # Restore write-only semantics so an exited wizard still produces EPIPE.
+
   if ! exec 3>"$input_fifo"; then
     cleanup_wizard_case
     return 1
@@ -213,18 +213,18 @@ assert_onboard_config() {
 }
 
 send_channels_flow() {
-  # Configure channels via configure wizard. Use the remove-config branch for
-  # a stable no-op smoke path when the config starts empty.
-  # Section-scoped configure flows skip gateway run-mode selection.
+
+
+
   wait_for_log "Channel setup" 120
   send $'\e[B\r' 0.8
-  # Keep stdin open until wizard exits.
+
   send "" 2.0
 }
 
 send_skills_flow() {
-  # configure --section skills still runs the configure wizard, without the
-  # gateway run-mode prompt used by the full wizard.
+
+
   if wait_for_skills_prompt_or_ready 120; then
     send $'n\r' 0.8
   else

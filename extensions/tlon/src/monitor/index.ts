@@ -75,7 +75,6 @@ type MonitorTlonOpts = {
   accountId?: string | null;
 };
 
-/** Identity for an unverified group DM (club) author claim; never matches a bare ship. */
 function clubSenderId(clubId: string, claimedShip: string): string {
   return `club:${clubId}:${claimedShip}`;
 }
@@ -173,11 +172,9 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     runtime.log?.(message),
   );
 
-  // Track recent threads we've participated in so replies can omit a mention.
   const participatedThreads = createParticipatedThreadTracker();
   const channelHistory = createChannelHistoryCache();
 
-  // Track DM senders per session to detect shared sessions (security warning)
   const dmSendersBySession = new Map<string, Set<string>>();
   let sharedSessionWarningSent = false;
 
@@ -214,7 +211,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     "[tlon] Group DMs require club enablement; dmAllowlist applies only to verified 1:1 DMs. Approve an enablement request or configure clubRules.",
   );
 
-  // Run channel discovery AFTER settings are loaded (so settings store value is used)
   if (settingsState.effectiveAutoDiscoverChannels) {
     const initData = await fetchInitData(api, runtime);
     if (initData.channels.length > 0) {
@@ -230,7 +226,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     );
   }
 
-  // Also merge settings store groupChannels (may have been set via tlon settings command)
   groupChannels = mergeUniqueStrings(groupChannels, settingsState.currentSettings.groupChannels);
 
   if (groupChannels.length > 0) {
@@ -251,13 +246,9 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
   const processMessage = async (params: {
     messageId: string;
     senderShip: string;
-    /**
-     * Group DM (club) id when the message came from a club. senderShip is then only the
-     * unverified author claim: authorization uses a club-scoped id and it never acts as owner.
-     */
     clubId?: string;
     messageText: string;
-    messageContent?: unknown; // Raw Tlon content for media extraction
+    messageContent?: unknown;
     isGroup: boolean;
     channelNest?: string;
     timestamp: number;
@@ -460,7 +451,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           : `tlon:${senderId}`,
       sender: {
         id: senderId,
-        // Club authors are unverified, so the display name must not match name-based allowlists.
         name: clubId === undefined ? senderShip : senderId,
         roles: [senderRole],
       },
@@ -493,7 +483,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         CommandAuthorized: commandAuthorized,
         CommandSource: "text" as const,
         ...(attachments.length > 0 && { Attachments: attachments }),
-        // Tlon groups support one reply level: durable delivery selects the root or channel.
         ...(groupConversation && { ReplyThreading: { implicitCurrentMessage: "deny" as const } }),
         ...(parentId && { ThreadId: parentId }),
       },
@@ -597,7 +586,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
   };
 
   const watchedChannels = new Set<string>(groupChannels);
-  // DMs bind no source channel; with cross-channel citations off, only owner 1:1 DMs cite there.
   const citationScope = (sourceNest?: string) => (nest: string) =>
     isCitedNestInScope(nest, settingsState, account.crossChannelCitations !== false, sourceNest);
 
@@ -633,10 +621,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         if (isGroup && !conversationId) {
           return;
         }
-        // A club-originated request replays with the same club-scoped, non-owner identity.
         const clubId = !isGroup ? approval.clubId : undefined;
-        // DM requests stored before provenance was recorded may be group DM claims; approving
-        // still allowlists the ship, but the unverifiable message is not replayed.
         if (!isGroup && clubId === undefined && approval.verifiedDirect !== true) {
           runtime.log?.(
             `[tlon] Not replaying pre-upgrade DM request from ${approval.requestingShip}: sender provenance unknown`,
@@ -698,8 +683,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         return;
       }
 
-      // Extraction renders attacker-controlled content shapes; a failure here must
-      // never tear down the shared SSE stream (the event would replay unacked forever).
       let rawText: string;
       try {
         rawText = extractMessageText(content.content);
@@ -808,7 +791,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     }
   };
 
-  // Track processed DM invites only while they remain in the active /v3 snapshot.
   const processedDmInvites = createActiveSnapshotTracker();
 
   const handleChatFirehose = async (
@@ -817,10 +799,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
   ) => {
     try {
       if (Array.isArray(event)) {
-        // UrbitSSEClient awaits each handler before reading and acking the next fact,
-        // so snapshot replacement and invite side effects cannot overlap.
-        // The /v3 invite array is the active snapshot. Forget ships that left it
-        // instead of retaining every invite seen during the monitor lifetime.
         const ships = processedDmInvites.beginSnapshot(
           (event as DmInvite[]).map((invite) => normalizeShip(invite.ship || "")).filter(Boolean),
         );
@@ -868,8 +846,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       const authorShip = normalizeShip(readString(essay, "author") ?? "");
       const partnerShip = extractDmPartnerShip(whom);
       const senderShip = partnerShip || authorShip;
-      // Club (group DM) events name the conversation, not the sender. Their author is
-      // whatever the sending ship wrote, so it must never carry owner or command identity.
       const clubId = partnerShip
         ? undefined
         : typeof whom === "string" && TLON_CLUB_ID_RE.test(whom)
@@ -894,7 +870,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         );
       }
 
-      // Same extraction-failure containment as the channels firehose above.
       let rawText: string;
       try {
         rawText = extractMessageText(essay.content);
@@ -907,7 +882,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       }
 
       if (clubId !== undefined) {
-        // Admission trusts an operator-enabled conversation, never a claimed author or membership.
         const policy = settingsState.effectiveClubPolicy;
         const rule = settingsState.effectiveClubRules[clubId];
         if (policy === "disabled" || rule === "deny") {
@@ -1094,22 +1068,17 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
     try {
       await settingsManager.startSubscription((newSettings) => {
-        // Keep watching during transitions; the authorization check handles removals.
         addWatchedChannels(
           newSettings.groupChannels ?? [],
           "[tlon] Settings: now watching channel ",
         );
 
-        // Install the snapshot and effective overrides together; deleted overrides
-        // fall back to file config while empty arrays remain authoritative.
         installSettings(newSettings);
       });
     } catch (err) {
-      // Settings subscription is optional - don't fail if it doesn't work
       runtime.log?.(`[tlon] Settings subscription not available: ${String(err)}`);
     }
 
-    // Subscribe to groups-ui for real-time channel additions (when invites are accepted)
     try {
       await api.subscribe({
         app: "groups",
@@ -1149,7 +1118,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
             runtime.log?.(`[tlon] Persisted ${unpersistedChannels.join(", ")} to settings store`);
           } catch (error: unknown) {
             runtime.error?.(`[tlon] Error handling groups-ui event: ${formatErrorMessage(error)}`);
-            // SSE advances its durable ack only after this callback resolves.
             throw error;
           }
         },
@@ -1157,12 +1125,9 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       });
       runtime.log?.("[tlon] Subscribed to groups-ui for real-time channel detection");
     } catch (err) {
-      // Groups-ui subscription is optional - channel discovery will still work via polling
       runtime.log?.(`[tlon] Groups-ui subscription failed (will rely on polling): ${String(err)}`);
     }
 
-    // Subscribe to foreigns for auto-accepting group invites
-    // Always subscribe so we can hot-reload the setting via settings store
     {
       const processedGroupInvites = new Set<string>();
 
@@ -1174,8 +1139,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         let firstWriteError: Error | undefined;
         for (const [groupFlag, foreign] of Object.entries(foreigns)) {
           const validInvite = foreign.invites?.find((invite) => invite.valid);
-          // Foreigns facts are per-group deltas. Retire only this group's terminal
-          // invite so a later invitation can be admitted without replaying other groups.
           if (foreign.progress === "done" || !validInvite) {
             processedGroupInvites.delete(groupFlag);
             continue;
@@ -1261,7 +1224,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
               await processPendingInvites(data as Foreigns, true);
             } catch (error: unknown) {
               runtime.error?.(`[tlon] Error handling foreigns event: ${formatErrorMessage(error)}`);
-              // SSE advances its durable ack only after this callback resolves.
               throw error;
             }
           },

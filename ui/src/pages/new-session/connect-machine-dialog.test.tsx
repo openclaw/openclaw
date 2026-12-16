@@ -61,7 +61,6 @@ function mountSetup() {
   });
   onTestFinished(() => setup.close());
   flush();
-  // The modal moves its contents to the document's overlay surface.
   return { gateway, view: { ...view, ...getQueriesForElement(document.body) } };
 }
 

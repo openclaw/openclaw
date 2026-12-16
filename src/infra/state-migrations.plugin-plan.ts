@@ -88,7 +88,6 @@ export function buildPlannedPluginStateMigrationDescriptor(params: {
   };
 }
 
-/** Freeze one deferred writer's authority from the selected plugin generation. */
 export function preparePostSessionPluginMigration(params: {
   inventory: PluginDoctorStateMigrationInventory;
   mode: LegacyStateMigrationMode;

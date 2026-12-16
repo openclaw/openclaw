@@ -27,8 +27,6 @@ export function reconcileSelectedSessions(
   let selected = selection;
   for (const [key, captured] of selection) {
     const current = currentRows.get(key);
-    // Pending lifecycle overlays hide rows before the Gateway confirms them.
-    // Keep that selection for rollback, but never transfer it to a successor.
     const retained = current
       ? Boolean(captured.sessionId?.trim()) && current.sessionId === captured.sessionId
       : isPending(captured);

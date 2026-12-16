@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 
-/** Fill undefined fields in place; newly assigned values retain their source references. */
 export function mergeMissing(
   target: Record<string, unknown>,
   source: Record<string, unknown>,

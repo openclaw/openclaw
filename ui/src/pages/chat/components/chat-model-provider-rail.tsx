@@ -40,7 +40,6 @@ export function ChatModelProviderRail(props: {
       draggable: false,
     })),
   ]);
-  // Preload a transparent pixel so only the moving tab is visible during a native drag.
   const dragImage = new Image();
   dragImage.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   let root!: HTMLDivElement;
@@ -99,7 +98,6 @@ export function ChatModelProviderRail(props: {
         aria-orientation={horizontal() ? "horizontal" : "vertical"}
         onDragOver={(event) => {
           if (source) {
-            // The composer rejects text drops; this rail owns its internal reorder.
             event.stopPropagation();
             setDragOffset({
               x: event.clientX - dragOrigin.x,
@@ -118,7 +116,6 @@ export function ChatModelProviderRail(props: {
                   if (event.dataTransfer) {
                     event.dataTransfer.dropEffect = "move";
                   }
-                  // Drag styling disables tab hit testing; applying it in dragstart cancels the native drag.
                   setDrag({
                     from: providers().indexOf(source),
                     to: providers().indexOf(item().id),

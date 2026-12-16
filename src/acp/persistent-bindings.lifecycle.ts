@@ -79,8 +79,6 @@ export async function ensureConfiguredAcpBindingSession(params: {
         meta: resolution.meta,
       })
     ) {
-      // Apply before persisting: rejected controls must not overwrite accepted options.
-      // Model precedes effort; omission retains the selection because ACP has no unset.
       let currentOptions = resolution.meta.runtimeOptions;
       for (const key of ["model", "thinking"] as const) {
         const value = runtimeOptions[key];
@@ -96,7 +94,6 @@ export async function ensureConfiguredAcpBindingSession(params: {
               value,
             });
           } catch (error) {
-            // A configured thinking level the adapter will not accept keeps the accepted one.
             if (key !== "thinking" || !isRejectedConfigOptionValue(error)) {
               throw error;
             }

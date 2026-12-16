@@ -354,7 +354,6 @@ describe("package runtime compatibility guidance", () => {
     if (result.ok) {
       throw new Error("Expected runtime refusal");
     }
-    // The terminal shows only the block before the blank line; the owner step must be in it.
     expect(result.error.split("\n\n")[0]).toContain(
       "have its deployment owner select Node 24.22.1 in the service definition",
     );

@@ -102,7 +102,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
   const prepared = await prepareModelsListResult(preloaded(modelConfig, snapshot, projector));
   const models = prepared.read().models;
   expect(models.length).toBeGreaterThan(0);
-  // Neither a retained ready outcome nor an unknown native scope explains this failure.
   reporter.failed(new Error("private endpoint and credential must not escape"), [
     "openai",
     "private-provider",
@@ -310,7 +309,6 @@ it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (mana
         profiles: { shared: { provider: "clawrouter", type: "api_key", key: "fixture" } },
         usageStats: {
           shared: {
-            // ClawRouter owns rate-limit recovery; timeouts remain locally enforced.
             cooldownReason,
             cooldownModel: limited,
             cooldownUntil: until,
@@ -320,7 +318,6 @@ it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (mana
         },
       },
     });
-    // Keep ambient availability policy on the prepared catalog's metadata generation.
     const respond = await withPluginMetadataSnapshotScope(
       scopedMetadataSnapshot,
       () => requestModelsList(context, { view: "all" }),

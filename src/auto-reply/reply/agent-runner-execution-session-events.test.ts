@@ -166,7 +166,6 @@ describe("ordinary session event execution", () => {
       expect(failures).toEqual([]);
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
-      // The overflowed exec completion keeps its full output.
       expect(prompt).toContain(completion.prompt);
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
@@ -229,7 +228,6 @@ describe("ordinary session event execution", () => {
       });
       const { replyOperation } = createMockReplyOperation();
       if (steered) {
-        // A person's message already joined this operation and is owed an answer.
         markReplyOperationUserReplyAccepted(replyOperation, "result-required");
       }
       const prompts: string[] = [];
@@ -273,7 +271,6 @@ describe("ordinary session event execution", () => {
     let recordResult: ReturnType<typeof createAutomationResultRecorder> | undefined;
     let redeemed: unknown[] = [];
     state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
-      // Tools redeem under this peer's policy key only; the grant names its executing session.
       const lookup = { token: run.messageActionTurnCapability, agentId: "main", runId };
       redeemed = [policySessionKey, "agent:main:irc:default:direct:bob", "main"].map((sessionKey) =>
         resolveMessageActionTurnAuthorization({ ...lookup, sessionKey, sessionId: "session" }),

@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
+  closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -58,14 +59,13 @@ function sql(pathname: string, statement: string, ...params: string[]): unknown 
 const message = { role: "user", content: "kept", MediaPath: "/media/image.png" };
 const event = (id: string) => createEvent({ id, parentId: null, timestamp: 1, message });
 
-/** A real agent database after explicit Doctor migrated it: the state a healthy install keeps. */
 async function healthyInstall(): Promise<Fixture> {
   const stateDir = makeTempDir(tempDirs, "agent-db-plan-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const databasePath = createLegacyDatabaseFixture({ env, eventsBySession: { s: [event("e1")] } });
   expect((await migrate({ env })).warnings).toEqual([]);
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeOpenClawAgentDatabaseByPathAsync(databasePath);
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
   return { env, stateDir, databasePath };
 }
 
@@ -73,13 +73,11 @@ let migratedAgent: Buffer | undefined;
 async function createGuardFixture(): Promise<Fixture> {
   if (!migratedAgent) {
     const fixture = await healthyInstall();
-    await closeOpenClawAgentDatabaseByPathAsync(fixture.databasePath);
     migratedAgent = fs.readFileSync(fixture.databasePath);
     return fixture;
   }
   const stateDir = makeTempDir(tempDirs, "agent-db-plan-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
-  // The migrated input is reusable; each repair needs its own deletion history and leases.
   openOpenClawStateDatabase({ env });
   const agentId = "main";
   const databasePath = resolveOpenClawAgentSqlitePath({ agentId, env });
@@ -89,10 +87,6 @@ async function createGuardFixture(): Promise<Fixture> {
   return { env, stateDir, databasePath };
 }
 
-/**
- * Name, size, inode and mtime of every file under root. A read-only open of the shared
- * state database may add its empty WAL index; a written frame would not be empty.
- */
 function fileFacts(root: string, all = false): string[] {
   return listDirectoryTreeStrictSync(root)
     .filter(({ dirent }) => dirent.isFile())
@@ -104,7 +98,6 @@ function fileFacts(root: string, all = false): string[] {
     .toSorted();
 }
 
-// Windows rewrites modes on every pass; before SQLite 3.46 the pass analyzes every table.
 const alwaysWork = [
   ...(process.platform === "win32" ? [["permissions", "work"]] : []),
   ...((compareValidSemver(String(sql(":memory:", "SELECT sqlite_version()")), "3.46.0") ?? -1) < 0
@@ -122,8 +115,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   const { env, stateDir, databasePath } = await healthyInstall();
   const agentDir = path.join(stateDir, "agents");
   const agentFiles = fileFacts(agentDir, true);
-  // The first read closes and seals the earlier pass's shared state handle.
-  await planAgentDatabaseMigration({ env, configuredAgentDatabaseTargets: [] });
   const before = fileFacts(stateDir);
   const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
   const leases = vi.spyOn(maintenanceLease, "withAgentDatabaseMaintenanceLease");
@@ -132,7 +123,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(plan.pending).toBe(alwaysWork.length > 0 ? "work" : "none");
   expect(plan.discovery).toEqual({ discovery: "none", "misplaced-copies": "none" });
   expect(Object.entries(conditions).filter(([, answer]) => answer !== "none")).toEqual(alwaysWork);
-  // Every condition the writing pass acts on was read, not skipped.
   expect(Object.keys(conditions)).toHaveLength(18);
   if (alwaysWork.length === 0) {
     const reported: string[][] = [];
@@ -142,7 +132,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
       await migrate({ env, onAdmittedTargets: report, onPreparedRepairTargets: report }),
     ).toEqual({ changes: [], warnings: [] });
     expect(leases).not.toHaveBeenCalled();
-    // Later Doctor steps still receive the database as admitted and repair-ready.
     expect(reported).toEqual([[databasePath], [databasePath]]);
   }
   expect(opens.mock.calls.filter(([, options]) => options?.readOnly !== true)).toEqual([]);
@@ -204,7 +193,6 @@ const archiveFile = (f: Fixture) =>
 const firstIndex =
   "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'session_nodes'";
 let dropped = "";
-/** Each condition: create its state in a real database; `repaired` reads 1 once the pass fixed it. */
 const guards: Array<{
   condition: keyof Plan["databases"][number]["conditions"];
   create: (f: Fixture) => void;
@@ -312,8 +300,6 @@ const guards: Array<{
   },
 ];
 
-// A condition with work on every pass stops the plan before its whole-store reads
-// (archives, archive files, integrity); POSIX mode bits are no fixture on Windows.
 const unread = new Set(
   alwaysWork.length > 0
     ? ["transcript-archives", "archive-files", "integrity", ...alwaysWork.map(([c]) => c)]
@@ -361,7 +347,6 @@ it("reports an older schema version as work", async () => {
 
 it("answers undecidable for a store the read-only reader cannot vouch for", async () => {
   const { env, databasePath } = await healthyInstall();
-  // A store whose agent was deleted in this process reads as missing.
   installDeletedAgentDatabaseFences([[path.resolve(databasePath), "main"]]);
   try {
     const { plan, conditions } = await conditionsOf(env);
@@ -370,7 +355,6 @@ it("answers undecidable for a store the read-only reader cannot vouch for", asyn
   } finally {
     installDeletedAgentDatabaseFences([]);
   }
-  // A configured incognito store is a target, but the reader never vouches for it.
   const incognitoPath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env });
   fs.copyFileSync(databasePath, incognitoPath);
   const configured = await planAgentDatabaseMigration({

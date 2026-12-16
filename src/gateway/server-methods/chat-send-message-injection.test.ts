@@ -1,4 +1,3 @@
-/** Covers the injection-start admission fence and steer finalize audit honesty. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
@@ -40,9 +39,7 @@ import {
   createReplyOperation,
   bindSessionControllerSourceTurnId,
   captureReplyMessageInjectionTarget,
-  finalizeReplyMessageInjectionAttempt,
   type ReplyMessageInjectionAttempt,
-  type ReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -79,13 +76,11 @@ vi.mock(
     return {
       ...actual,
       beginReplyMessageInjectionTarget: vi.fn<typeof actual.beginReplyMessageInjectionTarget>(),
-      finalizeReplyMessageInjectionAttempt:
-        vi.fn<typeof actual.finalizeReplyMessageInjectionAttempt>(),
     };
   },
 );
 // mock-isolation: a prepared same-requester join needs a full continuation
-// owner; the test supplies its result and keeps the real admission comparison.
+
 vi.mock(import("../../sessions/session-controller.message-join.js"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -127,39 +122,13 @@ vi.mock("../../auto-reply/reply/reply-tool-authority.js", () => ({
   resolveInboundReplyToolAuthorityOverlay: vi.fn(() => ({})),
 }));
 
-const {
-  beginReplyMessageInjectionTarget: beginActualReplyMessageInjectionTarget,
-  finalizeReplyMessageInjectionAttempt: finalizeActualReplyMessageInjectionAttempt,
-} = await vi.importActual<typeof import("../../sessions/session-controller.message-injection.js")>(
-  "../../sessions/session-controller.message-injection.js",
-);
+const { beginReplyMessageInjectionTarget: beginActualReplyMessageInjectionTarget } =
+  await vi.importActual<typeof import("../../sessions/session-controller.message-injection.js")>(
+    "../../sessions/session-controller.message-injection.js",
+  );
 const actualToolAuthority = await vi.importActual<
   typeof import("../../auto-reply/reply/reply-tool-authority.js")
 >("../../auto-reply/reply/reply-tool-authority.js");
-
-function makeParams() {
-  const context = {
-    logGateway: { warn: vi.fn() },
-    chatRunState: { hasAbortMarker: () => true },
-    dedupe: new Map(),
-  } as unknown as GatewayRequestContext;
-  return {
-    context,
-    ctx: { Provider: "dashboard", From: "user", To: "user", Body: "steer" },
-    attempt: {},
-    persistUserTurnTranscriptBestEffort: vi.fn(async () => undefined),
-    session: {
-      agentId: "main",
-      cfg: {},
-      clientRunId: "run-1",
-      entry: undefined,
-      sessionKey: "agent:main:dashboard:s",
-      storePath: "",
-    },
-    startedAt: Date.now(),
-    target: {} as ReplyMessageInjectionTarget,
-  } as unknown as Parameters<typeof finalizeAcceptedChatSendMessageInjection>[0];
-}
 
 function reserveTestSource(
   sessionKey: string,
@@ -185,10 +154,12 @@ function makeStarterParams(params?: { entry?: unknown; sessionKey?: string; stor
   const sessionKey = params?.sessionKey ?? "agent:main:dashboard:s";
   return {
     sourceRef: reserveTestSource(sessionKey, "session-1", params?.storePath),
-    // These terminal/custody fixtures exercise the legacy path without prepared authority.
     target: {
       runId: "run-1",
-      [replyMessageInjectionTargetOwner]: { toolAuthorityFingerprint: undefined },
+      [replyMessageInjectionTargetOwner]: {
+        toolAuthorityFingerprint: undefined,
+        recordAccepted() {},
+      },
     },
     request: {
       p: {},
@@ -219,7 +190,6 @@ function makeStarterParams(params?: { entry?: unknown; sessionKey?: string; stor
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(finalizeReplyMessageInjectionAttempt).mockReset();
   vi.mocked(beginReplyMessageInjectionTarget).mockImplementation(async (target, _text, options) => {
     const admitted = options?.canAdmit?.() !== false;
     return {
@@ -229,65 +199,6 @@ beforeEach(() => {
         admitted ? { status: "accepted" } : { status: "rejected", reason: "injection_unavailable" },
       ),
     };
-  });
-});
-
-describe("finalizeAcceptedChatSendMessageInjection", () => {
-  it("audits a confirmed steer as completed active_run_injected", async () => {
-    vi.mocked(finalizeReplyMessageInjectionAttempt).mockResolvedValueOnce({
-      status: "accepted",
-      outcome: { status: "accepted" },
-      targetRunId: "run-1",
-      aborted: false,
-    });
-    const params = makeParams();
-    const entry = Object.freeze({ sessionId: "session-1", updatedAt: 1 });
-    params.session.entry = entry;
-    prepareSessionParticipantInput(params.ctx, { type: "profile", id: "profile-steerer" }, 42);
-    await finalizeAcceptedChatSendMessageInjection(params);
-    expect(recordSessionParticipant).toHaveBeenCalledOnce();
-    expect(recordSessionParticipant).toHaveBeenCalledWith(expect.anything(), {
-      identity: { type: "profile", id: "profile-steerer" },
-      promptedAt: 42,
-      sessionAgentId: "main",
-    });
-
-    expect(logMessageProcessed).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: "completed", reason: "active_run_injected" }),
-    );
-    expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        terminal: { outcome: "completed", options: { reason: "active_run_injected" } },
-      }),
-    );
-    expect(updateSessionEntry).toHaveBeenCalledOnce();
-    expect(entry.updatedAt).toBe(1);
-    expect(params.session.entry?.updatedAt).toBeGreaterThan(1);
-  });
-
-  it("reports indeterminate question input without claiming success or falling back", async () => {
-    const errorMessage = "Could not confirm the question response; do not replay it.";
-    vi.mocked(finalizeReplyMessageInjectionAttempt).mockResolvedValueOnce({
-      status: "indeterminate",
-      outcome: { status: "indeterminate", errorMessage },
-      targetRunId: "backing-run",
-      adoptionError: undefined,
-    });
-    const params = makeParams();
-    params.context.chatRunState.hasAbortMarker = () => false;
-    await expect(finalizeAcceptedChatSendMessageInjection(params)).resolves.toBe(true);
-    expect(broadcastChatError).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: "run-1", errorMessage }),
-    );
-    expect(broadcastChatFinal).not.toHaveBeenCalled();
-    expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        terminal: {
-          outcome: "error",
-          options: { reason: "question_response_indeterminate", error: errorMessage },
-        },
-      }),
-    );
   });
 });
 
@@ -632,10 +543,12 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
 });
 
 describe("gateway steer contract after the injection-start fence", () => {
-  it.each([false, true, "prepared", "unsupported"] as const)(
-    "keeps uncertain custody and the incumbent task-suggestion surface (%s)",
-    async (statusOnly) => {
-      const browser = typeof statusOnly === "string";
+  it.each(["ordinary", "progress", "prepared", "unsupported"] as const)(
+    "preserves the incumbent task surface and audits steering outcomes (%s)",
+    async (scenario) => {
+      const prepared = scenario === "prepared";
+      const browser = prepared || scenario === "unsupported";
+      const statusOnly = scenario === "progress";
       const operation = createReplyOperation({
         sessionKey: "agent:main:dashboard:s",
         sessionId: "session-1",
@@ -649,7 +562,7 @@ describe("gateway steer contract after the injection-start fence", () => {
       });
       onTestFinished(() => operation.complete());
       const starter = makeStarterParams();
-      if (statusOnly === true) {
+      if (statusOnly) {
         starter.turn.ctx.InputProvenance = {
           kind: "internal_system",
           sourceTool: "progress_card_refresh",
@@ -658,7 +571,7 @@ describe("gateway steer contract after the injection-start fence", () => {
       starter.request.supportsTaskSuggestions = browser;
       if (browser) {
         vi.mocked(prepareReplyMessageContinuation).mockResolvedValueOnce(
-          statusOnly === "prepared"
+          prepared
             ? {
                 kind: "prepared",
                 fingerprint: "steer-authority",
@@ -701,43 +614,88 @@ describe("gateway steer contract after the injection-start fence", () => {
       vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
         beginActualReplyMessageInjectionTarget,
       );
-      vi.mocked(finalizeReplyMessageInjectionAttempt).mockImplementationOnce(
-        finalizeActualReplyMessageInjectionAttempt,
-      );
       const attempt = expectDefined(
         await createChatSendMessageInjectionStarter(starter)(),
         "steering attempt",
       );
-      if (browser) {
-        await expect(attempt.outcome).resolves.toEqual(
-          statusOnly === "prepared"
-            ? { status: "accepted" }
-            : { status: "rejected", reason: "task_suggestion_delivery_mode_mismatch" },
-        );
-        expect(queueMessage).toHaveBeenCalledTimes(statusOnly === "prepared" ? 1 : 0);
+      if (scenario === "unsupported") {
+        await expect(attempt.outcome).resolves.toEqual({
+          status: "rejected",
+          reason: "task_suggestion_delivery_mode_mismatch",
+        });
+        expect(queueMessage).not.toHaveBeenCalled();
         return;
       }
-      await expect(attempt.outcome).resolves.toMatchObject({
-        status: "indeterminate",
-        errorMessage,
-      });
-      await expect(attempt.acceptance).resolves.toBe(true);
-      const params = makeParams();
-      params.ctx = starter.turn.ctx;
-      params.attempt = attempt;
-      params.target = starter.target;
-      params.context.chatRunState.hasAbortMarker = () => false;
-      await expect(finalizeAcceptedChatSendMessageInjection(params)).resolves.toBe(true);
+      const entry = Object.freeze({ sessionId: "session-1", updatedAt: 1 });
+      const ctx = starter.turn.ctx;
+      if (prepared) {
+        await expect(attempt.outcome).resolves.toEqual({ status: "accepted" });
+        starter.session.entry = entry;
+        prepareSessionParticipantInput(ctx, { type: "profile", id: "profile-steerer" }, 42);
+      } else {
+        await expect(attempt.outcome).resolves.toMatchObject({
+          status: "indeterminate",
+          errorMessage,
+        });
+        await expect(attempt.acceptance).resolves.toBe(true);
+      }
+      const persistUserTurnTranscriptBestEffort = vi.fn(async () => undefined);
+      await expect(
+        finalizeAcceptedChatSendMessageInjection({
+          context: {
+            logGateway: starter.logGateway,
+            chatRunState: { hasAbortMarker: () => prepared },
+            dedupe: new Map(),
+          } as unknown as GatewayRequestContext,
+          ctx,
+          attempt,
+          target: starter.target,
+          session: starter.session,
+          persistUserTurnTranscriptBestEffort,
+          startedAt: Date.now(),
+        }),
+      ).resolves.toBe(true);
       expect(queueMessage).toHaveBeenCalledOnce();
+      if (prepared) {
+        expect(recordSessionParticipant).toHaveBeenCalledOnce();
+        expect(recordSessionParticipant).toHaveBeenCalledWith(expect.anything(), {
+          identity: { type: "profile", id: "profile-steerer" },
+          promptedAt: 42,
+          sessionAgentId: "main",
+        });
+
+        expect(logMessageProcessed).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed", reason: "active_run_injected" }),
+        );
+        expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
+          expect.objectContaining({
+            terminal: { outcome: "completed", options: { reason: "active_run_injected" } },
+          }),
+        );
+        expect(updateSessionEntry).toHaveBeenCalledOnce();
+        expect(entry.updatedAt).toBe(1);
+        expect(starter.session.entry?.updatedAt).toBeGreaterThan(1);
+        return;
+      }
+      if (scenario === "ordinary") {
+        expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
+          expect.objectContaining({
+            terminal: {
+              outcome: "error",
+              options: { reason: "question_response_indeterminate", error: errorMessage },
+            },
+          }),
+        );
+      }
       expect(cancel).not.toHaveBeenCalled();
       expect(operation.abortSignal.aborted).toBe(false);
       expect(operation.phase).toBe("running");
-      expect(params.persistUserTurnTranscriptBestEffort).toHaveBeenCalledOnce();
+      expect(persistUserTurnTranscriptBestEffort).toHaveBeenCalledOnce();
       expect(broadcastChatError).toHaveBeenCalledWith(
         expect.objectContaining({ runId: "run-1", errorMessage }),
       );
       expect(broadcastChatFinal).not.toHaveBeenCalled();
-      expect(params.context.logGateway.warn).not.toHaveBeenCalled();
+      expect(starter.logGateway.warn).not.toHaveBeenCalled();
       expect(setGatewayDedupeEntry).toHaveBeenCalledWith(
         expect.objectContaining({
           key: "chat:run-1",

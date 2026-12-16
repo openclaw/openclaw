@@ -9,11 +9,8 @@ function isBuiltinIconName(name: string): name is IconName {
   return Object.hasOwn(iconData, name);
 }
 
-/** Optional artwork and icon-registry code stays out of the ordinary provider-brand path. */
 export default function ConfiguredProviderIcon(props: Parameters<typeof ProviderBrandIcon>[0]) {
   const [failed, setFailed] = createSignal(false);
-  // The outer keyed boundary owns icon changes; omit artwork from the fallback to
-  // retain the configured label without recursively loading this component.
   const icon = () => props.presentation!.providerIcon!;
   const fallback = () => (
     <ProviderBrandIcon

@@ -84,7 +84,6 @@ describePosix("native PR source provisioning", () => {
     );
     const result = f.run("review-init");
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stderr).toContain("PR source checkout: Git checkout.");
     expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.movedMain);
     expect(readFileSync(join(f.worktree, "src", "subject.ts"), "utf8")).toBe(
       "export const subject = 'main moved';\n",
@@ -188,9 +187,8 @@ if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
       const result = f.run("review-init");
       expect(result.status, result.stderr).toBe(0);
       expectSeed(f);
-      if (transport === "count") {
-        expect(result.stderr).toContain("PR source checkout: Git checkout.");
-        expect(existsSync(join(f.canonical, ".worktrees", ".templates"))).toBe(false);
+      if (process.platform === "darwin") {
+        expect(result.stderr).toContain("PR source checkout: filesystem template clone.");
       }
       expect(f.git(f.worktree, "rev-parse", "FETCH_HEAD")).toBe(f.main);
       expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-operation-locks")).toBe("");
@@ -465,18 +463,19 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
       writeFileSync(join(warm, "src", "subject.ts"), "warm sibling edit\n");
 
       // Original order: full cold/warm, sparse sibling, full sibling while sparse,
-      // native disable, then another full sibling. Never reset common config.
+      // native disable, main-checkout private config, then further full siblings.
       const sparse = nextPr(f, 44).worktree;
       f.git(sparse, "sparse-checkout", "set", "--cone", "src");
       const origins = f.git(sparse, "config", "--show-origin", "--show-scope", "--list");
       expect(origins).toContain("extensions.worktreeconfig=true");
       expect(f.git(sparse, "config", "--bool", "core.sparseCheckout")).toBe("true");
       const whileSparseResult = nextPr(f, 45);
-      expect(whileSparseResult.stderr).toContain("PR source checkout: Git checkout.");
+      expect(whileSparseResult.stderr).toContain("PR source checkout: filesystem template clone.");
       const whileSparse = whileSparseResult.worktree;
       expect(existsSync(join(whileSparse, "scripts", "pr"))).toBe(true);
       expect(f.git(sparse, "config", "--bool", "core.sparseCheckout")).toBe("true");
       f.git(sparse, "sparse-checkout", "disable");
+      f.git(f.canonical, "config", "--worktree", "core.hooksPath", "/dev/null");
       const afterDisableResult = nextPr(f, 46);
       expect(afterDisableResult.stderr).toContain("PR source checkout: Git checkout.");
       const afterDisable = afterDisableResult.worktree;
@@ -497,7 +496,6 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
           "index",
         ),
       ).not.toBe(f.git(sparse, "rev-parse", "--path-format=absolute", "--git-path", "index"));
-      expect(readdirSync(templates).toSorted()).toEqual(templateNames);
       expect(f.git(f.canonical, "config", "--bool", "extensions.worktreeConfig")).toBe("true");
       expect(readFileSync(join(f.worktree, "src", "subject.ts"), "utf8")).toBe(
         "first sibling edit\n",

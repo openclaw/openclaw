@@ -11,7 +11,6 @@ import fs from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { parseBooleanValue } from "../utils/boolean.js";
 
-// Small spawn owners must not load Gateway runtime recovery or logging.
 const CHILD_OOM_SCORE_ADJ_ENV_KEY = "OPENCLAW_CHILD_OOM_SCORE_ADJ";
 export const OOM_SCORE_WRAP_SHELL = "/bin/sh";
 export const OOM_SCORE_WRAP_SCRIPT =
@@ -37,21 +36,16 @@ export function raiseChildOomScore(pid: number | undefined): void {
   }
   try {
     fs.writeFileSync(`/proc/${pid}/oom_score_adj`, "1000");
-  } catch {
-    // Best effort, like the shell shim: /proc may be unavailable or the child already gone.
-  }
+  } catch {}
 }
 
-/** Off the caller's event loop, for long-lived Gateway helpers spawned during requests. */
 export function raiseChildOomScoreInBackground(pid: number | undefined): void {
   if (pid === undefined) {
     return;
   }
-  // Best effort, like the shell shim: /proc may be unavailable or the child already gone.
   void fs.promises.writeFile(`/proc/${pid}/oom_score_adj`, "1000").catch(() => {});
 }
 
-/** Native spawn semantics with the shared Linux child OOM policy. */
 export function spawnOomScoreAdjusted(
   command: string,
   args: readonly string[],
@@ -88,7 +82,6 @@ export function isWrapped(command: string, args: readonly string[]): boolean {
   return command === OOM_SCORE_WRAP_SHELL && args[0] === "-c" && args[1] === OOM_SCORE_WRAP_SCRIPT;
 }
 
-/** Diagnostics attribute the final command without changing the wrapper's execution policy. */
 export function resolveOomScoreWrappedCommand(
   command: string,
   args: readonly string[],
@@ -101,7 +94,6 @@ export function resolveOomScoreWrappedCommand(
     : undefined;
 }
 
-/** Only small spawn owners may temporarily raise their score; never call from the Gateway. */
 export function spawnWithInheritedOomScore(
   command: string,
   args: string[],
@@ -129,14 +121,11 @@ export function spawnWithInheritedOomScore(
     return spawn(command, args, options);
   }
   try {
-    // No await: only this fork inherits the raised score, including its earliest descendants.
     return spawn(args[2], args.slice(3), options);
   } finally {
     try {
-      // Linux permits restoring the inherited minimum without CAP_SYS_RESOURCE.
       fs.writeSync(scoreFd, original, 0, "utf8");
     } catch {
-      // Preserve the child handle so its owner can still supervise and clean it up.
       process.emitWarning("Could not restore spawn owner's Linux OOM score");
     } finally {
       fs.closeSync(scoreFd);

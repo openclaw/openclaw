@@ -156,7 +156,6 @@ describe("runBtwSideQuestion", () => {
     expect(payload.tools).toEqual([{ type: "web_search" }]);
   });
 
-  // The built-in runtime's fork prepares nothing here; `runSessionFork` owns its authority.
   it("rejects withdrawn source access after codex preparation before dispatch", async () => {
     let current = true;
     const hook = btw.registerCodexSideQuestionHarness();

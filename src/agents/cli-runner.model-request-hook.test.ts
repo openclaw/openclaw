@@ -1,4 +1,3 @@
-/** Proves before_model_request gates the text OpenClaw hands to CLI runtimes. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getGlobalHookRunner,

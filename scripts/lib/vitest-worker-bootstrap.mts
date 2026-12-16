@@ -1,8 +1,6 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
-// Private argv keeps the generation out of config hashes and inherited Node
-// preloads. The project runner or Vitest still parses its original CLI arguments.
 if (import.meta.main) {
   void (async () => {
     try {

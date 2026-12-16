@@ -321,7 +321,6 @@ function createFallbackOnlyRun() {
   });
 }
 
-// Reported Anthropic/OpenAI-compatible insufficient_quota payload under HTTP 400.
 const INSUFFICIENT_QUOTA_PAYLOAD =
   '{"type":"error","error":{"type":"insufficient_quota","message":"Your account has insufficient quota balance to run this request."}}';
 
@@ -506,8 +505,6 @@ describe("runWithModelFallback", () => {
     },
   );
 
-  // Transport harnesses preserve provider ceiling figures only in rawError after replacing
-  // the visible message with context-overflow copy.
   const GROQ_REQUEST_CEILING_413 =
     "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
     "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +

@@ -363,7 +363,6 @@ it.each<[retry.RetryOptions | number, number | undefined, number]>([
   const configured = typeof options === "number" ? options : { ...options, onRetry };
   const result = retry.createRetryRunner()(operation, configured, initialDelay);
   expect(operation).toHaveBeenCalledOnce();
-  // One millisecond short must never start the retry, even across native timer chunks.
   await vi.advanceTimersByTimeAsync(Math.max(0, total - 1));
   expect(operation).toHaveBeenCalledTimes(total > 0 ? 1 : 2);
   await vi.advanceTimersByTimeAsync(total === 0 ? 0 : 1);

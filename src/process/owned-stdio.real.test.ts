@@ -61,8 +61,6 @@ it.skipIf(windows)(
         }
         return write(chunk, encoding, callback);
       });
-      // Observe the real root's exit before the host publishes it to consumers.
-      // Only write delivery is faulted; receipt, lineage and OS exit remain native.
       readLines(control, (line) => {
         const message: unknown = JSON.parse(line);
         if (isRecord(message) && message.type === "root-result") {

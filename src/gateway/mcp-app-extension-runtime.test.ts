@@ -284,7 +284,6 @@ describe("cold App request admission", () => {
   });
   it("keeps a retained App valid after ordinary turn observations", async () => {
     const active = await prepareMcpAppExtensionRuntime(options());
-    // Use a fresh view borrow, independent of the completed setup lifetime.
     accessController = new AbortController();
     const view = active.retainViewAuthority([]);
     entry = { ...entry, agentHarnessId: "previous-harness" };

@@ -289,8 +289,6 @@ suite.define(() => {
           const key = await waitForWatchedSessionKey(gateway);
           await gateway.waitForRequest("sessions.github.options");
           await gateway.waitForRequest("sessions.diff");
-          // The Gateway omits branch publication facts when this checkout already
-          // has a live PR, including a PR whose base is the fork's parent.
           await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
             sessions: {
               [key]: {
@@ -418,7 +416,6 @@ suite.define(() => {
       expect((await reads())[3]?.params).not.toHaveProperty("summaryOnly");
       await expect.poll(() => review.getAttribute("aria-busy")).toBe("true");
 
-      // The older summary cannot complete Review or replace its retained counts.
       await gateway.resolveDeferred("sessions.diff", result(310, 72), { match: summaryMatch });
       await expect.poll(() => review.getAttribute("aria-busy")).toBe("true");
       expect(await action.textContent()).toContain("+248");

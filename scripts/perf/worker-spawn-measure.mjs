@@ -1,19 +1,3 @@
-// Cold worker imports and first tasks, with TypeScript compilation prepared outside measurement.
-// node --import ./scripts/tsx.mjs scripts/perf/worker-spawn-measure.mjs --output .local/spawn/head.json --samples 10
-// Add --baseline-dir .local/spawn/base (a partial tree of original source files) for a baseline arm.
-// --built --build-dir <checkout> measures shipped dist without a TypeScript loader in workers.
-// --worker <name> selects one owner. --compare-build-dir <base> alternates base/candidate
-// order per sample against --build-dir <candidate>, reporting both arms for each worker.
-// --prewarm-history measures foreground transcript workers' eager presentation imports.
-// --transcript-task prewarm includes explicit history presentation preparation in the first task.
-// Example: node --import ./scripts/tsx.mjs scripts/perf/worker-spawn-measure.mjs --built --build-dir . --samples 5 --output .local/spawn/built.json
-// Run arms in alternating order. Every sample owns a fresh isolate; one unmeasured preparation
-// isolate per owner caches transpiled source bytes in source mode. Built mode uses the shipped
-// chunk graph. Neither mode is a full Gateway load test. Census excludes this benchmark module.
-// State-read uses its admit handshake without opening a DB; transcript resolves an explicit
-// agent path. Git reads a real synthetic repository; Code Mode evaluates an arithmetic cell.
-// Catalog decodes 16 rows with 64 KiB previews (~1 MiB), beyond its owner's inline threshold.
-// Counters are exact isolate allocation/thread CPU (Node 26.12+), not process RSS or host CPU.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -139,7 +123,6 @@ if (!isMainThread) {
         ...delta(taskStart),
         ...(!workerData.built ? { loadedModules: loaded.size } : {}),
       };
-      // Census runs only after both measured intervals, so debugger allocations do not enter them.
       const inspector = new Session();
       inspector.connect();
       await inspector.post("HeapProfiler.collectGarbage");
@@ -213,9 +196,7 @@ if (!isMainThread) {
     "--transcript-task prewarm requires --worker session-transcript",
   );
   const baselineDir = values["baseline-dir"] && path.resolve(values["baseline-dir"]);
-  // Keep this parent-only directory walker outside the measured worker import graph.
   const { listDirectoryTreeStrictSync } = await import("../../src/infra/directory-walk.js");
-  // Resolve overlays before preparation; measured workers only read compiled cache files.
   const baselineFiles = baselineDir
     ? Object.fromEntries(
         listDirectoryTreeStrictSync(baselineDir)
@@ -450,7 +431,6 @@ if (!isMainThread) {
   let reconcile;
   async function run(name, cache, prepare, releaseTask, selectedBuildRoot = buildRoot) {
     if (name === "session-transcript-reconcile" && !releaseTask) {
-      // Use the real lifecycle owner; fixture creation and admission are outside measurement.
       Object.assign(process.env, environment);
       reconcile ??= await Promise.all([
         import("../../src/state/openclaw-agent-db-lease.js"),
@@ -496,7 +476,7 @@ if (!isMainThread) {
           );
           return result;
         },
-        async () => {}, // run() always joins the worker in its finally block.
+        async () => {},
         "reconciliation",
       );
     }

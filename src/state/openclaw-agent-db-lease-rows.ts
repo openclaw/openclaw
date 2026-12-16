@@ -37,7 +37,6 @@ export function clearAgentDatabaseLeaseVerifications(
   }
 }
 
-/** The caller owns the original shared transaction and has joined the exact native Worker exit. */
 export function releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
   database: EngineConnection,
   receipt: AgentLeaseRowIdentity,

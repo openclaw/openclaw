@@ -61,7 +61,6 @@ const skipBroker = process.platform === "win32";
 it.skipIf(skipBroker)(
   "reuses the Gateway reader through detached observations and retained-state restart",
   async () => {
-    // Hold native notifications so only explicit and recovery reads drive this transport proof.
     vi.spyOn(directoryWatch, "watchDirectory").mockImplementation(() =>
       Object.assign(new EventEmitter(), { close() {} }),
     );
@@ -88,7 +87,6 @@ it.skipIf(skipBroker)(
       if (observed.length === 2) {
         fallbackObserved.resolve();
       }
-      // Credential publication can replace the observation's refresh callback.
       refresh = () => read(source, "canonical");
     };
     try {
@@ -102,7 +100,6 @@ it.skipIf(skipBroker)(
         .prepare("UPDATE auth_profile_state SET state_json = ?")
         .run('{"lastGood":{"fixture":"fixture-next"}}');
       await runInDetachedAsyncContext(refreshAuthProfileFileState);
-      // Exercise the next wall-clock recovery boundary without racing the explicit refreshes.
       await vi.advanceTimersByTimeAsync(1);
       await fallbackObserved.promise;
       const rotated = { ...store, profiles: {} };
@@ -545,7 +542,6 @@ describe.each([
         if (broker) {
           const brokerSpawn = broker.spawn.bind(broker);
           vi.spyOn(broker, "spawn").mockImplementation((...args) => observe(brokerSpawn(...args)));
-          // A previous generation's cleanup error must not poison a new native exit.
           vi.spyOn(broker, "waitForCleanup").mockRejectedValue(
             new Error("prior broker generation cleanup failed"),
           );

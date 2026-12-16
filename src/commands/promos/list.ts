@@ -27,8 +27,6 @@ export async function promosListCommand(opts: { json?: boolean }, runtime: Runti
     runtime.log("No active promotions right now.");
     return;
   }
-  // Promotion text is remote content; strip control sequences before it can
-  // reach an interactive terminal.
   const safe = sanitizeTerminalText;
   for (const promotion of promotions) {
     const sponsor = promotion.sponsor ? ` — ${safe(promotion.sponsor)}` : "";

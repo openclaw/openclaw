@@ -26,7 +26,6 @@ import type { PluginCompatRecord } from "./types.js";
 import { WEB_SEARCH_PROVIDER_LIST_COMPAT_RECORD } from "./web-search-provider-list-record.js";
 import { WORKSPACE_MUTATION_GUARD_COMPAT_RECORD } from "./workspace-mutation-guard.js";
 
-// Preserve the finite code union without publishing literal migration metadata through its type.
 function defineCompatRecords<const Code extends string>(
   records: readonly PluginCompatRecord<Code>[],
 ): readonly PluginCompatRecord<Code>[] {
@@ -360,7 +359,6 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   }),
   sdkCompatRecord("removed-skill-proposal-hooks", {
     status: "removed",
-    // Removal landed 2026-10-08; the prior day was the final compatibility day.
     removeAfter: "2026-10-07",
     docsPath: "/plugins/sdk-migration/removed-surfaces#skill-workshop-proposal-hooks",
     surfaces: [

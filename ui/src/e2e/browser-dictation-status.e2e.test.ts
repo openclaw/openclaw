@@ -189,16 +189,16 @@ async function exercisePhoneRecording(
     await stop.tap();
     await close();
     await mic.waitFor();
-    await gateway.deferNext("chat.abort");
+    await gateway.deferNext("sessions.abort");
     await abort.tap();
-    await gateway.waitForRequest("chat.abort");
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
+    await gateway.waitForRequest("sessions.abort");
+    expect(await gateway.getRequests("sessions.abort")).toHaveLength(1);
     expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await mic.focus();
     const micNode = (await mic.elementHandle())!;
-    await gateway.resolveDeferred("chat.abort");
+    await gateway.resolveDeferred("sessions.abort");
     await gateway.emitGatewayEvent("chat", {
       runId: "review-run",
       sessionKey: "agent:main:main",
@@ -300,7 +300,7 @@ async function exercisePhoneRecording(
   });
   await expectDraft(textarea, "");
   expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-  expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+  expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
 }
 
 suite.define(() => {
@@ -451,8 +451,6 @@ suite.define(() => {
     "keeps native microphone capture across background events in %s",
     (route) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        // Keep native getUserMedia/AudioContext: this checks that audio still reaches
-        // the Gateway boundary, not just that the listening label remains painted.
         const gateway = await installMockGateway(page, {
           methodResponses: createDictationMethodResponses(),
         });
@@ -469,8 +467,6 @@ suite.define(() => {
           });
           document.dispatchEvent(new Event("visibilitychange"));
         });
-        // Headless Chromium cannot activate a different OS window; these are
-        // explicit platform-event fixtures, not a real window/tab-switch claim.
         await captureComposer(page, `dictation-background-${route}.png`);
         expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);
         const appended = (await gateway.getRequests("talk.session.appendAudio")).length;
@@ -520,7 +516,6 @@ suite.define(() => {
       await admit();
       await emit("Guest dictation stays in this draft.");
       await expectDraft(textarea, "Guest dictation stays in this draft.");
-      // The listening status shares the button row, so the draft does not move.
       await page.locator(".agent-chat__dictation-phase--listening").waitFor();
       expect(await composerHeight()).toBe(idleHeight);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -630,7 +625,6 @@ suite.define(() => {
             const phase = composer.locator(".agent-chat__dictation-phase");
             const stop = composer.getByRole("button", { name: "Stop and keep text" });
             const send = composer.getByRole("button", { name: "Send", exact: true });
-            // Phones drop the label; the timeline alone shows listening.
             await expect.poll(() => phase.isVisible()).toBe(false);
             await expect
               .poll(() => phase.textContent().then((text) => text?.trim()))
@@ -641,7 +635,6 @@ suite.define(() => {
             await expect.poll(() => send.isVisible()).toBe(true);
             await captureComposer(page, "dictation-status-actions.png");
             await captureVoiceProof(page, suite.artifactDir, "dictation-active");
-            // Observe controls in one frame while the dictation owner can republish.
             const layout = await composer.evaluate((element) => {
               const composerBox = element.getBoundingClientRect();
               const controls = [
@@ -685,7 +678,6 @@ suite.define(() => {
           const request = await gateway.waitForRequest("chat.send");
           expect(request.params).toMatchObject({ message: dictatedDraft });
           await expectDraft(textarea, "");
-          // The local user bubble acknowledges Send before the held Gateway ACK.
           await page.locator(".chat-bubble").getByText(dictatedDraft, { exact: true }).waitFor();
           await capture("dictation-send-pending");
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
@@ -862,8 +854,6 @@ suite.define(() => {
       await emit("", true);
       await expectDraft(textarea, "keep this draft discard this speech too");
       await captureComposer(page, "dictation-new-session-tooltip-preview.png");
-      // Clicking Dictate changes the hovered button into Stop; its hover hint
-      // can open while transcripts arrive. Establish which surface Escape owns.
       await textarea.hover();
       await textarea.focus();
       const openTooltips = page.locator("openclaw-tooltip .tooltip-surface[popover]:popover-open");
@@ -934,7 +924,6 @@ suite.define(() => {
           await admit();
           await button(page, "Stop and keep text").click();
           await gateway.waitForRequest("talk.session.close");
-          // Stop ends capture while the transcript is still pending, so the status stays.
           await expect.poll(() => shell.locator(".agent-chat__input--dictating").count()).toBe(0);
           const status = shell.locator(".agent-chat__dictation-status");
           await status.waitFor();
@@ -974,7 +963,6 @@ suite.define(() => {
       async ({ page }) => {
         const { textarea } = await openDictation(page, { route: "new" });
         await textarea.waitFor();
-        // A pending browser permission prompt keeps microphone acquisition open.
         await page.evaluate(() =>
           Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
             configurable: true,
@@ -996,7 +984,6 @@ suite.define(() => {
         );
         await captureComposer(page, "dictation-permission-hint-narrow.png");
         expect(clipped).toBe(false);
-        // While the microphone opens, a highlight sweeps across the resting dots.
         const starting = page.locator('.agent-chat__voice-activity[data-status="connecting"]');
         const highlight = () =>
           starting.evaluate((element) => getComputedStyle(element, "::after").maskPosition);

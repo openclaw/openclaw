@@ -73,7 +73,6 @@ function holdClick(options: Partial<Parameters<typeof mod.clickViaPlaywright>[0]
 }
 async function settle<T>(run: () => Promise<T>): Promise<T> {
   return await withFakeTimers(async () => {
-    // Handle rejection before advancing timers, including when a frame is denied early.
     const result = run().then(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ ok: false as const, error }),

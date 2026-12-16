@@ -116,7 +116,6 @@ describe("sandbox exec-server client lifetime", () => {
         result.chunks?.map(({ chunk }) => Buffer.from(chunk, "base64").toString()).join(""),
       ).toBe("retained output");
       await releaseCodexSandboxExecServerEnvironment(successor, second);
-      // Logical close starts shutdown; only physical exit retires the endpoint.
       owner.client.close();
       await expect(rpc(socket, "environment/status", {})).resolves.toEqual({ status: "ready" });
       const closed = waitForSocketClose(socket);
@@ -225,7 +224,6 @@ describe("sandbox exec-server client lifetime", () => {
       try {
         if (outcome === "registration failure") {
           await expect(acquire()).rejects.toThrow("registration failed");
-          // A failed response does not prove Codex discarded the registration.
           expect(retained.size).toBe(1);
           const socket = await openSocket(owner.url());
           socket.close();

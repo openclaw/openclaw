@@ -53,7 +53,6 @@ function resolveExplicitProfile(
   return { profileId, source: agent !== undefined ? "agent-explicit" : "defaults-explicit" };
 }
 
-/** Validate owner settings once and enforce requirements on the selected profile. */
 export function prepareOpenClawModelProfiles(
   registry: unknown,
   options: {
@@ -105,8 +104,6 @@ export function prepareOpenClawModelProfiles(
     });
 
     for (const owner of resolved.requiredOwners) {
-      // Optional embedded settings can travel with a portable profile. Requiring
-      // that owner still requires a consumer that implements its settings.
       if (
         owner.namespace !== PROFILE_OWNER_NAMESPACE ||
         owner.schemaVersion !== 1 ||
@@ -124,7 +121,6 @@ export function prepareOpenClawModelProfiles(
       }
     }
 
-    // Only the selected route can attest to portable task requirements.
     const requirements = resolved.common?.behavior?.chat?.requirements;
     if (requirements !== undefined && selection?.supportsRequirements?.(requirements) !== true) {
       throw new Error(

@@ -98,7 +98,6 @@ describe("WorkboardView", () => {
 
       vi.useFakeTimers();
       try {
-        // Reject the newer write first. Only the failed row should revert.
         secondReceipt.reject(new Error("Card change rejected"));
         await afterWorkboardUpdate(() =>
           expectRows(visible, "newer write rejected, earlier write still pending"),
@@ -422,7 +421,6 @@ describe("WorkboardView", () => {
         }
       }
       await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-      // Refresh while processing the first card must not replace the observed revision.
       setWorkboardCards(state, [first, newer]);
       pending.resolve(
         action === "delete"

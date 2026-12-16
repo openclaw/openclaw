@@ -1,4 +1,3 @@
-// Scope selection for CLI Gateway calls whose scopes were derived from the method.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readPairingConnectErrorDetails } from "../../packages/gateway-protocol/src/connect-error-details.js";
@@ -15,7 +14,6 @@ import {
 export async function resolveDefaultCliScopes(
   opts: CallGatewayBaseOptions,
 ): Promise<OperatorScope[]> {
-  // Unlike sessions.create cwd containment, this CLI-only requirement is known before connect.
   if (opts.method === "agent" && isRecord(opts.params) && opts.params.inputProvenance != null) {
     return [ADMIN_SCOPE];
   }
@@ -64,15 +62,9 @@ async function fitScopesToGrant(
   });
 }
 
-/**
- * A device paired with only session scopes (a team guest) is served session
- * methods through their session-scoped alternative. Requesting the general
- * scope instead would make the Gateway file a scope-upgrade request.
- */
 export async function fitScopesToStoredDeviceGrant(params: {
   opts: CallGatewayBaseOptions;
   scopes: OperatorScope[] | undefined;
-  /** Explicit scopes, stored-auth calls and shared secrets keep their request. */
   keepRequest: boolean;
   loadGrant: () => Promise<DeviceAuthEntry | null>;
 }): Promise<OperatorScope[] | undefined> {
@@ -84,24 +76,15 @@ export async function fitScopesToStoredDeviceGrant(params: {
   return grantedScopes?.length ? await fitScopesToGrant(opts, scopes, grantedScopes) : scopes;
 }
 
-/** One retry after a structured, pre-mutation scope refusal. */
 export async function resolveCliScopeRetry(params: {
   opts: CallGatewayBaseOptions;
   scopes: OperatorScope[];
   error: unknown;
 }): Promise<{ opts: CallGatewayBaseOptions; scopes: OperatorScope[] } | undefined> {
   const { opts } = params;
-  // sessions.create checks filesystem-backed cwd containment before mutation.
-  // Retry only that structured escalation on an admin connection.
   if (shouldEscalateSessionCreateCwdScope(params)) {
     return { opts, scopes: [ADMIN_SCOPE] };
   }
-  // A device approved before it ever connected has no stored grant, so its
-  // first request can exceed it. The scope-upgrade refusal reports the approved
-  // scopes; when they serve this method through its session scope, retry with
-  // that grant. The retry keeps the caller's storage mode: a read-only call
-  // stores no device token, so it is refused again until a writable client
-  // stores the grant.
   const pairing = readPairingConnectErrorDetails(
     isRecord(params.error) ? params.error.details : undefined,
   );

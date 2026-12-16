@@ -1,5 +1,3 @@
-// Preemptive compaction tests cover token-pressure estimates before prompt
-// submission and the route chosen to compact, truncate, or proceed.
 import type { ToolResultMessage } from "@openclaw/llm-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -18,8 +16,6 @@ let shouldPreemptivelyCompactBeforePrompt: typeof import("./preemptive-compactio
 let resolveProjectedRequestPressure: typeof import("./preemptive-compaction.js").resolveProjectedRequestPressure;
 
 beforeAll(async () => {
-  // Import after the session-token mock is installed so token estimates match
-  // the runtime environment these helpers protect.
   vi.resetModules();
   ({
     estimateLlmBoundaryTokenPressure,
@@ -107,8 +103,6 @@ function makeToolResultMessage(...texts: string[]): ToolResultMessage {
 }
 
 function makeJsonToolResultMessage(payload: unknown): AgentMessage {
-  // JSON tool results reach providers through rendered boundary payloads; this
-  // fixture proves estimates count object payloads, not just text blocks.
   return {
     role: "toolResult",
     toolCallId: `call_${timestamp}`,
@@ -145,7 +139,6 @@ describe("preemptive-compaction", () => {
       imageTokenProfile: "openai-astra-patches",
     });
     const screenshot = makeToolResultMessage();
-    // The PNG IHDR describes 1200 x 745 pixels, independent of compressed byte count.
     screenshot.content.push({
       type: "image",
       mimeType: "image/png",
@@ -203,7 +196,6 @@ describe("preemptive-compaction", () => {
       contextTokenBudget: 110_000,
       reserveTokens: 0,
     });
-    // gpt-tokenizer 3.4.0/o200k_base: 57,572 schema tokens and 4,941 system tokens.
     expect(projected.estimatedPromptTokens).toBeGreaterThanOrEqual(62_513);
     expect(projected.route).toBe("fits");
     expect(preflight.route).toBe("fits");
@@ -215,8 +207,6 @@ describe("preemptive-compaction", () => {
   ] as const)(
     "admits prose but protects dense pending data: %s",
     (pattern, measuredTokens, fits) => {
-      // gpt-4.1-mini input counts from the real Responses serializer, with a
-      // 107-token prior response and five 16,031-character synthetic result blocks.
       const text = pattern.repeat(Math.ceil(16_031 / pattern.length)).slice(0, 16_031);
       const decision = resolveProjectedRequestPressure({
         context: { messages: [makeToolResultMessage(...Array<string>(5).fill(text))] },
@@ -230,7 +220,6 @@ describe("preemptive-compaction", () => {
   );
 
   it("rejects short-key JSON that exceeds the measured provider window", () => {
-    // Real Responses input count: 26,806 tokens, versus 114 with an empty result.
     const text = '{"id":123,"ok":false,"path":"src/a.ts","value":[1,2,3]}\n'
       .repeat(1300)
       .slice(0, 65_000);
@@ -264,7 +253,6 @@ describe("preemptive-compaction", () => {
       route: "compact_only",
       toolResultReducibleChars: 0,
     });
-    // The request estimator adds 12 framing tokens, with the estimator margin, to the anchor.
     expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_015, 1_015]);
   });
 
@@ -441,8 +429,6 @@ describe("preemptive-compaction", () => {
   });
 
   it("uses rendered LLM-boundary pressure when the runtime owns the final payload shape", () => {
-    // Runtime renderers can add large provider-facing payloads after transcript
-    // assembly, so the precheck must prefer that boundary estimate when present.
     const renderedPrompt = "x".repeat(60_000);
     const estimatedPromptTokens = estimateRenderedLlmBoundaryTokenPressure({
       systemPrompt: "sys",
@@ -481,7 +467,6 @@ describe("preemptive-compaction", () => {
       prompt: "continue",
     });
 
-    // The bodies alone contain 180k characters, beyond this 40k-token window.
     expect(estimatedPromptTokens).toBeGreaterThan(40_000);
 
     const result = shouldPreemptivelyCompactBeforePrompt({
@@ -581,7 +566,6 @@ describe("preemptive-compaction", () => {
       })),
     );
 
-    // gpt-tokenizer 3.4.0/o200k_base counts 317,977 tokens for this dense catalog.
     expect(toolSchemaTokens).toBeGreaterThanOrEqual(317_977);
     expect(toolSchemaTokens).toBeGreaterThan(contextTokenBudget - reserveTokens);
 
@@ -601,10 +585,6 @@ describe("preemptive-compaction", () => {
   });
 
   it("does not double-count tool schema tokens when a provider boundary is available", () => {
-    // The provider boundary totalTokens already includes the tool schemas from
-    // its request. Adding toolSchemaTokens again would over-count an unchanged
-    // catalog. This test verifies the fix: when a provider boundary exists,
-    // toolSchemaTokens are not added on top of the boundary total.
     const providerTotal = 100_000;
     const messages = [
       makeProviderAssistant({ promptTokens: 80_000, totalTokens: providerTotal }),
@@ -631,7 +611,6 @@ describe("preemptive-compaction", () => {
       toolSchemaTokens,
     });
 
-    // With a provider boundary, tool schema tokens must not inflate the estimate.
     expect(withToolSchema.estimatedPromptTokens).toBe(withoutToolSchema.estimatedPromptTokens);
     expect(withToolSchema.pressureSource).toBe("provider_context_usage");
   });

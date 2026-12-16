@@ -290,7 +290,6 @@ it("submits the channel ID from a single-choice picker", async () => {
     container.querySelector<HTMLElement>("openclaw-select-picker")!,
     "discord",
   );
-  // Choosing only moves the selection, so keeping the preselected choice is an equal path.
   expect(answer).not.toHaveBeenCalled();
   container.querySelector<HTMLButtonElement>(".channels-wizard__footer button")!.click();
   expect(answer).toHaveBeenCalledExactlyOnceWith("discord");

@@ -87,6 +87,7 @@ Before streaming, an admitted run records its durable `activeWriterRunId` claim.
 - Embedded global, plugin, and project settings are prepared once per session and reused across turns. Config or plugin changes, workspace or agent-directory changes, and session reset refresh that snapshot. Direct edits to `settings.json` take effect in a new or reset session. Authentication and model runtimes remain outside this settings cache; model-specific compaction limits and attempt-local settings remain fresh for each turn.
 - Bootstrap/context files are resolved and injected into the system prompt.
 - The session transcript target and writer claim are prepared before streaming starts. Later rewrites, compaction, and truncation use the same in-transaction writer-claim fence.
+- If a config, plugin, or account change publishes a new model runtime while a turn's first attempt is still preparing, before any model request, the turn prepares again against the published runtime and sends the same turn. This includes subagent completion turns. The same bound of two refreshes per turn applies as for a runtime replaced mid-turn; after that the turn fails with the publication error. A retry later in the turn, or a turn that continues an earlier one, keeps its existing handling.
 
 ## Prompt assembly
 
@@ -175,7 +176,7 @@ Final payloads are assembled from assistant text (plus optional reasoning), inli
 - Terminal producers recognize only a whole final that trims to uppercase `NO_REPLY`, record the terminal reply fact, and remove silent model text before delivery. Consumers forward prepared payloads without parsing the text again.
 - Messaging tool duplicates are removed from the final payload list.
 - A confirmed final messaging-tool reply to the current source remains completion evidence across provider retries. Progress-only, failed, partial, dry-run, and other-destination sends do not satisfy that requirement. A newly accepted steered input needs its own answer.
-- A fallback tool error warning appears only when a run ends with a tool failure and would otherwise leave the user with no reply. This guard is not configurable; a user-facing reply, including one already delivered by a messaging tool, prevents the warning.
+- A fallback tool error warning appears only when a run ends with a tool failure and would otherwise leave the user with no reply. This guard is not configurable; a user-facing reply, including one already delivered by a messaging tool, prevents the warning. On completed interactive ACP turns, an explicit `NO_REPLY` stays silent after a failed tool, even after a reaction or progress message. The ACP harness still generates a failure explanation for an empty final, or for `NO_REPLY` after a non-final send on scheduled or cancelled turns. That explanation may not reach the channel.
 
 Embedded harnesses with Decision assistance enabled and a configured
 [Decision Model](/concepts/decision-models#group-participation) assess unmentioned

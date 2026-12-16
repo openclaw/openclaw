@@ -19,7 +19,6 @@ type WorkerReply =
   | { type: "exit"; code: number | null; signal: NodeJS.Signals | null }
   | { type: "error"; error: NodeJS.ErrnoException & { message: string } };
 
-/** Native process facts plus bounded stdio streams; the Worker is not the process. */
 export type CodexStdioChild = EventEmitter & {
   stdin: Writable;
   stdout: Readable;
@@ -39,8 +38,6 @@ export function spawnCodexStdio(
 ): CodexStdioChild {
   const url = resolveRuntimeWorkerUrl(codexStdioWorkerEntrypoint);
   const worker = createCpuTrackedWorker(url, {
-    // The worker imports only built-ins; supported Node and Bun run its source
-    // TypeScript directly, without inheriting the host's CLI preloads.
     execArgv: [],
     stdin: true,
     stdout: true,
@@ -74,7 +71,6 @@ export function spawnCodexStdio(
   worker.on("message", (message: WorkerReply) => {
     switch (message.type) {
       case "ready":
-        // Worker startup can await filesystem I/O; admission belongs to the live caller.
         void Promise.resolve()
           .then(() => assertCurrent?.())
           .then(() =>
@@ -96,7 +92,6 @@ export function spawnCodexStdio(
         child.exitCode = message.code;
         child.signalCode = message.signal;
         child.emit("exit", message.code, message.signal);
-        // Match ChildProcess's exit drain, including pipes without active readers.
         process.nextTick(() => {
           child.stdout.resume();
           child.stderr.resume();

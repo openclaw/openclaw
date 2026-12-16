@@ -51,8 +51,6 @@ export function createCodexAttemptNotificationController(
   const pendingNativeCommandItems = new Set<string>();
   let nativeItemsCompletion: ReturnType<typeof createDeferred<void>> | undefined;
   const waitForNativeTerminalItems = async (signal: AbortSignal) => {
-    // Exited commands disappear from native inventory before their final item arrives.
-    // Receipt-owned command facts exclude older turns and withheld dynamic replies.
     if (pendingNativeCommandItems.size === 0) {
       return;
     }
@@ -80,8 +78,6 @@ export function createCodexAttemptNotificationController(
       (state.timeout || state.localCompletionRequested) &&
       completedTurn?.status === "interrupted"
     ) {
-      // Cleanup's interrupt confirms stop; it cannot replace the result or
-      // usage already owned by an execution deadline or terminal tool.
       completeTurn();
       return;
     }
@@ -106,8 +102,6 @@ export function createCodexAttemptNotificationController(
               turnId,
               callId: item.id,
             });
-            // Codex emits these fields after accepting the response; decode failures
-            // instead complete with a replacement error. A pipe write is not acceptance.
             if (
               response &&
               !state.projectionClosed &&
@@ -121,8 +115,6 @@ export function createCodexAttemptNotificationController(
           }
           if (item?.type === "userMessage" && typeof item.clientId === "string") {
             if (steeringQueueRef.current?.confirmConsumed(item.clientId)) {
-              // A confirmed steer starts a new input's answer. Historical send
-              // receipts remain intact; only the current answer's suppression ends.
               attemptTools.toolBridge.telemetry.finalSourceReplyDelivered = undefined;
             }
           }
@@ -200,8 +192,6 @@ export function createCodexAttemptNotificationController(
         nativeItemsCompletion = undefined;
       }
       if (completedTurn) {
-        // App-server collapses abort reasons; the marker preserves explicit
-        // native user interruption without treating marker text as terminal.
         if (completedTurn.status === "interrupted" && state.sawCodexInterruptMarker) {
           projector.markAborted();
         }
@@ -247,7 +237,6 @@ export function createCodexAttemptNotificationController(
       deadlines.beginSettlement(receivedAtMs);
     }
     if (scope.turnId === turnId) {
-      // Admission observes receipts before queued projection or concurrent tool responses.
       recordModelResponseNotification(notification);
       const modelToolCallId = readRawResponseToolCallId(notification);
       if (modelToolCallId) {
@@ -258,7 +247,6 @@ export function createCodexAttemptNotificationController(
         pendingNativeCommandItems.add(nativeItem.id);
       }
       if (nativeItem?.type === "webSearch") {
-        // Native result provenance must survive an abandoned transcript projection.
         projector.settlement.turnTainted ||= notification.method === "item/completed";
         projector.recordNativeToolOutcome(nativeItem);
       }

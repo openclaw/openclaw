@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-/**
- * Copies the unpacked OpenClaw Chrome extension into the browser plugin dist so
- * `openclaw browser extension path` resolves a stable location for
- * chrome://extensions "Load unpacked".
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,8 +32,6 @@ async function main() {
   }
   await fs.rm(outDir, { recursive: true, force: true });
   await fs.mkdir(path.dirname(outDir), { recursive: true });
-  // Ship only the runtime extension: Chrome loads plain JavaScript, so every
-  // colocated TypeScript file (tests, helpers, declarations) stays out.
   await fs.cp(srcDir, outDir, {
     recursive: true,
     filter: (source) =>

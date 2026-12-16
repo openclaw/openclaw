@@ -203,8 +203,6 @@ export function readRelatedProcessDiagnostics(
       matching.map((entry) => entry[key]).filter((pid): pid is number => typeof pid === "number"),
     );
   const matchingPids = ids("ProcessId");
-  // Anchors and console hosts need not carry fixture paths in argv. Expand only
-  // descendants of matching processes; context parents must not admit unrelated siblings.
   let descendantsAdded: boolean;
   do {
     descendantsAdded = false;
@@ -354,12 +352,9 @@ function assertLeastPrivilegeTask(params: {
 }): void {
   expect(params.principal.runLevel).toBe(TASK_RUNLEVEL_LEAST_PRIVILEGE);
   const exportedRunLevel = params.taskXml.match(/<RunLevel>([^<]+)<\/RunLevel>/u)?.[1];
-  // Task Scheduler may omit the default LeastPrivilege node when exporting XML.
-  // If present, it must agree with the effective COM principal checked above.
   expect(exportedRunLevel === undefined || exportedRunLevel === "LeastPrivilege").toBe(true);
 }
 
-/** Wait for the service owner to report the expected native runtime and identity. */
 export async function waitForRuntimeStatus(
   readRuntime: () => Promise<GatewayServiceRuntime>,
   expected: "running" | "stopped",
@@ -381,7 +376,6 @@ export async function waitForRuntimeStatus(
   );
 }
 
-/** Wait for Scheduler to record the completed native invocation and exit code. */
 export async function waitForCompletedScheduledTaskRun(
   taskName: string,
   exitCode: number,
@@ -493,7 +487,6 @@ export async function writeFailureDiagnostics(params: {
   rootDir: string;
   serviceOutput: string;
 }): Promise<void> {
-  // Keep the pre-stop ownership/identity census even when extinction fails.
   for (const capture of [
     params.externalStop?.before,
     params.externalStop?.failure?.processCapture,

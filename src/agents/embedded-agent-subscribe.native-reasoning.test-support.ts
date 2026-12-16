@@ -14,7 +14,6 @@ export const NATIVE_REASONING_BENCH_PREFIX = "REASONING_BENCH:";
 export async function measureNativeReasoningSubscription(
   options: { signal?: AbortSignal; runId?: string } = {},
 ) {
-  // Distinct lines: the stream owner's repetition guard stops a repeated block.
   const chunks = Array.from(
     { length: 4096 },
     (_, index) =>

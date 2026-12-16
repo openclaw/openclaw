@@ -1,4 +1,3 @@
-// This client-only card uses the signals export to keep its deferred runtime lazy.
 import { createDeferred } from "@solidjs/signals";
 import { createMemo, createSignal, isPending, Loading, onSettled, Show } from "solid-js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
@@ -44,7 +43,6 @@ type CardPresentation = Pick<
 type CardStatus = CardPresentation & {
   installed: boolean;
   canInstall: boolean;
-  /** Official plugins install from this card; the plugin page installs every other one. */
   install?: PluginInstallRequest;
   restricted: boolean;
   disabled: boolean;
@@ -55,7 +53,6 @@ type StatusRead =
   | { status: "ready"; result: CardStatus }
   | { status: "failed"; error: unknown };
 
-/** Catalog owners authorize status; icon controllers own their object URLs through disposal. */
 export function ChatClawHubCardBody(
   props: ChatClawHubCardProps & { onOpenListing: (install?: boolean) => void },
 ) {
@@ -64,7 +61,6 @@ export function ChatClawHubCardBody(
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const notify = () => active && setRevision((value) => value + 1);
   const [statusRequest, setStatusRequest] = createSignal<Promise<StatusRead>>();
-  // Admission stays synchronous; the deferred read lets existing artwork remain visible.
   const status = createDeferred<StatusRead>(() => statusRequest() ?? { status: "empty" });
   const statusPending = () => status().status === "empty" || isPending(() => status());
   const readyStatus = () => {
@@ -120,7 +116,6 @@ export function ChatClawHubCardBody(
       refresh: async () => {
         load(true);
       },
-      // Sign-out remains on the Manage page; this card only starts authorization.
       setMessage: () => {},
     },
   );
@@ -222,7 +217,6 @@ export function ChatClawHubCardBody(
               signal.throwIfAborted();
               const pluginId = plugin.local.installed ? plugin.local.pluginId : undefined;
               const admin = hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
-              // The plugin page owns sign-in; only offer it where that page can start it.
               const inspection =
                 pluginId && canCallGatewayMethod(snapshot, "mcp.authLogin", "operator.admin")
                   ? await client.request<PluginsInspectResult>(
@@ -248,9 +242,6 @@ export function ChatClawHubCardBody(
                   undefined,
                 restricted: !admin,
                 disabled: plugin.local.installed && plugin.local.state === "disabled",
-                // These are configured MCP server connections, not universal plugin accounts.
-                // A saved pending authorization may never finish, so it still needs sign-in.
-                // Only the wizard this card started shows that it is waiting.
                 connection: inspection?.mcpAuth?.length
                   ? inspection.mcpAuth.some((server) => server.state !== "authorized")
                     ? "sign-in"
@@ -320,7 +311,6 @@ export function ChatClawHubCardBody(
     }
   }
   onSettled(() => {
-    // Connection edges retire request generations and icon URLs before later replies arrive.
     const stop = subscribeClawHubCardUpdates(context.gateway, document, load);
     const stopInstallations = installations.subscribe(onInstallProgress);
     return () => {
@@ -386,7 +376,6 @@ export function ChatClawHubCardBody(
     if (step.type === "note") {
       return !step.externalUrl;
     }
-    // A callback-only handoff needs no dialog over the card's link. Keep codes and refusals visible.
     return !(
       step.type === "progress" &&
       step.executor === "gateway" &&
@@ -408,8 +397,6 @@ export function ChatClawHubCardBody(
     if (!scope || !id || installAdmission) {
       return;
     }
-    // The config queue admits the request later; a second click must not queue another.
-    // A click is the request: scrolling the card away does not withdraw it.
     installAdmission = true;
     const review = await installPluginFromChatCard(
       context,
@@ -455,7 +442,6 @@ export function ChatClawHubCardBody(
         ? t("chat.clawhub.readyToInstall")
         : t(result.restricted ? "chat.clawhub.permissionRequired" : "chat.clawhub.unavailable");
     }
-    // The Sign in button already says what is missing; the status only reports installation.
     return t(
       result.disabled
         ? "chat.clawhub.disabled"
@@ -509,7 +495,6 @@ export function ChatClawHubCardBody(
     }
     const progress = installProgress();
     const result = readyStatus();
-    // Only install from the current official listing. Activation and manual recovery stay on the page.
     const retryInstall = progress?.retry?.kind === "install";
     if (result?.install && online() && (!progress || retryInstall)) {
       void install(result.install);

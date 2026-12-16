@@ -47,6 +47,10 @@ describe("candidate-owned full release dispatch entry point", () => {
       "Pinned recovery unavailable: no publication_artifact_source_json",
     );
     expect(result.stderr).toContain("reuse_evidence alone");
+    expect(result.stdout).toContain(
+      "Evidence reuse preview: start fresh — no prior successful validation runs",
+    );
+    expect(f.readCalls(f.ghCallsPath).some((args) => args.includes("status=success"))).toBe(true);
     expect(dispatches(f)).toEqual([]);
   });
 
@@ -1118,6 +1122,23 @@ describe("candidate-owned full release dispatch entry point", () => {
     } finally {
       fixture.cleanup();
     }
+  });
+
+  it("rejects a stable notes baseline older than npm latest before admission", () => {
+    const f = createDispatchFixture({
+      candidateOwned: true,
+      npmLatest: "2026.7.10",
+      notesBaseline: "v2026.7.9",
+    });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
+    ]);
+    expectDispatchFailure(result, "The contribution record does not name v2026.7.10");
+    expect(dispatches(f)).toEqual([]);
   });
 
   it("refuses publish qualification when the candidate changelog thanks a bot", () => {

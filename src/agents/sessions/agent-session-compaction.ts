@@ -15,6 +15,7 @@ import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
+import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import {
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
@@ -56,10 +57,6 @@ import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
 import type { SettingsManager } from "./settings-manager.js";
 
-/**
- * The warm checkpoint request: the session's next prepared request plus `instruction` as one
- * appended user item. Resolves to the provider's reply, whatever its stop reason.
- */
 export type WarmCheckpointSummary = CheckpointRequest;
 
 const unselectedCheckpoint = {
@@ -68,8 +65,6 @@ const unselectedCheckpoint = {
 } as const;
 
 type CompactionReason = "manual" | "threshold";
-// onSummaryReady marks the end of summary generation; later waits are persistence, not summary.
-// itemId: a caller that already announced this compaction keeps one identity for events and entry.
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
   onSummaryReady?: () => void;
   itemId?: string;
@@ -85,7 +80,6 @@ export const agentSessionAutomaticCompaction: unique symbol = Symbol.for(
   "openclaw.agent-session.automatic-compaction",
 );
 
-/** Installs a synchronous callback for model-context replacement during compaction. */
 export const agentSessionSetContextReplacementHook: unique symbol = Symbol.for(
   "openclaw.agent-session.set-context-replacement-hook",
 );
@@ -97,7 +91,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     details?: unknown,
   ) => void;
   private assertContextReplacementActive?: () => void;
-  /** Every callable tool, deferred catalog entries included; see AgentSessionConfig. */
   private readonly callableToolNames?: ReadonlySet<string>;
 
   constructor(config: AgentSessionConfig) {
@@ -118,12 +111,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     super.dispose();
   }
 
-  /**
-   * Resolves to the committed compaction, or undefined when nothing was written. Without
-   * `summary` (a request over the window) the checkpoint comes from the cold variant. Each
-   * summary request, warm or cold, runs under `timeoutMs`. `precomputed` (an idle summary
-   * generated while the cache was warm) replaces generation only; everything else runs.
-   */
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
     options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: PromptCacheIdleCompaction },
@@ -131,10 +118,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     return await this.completeAutoCompaction({ summary, ...options });
   }
 
-  /**
-   * Manually compact the session context.
-   * Aborts current agent operation first.
-   */
   async compact(customInstructions?: string): Promise<CompactionResult> {
     return await this.runWithSessionWriteSettlement(async () => {
       const outcome = await this.compactWithSessionWriteSettlement(customInstructions);
@@ -334,7 +317,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     });
   }
 
-  /** Cancel in-progress compaction (manual or auto). */
   abortCompaction(): void {
     this.compactionAbortController?.abort();
     this.autoCompactionAbortController?.abort();
@@ -352,11 +334,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     pendingUserEntryId?: string;
     minimumTail?: true;
     onSummaryReady?: () => void;
-    /** Warm variant: the session's next request plus the instruction; absent runs cold only. */
     warmSummary?: WarmCheckpointSummary;
-    /** An idle summary generated earlier from this branch; generation is skipped. */
     precomputed?: PromptCacheIdleCompaction;
-    /** Deadline for each summary request; a timed-out request fails like any other reply. */
     summaryTimeoutMs?: number;
   }): Promise<CompactionWorkOutcome> {
     const isManual = options.mode === "manual";
@@ -395,8 +374,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const { requestBudget, pendingEntryIndex, requestTokenLimit, preparation, projectReplacement } =
       prepared;
-    // Manual compaction keeps its own cut, but its summary replaces history for the next request,
-    // so the checkpoint and its quotes still fit what the model window leaves after the kept tail.
     const windowBudget =
       preparation.summaryTokenBudget === undefined ? this.modelWindowRequestBudget() : undefined;
     if (windowBudget) {
@@ -414,19 +391,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
     const timeoutMs = options.summaryTimeoutMs;
-    // Each streamed event resets one request's timeout; every request, regeneration and cold
-    // retry of this compaction shares one ceiling.
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
-    const bound = (request: CheckpointRequest): CheckpointRequest =>
-      timeoutMs === undefined
-        ? request
-        : (instruction, signal) =>
-            compactWithSafetyTimeout(
-              (timeoutSignal, resetTimeout) =>
-                request(instruction, timeoutSignal ?? signal, resetTimeout),
-              timeoutMs,
-              { abortSignal: signal, deadlineAt },
-            );
+    const bound =
+      (request: CheckpointRequest): CheckpointRequest =>
+      (instruction, signal, onProgress) =>
+        checkpointSummaryRequest.run(true, () =>
+          timeoutMs === undefined
+            ? request(instruction, signal, onProgress)
+            : compactWithSafetyTimeout(
+                (timeoutSignal, resetTimeout) =>
+                  request(instruction, timeoutSignal ?? signal, resetTimeout),
+                timeoutMs,
+                { abortSignal: signal, deadlineAt },
+              ),
+        );
     const warmSummary = options.warmSummary && bound(options.warmSummary);
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
@@ -437,8 +415,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         branchEntries: pathEntries,
         customInstructions: options.customInstructions,
         signal: options.signal,
-        // Extension-owned compaction must use the same prepared model execution
-        // context as the core path below or provider wrappers and reasoning drift.
         thinkingLevel: compactionThinkingLevel,
         streamFn: this.agent.streamFn,
         ...(warmSummary
@@ -473,20 +449,21 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      // Overflow recovery narrows the request budget to the window the endpoint serves,
-      // which can be smaller than the catalog window.
       const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
-      // Dense content measures above the local estimate. Scale the cold history by the
-      // provider's measurement over the history it measured, so history and output fit.
-      const measured = estimateContextTokens(this.agent.state.messages);
-      const measuredScale =
-        measured.lastUsageIndex === null
-          ? 1
-          : measured.usageTokens /
+      const { messages: sessionMessages } = this.agent.state;
+      const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
+      const measuredResponse =
+        lastUsageIndex === null ? undefined : sessionMessages[lastUsageIndex];
+      const sameRouteMeasuredScale =
+        lastUsageIndex !== null &&
+        measuredResponse?.role === "assistant" &&
+        measuredResponse.provider === model.provider &&
+        measuredResponse.model === model.id &&
+        measuredResponse.api === model.api
+          ? usageTokens /
             (fixedTokens +
-              estimateCompactionHistoryTokens(
-                this.agent.state.messages.slice(0, measured.lastUsageIndex + 1),
-              ));
+              estimateCompactionHistoryTokens(sessionMessages.slice(0, lastUsageIndex + 1)))
+          : 1;
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
@@ -502,7 +479,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             entryByMessage.get(message),
           ),
           previousSummary: preparation.previousSummary,
-          // A bounded view that dropped older history without an earlier checkpoint for it.
           historyDropped:
             this.sessionManager.startsAfterOmittedHistory() &&
             !pathEntries.some((entry) => entry.type === "compaction"),
@@ -533,7 +509,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                         coldOptions.reasoning,
                       ),
                     )) /
-                    Math.max(1, measuredScale) -
+                    Math.max(1, sameRouteMeasuredScale) -
                     fixedTokens) /
                     SAFETY_MARGIN,
                 )
@@ -550,20 +526,18 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       return { status: "aborted" };
     }
 
-    // The checkpoint is final as generated, and a hook's compaction is its own; nothing is
-    // cut or appended after it.
     const completedCompaction = compactionResult;
 
-    // Custom hooks may choose a different retained boundary. Validate their
-    // complete result before commit, without modifying an already audited artifact.
     const { firstKeptEntryId } = completedCompaction;
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
-    // An idle summary was generated earlier; the history it keeps must still be on this branch.
     if (completedCompaction === options.precomputed?.result && firstKeptIndex < 0) {
       throw new Error("The idle summary's kept history is no longer on the current branch.");
     }
     if (pendingEntryIndex >= 0 && (firstKeptIndex < 0 || firstKeptIndex > pendingEntryIndex)) {
       throw new Error("Compaction must retain the unprocessed pending user request.");
+    }
+    if (fromExtension && firstKeptIndex < 0) {
+      throw new Error("Compaction must retain an entry on the current session branch.");
     }
     if (
       requestBudget &&
@@ -589,8 +563,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       if (options.signal.aborted || currentController?.signal !== options.signal) {
         return undefined;
       }
-      // Revalidate after admission too. In-memory transcripts have no SQLite
-      // writer fence, and cancellation must not publish a replaced context.
       assertContextReplacementActive?.();
       const idle = options.precomputed;
       if (
@@ -711,7 +683,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     return { status: "completed", result: completedCompaction, tokensAfter };
   }
 
-  /** Runs one automatic compaction and reports whether it committed. */
   private async completeAutoCompaction(warm: {
     summary?: WarmCheckpointSummary;
     timeoutMs: number;
@@ -779,7 +750,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
   }
 
-  /** The next request's budget in the model's catalog window, when the model declares one. */
   private modelWindowRequestBudget(): CompactionRequestBudget | undefined {
     const contextWindow = this.model?.contextWindow;
     return typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0

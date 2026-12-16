@@ -57,7 +57,6 @@ type SubagentRegistryReadScope =
   | { kind: "runs"; runIds: readonly string[] };
 
 function subagentControllerFilter(controllerSessionKeys: readonly string[]) {
-  // The writer trims controller keys; older null/empty rows belong to their requester.
   return (eb: ExpressionBuilder<SubagentRegistryDatabase, "subagent_runs">) =>
     eb.or([
       eb("controller_session_key", "in", controllerSessionKeys),
@@ -119,11 +118,8 @@ const subagentRetainedPayloadPaths = [
   "$.queuedLaunch",
 ];
 
-// Keep duplicate envelopes for JSON.parse. The byte-length check rejects literal NUL
-// without instr's character-by-character scan of every retained result.
 function subagentMetadataPayload(db: EngineConnection): RawBuilder<string | null> {
   if (isPostgresSqlConnection(db)) {
-    // JSON text can retain values jsonb cannot represent; maintenance keeps its full-reader fallback.
     return /* kysely-allow-raw: Guard the engine's JSON mutation without changing stored payload bytes. */ sql<
       string | null
     >`CASE WHEN pg_input_is_valid(payload_json, 'jsonb') THEN ${jsonRemovePaths(
@@ -144,7 +140,6 @@ function subagentMetadataPayload(db: EngineConnection): RawBuilder<string | null
   );
 }
 
-// Maintenance must send malformed/overdepth text to the original parser.
 const subagentMaintenancePayload = (db: EngineConnection) =>
   /* kysely-allow-raw: preserve full-reader parsing when SQLite cannot trim the payload. */
   sql<string>`COALESCE(${subagentMetadataPayload(db)}, payload_json)`;
@@ -232,7 +227,6 @@ function projectSessionListJsonMembers(
           ]
         : [],
     );
-    // Keep duplicate envelopes ordered for the canonical parser's last-key selection.
     return /* kysely-allow-raw: PostgreSQL's JSON member projection preserves the bounded metadata contract. */ sql<string>`(SELECT coalesce(json_object_agg(${key}, CASE
       ${sql.join(nested, sql` `)}
       WHEN ${valueType} = 'object' THEN '{}'::json WHEN ${valueType} = 'array' THEN '[]'::json
@@ -247,7 +241,6 @@ function projectSessionListJsonMembers(
         ]
       : [],
   );
-  // JSON.parse owns last-key selection. Scalar leaves retain invalid container types, not bodies.
   return /* kysely-allow-raw: bounded registry metadata excludes every retained body, including duplicated envelopes. */ sql<string>`(SELECT json_group_object(${key}, CASE
     ${sql.join(nested, sql` `)}
     WHEN ${type} = 'object' THEN json('{}') WHEN ${type} = 'array' THEN json('[]')
@@ -383,7 +376,6 @@ function decodeSubagentRegistryRows<T>(
   return runs;
 }
 
-/** Read the bounded projection needed by maintenance protection. */
 export function loadSubagentMaintenanceRunsInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
 ): Map<string, SubagentRunMaintenanceRecord> {
@@ -393,7 +385,6 @@ export function loadSubagentMaintenanceRunsInDatabase(
   );
 }
 
-/** Loads only the canonical fields needed to build session-list topology metadata. */
 export function loadSubagentSessionListRunsFromSqlite(
   controllerSessionKeys: readonly string[] | undefined,
   database: Pick<OpenClawStateDatabase, "db">,
@@ -415,7 +406,6 @@ export function loadSubagentSessionListRunsFromSqlite(
   return runs;
 }
 
-/** Select identities and physical records in one snapshot, before codec filtering. */
 export function loadSubagentRunsForSessionsInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   sessionKeys: readonly string[],
@@ -439,7 +429,6 @@ export function loadSubagentRunsForSessionsInDatabase(
       })),
       inMemoryRuns,
     );
-    // Preserve duplicate physical identities, including rows outside the selected tree.
     const selectedRunIds = new Set(
       identities
         .filter((row) => selected.has(row.child_session_key.trim()))

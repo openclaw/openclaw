@@ -121,7 +121,6 @@ describe("worker-side before_agent_run admission", () => {
         : undefined;
       let messagesAtGate: unknown[] | undefined;
       const handler = vi.fn(async (event: PluginHookBeforeAgentRunEvent) => {
-        // Both Gateway persistence owners must wait for the policy decision.
         messagesAtGate = (await openSessionManager()).buildSessionContext().messages;
         expect(event.images).toEqual([image]);
         event.images![0]!.data = "hook mutation";
@@ -530,7 +529,6 @@ describe("worker-side before_agent_run admission", () => {
           kind: "lifecycle",
           payload: { phase: "finishing", endedAt: 1, aborted: true },
         });
-        // A valid successful result must not let finalization persist unapproved input.
         return createCommandResult({
           stdout: JSON.stringify({
             status: "completed",
@@ -543,7 +541,6 @@ describe("worker-side before_agent_run admission", () => {
     try {
       await expect(
         executeTurn(input, environment, launch, {
-          // The scrubbed terminal ACK hands recovery back to this external lifecycle owner.
           reconcileActivePlacement: async () => {},
         }),
       ).rejects.toThrow(admissionError);

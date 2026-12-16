@@ -1,4 +1,3 @@
-// Canonical process-local registry state; callers retain the existing singleton identity.
 import { randomUUID } from "node:crypto";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -32,12 +31,12 @@ export function storeRunContext(
   context: AgentRunContext,
   predecessor?: AgentRunContext,
 ) {
-  // Scheduler leases and observed activity never transfer to a fresh registration.
   context.capacityWaits = undefined;
   context.executionActivity = undefined;
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
+  context.projectMemoryBudget = undefined;
   context.transcriptContinuation = undefined;
   context.reactivelyRefreshedAccounts = undefined;
   context.registeredAt ??= Date.now();
@@ -45,7 +44,6 @@ export function storeRunContext(
   recordAgentEventRouting(runId, context, predecessor);
 }
 
-/** Reads the process-local version of the active-run projection inputs. */
 export function readAgentRunIndexVersion(): number {
   return registryState.version;
 }
@@ -54,7 +52,6 @@ export function getAgentRunLifecycleGeneration(): string {
   return registryState.lifecycleGeneration;
 }
 
-/** Read attribution from the exact root or subordinate lease without reasserting authority. */
 export function getAgentRunApprovalSessionId(
   authority: AgentRunDelegatedAuthority,
   sessionKey: string,
@@ -72,7 +69,6 @@ export function getAgentRunApprovalSessionId(
     : undefined;
 }
 
-/** Lists registered runs bound to one current session identity, or to the key alone. */
 export function listAgentRunsForSession(params: {
   sessionKey: string;
   sessionId?: string;

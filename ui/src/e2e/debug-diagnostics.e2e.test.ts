@@ -215,7 +215,6 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
   );
   await page.clock.runFor(10_000);
   await gateway.waitForRequest("system.info", { after: nextSystemInfoCount });
-  // This delay is the simulated network latency the ping graph must measure.
   await page.clock.runFor(initialPingMs + 250);
   await gateway.resolveDeferred("system.info");
   await contains(widget.locator(".gateway-vital--memory"), "654 MB");
@@ -239,7 +238,6 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
     eventName: "overlay-after-show" | "overlay-after-hide",
     action: () => Promise<void>,
   ) => {
-    // Visibility includes closing animations; finish each input mode before starting another.
     await cpuTooltip.evaluate((element, transitionEvent) => {
       element.removeAttribute("data-test-transition");
       element.addEventListener(

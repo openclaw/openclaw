@@ -209,7 +209,7 @@ export function SessionLinkView(props: {
             <>
               {headline() ? <Headline /> : undefined}
               <span class="activity-feed__session-meta activity-feed__session-meta--line">
-                {/* A raw actor id stays reachable through the person filter. */}
+                {}
                 {isUnresolvedPerson(owner()) ? undefined : (
                   <span class="activity-feed__session-owner">{ownerName()}</span>
                 )}

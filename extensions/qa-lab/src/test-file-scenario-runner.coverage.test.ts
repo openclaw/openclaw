@@ -271,8 +271,6 @@ describe.skipIf(process.platform === "win32")("onboarding assertion attribution"
     const outputDir = path.join(tempRoot, "evidence");
     const binDir = path.join(tempRoot, "bin");
     await fs.mkdir(binDir);
-    // Exercise the real producer and marker parser without invoking Docker.
-    // The child reports exactly one completed boundary before failing.
     await fs.writeFile(
       path.join(binDir, "bash"),
       [

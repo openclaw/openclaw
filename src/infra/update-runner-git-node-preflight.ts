@@ -37,7 +37,6 @@ async function resolveCandidateNode(
     : (firstAvailable ?? systemNode);
 }
 
-/** Qualify package-tooling Node and bind candidate commands without changing the Gateway runtime. */
 export async function prepareGitCandidateNodeRuntime(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -70,8 +69,6 @@ export async function prepareGitCandidateNodeRuntime(
       !capabilityError &&
       acceptNodeVersion(currentVersion))
   ) {
-    // Tooling follows the updater's PATH, which can contain an operator-managed
-    // Node outside daemon installation paths. Bun's emulated Node version is not proof.
     systemNode = await resolveCandidateNode(env, acceptNodeVersion);
     currentPath = systemNode?.path ?? "system Node";
     currentVersion =
@@ -103,9 +100,6 @@ export async function prepareGitCandidateNodeRuntime(
     const firstNode = directories.findIndex((directory) =>
       resolveExecutableFromPathEnv("node", [directory], env, { cwd: root, useCache: false }),
     );
-    // Keep scoped package-manager launchers ahead of the runtime directory, which
-    // can contain a competing pnpm. Reinsert the selected runtime before other
-    // Node providers so its old PATH position cannot hide a scoped launcher.
     const prefixLength = firstNode < 0 ? directories.length : firstNode;
     return {
       env: {

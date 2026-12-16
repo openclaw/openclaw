@@ -86,7 +86,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
   const { config } = options;
   let { account } = options;
   const { abortSignal, statusSink, runtime } = options;
-  // Name resolution below copies the map; retain its authored scope before that projection.
   const groupsConfigPath = resolveChannelGroupsConfigPath({
     cfg: config,
     channel: "zalouser",
@@ -406,7 +405,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         channel: "zalouser",
         accountId: account.accountId,
         dmScope: resolveZalouserDmSessionScope(config),
-        // Doctor migrates retired group-shaped DM keys; runtime consumes only canonical direct keys.
         peer,
       });
       const messageSid = resolveZalouserMessageSid({
@@ -578,7 +576,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             url: attachment.url,
             maxBytes: account.mediaMaxBytes,
             requireHttps: true,
-            // Attachment payloads may name only Zalo CDN hosts, including redirects.
             ssrfPolicy: {
               hostnameAllowlist: ["*.zdn.vn", "*.dlfl.vn", "*.flchat.vn", "*.dlmd.me"],
             },
@@ -599,7 +596,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           });
         }
         try {
-          // Downloads can outlive pairing access or the owning ingress claim.
           accessDecision = await resolveAccessDecision(routeContextBinding);
           signal.throwIfAborted();
           commandAuthorized = accessDecision.commandAccess.requested

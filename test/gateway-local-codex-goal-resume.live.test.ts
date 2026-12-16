@@ -235,7 +235,8 @@ it.skipIf(!enabled)(
       ).toBe(true);
       const settled = await row();
       expect(await client.request("sessions.goal.update", request)).toMatchObject({
-        replayed: true,
+        status: "started",
+        goalId: paused.goal!.id,
         runId: resumed.runId,
       });
       expect(await row()).toMatchObject({ lastRunId: settled.lastRunId, hasActiveRun: false });

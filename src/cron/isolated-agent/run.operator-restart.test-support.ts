@@ -64,8 +64,6 @@ export async function prepareRestartBeforeScheduling(params: {
         ?.sourceIngress,
     ).toBe("principal");
   }
-  // The initiating request is gone before restart admission reconstructs the
-  // next model turn. No schedule exists yet and no human follow-up is supplied.
   initiating.release();
   if (revoked) {
     ingressPermitted = false;
@@ -98,7 +96,6 @@ export async function prepareRestartBeforeScheduling(params: {
   return true;
 }
 
-/** A real principal request captures its own source; no recovery snapshot is fabricated. */
 export async function captureRealIngressOperator(params: {
   context: GatewayRequestContext;
   config: OpenClawConfig;
@@ -152,7 +149,6 @@ export async function captureRealIngressOperator(params: {
   }
 }
 
-/** Lower-level revocation fixtures; positive restart/scheduling paths use the real ingress owner. */
 export function principalRecoveryFixture(
   authority: AdmittedRunOperatorAuthority,
   accessRevoked: boolean,
@@ -180,7 +176,6 @@ export function principalRecoveryFixture(
   });
 }
 
-/** Each occurrence rehydrates the consent owner separately from the initiating request. */
 export function registerScheduledPrincipalFixture(params: {
   context: GatewayRequestContext;
   profileId: string;
@@ -333,7 +328,6 @@ function revokeAfterNextPrincipalRestore(revoke: () => void | Promise<void>) {
   );
 }
 
-/** Shared synthetic caller I/O; the principal source itself is still captured by real ingress. */
 export function prepareContinuationClient(params: {
   config: OpenClawConfig;
   context: GatewayRequestContext;

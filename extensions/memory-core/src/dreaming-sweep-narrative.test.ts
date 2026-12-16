@@ -92,7 +92,6 @@ async function createSweep(
   }
   if (options.failDeepReport || options.failRemReport) {
     await fs.mkdir(path.join(workspaceDir, "memory", "dreaming"), { recursive: true });
-    // Fail a real report writer after its preceding phase has prepared inputs.
     const phase = options.failRemReport ? "rem" : "deep";
     await fs.writeFile(path.join(workspaceDir, "memory", "dreaming", phase), "not a directory");
   }
@@ -144,7 +143,6 @@ async function createSweep(
   const consolidations: CompletionInput[] = [];
   const complete = vi.fn(async (input: CompletionInput) => {
     if (!input.extraSystemPrompt?.includes("You are keeping a dream diary")) {
-      // Deliberately use the real append-only promotion fallback, not a fabricated plan.
       consolidations.push(input);
       return { text: "" };
     }
@@ -153,7 +151,6 @@ async function createSweep(
     if (options.narrativeError) {
       throw options.narrativeError;
     }
-    // Different replies make duplicate publications observable even without exact-text dedupe.
     return { text: `The archive glowed softly, entry ${narratives.length}.` };
   });
 
@@ -367,7 +364,6 @@ describe("dreaming sweep diary publication", () => {
   it.each([false, true])("settles the detached diary with Forget=%s", async (forget) => {
     const publish = createDeferred<void>();
     const sweep = await createSweep({ narrativeGate: publish.promise, managedBackground: true });
-    // Cron management is optional; starting without it admits no timers or fake scheduler work.
     await sweep.service.start(sweep.serviceContext);
     let stopped = false;
     let stopping: Promise<void> | undefined;
@@ -431,8 +427,6 @@ describe("dreaming sweep diary publication", () => {
   it("publishes the entry when REM ingestion fills a full recall store", async () => {
     const sweep = await createSweep({ remLookbackDays: 20 });
     const recalledAt = new Date(NOW_MS - 60 * 60_000).toISOString();
-    // Light picks repeated recalls first; retention evicts them first because the
-    // other entries also recur in daily notes.
     const recalls = Array.from({ length: 512 }, (_, index) => ({
       key: `memory:recall:${String(index).padStart(3, "0")}`,
       path: `memory/${DAY}.md`,
@@ -456,7 +450,6 @@ describe("dreaming sweep diary publication", () => {
       updatedAt: new Date(NOW_MS).toISOString(),
       entries: Object.fromEntries(recalls.map((entry) => [entry.key, entry])),
     });
-    // Only REM's lookback reaches this note, so its recalls arrive after Light's ingestion.
     await fs.writeFile(
       path.join(sweep.workspaceDir, "memory", "2026-03-19.md"),
       Array.from(

@@ -244,8 +244,6 @@ export function MobileExecApprovalBody(props: {
       return;
     }
     const end = disclosure.getBoundingClientRect().height;
-    // Keep the expanded content painted during exit; the native disclosure owns
-    // the settled state. Reversing starts at its current rendered height.
     disclosure.open = true;
     opening = open;
     animation = disclosure.animate([{ height: `${start}px` }, { height: `${end}px` }], {

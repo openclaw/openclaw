@@ -168,7 +168,6 @@ fs.openSync = (pathname, ...args) => {
       watcher.close();
       controller.abort(reason);
       await Promise.allSettled([pending, request.startClose().result, shutdown]);
-      // Failed-base cleanup touches only the directories minted below this fixture root.
       for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
         if (entry.isDirectory()) {
           fs.rmSync(path.join(root, entry.name), { recursive: true, force: true });
@@ -410,7 +409,6 @@ it("preserves an intermittent failed launch without parsing absent worker output
   expect(fs.existsSync(run())).toBe(true);
 
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  // Use Node's actual failed-launch result: its declared string outputs can be absent.
   vi.mocked(spawnSync).mockImplementationOnce((_command, args, options) =>
     actual.spawnSync(path.join(stagingRoot, "missing-node"), args, options),
   );
@@ -434,7 +432,6 @@ describe.each(["async", "sync"] as const)("SQLite read-only snapshot worker (%s)
   }
 
   function expectBudget(timeout: number): void {
-    // Runtime diagnosis can probe Node separately after a failed snapshot launch.
     const calls =
       mode === "sync"
         ? vi.mocked(spawnSync).mock.calls.filter(([, argv]) => argv?.[0] !== "--version")
@@ -469,7 +466,6 @@ describe.each(["async", "sync"] as const)("SQLite read-only snapshot worker (%s)
     "copies a snapshot when the invoking cwd cannot be entered",
     async () => {
       const source = createDatabase(witnessSql("preserved"));
-      // Linux reports a cwd the user cannot enter, e.g. /root under runuser.
       const inaccessibleCwd = tempDirs.make("openclaw-snapshot-inaccessible-cwd-");
       fs.chmodSync(inaccessibleCwd, 0o000);
       const cwd = vi.spyOn(process, "cwd").mockReturnValue(inaccessibleCwd);

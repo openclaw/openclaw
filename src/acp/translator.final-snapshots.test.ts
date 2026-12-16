@@ -96,7 +96,6 @@ describe("acp final chat snapshots", () => {
     });
     const { result, runId } = await active();
     await chat(runId, { state: "delta", message: { content: [{ type: "text", text: "BRA" }] } });
-    // The live tail was retracted for the transcript; the queued final omits the message.
     await chat(runId, { state: "delta", replace: true, deltaText: "", message: { content: [] } });
     await chat(runId);
     await expect(result).resolves.toEqual({ stopReason: "end_turn" });

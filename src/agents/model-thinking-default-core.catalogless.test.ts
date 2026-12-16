@@ -16,7 +16,6 @@ function savedRow(id: string) {
   };
 }
 
-// Callers such as voice responses pass no catalog; row-owned thinking profiles must still apply.
 it.each([
   ["deepseek", "deepseek-v4-pro", "high"],
   ["moonshot", "kimi-k3", "max"],
@@ -89,7 +88,6 @@ it("lets the selected runtime row win over the bundled fallback", async () => {
   ).resolves.toBe("off");
 });
 
-// A configured partial map keeps the bundled row's other keys, including the nulls.
 it.each([
   [
     "mistral",
@@ -123,7 +121,6 @@ it.each([
 );
 
 it("keeps Moonshot K3 max-only for a configured map written for the earlier hook", () => {
-  // The previous docs example; the provider hook used to force max regardless.
   const thinkingLevelMap = {
     off: null,
     minimal: null,

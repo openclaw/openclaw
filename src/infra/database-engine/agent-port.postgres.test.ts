@@ -187,8 +187,6 @@ describe.skipIf(!connection)("agent database port", () => {
         });
         fs.mkdirSync(state.workspaceDir, { recursive: true });
         fs.writeFileSync(path.join(state.workspaceDir, "MEMORY.md"), "Synthetic port memory.\n");
-        // Keep custody, the memory write, worker transport and statistics real;
-        // the embedding/plugin service is a fixed external fixture.
         const memory = vi
           .spyOn(memoryRuntime, "getActiveMemorySearchManagerCore")
           .mockImplementationOnce(async () => {
@@ -855,7 +853,6 @@ describe.skipIf(!connection)("agent database port", () => {
         stopped: true,
       };
       if (registryEngine === "sqlite") {
-        // R14 refuses a PostgreSQL-configured update backed by a physical SQLite registry.
         await expect(createUpdateDatabaseBackup(capture)).rejects.toThrow(
           /Existing SQLite state data cannot switch engines/,
         );
@@ -935,7 +932,6 @@ describe.skipIf(!connection)("agent database port", () => {
       expect(
         await rows(`SELECT count(*) AS count FROM "${restored.namespace}".memory_index_chunks`),
       ).toEqual([{ count: "1" }]);
-      // Search accelerators are rebuilt by the owner; canonical chunk vectors survive the port.
       expect(
         await rows(
           `SELECT to_regclass('"${restored.namespace}".memory_index_chunks_vec') AS projection`,

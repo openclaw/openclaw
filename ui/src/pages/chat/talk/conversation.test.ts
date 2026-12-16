@@ -87,7 +87,6 @@ describe("realtime Talk conversation", () => {
       let end = 2;
       update("user", tokens.slice(0, end).join(""), false);
       while (end < tokens.length) {
-        // Resend one or more complete words, sometimes with different casing.
         const start = end - 1 - next(Math.min(3, end - 1));
         const overlap = tokens.slice(start, end).join("").trimStart();
         const nextEnd = Math.min(tokens.length, end + 1 + next(3));

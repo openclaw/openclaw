@@ -6,6 +6,10 @@ import {
   getInternalToolExecutionPreparer,
 } from "../../../packages/agent-core/src/internal-hooks.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
+import {
+  captureExternalSessionCommitGuard,
+  composeSessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import {
   claimAgentRunApprovalAuthority,
@@ -20,6 +24,9 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta, setChannelAgentToolMeta } from "../channel-tool-metadata.js";
+import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.js";
+import * as globPatterns from "../glob-pattern.js";
 import {
   getToolTerminalPresentation,
   setToolTerminalPresentation,
@@ -133,6 +140,54 @@ describe("gateway caller context wrapper", () => {
       }
     },
   );
+
+  it("reuses compiled patterns while retained source assertions evaluate current policy", async () => {
+    const allowed = "fixture_source_read_*";
+    const other = "fixture_source_write_*";
+    const tool = "fixture_source_read_item";
+    const profile = resolveConversationCapabilityProfile({
+      ...defaultCaller,
+      config: { tools: { allow: [allowed] } },
+    });
+    const allow = expectDefined(profile.policy.globalPolicy?.allow, "current allowlist");
+    const assertToolAllowed = vi.fn((name: string) => {
+      if (!isConversationToolAllowed(profile, name)) {
+        throw new Error("Tool denied by current policy");
+      }
+    });
+    using compile = vi.spyOn(globPatterns, "compileGlobPatterns");
+    await withCallers([{ assertToolAllowed }, {}, { assertToolAllowed }], async () => {
+      const assertTool = expectDefined(getCaller()?.assertToolAllowed, "live caller policy");
+      const source = composeSessionSourceAssertion([
+        captureExternalSessionCommitGuard(() => assertTool(tool)),
+      ]);
+      const prepared = await source.prepareSessionSource();
+      try {
+        for (let check = 0; check < 16; check++) {
+          prepared.assertCurrent();
+        }
+        allow[0] = other;
+        expect(() => prepared.assertCurrent()).toThrow("Tool denied by current policy");
+        allow[0] = allowed;
+        prepared.assertCurrent();
+      } finally {
+        await prepared.release?.();
+      }
+    });
+    const deniedProfile = resolveConversationCapabilityProfile({
+      agentId: "other",
+      sessionKey: "agent:other:session",
+      config: { tools: { deny: [allowed] } },
+    });
+    expect(isConversationToolAllowed(deniedProfile, tool)).toBe(false);
+    const compiledLists = compile.mock.calls
+      .flatMap(([{ raw }]) => (raw?.length === 1 ? raw : []))
+      .filter((pattern) => pattern === allowed || pattern === other);
+    expect({
+      assertions: assertToolAllowed.mock.calls.length,
+      compiledLists,
+    }).toEqual({ assertions: 18, compiledLists: [allowed, other] });
+  });
 
   it("preserves every delegated tool restriction through same-run wrappers", async () => {
     await withCallers(

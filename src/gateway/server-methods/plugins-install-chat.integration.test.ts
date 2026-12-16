@@ -177,7 +177,6 @@ describe("plugin install from a chat card", () => {
       expect(await withinTest(received.promise, signal)).toContain(note);
       expect(receivedInput).toMatchObject({ role: "user", display: false });
       expect(seenTools).toContain("workboard_connect");
-      // Replay the exact request (even an installer which re-confirms success must not repeat the turn).
       expect(await requestInstall(f, f.scope.sessionKey)).toMatchObject([
         true,
         { plugin },
@@ -297,7 +296,6 @@ describe("plugin install from a chat card", () => {
     const key = f.scope.sessionKey;
     expect((await requestInstall(f))?.[0]).toBe(true);
     expect((await requestInstall(f, "agent:main:missing"))?.[0]).toBe(true);
-    // Already installed: no runtime change took place in this request.
     install.mockResolvedValueOnce({ plugin, application });
     expect((await requestInstall(f, key))?.[0]).toBe(true);
     for (const state of ["already-installed", "disabled", "unloaded", "restart"]) {

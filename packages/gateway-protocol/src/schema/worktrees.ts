@@ -108,7 +108,6 @@ export const WorktreesRemoveResultSchema = closedObject({
   removed: Type.Boolean(),
   preserved: Type.Optional(WorktreeCleanupSchema),
   snapshotRef: Type.Optional(NonEmptyString),
-  /** Why the pre-removal snapshot failed; removal may have stopped or continued without one. */
   snapshotError: Type.Optional(NonEmptyString),
   recoveryPath: Type.Optional(NonEmptyString),
   recoveryRetainedUntil: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -116,8 +115,6 @@ export const WorktreesRemoveResultSchema = closedObject({
 });
 
 const WORKTREE_REPOSITORY_STATUSES = ["git", "not_git", "unavailable"] as const;
-// Keep a flat string enum for native enum generation; the schema test pins
-// TypeBox Value.Check rejection of unknown members on our supported version.
 export const WorktreeRepositoryStatusSchema = Type.String({
   enum: [...WORKTREE_REPOSITORY_STATUSES],
 });
@@ -237,8 +234,6 @@ export const WorktreesRetireSnapshotResultSchema = closedObject({
   id: NonEmptyString,
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type WorktreeRecord = Static<typeof WorktreeRecordSchema>;
 export type WorktreesListParams = Static<typeof WorktreesListParamsSchema>;
 export type WorktreesListResult = Static<typeof WorktreesListResultSchema>;

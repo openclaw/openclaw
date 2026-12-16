@@ -86,7 +86,6 @@ const suite = createControlUiE2eSuite({
       config: {
         update: { checkOnStart: false },
         browser: { enabled: false },
-        // Without a name a provider shows its id; with one, the name the user gave it.
         models: {
           catalogRefresh: { enabled: false },
           providers: {
@@ -115,7 +114,6 @@ const suite = createControlUiE2eSuite({
 });
 
 async function open(route: string) {
-  // A fresh Gateway answers "assets are still preparing" until it has published the UI.
   let handoff = await instance.cli(["dashboard", "--json"]);
   await expect
     .poll(
@@ -201,11 +199,9 @@ suite.define(() => {
         if (shot) {
           await page.screenshot({ path: shot });
         }
-        // The cause is on the line itself, without opening the details.
         expect(await failure.locator(".chat-run-failure__title").textContent()).toBe(
           "fixture didn’t accept the saved credentials",
         );
-        // Reloading reads the same cause back from the stored transcript.
         await page.reload();
         await waitForControlUiGatewayReady(page);
         const stored = failures.last();
@@ -239,7 +235,6 @@ suite.define(() => {
         await selectChatModelOption(page, "rtx-pro-workstation/current");
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
         await page.getByRole("button", { name: "Send message", exact: true }).click();
-        // The newest failure is this send's; an earlier case may have left one above it.
         const failure = page.locator(".chat-run-failure__title").last();
         await expect
           .poll(() => failure.textContent(), { timeout: 60_000 })

@@ -133,7 +133,6 @@ export function resetSessionCatalogConnection(owner: SessionCatalogResetOwner): 
   owner.requestSessionDataUpdate();
 }
 
-/** A completed list RPC can still leave pending hosts or hidden discovery pages. */
 export function areSessionCatalogsSettled(
   owner: Pick<
     SessionCatalogDataOwner,
@@ -193,8 +192,6 @@ function refreshSessionCatalogsInBackground(owner: SessionCatalogDataOwner): Pro
 export function resolveSessionCatalogAgentId(owner: SessionCatalogDataOwner): string | null {
   const context = owner.context;
   const gateway = context.gateway.snapshot;
-  // Only an authoritative connected hello can revoke catalog ownership; a
-  // transient reconnect still preserves its rows until the replacement lands.
   if (
     gateway.phase === "connected" &&
     !canCallGatewayMethod(gateway, "sessions.catalog.list", "operator.read")
@@ -224,8 +221,6 @@ export function resolveSessionCatalogAgentId(owner: SessionCatalogDataOwner): st
     return null;
   }
   const helloDefault = normalizeAgentId(gateway.assistantAgentId);
-  // An explicit pre-roster selection may target an agent hello knows nothing about;
-  // defer until the roster can validate it instead of fetching the default's catalog.
   return selected && selected !== helloDefault ? null : helloDefault;
 }
 
@@ -316,8 +311,6 @@ async function replayFreshSessionCatalogHost(
     owner.sessionCatalogs
       .find((current) => current.id === catalog.id)
       ?.hosts.find((entry) => entry.hostId === host.hostId) === pending;
-  // A late progressive host uses the same replay owner as the aggregate list.
-  // Its previous window cannot authorize rows while these pages are pending.
   const [replayed] = await refetchExpandedSessionCatalogPages({
     catalogs: [catalog],
     previousCatalogs: [],
@@ -351,7 +344,6 @@ export function applySessionCatalogContinuation(
 }
 
 export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Promise<void> {
-  // Hidden pages resume through the coalesced visibility handler.
   owner.synchronizeSessionScope();
   const agentId = owner.sessionCatalogAgentId;
   const client = visibleSessionCatalogClient(owner);
@@ -359,7 +351,6 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
     return;
   }
   const generation = owner.sessionScopeGeneration;
-  // Publish the existing request lifecycle to settled-empty presentation too.
   owner.requestSessionDataUpdate();
   await refreshSessionCatalogsLive({
     live: owner.sessionCatalogLive,
@@ -388,8 +379,6 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
       if (!discoveryClient || !owner.isSessionDataHostConnected) {
         return;
       }
-      // Empty prefixes belong to this finite cursor sweep, not a window that root
-      // refreshes must replay. Errors and repeated cursors stop the affected host.
       while (
         discoveryGeneration === owner.sessionScopeGeneration &&
         scope === owner.sessionCatalogLive.refreshScope &&
@@ -469,8 +458,6 @@ export async function loadMoreSessionCatalog(
     return;
   }
   if (catalog.requiresFreshList) {
-    // Reauthorize the entire expanded window; appending a fresh page would retain
-    // earlier rows whose source permission may have changed in the meantime.
     if (!retryFresh) {
       for (const hostId of Object.keys(cursors)) {
         const key = sessionCatalogHostKey(catalogId, hostId);
@@ -480,7 +467,6 @@ export async function loadMoreSessionCatalog(
     if (owner.sessionCatalogLive.requestGeneration === owner.sessionScopeGeneration) {
       owner.sessionCatalogLive.refreshPending = true;
     } else {
-      // Hidden-page discovery already runs within the background bootstrap owner.
       await owner.refreshSessionCatalogs();
     }
     return;
@@ -511,7 +497,6 @@ export async function loadMoreSessionCatalog(
     if (!isCurrent()) {
       return;
     }
-    // Preserve rows and cursors: retrying Load More requests this page again.
     owner.sessionCatalogs = owner.sessionCatalogs.map((candidate) =>
       candidate.id === catalogId
         ? { ...candidate, error: sessionCatalogRequestError(error) }
@@ -600,7 +585,6 @@ export async function importSessionCatalog(
   return result;
 }
 
-/** A relation is sent only for catalogs whose descriptor negotiated the capability. */
 export function selectSessionCatalogProfileRelation(
   catalogs: readonly SessionCatalog[],
   { ownerId, involvingMe }: { ownerId: string | null; involvingMe: boolean },

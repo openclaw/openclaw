@@ -445,7 +445,6 @@ it("releases the state reader with captured manifest facts before filesystem dis
   const worktreeId = randomUUID();
   const fixture = localWorkspaceProjectionFixture(worktreeId, root);
   await withLocalWorkspaceStore({ worktreeId, env }, (store) => store.create(fixture));
-  // Neither path exists: the database reader must not try to discover its files.
   const action = {
     kind: "scan" as const,
     target: "canonical" as const,
@@ -587,7 +586,6 @@ it("keeps prepared baseline replacement atomic through GC, rollback, and a lost 
         store.get()!,
         {
           pending_ref: "refs/openclaw/results/accepted",
-          // Manifest publication must override obsolete full-document fields in the patch.
           baseline_ref: "sha256:superseded",
           baseline_json: "superseded",
         },
@@ -716,8 +714,6 @@ it("accepts worker-prepared observations without consuming edits or replaying st
     withLocalWorkspaceStore({ worktreeId, env }, async (store) => {
       const scan = await store.manifest(store.get()!, action);
       assert(scan.kind === "scan");
-      // Count expanded tree records crossing the worker boundary, regardless of field name.
-      // Unchanged metadata must remain encoded instead of cloning the whole inventory on host.
       const expandedRecords = Object.values(scan).reduce<number>(
         (count, value) =>
           count +
@@ -760,7 +756,6 @@ it("accepts worker-prepared observations without consuming edits or replaying st
     });
     expect(JSON.parse(observed.source_paths_json)).toContain(addedPath);
     const persisted = readManifestRows(database.db, worktreeId);
-    // Path admission cannot mutate the immutable accepted content or consume pending edits.
     expect(persisted).toEqual(initialNodes);
     expect(observed.source_paths_digest).not.toBeNull();
     const baseline = await store.manifest(observed, { kind: "materialize" });
@@ -934,7 +929,6 @@ it("recovers an oversized committed row after reply loss without replaying or tr
     paused_runtimes_json: null,
   });
   expect(acknowledged.baseline_json).toBe(baseline);
-  // Keep the worker's plain byte-view shape without another main-thread copy.
   expect(acknowledged.journal_pack?.constructor).toBe(Uint8Array);
   expect(acknowledged.journal_pack?.buffer).toBe(journalPack.buffer);
   expect(acknowledged.journal_pack?.byteOffset).toBe(journalPack.byteOffset);
@@ -979,7 +973,6 @@ it("queues an expanded checkpoint receipt behind another workspace write", async
         probe.command(stateWorker, (command, options, scope) => {
           const result = scope.execute(command, options);
           if (command.type === "localWorkspace.mutate") {
-            // Release only after the real broker has admitted or refused the second write.
             replies.mockRestore();
             publish?.();
           }

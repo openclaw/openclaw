@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChannelAccountSnapshot } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { createInitialCronState } from "../../lib/cron/index.ts";
+import type { CronState } from "../../lib/cron/types.ts";
 import { formatNextRun } from "../../lib/presenter.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { updatePickers, openPicker } from "../../test-helpers/select-picker.ts";
@@ -39,6 +39,34 @@ function renderView(overrides: Partial<ReturnType<typeof createProps>>, containe
   }
 }
 
+function renderCron(
+  state: Partial<CronState>,
+  overrides: Partial<Pick<AgentsProps, "basePath" | "access" | "cron">> = {},
+) {
+  const container = document.createElement("div");
+  const cronState = { ...createInitialCronState(), cronAgentId: "alpha", ...state };
+  const data = createProps().readData();
+  const presenter = createAgentCronPresenter({
+    currentState: () => cronState,
+    readState: () => cronState,
+    canCall: () => true,
+    publish,
+  });
+  function publish() {
+    renderView(
+      {
+        selectedAgentId: "alpha",
+        cron: { ...presenter },
+        readData: () => ({ ...data, agentsPanel: "cron", cron: cronState }),
+        ...overrides,
+      },
+      container,
+    );
+  }
+  publish();
+  return { container, cronState, presenter };
+}
+
 function renderFiles(
   params: Partial<
     Parameters<typeof AgentFiles>[0] & ReturnType<Parameters<typeof AgentFiles>[0]["readData"]>
@@ -58,6 +86,7 @@ function renderFiles(
       presentationRetired: createProps().presentationRetired,
       agentId: "alpha",
       listRead: null,
+      listLoading: false,
       agentFileConflict: null,
       canWrite: true,
       agentFilesLoading: false,
@@ -129,32 +158,13 @@ describe("renderAgents", () => {
     });
     const nextWakeAtMs = Date.now() + 60_000;
     const scopedNextWakeAtMs = nextWakeAtMs + 3_600_000;
-    const container = document.createElement("div");
-    renderView(
-      {
-        selectedAgentId: "alpha",
-        cron: { ...createProps().cron },
-        readData: () => ({
-          ...createProps().readData(),
-          agentsPanel: "cron",
-          cron: {
-            ...createProps().readData().cron,
-            cronStatus: { enabled: true, triggersEnabled: true, jobs: 51, nextWakeAtMs },
-            cronJobs: [job],
-            cronJobsTotal: 1,
-            cronJobsHasMore: false,
-            cronJobsLoadingMore: false,
-            cronScopedTotal: 1,
-            cronScopedNextWakeAtMs: scopedNextWakeAtMs,
-            cronLoading: false,
-            cronError: null,
-          },
-        }),
-      },
-      container,
-    );
-
-    await vi.dynamicImportSettled();
+    const { container } = renderCron({
+      cronStatus: { enabled: true, triggersEnabled: true, jobs: 51, nextWakeAtMs },
+      cronJobs: [job],
+      cronJobsTotal: 1,
+      cronScopedTotal: 1,
+      cronScopedNextWakeAtMs: scopedNextWakeAtMs,
+    });
 
     await waitForSolid(() =>
       expect(container.textContent).toContain("Implicit default-agent reminder"),
@@ -183,34 +193,12 @@ describe("renderAgents", () => {
           : "Agent jobs could not be refreshed.",
       );
     });
-    const cronState = {
-      ...createInitialCronState({ client, connected: true }),
-      cronAgentId: "alpha",
+    const { container } = renderCron({
+      client,
+      connected: true,
       cronError: "Scheduler status is unavailable.",
       cronJobs: [createCronJob("retained-job", { name: "Retained reminder" })],
-    };
-    const container = document.createElement("div");
-    const presenter = createAgentCronPresenter({
-      currentState: () => cronState,
-      readState: () => cronState,
-      canCall: () => true,
-      publish: () => renderCurrent(),
     });
-    const renderCurrent = (): void => {
-      renderView(
-        {
-          selectedAgentId: "alpha",
-          cron: {
-            ...createProps().cron,
-            read: presenter.read,
-            onRefresh: presenter.onRefresh,
-          },
-          readData: () => ({ ...createProps().readData(), agentsPanel: "cron", cron: cronState }),
-        },
-        container,
-      );
-    };
-    renderCurrent();
     await waitForSolid(() => expect(container.textContent).toContain("Retained reminder"));
     const scheduler = [...container.querySelectorAll(".settings-section")].find(
       (section) =>
@@ -259,37 +247,10 @@ describe("renderAgents", () => {
             hasMore: false,
           },
     );
-    const client = { request } as unknown as GatewayBrowserClient;
-    const cronState = {
-      ...createInitialCronState({ client, connected: true }),
-      cronAgentId: "alpha",
-    };
-    const container = document.createElement("div");
-    const presenter = createAgentCronPresenter({
-      currentState: () => cronState,
-      readState: () => cronState,
-      canCall: () => true,
-      publish: () => renderCurrentPage(),
+    const { container, cronState, presenter } = renderCron({
+      client: createTestGatewayClient(request),
+      connected: true,
     });
-    const renderCurrentPage = (): void => {
-      renderView(
-        {
-          selectedAgentId: "alpha",
-          cron: {
-            ...createProps().cron,
-            read: presenter.read,
-            onRefresh: presenter.onRefresh,
-            onLoadMore: presenter.onLoadMore,
-          },
-          readData: () => ({
-            ...createProps().readData(),
-            agentsPanel: "cron",
-            cron: cronState,
-          }),
-        },
-        container,
-      );
-    };
     presenter.onRefresh();
     await waitForSolid(() => expect(container.querySelector(".cron-load-more")).not.toBeNull());
 
@@ -319,7 +280,6 @@ describe("renderAgents", () => {
             "openai/gpt-5.4": {},
           },
         },
-        // Even the default agent can explicitly pin the same model a sibling inherits.
         entries: { alpha: { model: "openai/gpt-5.4" }, beta: {} },
       },
     };
@@ -474,8 +434,6 @@ describe("renderAgentFiles", () => {
     expect(onSelectFile).not.toHaveBeenCalled();
   });
 
-  // A missing SOUL.md is a normal workspace state, so it belongs in the add picker
-  // instead of a permanently-badged MISSING tab; a missing AGENTS.md is a real fault.
   it("offers normally-absent files in the add picker and badges only real faults", () => {
     const container = document.createElement("div");
     const onSelectFile = vi.fn();
@@ -534,8 +492,6 @@ describe("renderAgentFiles", () => {
     picker.value = "SOUL.md";
     picker.dispatchEvent(new Event("change"));
     expect(onSelectFile).toHaveBeenCalledWith("SOUL.md");
-    // The picker is an action, not a selection: it resets so the same file can be
-    // re-picked after the operator switches tabs.
     expect(picker.value).toBe("");
   });
 
@@ -705,33 +661,19 @@ it.each([
 ])(
   "preserves edit links and gates Run now for a $name",
   async ({ enabled, canRunCron, canRun }) => {
-    const container = document.createElement("div");
     const onCronRunNow = vi.fn();
     const job = createCronJob("job /?&", {
       name: "Weekly report",
       agentId: "alpha",
       enabled,
-      schedule: { kind: "every", everyMs: 60_000 },
-      sessionTarget: "isolated",
-      payload: { kind: "agentTurn", message: "Summarize notes." },
-      state: {},
     });
-    const props = createProps({
-      selectedAgentId: "alpha",
-      basePath: "/gateway",
-      readData: () => ({ ...createProps().readData(), agentsPanel: "cron" }),
-    });
-    renderView(
+    const { container } = renderCron(
+      { cronJobs: [job] },
       {
-        ...props,
-        access: { ...props.access, canRunCron },
-        cron: { ...props.cron, onRunNow: onCronRunNow },
-        readData: () => ({
-          ...props.readData(),
-          cron: { ...props.readData().cron, cronJobs: [job] },
-        }),
+        basePath: "/gateway",
+        access: { ...createProps().access, canRunCron },
+        cron: { ...createProps().cron, onRunNow: onCronRunNow },
       },
-      container,
     );
     await waitForSolid(() => expect(container.textContent).toContain("Weekly report"));
     const link = [...container.querySelectorAll("a")].find(

@@ -1,4 +1,3 @@
-/** Demand-loaded auth-profile resolution for MCP bearer injection and projection. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveApiKeyForProfile } from "./auth-profiles/oauth.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";

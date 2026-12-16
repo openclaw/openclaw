@@ -91,13 +91,10 @@ export type ChatDetails = {
 };
 let nextId = 0;
 
-/** Pane-local adaptive presentation. Data and mutations remain with the pane. */
 export function ChatDetails(props: ChatDetailsViewProps) {
   let host!: HTMLElement;
   const isPresented = usePanePresentation(() => props.presentation);
-  // Stable layout facts keep chat updates from reopening the inspector's child menu.
   const isMobile = createMemo(() => props.mobile);
-  // Details follows main, even when the conversation remains visible in a side panel.
   const isConversationAnchor = createMemo(
     () =>
       props.conversationVisible !== false &&
@@ -118,7 +115,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const scope = createMemo(() => ({ value: props.chat?.gatewayScope }), {
     equals: (before, after) => before.value === after.value,
   });
-  // Session replacement resets intent; parking forgets only an explicitly open inspector.
   const [choice, setChoice] = createSignal<{
     presentation: ReturnType<typeof presentation>;
     intent: "auto" | "open" | "closed";
@@ -141,7 +137,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     manualChange = manual && (nextIntent === "open") !== opened();
     setChoice((previous) => ({ ...previous, intent: nextIntent }));
   };
-  // Seed once; data publications must not replace subsequently measured geometry.
   const [wideEnough, setWideEnough] = createSignal<boolean>(
     (previous) =>
       previous ??
@@ -156,7 +151,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     setSections((count) => count + 1);
     return () => setSections((count) => count - 1);
   };
-  // Two distinct identities establish a People section even before the viewer is known.
   const hasKnownPeople = createMemo(
     () => projectSessionPeople(resolveDetailsSession(props.chat)).length > 1,
     { lazy: true },
@@ -167,7 +161,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   );
   const available = () =>
     !desktop() || knownContent() || observers()?.hasContent() || sections() > 0;
-  // Discovery stays active when it alone found the current rows.
   const observeDesktop = () => desktop() && isPresented() && (wantsPanel() || !knownContent());
   const visible = createDocumentVisibility();
   const opened = () =>
@@ -179,7 +172,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         props.mobileHost.destination.area === "details" &&
         (!props.mobileHost.destination.page || Boolean(props.mobileHost.destination.page.details))
       : wantsPanel());
-  // Mount cached chrome with the transcript; retain disclosure state while closed.
   const cachedReady = () =>
     props.chat?.cachedDetails?.subagents !== undefined &&
     props.chat.cachedDetails.automations !== undefined;
@@ -244,7 +236,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         : undefined
       : trigger;
   let progressMenu: MenuHandle | undefined;
-  // Native placement and the presentation effect use the same snapshot.
   const isDesktopWaitingForDetails = () =>
     desktop() && isPresented() && !props.contentPending && wantsPanel() && !available();
   const readLayout = () =>
@@ -262,7 +253,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       layoutElements(),
       props.chat?.connected,
       sessionOpened(),
-      // A settled, empty column can gain or lose content while this same pane is on screen.
       isDesktopWaitingForDetails(),
       available(),
     ] as const;
@@ -271,7 +261,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     const conversationVisible = layout[4];
     const detailsMount = layout[7];
     const elements = layout[10];
-    // Fullscreen panels hide the conversation frame, but not the pane or mobile header.
     const parent =
       detailsMount ??
       (mobile ? host : conversationVisible ? (elements?.frame ?? host) : (elements?.pane ?? host));
@@ -316,8 +305,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       return;
     }
     const { pane, frame } = elements ?? {};
-    // With no inspector or side surface, the pane is the conversation's destination.
-    // Read its delivered border box, not a DOMRect during the parent's DOM commit.
     if (
       isDesktop &&
       !open &&
@@ -382,7 +369,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   };
   const toggle = (event: MouseEvent) => {
     panel.toggleAttribute("data-instant", event.detail === 0);
-    // Automatic docking can reserve space before the panel is visible.
     if (opened() && sessionOpened()) {
       close(false, true);
       return;
@@ -416,7 +402,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     }
     if (!ownsEvent(event)) {
       detailsFocus = undefined;
-      // Closing Details here would move the adjacent notice before its button receives the click.
       if (event.target instanceof Element && event.target.closest(".app-toast-lane--top-right")) {
         return;
       }
@@ -439,7 +424,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       close(true, true);
     }
   };
-  // Synchronize the native popover and pane geometry with presentation intent.
   const surfacePresentation = createMemo(readLayout, {
     equals: (before, after) => before.every((value, index) => value === after[index]),
   });
@@ -460,7 +444,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       contentOpened,
     ] = layout;
     const frame = elements?.frame;
-    // A cached panel restores its geometry even while its content is loading.
     const manual =
       manualChange &&
       previous &&
@@ -486,8 +469,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     ) {
       hide();
     }
-    // Let Portal register delegated events before onSettled first mounts the surface.
-    // It can later move outside the header’s render root into the pane or frame.
     if (surface.parentElement) {
       mountSurface(layout);
     }
@@ -496,18 +477,13 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       detailsFocus = undefined;
       elements?.focusComposer?.();
     }
-    // Preserve the last placement through the discrete exit transition.
-    // Removing the dock class/geometry here would teleport a closing column.
     if (open || !isDesktop) {
-      // Only the conversation-frame path slides behind side panels. Without
-      // that frame, preserve the pane-level popover above the visible tools.
       panel.popover = (isDesktop && conversationVisible) || dock || mobileHost ? null : "manual";
       panel.style.cssText = "";
       panel.classList.toggle("chat-details--docked", dock);
     }
     panel.toggleAttribute("data-open", open);
     frame?.toggleAttribute("data-details-instant", panel.hasAttribute("data-instant"));
-    // The last row is already gone: animate the gutter, not an empty panel shell.
     frame?.toggleAttribute(
       "data-details-restoring",
       panel.hasAttribute("data-restoring") && !liveRemoval,
@@ -520,7 +496,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       position(layout);
     }
     if (open && (!isDesktop || !conversationVisible) && !dock && !mobileHost) {
-      // Keep native Tab entry beside its header trigger after portaling the content.
       if (!panel.matches(":popover-open")) {
         panel.showPopover({
           source: focusSource(mobile, externalTrigger, identity),
@@ -533,7 +508,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     mountSurface(layout);
     position(layout, entries, sideTransition);
   };
-  // Parent snapshots may change while these native observation targets stay the same.
   const resizeTargets = createMemo(() => chatDetailsResizeTargets(props.elements), {
     lazy: true,
     equals: (before, after) =>
@@ -555,14 +529,10 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     );
     const initialLayout = readLayout();
     mountSurface(initialLayout);
-    // Open surfaces already measured in the presentation effect. Closed ones
-    // still need their destination width before the first resize delivery.
     if (!initialLayout[1]) {
       position(initialLayout);
     }
     const repositionViewport = () => {
-      // The closed desktop inspector uses pane size and the side-panel destination,
-      // both observed above. Viewport offsets position only a visible surface.
       if (!desktop() || opened()) {
         reposition();
       }
@@ -576,7 +546,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         }
         detailsFocus = ownsEvent(event) ? presentation() : undefined;
       }),
-      // Child overlays consume Escape before the inspector.
       listen(window, "keydown", (event) => {
         if (event instanceof KeyboardEvent) {
           escape(event);
@@ -603,7 +572,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     };
   });
   const hideProgress = () => {
-    // The top-layer inspector must not cover the Undo toast.
     if (!docked()) {
       close(true);
     }
@@ -623,7 +591,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       mobile={props.mobile ? "" : undefined}
       hidden={!available()}
     >
-      {/* An open panel can use its cache immediately; unknown closed sessions discover off the chat boot path. */}
+      {}
       <Show
         when={visible() && observeDesktop() && !props.contentPending && !discoveryAdmitted()}
         keyed

@@ -233,7 +233,6 @@ describe("tool access diagnostics", () => {
     tools?: OpenClawConfig["tools"];
     inheritedToolDeny?: string[];
     available: boolean;
-    /** Built-in sub-agent denies or a configured allowlist exclude gateway and session tools. */
     coordinationToolsExcluded?: boolean;
   }>([
     { name: "visible spawn", kind: "dashboard", createdVia: "spawn", available: true },

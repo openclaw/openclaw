@@ -25,7 +25,6 @@ export function copyContextWindowOption(option: ModelCatalogContextWindowOption)
   return { ...option };
 }
 
-/** Shared metadata projection; keep transport headers and authoring fields out of catalog entries. */
 export function modelCatalogRowToEntry(
   row: Omit<ModelCatalogEntry, "api"> & {
     api?: string;
@@ -54,6 +53,7 @@ export function modelCatalogRowToEntry(
     ...(row.family ? { family: row.family } : {}),
     reasoning: row.reasoning,
     ...(row.thinkingLevelMap ? { thinkingLevelMap: { ...row.thinkingLevelMap } } : {}),
+    ...(row.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
     ...(row.input ? { input: [...row.input] } : {}),
     ...(row.params ? { params: { ...row.params } } : {}),
     ...(row.compat ? { compat: row.compat } : {}),
@@ -105,13 +105,10 @@ export function enrichHarnessRows(
   const identityDonors = new Map<string, ModelCatalogEntry>();
   let donorsPrepared = false;
   return rows.map((entry) => {
-    // Native discovery owns these capabilities; host donors cannot invent its transport.
     if (entry.nativeRuntime && entry.name !== entry.id) {
       return entry;
     }
     if (!donorsPrepared) {
-      // API variants remain donors when a native row is the primary display entry.
-      // Native metadata must never give an untagged host row a native transport.
       for (const donor of [
         ...snapshot.entries,
         ...snapshot.routeVariants,
@@ -155,7 +152,6 @@ export function enrichHarnessRows(
   });
 }
 
-/** Projects authored fields while retaining discovery capabilities only for their exact route. */
 export function configuredModelCatalogEntry(params: {
   provider: string;
   id: string;

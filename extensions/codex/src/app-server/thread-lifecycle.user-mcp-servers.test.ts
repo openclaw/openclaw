@@ -320,7 +320,6 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     };
   }
 
-  // Attempt startup no longer evaluates a separate bundle fingerprint.
   const unifiedProjection = {
     mcpServersFingerprint: undefined,
     mcpServersFingerprintEvaluated: true,
@@ -328,8 +327,6 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
 
   function bundleSession(startThreadId: string) {
     const request = createRequest(startThreadId);
-    // Each turn runs on a fresh connection that has the bound thread persisted, as a
-    // later turn does after the previous one released its live thread.
     const turn = async (config: Config) => {
       const bound = (await readCodexAppServerBinding(sessionFile))?.threadId;
       const wire = await createLeasedCodexLifecycleHarness({
@@ -357,12 +354,10 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     expect(projectedServers(request)?.tracker).toMatchObject({ args: [serverPath] });
     expect(await turn(bundleConfig(root))).toBe("thread-bundle");
 
-    // Profile edit: the bundle server's tool filter changes.
     const restricted = bundleConfig(root, { tools: { deny: ["tracker__delete_docs"] } });
     expect(await turn(restricted)).toBe("thread-bundle-2");
     expect(projectedServers(request)?.tracker).toMatchObject({ enabled_tools: ["read_docs"] });
 
-    // Config edit: a configured server joins the projection.
     const url = await startPolicyHttpServer();
     const configured = bundleConfig(root, {
       tools: { deny: ["tracker__delete_docs"] },

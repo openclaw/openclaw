@@ -28,8 +28,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import { finalizeRestartUpdateRun } from "./server-restart-update-run.js";
 
-// The runtime build ID is a process-level constant resolved from packaged
-// build info; vary it per test through this mutable override instead.
 let runtimeBuildId: string | null = null;
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
@@ -112,7 +110,6 @@ describe("update restart verification ownership", () => {
           });
         });
         const context = captureDeliveryQueueStateContext();
-        // A state reader's projection pins its database, but is not a subprocess environment.
         vi.stubEnv("OPENCLAW_STATE_DIR", directories.make("unrelated-restart-state-"));
         const expected = {
           HOME: state.home,
@@ -144,8 +141,6 @@ describe("update restart verification ownership", () => {
           result: { status: "ok", mode: "npm", after: { version }, steps: [], durationMs: 1 },
           meta: { runId: run.runId },
         });
-        // The process fixture refuses settlement after observing its actual environment.
-        // This must retain the pair and avoid falsely completing the update.
         await expect(finalizeRestartUpdateRun(payload, false, context)).rejects.toThrow(
           "command environment verified",
         );
@@ -255,19 +250,11 @@ describe("update restart verification ownership", () => {
     const targetVersion = "2.0.0";
     vi.stubEnv("OPENCLAW_VERSION", restoredVersion);
     runtimeBuildId = "build-restored";
-    // The failed update booting the old version records the target, not the
-    // restored disk version: after.version stays empty (staged-install
-    // verification failed), so the helper's restore verification is the only
-    // versionMatch fact. It compares the restored gateway against the
-    // restored disk version, not against the update target.
     const payload = prepareManagedRestore(
       { trigger: "api", target: { version: targetVersion } },
       { runningVersion: restoredVersion, runningBuildId: "build-restored" },
     );
     const observed = await finalizeRestartUpdateRun(payload, true);
-    // The restored gateway booted on the restored version. The helper already
-    // verified that identity; the boot must not regrade it against the
-    // update target.
     expect(observed?.verification.versionMatch).toBe(true);
     expect(observed?.verification.runningVersion).toBe(restoredVersion);
     expect(observed).toMatchObject({ status: "running", phase: "verifying" });
@@ -278,9 +265,6 @@ describe("update restart verification ownership", () => {
     const restoredVersion = "1.2.3";
     vi.stubEnv("OPENCLAW_VERSION", restoredVersion);
     runtimeBuildId = "build-other";
-    // The restore helper verified version 1.2.3/build-restored. A later boot
-    // serving 1.2.3/build-other is a different binary; reusing the recorded
-    // verification would publish a false verified result.
     const payload = prepareManagedRestore(
       { trigger: "api", target: { version: "2.0.0" } },
       { runningVersion: restoredVersion, runningBuildId: "build-restored" },
@@ -295,8 +279,6 @@ describe("update restart verification ownership", () => {
     const restoredVersion = "1.2.3";
     vi.stubEnv("OPENCLAW_VERSION", restoredVersion);
     runtimeBuildId = "build-other";
-    // The recorder never learned the restored build, so no stronger identity
-    // check is possible; version equality is all the verification recorded.
     const payload = prepareManagedRestore(
       { trigger: "api", target: { version: "2.0.0" } },
       { runningVersion: restoredVersion },
@@ -309,9 +291,6 @@ describe("update restart verification ownership", () => {
     prepareRestartState("update-ordinary-build-check-");
     const version = resolveRuntimeServiceVersion();
     runtimeBuildId = "build-running";
-    // after.version is set, so target verification succeeded: the recorded
-    // versionMatch is an ordinary verification, not a restore, and the
-    // expected build must still be enforced even for the same binary.
     const run = createUpdateRun({ trigger: "api", target: { version } });
     recordUpdateRunPhase(run.runId, "restarting");
     recordUpdateRunPhase(run.runId, "verifying", {

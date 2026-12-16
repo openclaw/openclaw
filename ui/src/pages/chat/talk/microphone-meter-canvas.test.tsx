@@ -63,7 +63,7 @@ it("keeps the host while replacing only the status/source canvas lifetime", asyn
     expect(first.setLevel).toHaveBeenLastCalledWith(0.2);
 
     firstSource.set(0.8);
-    setStatus("idle"); // The same normalized visual status must retain its lifetime.
+    setStatus("idle");
     await waitForSolid(() => expect(host?.getAttribute("data-level")).toBe("0.8"));
     expect(renderer.create).toHaveBeenCalledTimes(1);
     expect(first.setLevel).toHaveBeenLastCalledWith(0.8);

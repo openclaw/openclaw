@@ -70,8 +70,6 @@ function admitWorkspaceOperation(
   stage: "transaction" | "commit",
   result?: string | false,
 ): WorkspacePathFacts {
-  // Physical lookup may block. Obtain live logical authority only after it completes;
-  // SQL consumes this observed target without resolving a possibly retargeted alias again.
   const pathFacts = observeWorkspaceOperation(input);
   requestSqliteWorkerOperationAdmission({
     stage,
@@ -107,7 +105,6 @@ function deleteWorkspace(
     plan.pathEntryExisted &&
     storedIdentity.workspaceKey !== currentCanonicalIdentity.workspaceKey
   ) {
-    // A repointed alias no longer owns its former workspace; retire only its association.
     executeSqliteQuerySync(
       database.db,
       kysely

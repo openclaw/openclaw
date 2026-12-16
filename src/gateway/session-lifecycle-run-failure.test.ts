@@ -19,12 +19,15 @@ import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "../agents/failover/request-error-facts.js";
+import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
 } from "../auto-reply/reply/agent-lifecycle-terminal.js";
+import { buildExternalRunFailureReply } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -139,6 +142,44 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const failure = toSandboxProvisioningError(
+        new Error("Sandbox container mount inspection timed out.", {
+          cause: new DOMException("Aborted", "AbortError"),
+        }),
+        "docker",
+      );
+      const reply = buildExternalRunFailureReply(
+        { message: failure.message, error: failure },
+        {
+          failoverFacts: resolveReplyFailoverFacts(failure, failure.message),
+          shouldSurfaceToControlUi: true,
+        },
+      );
+      const { deliver, persisted } = terminalHarness(runId);
+      createAgentLifecycleTerminalBackstop({
+        runId,
+        sessionKey: target.sessionKey,
+        startedAt: 1_000,
+        getLifecycleGeneration: getAgentEventLifecycleGeneration,
+        resolveTerminationFields: () => ({}),
+        onTerminalEvent: deliver,
+      }).emit("error", failure, { errorNotice: reply.text });
+      await persisted();
+      const notice =
+        "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "mount timeout notice" }),
+      );
+      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
+      expect(reply).toEqual({ text: notice, isGenericRunnerFailure: false });
+      expect(await reports()).toMatchObject([{ content: notice, details: { runId } }]);
+    });
+  });
+
   it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
@@ -170,7 +211,7 @@ describe("durable pre-reply run failure", () => {
         lastRunError: notice,
         status: "failed",
         endedAt: event.ts,
-        goal: { status: "paused" },
+        goal: { status: "active" },
       });
     });
   });
@@ -199,7 +240,6 @@ describe("durable pre-reply run failure", () => {
               ...target,
               runId: attemptRunId,
               messageChannel: "internal",
-              // Parent completion inputs are optional unless this turn owes a result.
               terminalReplyExpectation: "result-required",
               inputProvenance: {
                 kind: "inter_session",
@@ -487,13 +527,9 @@ describe("durable pre-reply run failure", () => {
         },
         () => persistGatewaySessionLifecycleEvent({ ...target, event }),
       );
-      const pausedGoal = loadSessionEntry(target)?.goal;
-      expect(pausedGoal).toMatchObject({
-        id: "failure-goal",
-        status: "paused",
-        pausedAt: 2_000,
-        lastStatusNote: `Paused after an error. ${error}`,
-      });
+      const goal = loadSessionEntry(target)?.goal;
+      expect(goal).toMatchObject({ id: "failure-goal", status: "active" });
+      expect(goal?.lastStatusNote).toBeUndefined();
       expect(await reports()).toMatchObject([
         {
           type: "custom_message",
@@ -514,7 +550,7 @@ describe("durable pre-reply run failure", () => {
         },
       });
       expect(await reports()).toHaveLength(1);
-      expect(loadSessionEntry(target)?.goal).toEqual(pausedGoal);
+      expect(loadSessionEntry(target)?.goal).toEqual(goal);
     });
   });
 
@@ -610,7 +646,7 @@ describe("durable pre-reply run failure", () => {
         expect(loadSessionEntry(target)).toMatchObject({
           status: "failed",
           lastRunError: expected,
-          goal: { status: "paused", lastStatusNote: `Paused after an error. ${expected}` },
+          goal: { status: "active" },
         });
         expect(await reports()).toMatchObject([
           { content: full ? guidance : expect.not.stringContaining(guidance) },
@@ -756,9 +792,8 @@ describe("durable pre-reply run failure", () => {
       expect(lastRunError).toMatch(/upload failed$/);
       expect(lastRunError?.length).toBeLessThanOrEqual(160);
       const goal = loadSessionEntry(target)?.goal;
-      expect(goal?.status).toBe("paused");
-      expect(goal?.lastStatusNote).toContain(lastRunError);
-      expect(goal?.lastStatusNote).not.toContain(secret);
+      expect(goal?.status).toBe("active");
+      expect(goal?.lastStatusNote).toBeUndefined();
     });
   });
 

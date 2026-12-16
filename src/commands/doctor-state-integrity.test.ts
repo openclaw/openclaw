@@ -170,7 +170,6 @@ describe("doctor state integrity", () => {
       return accessSync(target, mode);
     });
     const readFileSync = fs.readFileSync;
-    // Source isolation must not depend on whether the test host uses tmpfs.
     vi.spyOn(fs, "readFileSync").mockImplementation(
       (target, options?: fs.ReadFileSyncOptions | BufferEncoding | null) => {
         if (typeof options === "string") {

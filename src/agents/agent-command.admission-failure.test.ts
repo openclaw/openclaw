@@ -281,7 +281,6 @@ it.each([
   expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
 });
 
-// Private and in-session requesters get no command notice; their owner reads the rethrown error.
 it.each([
   ["before it started", false],
   ["after it started", undefined],

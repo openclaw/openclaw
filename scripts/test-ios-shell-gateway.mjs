@@ -1,30 +1,7 @@
-// Synthetic loopback Gateway for native iOS navigation and model-policy UI tests.
-// This fixture never executes commands or resolves approvals.
-// First terminal, from the repository root: node scripts/test-ios-shell-gateway.mjs
-// Second terminal: pnpm ios:gen, then run the two cases on a fresh owned simulator:
-// TEST_RUNNER_OPENCLAW_IOS_LIVE_GATEWAY=1 \
-// TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE='{"url":"ws://127.0.0.1:19876","token":"synthetic-navigation-token"}' \
-// TEST_RUNNER_OPENCLAW_IOS_APPROVAL_FIXTURE_URL=http://127.0.0.1:19876 \
-// xcodebuild test -project apps/ios/OpenClaw.xcodeproj -scheme OpenClawUITests \
-//   -destination 'platform=iOS Simulator,id=<owned-simulator-udid>' \
-//   -derivedDataPath /tmp/openclaw-ios-navigation-proof -jobs 4 -parallel-testing-enabled NO \
-//   -only-testing:OpenClawUITests/OpenClawSnapshotUITests/testLiveGatewayApprovalNotificationsFromOverview \
-//   -only-testing:OpenClawUITests/OpenClawSnapshotUITests/testLiveGatewayApprovalNotificationsFromSettings
-// TEST_RUNNER_ forwards these opt-in settings to XCTest; no real Gateway credentials are used.
-// For the Guest catalog case, start this fixture with --guest-model-policy and select
-// OpenClawUITests/ChatCatalogUITests/testGuestModelPolicyRetiresOpenChoices.
-// Forward OPENCLAW_IOS_GUEST_MODEL_POLICY_PROOF=1, OPENCLAW_IOS_LIVE_SETUP_CODE,
-// and OPENCLAW_IOS_MODEL_POLICY_FIXTURE_URL=http://127.0.0.1:19876 via TEST_RUNNER_.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-// Opt-in slow connection proof: --connection-state --port=<owned-loopback-port>.
-// Forward OPENCLAW_IOS_CONNECTION_STATE_PROOF=1, OPENCLAW_IOS_LIVE_SETUP_CODE,
-// and OPENCLAW_IOS_CONNECTION_STATE_FIXTURE_URL via TEST_RUNNER_ to
-// OpenClawUITests/GatewayConnectionStateUITests/testIndependentConnectionAndRecovery.
 const connectionStateMode = process.argv.includes("--connection-state");
-// AgentWorkspacePaginationUITests uses --workspace-pagination and forwards
-// OPENCLAW_IOS_WORKSPACE_PAGINATION_URL plus OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_.
 const workspacePaginationMode = process.argv.includes("--workspace-pagination");
 let workspacePageRejected = true;
 const workspacePageReads = [];
@@ -41,19 +18,13 @@ function notifyWorkspacePageWaiters() {
     }
   }
 }
-// AgentWorkspaceFilesUITests uses --workspace-preview and forwards
-// OPENCLAW_IOS_WORKSPACE_FIXTURE_URL plus OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_.
 const workspacePreviewMode = process.argv.includes("--workspace-preview");
 let workspacePreviewPhase = "missing";
 const workspacePreviewText = {
   restored: "Restored project notes.",
   updated: "Updated project notes.",
 };
-// For CommandSessionsMutationUITests use --session-mutations and forward
-// OPENCLAW_IOS_SESSION_MUTATION_FIXTURE_URL=http://127.0.0.1:<port> and
-// OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_. Each run needs a fresh fixture.
 const sessionMutationMode = process.argv.includes("--session-mutations");
-// Root search UI tests: --search-order, with OPENCLAW_IOS_SEARCH_FIXTURE_URL via TEST_RUNNER_.
 const searchOrderMode = process.argv.includes("--search-order");
 const settingsAccountMode = process.argv.includes("--settings-account");
 const settingsProfile = {
@@ -154,7 +125,6 @@ function handleConnectionControl(req, res) {
   }
   return true;
 }
-// --chat-info: hold catalog replies while XCTest reopens the agent profile.
 const chatInfoMode = process.argv.includes("--chat-info");
 let holdCatalogs = false;
 let thumbnailReads = 0;
@@ -575,8 +545,6 @@ wss.on("connection", (ws) => {
     }),
   );
   ws.once("close", () => {
-    // Only a client closing an unanswered connect counts. Server reconnects
-    // are a transport trigger, never a claimed timeout or app-state assertion.
     if (heldConnections.delete(ws)) {
       connectionTimeouts[ws.proofRole]++;
     }
@@ -830,7 +798,6 @@ wss.on("connection", (ws) => {
           (connectionPhase === "both-timeout" ||
             (connectionPhase === "node-timeout" && params.role === "node"))
         ) {
-          // Let the shipped client own its real handshake deadline.
           heldConnections.set(ws, { accept });
         } else {
           accept();
@@ -1065,7 +1032,6 @@ wss.on("connection", (ws) => {
         break;
       case "cron.list":
         if (chatInfoMode && params.compact) {
-          // The default next-run order changes after a run; alphabetical order does not.
           const jobs = (
             params.sortBy === "name" || !holdCatalogs
               ? ["Archive", "Weekly"]
@@ -1147,8 +1113,6 @@ wss.on("connection", (ws) => {
           break;
         }
         policyPatches.push({ key: params.key, model: params.model });
-        // Model settings require general write even though the Guest can edit
-        // session labels. Keep this admission boundary visible to the app.
         fail("Missing scope: operator.write");
         break;
       case "sessions.preview":
@@ -1187,7 +1151,6 @@ function stop() {
     res.destroy();
   }
   attachmentReadyWaiters.clear();
-  // close() waits for existing peers; a connected simulator must not keep this fixture alive.
   for (const ws of wss.clients) {
     ws.terminate();
   }

@@ -84,13 +84,9 @@ export const UpdateCandidateSnapshotInventorySchema = z.object({
   databases: z
     .array(z.tuple([z.string(), StateDatabaseDiscoverySchema]))
     .transform((entries) => new Map(entries)),
-  // Released parents budget all projected files through this historical field.
   pluginBytes: z.number().nonnegative(),
   pluginPlan: z.literal(UPDATE_CANDIDATE_PLUGIN_PLAN_FILENAME),
-  // The installed driver budgets the candidate worker's copy lifecycle.
-  // Omission retains the larger allowance used by released older workers.
   snapshotSpace: z.literal("single-generation").optional(),
-  // Published candidate workers before named snapshot warnings omit this field.
   warnings: z.array(z.string()).default([]),
 });
 export const UpdateStateSchemaInspectionPlanSchema = z.object({
@@ -104,12 +100,6 @@ export async function collectStateDatabasePaths(
   options: { includeUnconfiguredAgents?: boolean } = {},
 ): Promise<Map<string, StateDatabaseDiscovery>> {
   const shared = path.resolve(input.stateDir, "state", "openclaw.sqlite");
-  // Every discovery source queues one projection identity per database: with an
-  // extended-length state root, directory enumeration and a registry
-  // registration spell the same file differently, and queuing both copies
-  // breaks the snapshot with a duplicate destination. Each identity keeps
-  // every raw spelling so the published versions response matches the mixed
-  // alias baselines released updaters captured.
   const stateRoot = path.resolve(input.stateDir);
   const files = new Map<string, StateDatabaseDiscovery>();
   const queue = (file: string, owner?: UpdateStateDatabaseOwner) => {
@@ -117,13 +107,10 @@ export async function collectStateDatabasePaths(
   };
   queue(shared, { role: "global" });
   for (const file of resolveStatePortRoots({ ...input, env: input.env ?? process.env })) {
-    // Only the selected installation owns the published global recovery identity.
-    // Retained custom roots use the existing exact, opaque capture contract.
     if (file !== shared && (await updateStateDatabaseExists(file))) {
       queue(file);
     }
   }
-  // Published owners describe shared/agent schemas; local stores retain exact opaque contents.
   queue(resolveClientCredentialStorePath({ OPENCLAW_STATE_DIR: stateRoot }));
   queue(resolveDaemonRuntimePinStorePath({ OPENCLAW_STATE_DIR: stateRoot }));
   const directories =
@@ -157,7 +144,6 @@ export async function collectStateDatabasePaths(
   );
 }
 
-/** Read registrations and plugin ownership from one shared generation before budgeting. */
 export async function readUpdateCandidateStateInventoryInProcess(
   input: StateInput & {
     targetStateDir: string;
@@ -187,7 +173,6 @@ export async function readUpdateCandidateStateInventoryInProcess(
     metadata: ReturnType<typeof readUpdatePluginMetadata> = [],
   ): Promise<z.infer<typeof UpdateCandidateSnapshotInventorySchema>> => {
     await collectSupplementalStateDatabasePaths(input, files, metadata);
-    // Database discovery is complete; plugin failures must retain their own phase.
     input.onProgress?.({ phase: "plugin inventory", path: input.stateDir });
     const plugins = await prepareUpdateCandidatePlugins({
       ...input,
@@ -214,8 +199,6 @@ export async function readUpdateCandidateStateInventoryInProcess(
       }
       return measure(undefined, result.pluginIndex);
     }
-    // This isolated child only needs metadata here, not another whole-store image.
-    // Capture registrations and plugin records together; close before filesystem work.
     input.onProgress?.({ phase: "shared database inspection", path: shared });
     const metadata = tryInspectSqliteReadOnlyInProcess(shared, (db) => {
       collectRegisteredPaths(db, shared, files);
@@ -249,13 +232,11 @@ export async function readUpdateCandidateStateInventoryInProcess(
   return measure();
 }
 
-/** Discover registered stores from the same private shared-database generation used for inspection. */
 export async function discoverUpdateStateSchemaInspectionInProcess(
   input: StateInput & {
     stagingRoot: string;
     onProgress?: (progress: UpdateStateInspectionProgress) => void;
     preserveSourceArtifacts?: boolean;
-    /** The stopped backup owner already captured this generation and verifies source stability. */
     sharedDatabaseImage?: string;
   },
 ): Promise<UpdateStateSchemaInspectionPlan> {
@@ -288,7 +269,6 @@ export async function discoverUpdateStateSchemaInspectionInProcess(
   return { files: [...files], sharedVersion };
 }
 
-/** Missing databases stay explicit so creation is schema-checked and loss blocks rollback. */
 export async function readUpdateStateSchemaVersionsInProcess(
   input: StateInput & {
     inspectionPlan?: UpdateStateSchemaInspectionPlan;
@@ -309,7 +289,6 @@ export async function readUpdateStateSchemaVersionsInProcess(
     await collectSupplementalStateDatabasePaths(input, files);
   }
   const sharedIdentity = resolveUpdateCandidateStateIdentity(input.stateDir, shared);
-  // Inspect each identity once, then publish every spelling for released rollback baselines.
   const inspected = new Map<string, Omit<UpdateStateSchemaVersion, "path">>();
   for (const [identity, discovery] of files) {
     const file = discovery.spellings[0];
@@ -329,7 +308,6 @@ export async function readUpdateStateSchemaVersionsInProcess(
               : "agent schema inspection",
       path: file,
     });
-    // Missing stores stay explicit so creation is checked and loss blocks rollback.
     if (!(await updateStateDatabaseExists(file))) {
       inspected.set(identity, { userVersion: null });
       continue;
@@ -361,7 +339,6 @@ export async function readUpdateStateSchemaVersionsInProcess(
   return publishStateDatabaseVersions(files, inspected, input);
 }
 
-/** Released candidates can snapshot shared state even when they cannot expose discovery. */
 async function discoverLegacyUpdateStateSchemaInspection(
   params: Parameters<typeof runUpdateStateInspectionWorker>[0],
 ): Promise<UpdateStateSchemaInspectionPlan> {
@@ -376,11 +353,9 @@ async function discoverLegacyUpdateStateSchemaInspection(
     params.root !== undefined,
     params.signal,
   );
-  // Settle the copy worker and close the private reader before removing discovery staging.
   return withStateInspectionCleanup(
     stagingRoot,
     async () => {
-      // The selected candidate owns source access; the loaded parent only opens its private copy.
       const snapshot = parseUpdateStateInspectionWorker(
         await runUpdateStateInspectionWorker({ ...params, stagingRoot, readOnlySource: shared }),
         z.object({ ok: z.literal(true), location: z.string() }),
@@ -416,7 +391,6 @@ async function discoverStateSchema(params: Parameters<typeof runUpdateStateInspe
   return { discovery, legacyWorker };
 }
 
-/** Pre-migration inventory reads raw registrations without admitting the source schema. */
 export async function readUpdateStateDatabaseInventory(input: StateInput) {
   const sourceEnv = input.env ?? process.env;
   const stagingParent = resolvePrivateSqliteSnapshotStagingRoot(sourceEnv);
@@ -437,7 +411,6 @@ export async function readUpdateStateDatabaseInventory(input: StateInput) {
   );
 }
 
-/** Schema fencing reads private copies in candidate workers under size-aware deadlines. */
 export async function readUpdateStateSchemaVersions({
   root,
   nodeRunner = process.execPath,
@@ -446,7 +419,6 @@ export async function readUpdateStateSchemaVersions({
   onInventory,
   ...input
 }: StateInput & {
-  // Omit only before activation; null forbids falling back after an uncertain swap.
   root?: string | null;
   nodeRunner?: string;
   timeoutMs?: number;
@@ -483,12 +455,9 @@ export async function readUpdateStateSchemaVersions({
         timeoutMs,
         databases: await readUpdateStateDatabaseSizes([shared], sizeOptions),
       };
-      // Activation may replace the updater package. Both legacy subprocesses must use the candidate.
       const { discovery, legacyWorker } = await discoverStateSchema(discoveryParams);
       onInventory?.(new Map(discovery.files));
       const sharedIdentity = resolveUpdateCandidateStateIdentity(input.stateDir, shared);
-      // Legacy workers recopy the shared database and may inspect every raw alias.
-      // Current workers reuse the discovered shared version and inspect each remaining identity once.
       const files = legacyWorker
         ? discovery.files.flatMap(([, database]) => database.spellings)
         : discovery.files
@@ -510,7 +479,6 @@ export async function readUpdateStateSchemaVersions({
   return retainSnapshotWork(inspection, () => controller.abort());
 }
 
-/** Keep snapshot dependencies out of schema inspection; rebind registry paths to private copies. */
 export async function snapshotUpdateCandidateState(
   sourceInput: StateInput & {
     targetStateDir: string;
@@ -533,13 +501,10 @@ export async function snapshotUpdateCandidateState(
   );
   const admittedDatabases = new Set(sourceInput.databaseInventory);
   const sourceRoot = path.resolve(sourceInput.stateDir);
-  // Released parents omit both selectors. The physical database root cannot prove
-  // a config-relative cron identity; leave that choice to the original-state Doctor.
   const sourceStoreKey =
     sourceInput.env?.OPENCLAW_STATE_DIR?.trim() || sourceInput.env?.OPENCLAW_CONFIG_PATH?.trim()
       ? resolveLegacyCronDefaultStoreKey(sourceInput.env)
       : undefined;
-  // Discovery uses the selected installation; cron identity retains the source selectors above.
   const input = { ...sourceInput, env: { ...sourceInput.env, OPENCLAW_STATE_DIR: sourceRoot } };
   const shared = path.join(sourceRoot, "state", "openclaw.sqlite");
   const localCredentials = resolveClientCredentialStorePath({ OPENCLAW_STATE_DIR: sourceRoot });
@@ -554,8 +519,6 @@ export async function snapshotUpdateCandidateState(
       path.basename(source),
     );
   const execApprovals = createUpdateCandidateExecApprovalsProjection(sourceRoot, targetPath);
-  // Physical copies dedupe on projection identity; the published versions
-  // keep every raw alias so released rollback baselines still match.
   const files = await collectStateDatabasePaths(input);
   if (
     resolveDatabaseFamilyEngines(input.config).state === "postgres" ||
@@ -600,7 +563,6 @@ export async function snapshotUpdateCandidateState(
       false,
       { cleanupFailure: "warn" },
     );
-    // PostgreSQL anchors have header version zero; versioned SQLite uses online backup directly.
     const engine = userVersion === 0 ? readBackupEngine(file) : undefined;
     if (engine?.engine === "postgres") {
       const directory = `${target}.postgres`;
@@ -611,7 +573,6 @@ export async function snapshotUpdateCandidateState(
         profile: "exact",
         assertCurrent() {},
       });
-      // Rehearsal owns this portable image; the source engine never changes.
       snapshotSource = path.join(directory, "database.sqlite");
     }
     const snapshot = await createVerifiedSqliteSnapshot({
@@ -630,13 +591,9 @@ export async function snapshotUpdateCandidateState(
                 file === shared
                   ? ["migration_sources", ...leaseTables, "agent_databases"]
                   : undefined,
-              // A SQLite upgrade can make owned FTS indexes look malformed; the
-              // candidate's agent database admission rebuilds them.
               ftsSchemas: AGENT_FTS_SCHEMAS,
             }
           : undefined,
-      // The rehearsal is private and disposable; compaction would create another
-      // full image and alter implicit row IDs before candidate migrations run.
       preserveRowIds: true,
       onProgress: progress.onProgress,
       transform: async (db: DatabaseSync) => {
@@ -650,8 +607,6 @@ export async function snapshotUpdateCandidateState(
           files,
           input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
         );
-        // Preserve the known source selector before rehearsal changes the state root.
-        // The migration still refuses an unmatched historical partition.
         if (sourceStoreKey && tableExists(db, "config_machine_state")) {
           migrateCronDefaultStoreIdentity(db, {
             previousVersion: contentVersion ?? userVersion,
@@ -660,7 +615,6 @@ export async function snapshotUpdateCandidateState(
         }
         const queries = getNodeSqliteKysely<CandidateStateDatabase>(db);
         execApprovals.rebaseReceipt(db);
-        // Source process leases cannot own the independently opened rehearsal copy.
         for (const table of leaseTables) {
           if (tableExists(db, table)) {
             executeSqliteQuerySync(db, queries.deleteFrom(table));
@@ -670,16 +624,12 @@ export async function snapshotUpdateCandidateState(
           const rebound = targetPath(source);
           const reboundStored = path.relative(input.targetStateDir, rebound);
           const resolvedRebound = resolveOpenClawRegisteredAgentDatabasePath(shared, reboundStored);
-          // Extended-length \\?\ and plain spellings of one registered database
-          // are the same duplicate pair as a legacy absolute/relative pair.
           const sameRegisteredDatabase =
             source === resolvedRebound ||
             (process.platform === "win32" &&
               normalizeWindowsPathPreservingCase(source) ===
                 normalizeWindowsPathPreservingCase(resolvedRebound));
           if (stored !== reboundStored && sameRegisteredDatabase) {
-            // A legacy absolute/relative pair names exactly the same source.
-            // Collapse only that duplicate in the copy before its unique-key update.
             executeSqliteQuerySync(
               db,
               queries

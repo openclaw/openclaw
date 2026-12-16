@@ -181,7 +181,6 @@ suite.define(() => {
       await expectBookmark("?q=A+", "A ");
       expect(await field.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(2);
       const atSeparator = await gateway.getRequests("sessions.list", feed);
-      // A pending route can clear the feed owner and reissue the same committed filter.
       for (const read of atSeparator.slice(throughFirstRead)) {
         expect(read.params).toEqual(firstRead.params);
       }
@@ -204,7 +203,6 @@ suite.define(() => {
       await expectBookmark("?q=A+", "A ");
       await page.goForward();
       await expectBookmark("?time=30d&q=A+", "A ");
-      // Resume editing at the end of the field after using the window selector.
       await field.focus();
       const caret = await field.evaluate((input: HTMLInputElement) => {
         input.setSelectionRange(input.value.length, input.value.length);
@@ -308,7 +306,6 @@ suite.define(() => {
           const bookmark = new URL(page.url()).search;
           const draft = await field.inputValue();
 
-          // The picker returns focus to its trigger. Resume at the end of the actual draft.
           await field.focus();
           const caret = await field.evaluate((input: HTMLInputElement) => {
             input.setSelectionRange(input.value.length, input.value.length);
@@ -500,7 +497,6 @@ suite.define(() => {
         expect(await row.textContent()).toContain("Initial activity");
 
         await setVisibility(page, "visible", true);
-        // Deliver the catch-up request and its nested mock response timer.
         await page.clock.runFor(1);
         await expectText(row).toContain("Caught up activity");
         expect(await activityRequests()).toBe(initialRequests + 1);
@@ -509,11 +505,9 @@ suite.define(() => {
         await gateway.setSessionsListResponse(response("Latest activity"));
         await burst(10);
         expect(await activityRequests()).toBe(initialRequests + 1);
-        // The first visible event starts a five-second window; the burst consumed 100 ms.
         await page.clock.runFor(4_899);
         expect(await activityRequests()).toBe(initialRequests + 1);
         expect(await row.textContent()).toContain("Caught up activity");
-        // Cross the event window and deliver the queued mock response.
         await page.clock.runFor(2);
         await expectText(row).toContain("Latest activity");
         expect(await activityRequests()).toBe(initialRequests + 2);

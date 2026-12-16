@@ -71,6 +71,14 @@ you only need an issued ClawRouter key.
   </Step>
 </Steps>
 
+## Chat speed
+
+On OpenAI Responses routes, OpenClaw uses the fastest speed your key allows
+up to your selection: Ultrafast, Fast, then Standard. If permissions change
+after discovery and ClawRouter rejects the tier before accepting the request,
+OpenClaw retries at a lower speed with the same model and key. It stops at
+Standard and keeps your saved speed for the next request.
+
 ## Bedrock Converse
 
 The exact `aws-bedrock/amazon.nova-lite-v1:0` row can use the native Bedrock

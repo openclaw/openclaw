@@ -1,4 +1,3 @@
-/** English Knowledge copy for scribes and their start dialog; merged by `en.ts`. */
 export default {
   scribes: {
     status: {

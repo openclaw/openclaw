@@ -267,7 +267,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           expect(before.input?.some((item) => item.type === "reasoning")).toBe(true);
           expect((await prepareEmbeddedAttemptSessionBoundary(input)).orphanRepair).toBeDefined();
           const after = request();
-          // Orphan assembly owns the final user input; all earlier provider bytes stay intact.
           expect(JSON.stringify(after.input)).toBe(JSON.stringify(before.input!.slice(0, -1)));
           expect(manager.getBranch().some((entry) => entry.type === "custom")).toBe(true);
         },
@@ -520,8 +519,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           observeMessage((message: SessionTranscriptReconcileWorkerMessage) => {
             claiming = message.type === "plan-start" && message.plan.sessionId === target.sessionId;
           });
-          // Hold the real worker after the owner claims the dirty projection.
-          // No fixture sleeps or database mutation decides the ordering.
           port.postMessage = (message: unknown, transferList) => {
             const options = Array.isArray(transferList) ? { transfer: transferList } : transferList;
             if (claiming && !releaseWorker) {
@@ -684,7 +681,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           );
           const reopened = SessionManager.openBounded(target, { maxBytes: 4096, maxEvents: 20 });
           expect(reopened.getBranch().filter((entry) => entry.id === orphanId)).toEqual([original]);
-          // A failed continuation may persist its own input before producing an assistant.
           const announcement: PersistedUserTurnMessage = {
             role: "user",
             content: input.attempt.prompt,
@@ -774,7 +770,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           getPersistedMessage: () => persistedUser,
         } as NonNullable<typeof input.attempt.userTurnTranscriptRecorder>;
         const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
-        // Prompt assembly owns this input, but later turns still need the durable user.
         expect(input.activeSession.agent.state.messages).toEqual([]);
         expect(boundary.orphanRepair?.contextEnginePrompt).toContain("orphan wake");
         expect(boundary.orphanRepair?.contextEnginePrompt).toContain(input.attempt.prompt);

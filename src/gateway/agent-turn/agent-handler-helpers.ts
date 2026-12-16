@@ -101,7 +101,6 @@ export function respondUnavailableAgentSession(params: {
     if (!workStartBlock) {
       return false;
     }
-    // Transient blocks stay retryable so internal callers can tell them from refusals.
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, workStartBlock.message, {
       retryable: workStartBlock.retryable,
     });

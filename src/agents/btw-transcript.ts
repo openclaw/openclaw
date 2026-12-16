@@ -1,6 +1,3 @@
-/**
- * Reads prior session transcript context for `/btw` side-question handoffs.
- */
 import {
   resolveSessionFilePathCore,
   resolveSessionFilePathOptions,
@@ -36,7 +33,6 @@ export function normalizeBtwContentBlocks(content: unknown): unknown[] | undefin
   return undefined;
 }
 
-/** Resolves the persisted transcript file for a BTW session handoff. */
 export function resolveBtwSessionTranscriptPath(params: {
   sessionId: string;
   sessionEntry?: StoredSessionEntry;
@@ -58,15 +54,11 @@ export function resolveBtwSessionTranscriptPath(params: {
   }
 }
 
-// Session entries can come from older transcript formats, so id fields are
-// narrowed at this boundary before branch reconstruction trusts them.
 function readSessionEntryId(entry: AgentSessionEntry): string | undefined {
   const id = (entry as { id?: unknown }).id;
   return typeof id === "string" && id.trim().length > 0 ? id : undefined;
 }
 
-// Reconstructs the selected branch from leaf to root. Missing links or cycles
-// mean the snapshot cannot be trusted, so callers fall back to a safe branch.
 function buildSessionBranchEntries(
   tree: SessionTranscriptTree<AgentSessionEntry>,
   leafId: string | null | undefined,
@@ -108,13 +100,6 @@ function isTrailingUserMessage(entry: AgentSessionEntry | undefined): boolean {
   );
 }
 
-/**
- * Reads prior messages for BTW continuation.
- *
- * When a transcript has fork links, this returns the selected snapshot branch
- * instead of the full file so a resumed agent does not inherit sibling-branch
- * messages.
- */
 export async function readBtwTranscriptMessages(params: {
   agentId?: string;
   sessionFile: string;
@@ -203,15 +188,12 @@ export async function readBtwTranscriptMessages(params: {
     }
     branchEntries ??= buildSessionBranchEntries(tree, tree.leafId);
     if (!hasSnapshotLeaf && isTrailingUserMessage(branchEntries?.at(-1))) {
-      // Auto-selecting the newest branch must not include the current user turn
-      // that triggered BTW handoff; the subagent should continue from its parent.
       const trailingId = readSessionEntryId(branchEntries!.at(-1)!);
       const parentId = trailingId ? tree.byId.get(trailingId)?.parentId : null;
       branchEntries = parentId ? (buildSessionBranchEntries(tree, parentId) ?? []) : [];
     }
     return buildSessionContext(branchEntries ?? sessionEntries).messages;
   } catch {
-    // Transcript context is optional; the caller uses the live prompt or reports no active context.
     return [];
   }
 }

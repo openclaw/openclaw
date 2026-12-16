@@ -20,6 +20,8 @@ private actor ChatSendHydrationGateway {
 
     private let openingHistory: OpeningHistory?
     private(set) var subscriptionReads = 0
+    private var releaseStarted: XCTestExpectation?
+    private var heldRelease: (GatewayTestWebSocketTask, String)?
     private var holdNextHealth = false
     private var healthReleased = false
     private var heldHealth: (GatewayTestWebSocketTask, String)?
@@ -52,6 +54,20 @@ private actor ChatSendHydrationGateway {
 
     func refuseHistoryReads(_ count: Int) {
         self.historyRefusalsRemaining = count
+    }
+
+    func holdNextRelease(_ started: XCTestExpectation) {
+        self.releaseStarted = started
+    }
+
+    func failHeldRelease() throws {
+        let (socket, id) = try XCTUnwrap(self.heldRelease)
+        self.heldRelease = nil
+        let frame: [String: Any] = [
+            "type": "res", "id": id, "ok": false,
+            "error": ["code": "UNAVAILABLE", "message": "Previous chat unavailable"],
+        ]
+        try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: frame)))
     }
 
     func armHistory() {
@@ -127,6 +143,11 @@ private actor ChatSendHydrationGateway {
                 return
             }
             payload = ["ok": self.healthReleased]
+        case "sessions.messages.unsubscribe" where self.releaseStarted != nil:
+            self.heldRelease = (socket, id)
+            self.releaseStarted?.fulfill()
+            self.releaseStarted = nil
+            return
         case "sessions.messages.subscribe":
             try self.respondToSubscription(socket: socket, id: id, params: params)
             return
@@ -299,10 +320,33 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
-    private func checkOpeningChat(
-        outcome: ChatSendHydrationGateway.OpeningHistory, approvals: Bool) async throws
+    func testOpeningHistoryDoesNotWaitForThePreviousChatToRelease() async throws {
+        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .bundled)
+        let gateway = try await self.connectOpeningChat(fixture, approvals: false)
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        try await transport.setActiveSessionKey("agent:main:previous")
+        let release = expectation(description: "Previous chat is being released")
+        await fixture.holdNextRelease(release)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        model.load()
+        let opened = expectation(description: "New chat uses the supplied history while release is pending")
+        let observer = Task {
+            await model.bootstrapTask?.value
+            opened.fulfill()
+        }
+        await self.fulfillment(of: [release, opened], timeout: 3)
+        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+        try await fixture.failHeldRelease()
+        await observer.value
+        let standalone = await fixture.historyReads
+        XCTAssertEqual(standalone, 0)
+        model.detachTransport()
+        await gateway.disconnect()
+    }
+
+    private func connectOpeningChat(
+        _ fixture: ChatSendHydrationGateway, approvals: Bool) async throws -> GatewayNodeSession
     {
-        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: outcome)
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
             try await fixture.receive(socket: socket, message: message)
         }, receiveHook: { socket, index in
@@ -322,6 +366,14 @@ final class ChatSendHydrationTests: XCTestCase {
             onConnected: {},
             onDisconnected: { _ in },
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        return gateway
+    }
+
+    private func checkOpeningChat(
+        outcome: ChatSendHydrationGateway.OpeningHistory, approvals: Bool) async throws
+    {
+        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: outcome)
+        let gateway = try await self.connectOpeningChat(fixture, approvals: approvals)
         let replayed = XCTestExpectation(description: "Approval replay survives bundled history and fallback")
         let events = await gateway.subscribeServerEvents()
         let observer = Task {

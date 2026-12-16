@@ -264,7 +264,6 @@ test("persists and dispatches concurrent Gateway inputs while participant writes
         await recordParticipant(1);
         intervenedInputs.add(input.actor.target.sessionKey);
         const pending = accept(...command);
-        // This independent writer must wait behind the complete input admission.
         competingWrites.push(runOutsideStoreWriterContext(() => recordParticipant(2)));
         return pending;
       });
@@ -328,7 +327,6 @@ test.for([
     }),
   };
   if (fault === "idle-commit-refused") {
-    // Warm this independent database before the fault hook observes worker admissions.
     await replacePersistedPluginModelCatalogs({
       agentDir: catalogAgentDir,
       pluginCatalogWrites: {
@@ -341,15 +339,12 @@ test.for([
     const saveCatalog = await preparePluginModelCatalogSave(catalogAgentDir, process.env);
     turnBoundary.afterPrepare = async () => {
       turnBoundary.afterPrepare = undefined;
-      // Reproduce discovery settling inside the input-command interval, without timing sleeps.
       await saveCatalog([catalog]);
     };
   }
   const initial = captureInitial(key);
   const refuse = probe.admission(workerAdmission, (request, grant, callback) => {
     const facts = isRecord(request.facts) ? request.facts.publication : undefined;
-    // Model-catalog and other worker writes may settle while the input command waits.
-    // Refuse only this session actor, not every commit during that interval.
     const committingInput =
       turnBoundary.committing &&
       isRecord(facts) &&
@@ -403,7 +398,6 @@ test.for([
     });
     expect(described.ok, JSON.stringify(described)).toBe(true);
 
-    // Same source identity remains retryable: no ACK transferred custody before the failure.
     refuse.mockRestore();
     initial.restore();
     const runId = fault === "idle-commit-refused" ? fault : initial.runId;

@@ -132,7 +132,6 @@ it.skipIf(process.platform === "win32")(
     );
     vi.spyOn(version, "resolveRuntimeServiceBuildId").mockReturnValue(buildId);
     vi.spyOn(metadataState, "getGatewayPluginMetadataSnapshot").mockReturnValue(metadata);
-    // Observe the actual managers; the producer, enrollment, and transfer implementations run.
     const enrollmentFactory = vi.spyOn(enrollmentModule, "createWorkerNodeEnrollmentManager");
     const transferFactory = vi.spyOn(
       transferModule,

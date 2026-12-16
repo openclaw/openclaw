@@ -628,7 +628,6 @@ describe("Workboard lifecycle service", () => {
           original.stop();
           await replacement.start(context);
         } else {
-          // The interval is armed only after the admitted sweep settles.
           await vi.advanceTimersByTimeAsync(60_000);
         }
         expect(runOperation).toHaveBeenCalled();
@@ -695,8 +694,6 @@ describe("Workboard lifecycle session discovery", () => {
   });
 
   it("treats a full legacy lookup page as possibly ambiguous", async () => {
-    // Keep a full page conservative even when a mock or older peer omits pagination
-    // metadata, or absent sessions could be marked missing.
     const request = vi.fn().mockResolvedValue({
       sessions: Array.from({ length: 2 }, (_, index) => ({
         key: `agent:main:dashboard:${index}`,

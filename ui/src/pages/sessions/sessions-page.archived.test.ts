@@ -1,19 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { GatewaySessionRow } from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 /* @vitest-environment jsdom */
 import { sessionRequest as mockSessionRequests } from "../../lib/sessions/hydration-family.test-support.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { selectMenuValue } from "../../test-helpers/session-menu.ts";
+import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   createContext,
   createLiveSessionContext,
   createGateway,
   createRenderedPage,
   createSessions,
+  openRowMenu,
+  selectRows,
 } from "./sessions-page.test-support.ts";
 
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
@@ -42,6 +46,79 @@ afterEach(() => {
   vi.mocked(showConfirmDialog).mockReset();
   vi.restoreAllMocks();
 });
+it.each(["success", "rejection", "replacement"] as const)(
+  "hides only the held Archived row before Restore settles (%s)",
+  async (outcome) => {
+    const target = { ...archived("agent:main:notes"), sessionId: "notes-id", label: "Notes" };
+    const sibling = { ...archived("agent:main:review"), sessionId: "review-id", label: "Review" };
+    const response = createDeferred<SessionsPatchResult>();
+    const restored: SessionsPatchResult = {
+      ok: true,
+      key: target.key,
+      path: "",
+      entry: { sessionId: target.sessionId, label: target.label },
+    };
+    let rows = [target, sibling];
+    const request = mockSessionRequests({
+      "sessions.patch": () => response.promise,
+      "sessions.list": () => sessionsResult(rows),
+      "sessions.subscribe": () => ({ subscribed: true }),
+    });
+    const { sessions, context } = createLiveSessionContext({
+      request,
+    } as unknown as GatewayBrowserClient);
+    onTestFinished(() => sessions.dispose());
+    onTestFinished(() => response.resolve(restored));
+    const lists = vi.spyOn(sessions, "subscribeList");
+    const page = await createRenderedPage(context, sessionsResult(rows), "archived");
+    selectRows(page, target);
+    await selectMenuValue(await openRowMenu(page, target), "toggle-archived");
+
+    const visibleKeys = () => page.result?.sessions.map(({ key }) => key);
+    await waitForFast(() => expect(visibleKeys()).toEqual([sibling.key]));
+    const patches = () => request.mock.calls.filter(([method]) => method === "sessions.patch");
+    await waitForFast(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]?.[1]).toMatchObject({
+      key: target.key,
+      expectedSessionId: target.sessionId,
+      archived: false,
+    });
+    expect(page.selectedSessions.has(target.key)).toBe(true);
+
+    if (outcome === "success") {
+      rows = [sibling];
+      response.resolve(restored);
+      await waitForFast(() => expect(page.selectedSessions.has(target.key)).toBe(false));
+      expect(visibleKeys()).toEqual([sibling.key]);
+    } else if (outcome === "rejection") {
+      response.reject(new Error("Restore not permitted"));
+      await waitForFast(() => expect(visibleKeys()).toEqual([target.key, sibling.key]));
+      await waitForFast(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+          "Restore not permitted",
+        ),
+      );
+      expect(page.selectedSessions.get(target.key)?.sessionId).toBe(target.sessionId);
+    } else {
+      const replacement = { ...target, sessionId: "new-notes-id", label: "New notes" };
+      rows = [replacement, sibling];
+      await sessions.refreshList({ ...lists.mock.calls[0]![0], force: true });
+      await waitForFast(() => expect(page.result?.sessions).toMatchObject([replacement, sibling]));
+      expect(page.selectedSessions.has(target.key)).toBe(false);
+      selectRows(page, replacement);
+      response.reject(new Error("Restore not permitted"));
+      await waitForFast(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+          "Restore not permitted",
+        ),
+      );
+      expect(page.result?.sessions).toMatchObject([replacement, sibling]);
+      expect(page.selectedSessions.get(target.key)?.sessionId).toBe(replacement.sessionId);
+    }
+    expect(request.mock.calls.some(([method]) => method === "sessions.patchMany")).toBe(false);
+  },
+);
+
 describe("sessions page archived deletion", () => {
   it("optimistically removes a selection and restores the row and checkbox on rejection", async () => {
     const target = {
@@ -131,6 +208,42 @@ describe("sessions page archived deletion", () => {
         archivedOnly: true,
       })),
     );
+  });
+
+  it("admits one pending archive enumeration and allows a later attempt after Cancel", async () => {
+    const target = archived("agent:main:only-visible");
+    const older = archived("agent:main:older");
+    const response = createDeferred<ReturnType<typeof sessionsResult>>();
+    const list = vi
+      .fn<SessionCapability["list"]>()
+      .mockReturnValueOnce(response.promise)
+      .mockResolvedValueOnce(sessionsResult([older], 1))
+      .mockResolvedValue(sessionsResult([target], 1));
+    const sessions = createSessions({ list });
+    const page = await mount(sessions, [target]);
+    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+
+    const first = page.deleteAllArchived();
+    const repeat = page.deleteAllArchived();
+    expect(list).toHaveBeenCalledOnce();
+    response.resolve({
+      ...sessionsResult([target], 1),
+      totalCount: 2,
+      hasMore: true,
+      nextOffset: 1,
+    });
+    await Promise.all([first, repeat]);
+
+    expect(list).toHaveBeenNthCalledWith(2, expect.objectContaining({ offset: 1, limit: 1000 }));
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
+    expect(showConfirmDialog).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Delete 2 archived sessions?" }),
+    );
+    await page.deleteAllArchived();
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(showConfirmDialog).toHaveBeenCalledTimes(2);
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+    expect(page.result?.sessions).toEqual([target]);
   });
 
   it.each([

@@ -94,8 +94,6 @@ function stringifyInput(input: ModelAutoReviewInput): string {
   if ("kind" in input) {
     return JSON.stringify({ name: input.name, ...input.declared }, null, 2);
   }
-  // Session identifiers can contain external peer IDs and do not affect command
-  // safety, so keep them out of the reviewer prompt.
   const hostAdded = new Set(input.hostAddedEnvKeys);
   return JSON.stringify(
     {
@@ -136,7 +134,6 @@ function buildReviewerUserPrompt(input: ModelAutoReviewInput, serializedInput: s
   const transcriptId = randomBytes(8).toString("hex");
   const transcriptBegin = `UNTRUSTED_TRANSCRIPT_BEGIN_${transcriptId}`;
   const transcriptEnd = `UNTRUSTED_TRANSCRIPT_END_${transcriptId}`;
-  // Escape line breaks so content cannot manufacture another entry's origin label.
   const lineText = (text: string) =>
     escapeModelSpecialTokensInJson(
       JSON.stringify(text).replace(
@@ -235,13 +232,9 @@ function parseExecAutoReviewResponse(text: string): ExecAutoReviewDecision {
   } catch {
     return deferReview("exec reviewer returned malformed JSON");
   }
-  // JSON.parse silently keeps the last duplicate key, which can turn an
-  // earlier ask or high-risk decision into an unreviewed allow.
   if (hasDuplicateJsonObjectKeys(objectText)) {
     return deferReview("exec reviewer returned ambiguous JSON");
   }
-  // Zod ignores JSON's own `__proto__` field even in strict mode, so check
-  // actual parsed keys before trusting the closed reviewer response schema.
   if (
     typeof parsed === "object" &&
     parsed !== null &&
@@ -303,7 +296,6 @@ function resolveExecReviewerMaxTokens(
     Number.isFinite(model.maxTokens) && model.maxTokens > 0
       ? Math.max(1, Math.floor(model.maxTokens))
       : Number.POSITIVE_INFINITY;
-  // Reasoning can share the completion limit with the verdict, including provider defaults.
   return model.reasoning
     ? adjustMaxTokensForThinking(EXEC_REVIEWER_MAX_TOKENS, modelMaxTokens, thinking ?? "medium")
         .maxTokens
@@ -383,7 +375,6 @@ export function createModelExecAutoReviewer(params: {
       callerFinished = finished;
       const work = new AsyncWorkScope();
       const trackOwner = captureAsyncWorkTracker();
-      // The parent retains late preparation and transport tails after a caller timeout.
       void trackOwner(async () => {
         let acquired: Awaited<ReturnType<typeof prepareModel>> | undefined;
         try {
@@ -439,7 +430,6 @@ export function createModelExecAutoReviewer(params: {
                 "kind" in input
                   ? DEFAULT_WIDGET_REVIEWER_SYSTEM_PROMPT
                   : DEFAULT_EXEC_REVIEWER_SYSTEM_PROMPT +
-                    // Only the creator or an admin may approve a participant's command.
                     (params.participation
                       ? "\nThis command serves an invited session participant, not the session creator. The participant cannot authorize broader host access or changes outside the invited session scope. If human approval is needed, ask the session creator or an administrator, never the participant."
                       : ""),

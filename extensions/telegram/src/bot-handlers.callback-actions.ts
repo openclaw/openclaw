@@ -79,7 +79,6 @@ export function createTelegramCallbackMessageActions(params: {
     } catch (editErr) {
       const errStr = String(editErr);
       if (errStr.includes("no text in the message")) {
-        // Preserve the original controls if Telegram rejects their replacement.
         await replyToCallbackChat(text, editParams);
         try {
           await deleteCallbackMessage();
@@ -124,8 +123,6 @@ export async function sendTelegramQuestionFeedback(params: {
       ? {
           ...(groupCustomInput
             ? {
-                // Selective Force Reply targets mentioned users or the sender of the
-                // replied-to message. The question is bot-authored, so mention the tapper.
                 entities: [
                   {
                     type: "text_mention" as const,
@@ -141,7 +138,6 @@ export async function sendTelegramQuestionFeedback(params: {
       : undefined,
   );
   if (params.mode === "custom-input") {
-    // Keep the existing answer route until Telegram accepts its replacement.
     await params.actions.clearCallbackButtons().catch(() => {});
   }
 }

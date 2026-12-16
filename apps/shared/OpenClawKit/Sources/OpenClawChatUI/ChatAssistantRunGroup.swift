@@ -47,11 +47,11 @@ struct ChatAssistantRunGroup: Identifiable {
     var includesLive = false
 
     var answerID: UUID? {
-        self.parts.reversed().compactMap { part -> UUID? in
+        for part in self.parts.reversed() {
             if case let .row(.message(message)) = part, message.presentationOwnsFooter,
                message.isCompletedReply { return message.presentationID }
-            return nil
-        }.first
+        }
+        return nil
     }
 
     /// Merge live starts and durable receipts before either platform groups its rows.

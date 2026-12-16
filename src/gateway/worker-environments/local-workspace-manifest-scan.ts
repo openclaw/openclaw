@@ -64,7 +64,6 @@ import {
   LEGACY_DERIVED_ELIGIBILITY_SUBSETS,
 } from "./workspace-path-exclusions.js";
 
-/** Capture owner rows synchronously; filesystem discovery runs after this read scope closes. */
 export function readLocalWorkspaceManifestRows(
   db: EngineConnection,
   input: LocalWorkspaceManifestInput,
@@ -80,8 +79,6 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
       : input.action.kind === "archive"
         ? "canonical"
         : undefined;
-  // Conversion preserves admission; discovery and repair consume it. Other actions
-  // must not inflate inline/CAS path documents into the compressed worker snapshot.
   const needsSourcePaths =
     target !== undefined || input.action.kind === "convert" || input.action.kind === "repair";
   const row = executeSqliteQueryTakeFirstSync(
@@ -98,7 +95,6 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
         "source_paths_digest",
         "pending_ref",
       ])
-      // Keep the snapshot shape without materializing fingerprints this action never consumes.
       .select((eb) => [
         (needsSourcePaths ? eb.ref("source_paths_json") : eb.val("[]")).as("source_paths_json"),
         (target === "projection" || input.action.kind === "scan"
@@ -146,7 +142,6 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
       records.push(node_json);
     }
   }
-  // A replacement can reuse live packs without reading their record payloads.
   const knownPacks =
     row.tree_root_digest && input.action.kind === "replace"
       ? readLocalWorkspaceTree(db, row.tree_root_digest, {
@@ -168,7 +163,6 @@ export async function executeLocalWorkspaceManifestRead(
   }
   const baselineRecords =
     preparedRecords ?? decodeLocalWorkspaceTree(snapshot.records!, !row.tree_root_digest);
-  // The computation owns this snapshot; release text before retaining the tree across filesystem IO.
   snapshot.records = [];
   if (action.kind === "repair") {
     if (!row.baseline_ref) {
@@ -178,8 +172,6 @@ export async function executeLocalWorkspaceManifestRead(
       ? localWorkspaceDigestReference(row.tree_root_digest)
       : row.baseline_ref;
     const retained = buildCacheInputPaths(parseLocalWorkspaceSourcePaths(row.source_paths_json));
-    // A pending receipt can name an intact result after both live sides have
-    // moved beyond the baseline. Its saved delta can reconstruct the merge base.
     const receipt = row.checkpoint_json
       ? (JSON.parse(row.checkpoint_json) as LocalWorkspaceCheckpointReceipt) // SAFETY: Owner-written checkpoint.
       : undefined;
@@ -214,8 +206,6 @@ export async function executeLocalWorkspaceManifestRead(
             ]),
         )
       : [];
-    // Surviving saved-root records supply membership, not reconstructed content.
-    // Every candidate is scanned afresh and authenticated by the exact saved root.
     const baselinePaths = new Set(baselineRecords.keys());
     baselinePaths.delete("");
     const knownDirectories = new Set(
@@ -223,7 +213,6 @@ export async function executeLocalWorkspaceManifestRead(
         .filter(({ node }) => node.type === "directory" && node.path !== "")
         .map(({ node }) => node.path),
     );
-    // A checkpoint can retain empty ancestors whose physical contents are now excluded.
     for (const node of documents[1]?.values() ?? []) {
       if (node.type === "directory") {
         knownDirectories.add(node.path);
@@ -231,8 +220,6 @@ export async function executeLocalWorkspaceManifestRead(
     }
     let canonicalPaths: Set<string> | undefined;
     let scanFailure: unknown;
-    // Try legacy derived eligibility subsets independently, starting with current membership.
-    // Every candidate must reconstruct the exact saved root before replacement.
     for (const legacyDerivedEligibilitySubset of LEGACY_DERIVED_ELIGIBILITY_SUBSETS) {
       let projectionPaths: Set<string> | undefined;
       let projectionDirectories: Set<string> | undefined;
@@ -258,8 +245,6 @@ export async function executeLocalWorkspaceManifestRead(
               assertCurrent: () => undefined,
             });
             includePaths = new Set(canonicalPaths);
-            // Keep the original canonical candidate first: a later guest addition
-            // can share a name with unrelated host-only bytes.
             if (extendCanonical) {
               for (const entryPath of projectionPaths!) {
                 includePaths.add(entryPath);
@@ -288,8 +273,6 @@ export async function executeLocalWorkspaceManifestRead(
           continue;
         }
         if (candidate === "projection") {
-          // Failed scans never contribute partial hints. Names only select a later
-          // candidate; they do not enroll files or change source admission.
           projectionPaths = new Set(nodes.map((node) => node.path));
           projectionDirectories = new Set(
             nodes.filter((node) => node.type === "directory").map((node) => node.path),
@@ -319,7 +302,6 @@ export async function executeLocalWorkspaceManifestRead(
           : row.baseline_json
             ? manifestDocument(repairedNodes, row.base_commit, undefined, "stored").manifestRef
             : localWorkspaceManifestRootReference(records, row.base_commit);
-        // Reconstruct only the exact saved merge base. Divergent live files remain edits.
         if (rebuiltRoot === expectedRoot) {
           return {
             kind: "replace",
@@ -381,7 +363,6 @@ export async function executeLocalWorkspaceManifestRead(
         replace: true,
       },
     };
-    // Keep the full tree between workers; the host publishes only the accepted root.
     return {
       kind: "replace",
       update: prepareLocalWorkspaceUpdate(
@@ -391,7 +372,6 @@ export async function executeLocalWorkspaceManifestRead(
     };
   }
   if (action.kind === "materialize" && row.baseline_json && row.baseline_ref) {
-    // Pending legacy receipts name these exact bytes until acceptance migrates them.
     return { kind: "materialize", rawManifest: row.baseline_json, manifestRef: row.baseline_ref };
   }
   let records = baselineRecords;
@@ -424,7 +404,6 @@ export async function executeLocalWorkspaceManifestRead(
       ? manifestDocument(nodes, row.base_commit, undefined, "stored").manifestRef
       : localWorkspaceManifestRootReference(records, row.base_commit);
     if (rebuiltRef !== row.baseline_ref) {
-      // Keep the source until the existing full scan and checkpoint replacement settles it.
       return { kind: "rescan" };
     }
     return {
@@ -435,7 +414,6 @@ export async function executeLocalWorkspaceManifestRead(
           revision: row.revision,
           patch: {
             tree_root_digest: localWorkspaceDigestBytes(records.get("")!.treeRef),
-            // A pending legacy receipt owns these exact bytes until its existing settlement finishes.
             baseline_json: row.pending_ref ? row.baseline_json : null,
             baseline_ref: row.baseline_ref,
             source_paths_json: row.source_paths_json,
@@ -488,12 +466,10 @@ export async function executeLocalWorkspaceManifestRead(
     };
   }
 
-  // The host index is authoritative for every operation. Guest Git metadata is never read.
   const target = action.kind === "archive" ? "canonical" : action.target;
   const canonicalPaths = await selectLocalWorkspaceCanonicalPaths({
     root: action.canonicalRoot,
     admittedPaths: parseLocalWorkspaceSourcePaths(row.source_paths_json),
-    // This read has no effects; the lease owner revalidates before using its result.
     assertCurrent: () => undefined,
   });
   const retained = [...buildCacheInputPaths(canonicalPaths)];
@@ -578,7 +554,6 @@ export async function executeLocalWorkspaceManifestRead(
           changes.push({ path: node.path, node });
           if (node.type !== "directory") {
             if (action.kind === "scan" && action.prehash) {
-              // A recent observation cannot become trustworthy just by aging during preparation.
               preparedEntries.push({ entry: node, identity: reusable ? identity : undefined });
             }
             const preparedEntry = prepared.get(node.path);
@@ -607,8 +582,6 @@ export async function executeLocalWorkspaceManifestRead(
     }
   }
   if (action.kind === "archive") {
-    // The accepted tree owns membership. Verify live bytes in the worker without
-    // serializing that tree just to parse and validate it again on the host.
     if (changes.length) {
       throw new Error("Local workspace changed before archive capture");
     }
@@ -640,7 +613,6 @@ export async function executeLocalWorkspaceManifestRead(
     }
     const stagedDirectory = stagedInputPathDirectory(change.path);
     if (stagedDirectory) {
-      // Partial documents still need the unchanged ownership marker to admit derived-name inputs.
       inspected.add(`${stagedDirectory}/.gitignore`);
       for (const ancestor of workspacePathAncestors(`${stagedDirectory}/.gitignore`)) {
         inspected.add(ancestor);
@@ -650,14 +622,10 @@ export async function executeLocalWorkspaceManifestRead(
   const previousNodes: LocalWorkspaceManifestNode[] = [];
   for (const entryPath of inspected) {
     const previous = records.get(entryPath);
-    // Old captures may own ignored build outputs. Retire their membership, not
-    // their files: omitting both delta sides must never synthesize a deletion.
     if (previous && !excluded.has(entryPath)) {
       previousNodes.push(previous.node);
     }
   }
-  // Capture the target's old slot layout before advancing the shared tree. Only acceptance
-  // publishes these hints; changed paths must acquire new identities on their next scan.
   const oppositeFingerprints =
     changes.length && previousTreeRoot
       ? prepareLocalWorkspaceFingerprints(

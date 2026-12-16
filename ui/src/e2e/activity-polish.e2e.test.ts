@@ -35,7 +35,6 @@ suite.define(() => {
       await suite.withPage({ timezoneId, locale: "en-US" }, async ({ page }) => {
         const since = Date.parse(start);
         const hour = 3_600_000;
-        // On Lord Howe the cutoff falls just after the offset change, but the first bin starts before it.
         await page.clock.setFixedTime(new Date(since + 24 * hour + 45 * 60_000));
         const list = chatSessionListResponse([
           {

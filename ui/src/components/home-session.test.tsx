@@ -152,7 +152,6 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(chatInputOwnerForContext(context).current).toBe("dock");
   expect(focusComposerInput).toHaveBeenCalledOnce();
 
-  // Read-only Home disables selection handoff.
   mockComposerDisabled = true;
   expect(dock.resolveHomeSelection()).toBeUndefined();
   expect(dock.resolveHomeSelection()?.(annotation)).toBeUndefined();
@@ -160,7 +159,6 @@ it("registers as the Home dock selection target only while active as Home and wr
   mockComposerDisabled = false;
   expect(dock.resolveHomeSelection()).toBeTypeOf("function");
 
-  // Plugin sessions rendered in the same dock do not claim Home selection handoff.
   setHomeDock(false);
   await waitForSolid(() => {
     expect(dock.resolveHomeSelection()).toBeUndefined();

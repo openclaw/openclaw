@@ -135,6 +135,8 @@ export function createDispatchFixture(
     activeInventory?: "short-once" | "short-always" | "short-invalid-row" | "malformed";
     completedConcurrencyHistory?: number;
     releaseNotes?: string;
+    npmLatest?: string;
+    notesBaseline?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;
     candidateSignature?: "valid" | "missing" | "invalid";
@@ -182,6 +184,10 @@ export function createDispatchFixture(
 import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(npmCallsPath)}, JSON.stringify(args) + "\\n");
+if (JSON.stringify(args) === JSON.stringify(["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"])) {
+  process.stdout.write(${JSON.stringify(JSON.stringify(options.npmLatest ?? "2026.8.1"))});
+  process.exit(0);
+}
 if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) {
   throw new Error("No network: unexpected npm command " + args.join(" "));
 }
@@ -446,7 +452,9 @@ const admissionEndpoint = endpoint.includes("/actions/workflows/openclaw-release
   endpoint.includes("/git/ref/") ||
   (endpoint.startsWith("repos/openclaw/openclaw/collaborators/") &&
     endpoint.endsWith("/permission"));
-if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
+if (args[0] === "api" && args.includes("-F") && args.includes("status=success")) {
+  console.log("[]");
+} else if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
   const signature = ${JSON.stringify(options.candidateSignature ?? "valid")};
   console.log(JSON.stringify({ data: { repository: { object: {
     oid: fields.get("oid"),

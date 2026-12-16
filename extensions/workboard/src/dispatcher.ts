@@ -111,8 +111,6 @@ export async function dispatchAndStartWorkboardCards(
   params: WorkboardDispatchStartParams,
 ): Promise<WorkboardDispatchAndStartResult> {
   const previous = pendingWorkboardDispatches.get(params.store);
-  // Board filters must share their store's owner-capacity snapshot; otherwise
-  // simultaneous passes can claim different cards for the same active worker.
   const dispatch = previous
     ? previous.then(() => runWorkboardDispatch(params))
     : runWorkboardDispatch(params);
@@ -156,11 +154,9 @@ async function runWorkboardDispatch(
   const boardsById = new Map(boards.map((board) => [board.id, board]));
   const ownerSlotLimit = (card: WorkboardCard) =>
     workboardBoardOwnerSlotLimit(boardsById.get(cardBoardId(card)));
-  // Owner capacity is shared across boards; each card's board sets how much of it may be used.
   const activeByOwner = new Map<string, number>();
   const ownerHasRoom = (owner: string, card: WorkboardCard) =>
     (activeByOwner.get(owner) ?? 0) < ownerSlotLimit(card);
-  // Allow one fallback per worker slot without draining the queue during an outage.
   const maxAttempts = maxStarts * 2;
   let attemptedStarts = 0;
 
@@ -212,7 +208,6 @@ async function runWorkboardDispatch(
       selectedOwners.add(owner);
       selected.push(card);
     }
-    // Try each owner before a failed owner's extra cards consume the outage budget.
     return { cards: [...selected, ...fallback] };
   })();
   if (selection.rejection) {
@@ -279,8 +274,6 @@ async function runWorkboardDispatch(
         throw new Error("restricted workspace Git metadata must be contained inside its root.");
       }
     };
-    // Preflight failures leave the card unclaimed; keep them outside the
-    // claim and launch compensation boundary below.
     try {
       ({ workspaceAccess, targetWorkspace, persistWorkspaceAccess } =
         await resolveDispatchWorkspaceAccess({
@@ -337,8 +330,6 @@ async function runWorkboardDispatch(
         throw new Error(message);
       }
     } catch (error) {
-      // A broader caller may retry a host-authorized card; it must never
-      // override the card's own persisted workspace ceiling.
       const canRequestHostAccess =
         error instanceof WorkboardWorkspaceOutsideRootsError &&
         params.options?.workspaceAccess?.unrestricted === false &&
@@ -370,8 +361,6 @@ async function runWorkboardDispatch(
         },
       );
       claimValue = claimed.token;
-      // Racing card changes never reached a worker and must not consume the
-      // provider-outage budget or starve a later healthy candidate.
       attemptedStarts += 1;
       const context = await params.store.buildWorkerContext(card.id);
       const materializeCard = claimed.card;
@@ -391,8 +380,6 @@ async function runWorkboardDispatch(
         if (!sourcePath || !path.isAbsolute(sourcePath)) {
           throw new Error("worktree workspace path must be an absolute git checkout path");
         }
-        // Persisted cards can outlive the caller that created them. Keep the exact
-        // canonical path that passes this dispatcher's current boundary check.
         const canonicalSourcePath = await assertWorkboardWorkspaceSourceAccess(
           workspace,
           materializationAccess,
@@ -548,8 +535,6 @@ async function runWorkboardDispatch(
         runId: run.runId,
         ...(directCardId ? { card: updated } : {}),
       });
-      // A worker already accepted this run. Logging must never revoke its
-      // claim, block live execution, or reopen the owner's capacity slot.
       await params.store
         .addWorkerLog(
           updated.id,
@@ -583,9 +568,7 @@ async function runWorkboardDispatch(
             { ownerId, token: claimValue },
           );
         }
-      } catch {
-        // Leave the original start failure visible; dispatch will diagnose stale claims later.
-      }
+      } catch {}
       if (params.worktrees) {
         const failedCard = await params.store.get(card.id).catch(() => undefined);
         if (failedCard) {

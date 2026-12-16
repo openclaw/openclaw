@@ -51,7 +51,6 @@ export function canonicalizeNativeProgressCardInput(input: CodexNativePlan): {
   };
 }
 
-/** Retains the latest projected plan so Codex compaction cannot discard it. */
 export class CodexCompactionPlanState {
   private latestPlan: string | undefined;
 
@@ -62,7 +61,6 @@ export class CodexCompactionPlanState {
     this.latestPlan = readBoundedPlan(event.data.explanation, event.data.steps);
   }
 
-  /** Retains markdown that migration-only plan events intentionally omit. */
   recordProgressCardInput(value: unknown): void {
     if (!isJsonObject(value)) {
       return;

@@ -120,8 +120,6 @@ async function createTranscript() {
   return { scope, cursor: head.cursor };
 }
 
-// Fixed block count keeps serialization overhead stable while every text block
-// fits the 8k preview cap. This suite exercises the independent wire-byte budget.
 function budgetContent(content: string) {
   const chunkSize = Math.ceil(Math.max(0, content.length - 64) / 127);
   return [
@@ -482,7 +480,6 @@ it.each([false, true])("reconciles keyed commentary (tool=%s)", async (withTool)
   };
   await appendMessage(scope, savedMessage, "commentary-and-tool");
 
-  // A saved cursor must not accept a partial envelope and permanently skip commentary.
   expect(await readResponse(scope, cursor)).toEqual({ kind: "reset" });
   const refreshed = await readTail(scope);
   expect(refreshed.messages).toMatchObject([

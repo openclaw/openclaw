@@ -1,18 +1,3 @@
-/**
- * Real audit queue + SQLite worker request-rate measurement; not a Gateway load test.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/audit-request-rate-measure.ts \
- *   --output .local/audit-rate/base-1 --iterations 1000 [--allocation] \
- *   [--source-dir .local/audit-rate/base-source] [--stage-gap-ms 1] [--turn-gap-ms 10]
- * --source-dir substitutes ONLY audit-event-writer.ts, retaining its relative imports.
- * Both arms load the captured owner through the same native TypeScript hook.
- * Compare fixed work in alternating base/candidate runs; sample main-thread allocation
- * separately. Each turn enqueues eight items across six async lifecycle stages, producing
- * five activity rows, two progress rows, one identity and one decision. Forty agents and
- * a 10,000-session correlation range are synthetic; no message content is collected.
- * Accept identical row counts/order, fewer worker requests and lower CPU/allocation.
- * Report absolute wall time, host load and sparse-stage controls; rates describe this
- * workload, not observed production traffic. Warmup and verification are untimed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -196,7 +181,6 @@ async function runTurn(stages: ReturnType<typeof prepareTurn>) {
 }
 const inspector = new Session();
 let stopMetrics: (() => void) | undefined;
-// Audit drains are deliberately unref'ed; this isolated harness must stay alive to join them.
 const keepAlive = globalThis.setInterval(() => {}, 60_000);
 try {
   await writer.ready;

@@ -109,7 +109,6 @@ function drawThread(props: ReturnType<typeof threadProps>) {
         flush();
         expect(transcript.isPositionSettled).toBe(true);
       });
-      // The measured viewport paints before ordinary overscan resumes.
       frame();
       flush();
       frame();
@@ -230,7 +229,6 @@ describe("transcript projection", () => {
     expect(currentBubble()).toBe(bubble);
     expect(bubble.textContent).toContain("Hidden reply is complete.");
 
-    // A sibling projection update replaces the live resolver's reactive owner.
     updateContext(true);
     flush();
     expect(projectRows).toHaveBeenCalledOnce();
@@ -531,7 +529,6 @@ describe("transcript projection", () => {
     expect(liveLabels()).toEqual([]);
     props.runId = "peer";
     view.draw();
-    // A new run has its own initial presentation hold.
     await vi.advanceTimersByTimeAsync(200);
     expect(liveLabels()).toEqual(["Reading Latest operation.txt"]);
     props.runActive = false;

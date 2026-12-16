@@ -33,7 +33,6 @@ import {
 import { activateSystemdServiceIdentity } from "./systemd-service-identity.js";
 import { readSystemdGatewayStopTimeout } from "./systemd-stop-policy.js";
 
-/** Check the native permission before maintenance drains work it cannot stop. */
 export function assertSystemdServiceActionAllowed(
   target: SystemdServiceReadTarget | null | undefined,
   action: "start" | "stop" | "restart",
@@ -95,7 +94,6 @@ async function runSystemdServiceAction(
         `Gateway service stop timeout is ${effective === undefined ? "unverified" : "unbounded"}; limiting the systemctl stop command to ${timeout + 5_000}ms. Operator policy is unchanged.`,
       );
     }
-    // Give the manager its configured shutdown budget, then bound a wedged client.
     commandTimeoutMs = timeout + 5_000;
   }
   let runSystemctl: (args: string[]) => ReturnType<typeof execSystemctl>;
@@ -116,8 +114,6 @@ async function runSystemdServiceAction(
       );
   }
   if (action !== "stop") {
-    // Clear crash-loop start-limit latches only after scope ownership is proven;
-    // otherwise resetting a conflicting manager could mutate the wrong service.
     await runSystemctl(["reset-failed", unitName]);
     params.assertCurrent?.();
   }
@@ -217,23 +213,9 @@ type UninstallUserSystemdGatewayUnitResult = {
   unitName: string;
   unitPath: string;
   removed: boolean;
-  /**
-   * False when systemctl could not disable/stop the unit. Deleting the unit
-   * file alone does not evict an already-loaded unit, so callers must not
-   * claim the conflict is resolved on a file-only removal.
-   */
   disabled: boolean;
 };
 
-/**
- * Removes the canonical *user-scope* gateway unit, leaving any system-scope
- * unit untouched. Used by doctor to resolve a `dueling` installation by
- * dropping the redundant user-scope leftover. Removing a unit
- * under `$HOME` needs no root, unlike the system-scope unit.
- *
- * Pass the inspected user unit as `target` after confirmation. A later lookup
- * must not fall back to a leftover legacy unit if that confirmed file vanished.
- */
 export async function uninstallUserSystemdGatewayUnit({
   env,
   stdout,
@@ -281,8 +263,6 @@ export async function uninstallUserSystemdGatewayUnit({
     stdout.write(`User-scope systemd unit not found at ${unitPath}\n`);
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
-  // The manager keeps a deleted unit's definition loaded until it reloads, so
-  // without this the unit stays startable while the detector reports it gone.
   if (removed && disabled) {
     await reloadSystemdUserManager(env);
   }

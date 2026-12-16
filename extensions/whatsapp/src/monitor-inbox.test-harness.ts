@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements monitor inbox harness behavior.
 import { EventEmitter } from "node:events";
 import fsSync from "node:fs";
 import os from "node:os";
@@ -16,7 +15,6 @@ import {
 } from "./pairing-security.test-harness.js";
 import { setWhatsAppRuntime } from "./runtime.js";
 
-// Avoid exporting vitest mock types (TS2742 under pnpm + d.ts emit).
 type AnyMockFn = any;
 
 export const DEFAULT_ACCOUNT_ID = "default";
@@ -24,7 +22,6 @@ export const DEFAULT_ACCOUNT_ID = "default";
 const DEFAULT_WEB_INBOX_CONFIG = {
   channels: {
     whatsapp: {
-      // Allow all in tests by default.
       allowFrom: ["*"] as string[],
     },
   },
@@ -251,10 +248,6 @@ export type InboxMonitorOptions = Parameters<MonitorWebInbox>[0];
 let monitorWebInbox: MonitorWebInbox;
 let resetWebInboundDedupe: ResetWebInboundDedupe;
 
-// Yields two macrotask ticks so already-scheduled inbound continuations run.
-// This deliberately does NOT wait for pending inbound work to finish — tests
-// observing intermediate states (held handlers, parked debounce batches) rely
-// on that. For final-state assertions use waitForInboundWorkDrained().
 export async function settleInboundWork() {
   await new Promise((resolve) => {
     setImmediate(resolve);
@@ -282,7 +275,6 @@ export async function waitForMessageCalls(onMessage: ReturnType<typeof vi.fn>, c
     () => {
       expect(onMessage).toHaveBeenCalledTimes(count);
     },
-    // Channel-suite workers can be saturated under no-isolate CI runs.
     { timeout: 5_000, interval: 5 },
   );
 }
@@ -340,15 +332,11 @@ export function buildNotifyMessageUpsert(params: {
   };
 }
 
-// The pairing reply is sent before the inbound handler completes, so a full
-// drain guarantees the prompt is observable — and makes the callers' negative
-// assertions (onMessage/readMessages never called) non-vacuous.
 export async function waitForPairingPromptSent(sock: MockSock, jid: string, senderE164: string) {
   await waitForInboundWorkDrained();
   expect(sock.sendMessage).toHaveBeenCalledTimes(1);
   const sendCall = sock.sendMessage.mock.calls.at(0);
   expect(sendCall?.[0]).toBe(jid);
-  // The mocked pairing upsert always issues PAIRCODE.
   const text = (sendCall?.[1] as { text?: string } | undefined)?.text ?? "";
   expect(text).toContain("OpenClaw: access not configured.");
   expect(text).toContain(`Your WhatsApp phone number: ${senderE164}`);

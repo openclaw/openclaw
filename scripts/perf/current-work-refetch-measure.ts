@@ -1,13 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/current-work-refetch-measure.ts
- * Run unchanged on base and candidate. Measures 3,000 certified-event/fallback
- * windows through the production Current Work owner with 21 active sessions.
- * Node's clock advances 65 seconds per window; this is NOT a live load test.
- * The RPC boundary returns fresh decoded rows, excluding server query/transport
- * costs. Five untraced CPU passes and one separate inclusive allocation pass.
- * Acceptance: fewer list RPCs, final row facts identical, no material CPU or
- * allocation increase. History's aggregate fallback is covered by focused tests.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

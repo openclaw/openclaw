@@ -70,7 +70,6 @@ suite.define(() => {
             await page.keyboard.press("ControlOrMeta+B");
             await shellClass().toContain("shell--nav-collapsed");
           }
-          // The avatar opens the switcher from any view, open or collapsed; Show all returns to Sessions.
           await switcher.click();
           await page.getByRole("menuitem", { name: "Show all", exact: true }).click();
           await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });

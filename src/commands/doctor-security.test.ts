@@ -37,8 +37,6 @@ vi.mock("../channels/read-only-account-inspect.js", () => ({
   inspectReadOnlyChannelAccount: vi.fn(async () => null),
 }));
 
-// These doctor assertions cover core secret fields. Registry integration tests
-// own plugin-derived targets, so avoid compiling every bundled plugin here.
 vi.mock("../secrets/target-registry-data.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../secrets/target-registry-data.js")>();
   return { ...actual, getSecretTargetRegistry: actual.getCoreSecretTargetRegistry };
@@ -85,7 +83,6 @@ describe("noteSecurityWarnings gateway exposure", () => {
       const configPath = path.join(process.env.OPENCLAW_STATE_DIR!, "openclaw.json");
       await writeFixtureJson(configPath, {
         plugins: { enabled: false },
-        // Match this suite's core-only secret registry; channel targets are plugin-owned.
         gateway: { auth: { mode: "token", token } },
       });
       const snapshot = await createConfigIO({

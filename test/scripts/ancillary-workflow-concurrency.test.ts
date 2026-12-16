@@ -314,9 +314,12 @@ async function eligibleJobs(workflow: Workflow, github: Github, vars: Record<str
           exec: {
             getExecOutput: async (command: string, args: string[]) => {
               expect(command).toBe("git");
-              expect(args.filter((arg) => arg !== "--no-renames").slice(0, 5)).toEqual(
-                "diff --quiet HEAD^1 HEAD --".split(" "),
-              );
+              const comparison =
+                workflow.name === "macOS Periphery Dead Code"
+                  ? "diff-tree -r --quiet --no-renames"
+                  : "diff --quiet --no-renames";
+              const prefix = `${comparison} HEAD^1 HEAD --`.split(" ");
+              expect(args.slice(0, prefix.length)).toEqual(prefix);
               diffCalls++;
               return { exitCode: 1 }; // A scoped change; path selection has its own suite.
             },

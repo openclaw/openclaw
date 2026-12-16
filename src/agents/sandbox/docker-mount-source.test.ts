@@ -77,7 +77,6 @@ describe("Docker source namespace", () => {
     expect(first).toEqual(parseInspectedSandboxMounts([wireMount]));
     expect(second).toBe(first);
     expect(execContainer).toHaveBeenCalledTimes(2);
-    // Docker's Go template field is ID, not the JSON key Id.
     expect(vi.mocked(execContainer).mock.calls[0]?.[1][4]).toContain("{{json .ID}}");
   });
 

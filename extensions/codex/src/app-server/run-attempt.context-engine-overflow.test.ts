@@ -172,7 +172,6 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
             const changed = await bindingStore.mutate(...args);
             const stored = bindingStore.read(identity);
             if (changed && bornBindings.length === 0 && stored?.threadId === "thread-fresh") {
-              // Observe the real committed row before lifecycle publication or later repair.
               bornBindings.push(structuredClone(stored));
               if (revokeAfterBirth) {
                 hostActive = false;
@@ -203,7 +202,6 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
             },
             { persistedThreads: ["thread-old"] },
           );
-          // Binding ownership is independent of real worker preparation time.
           vi.useFakeTimers({ toFake: ["Date"] });
           const run = runCodexAppServerAttempt(params, {
             bindingStore: { ...bindingStore, mutate: observedMutate },

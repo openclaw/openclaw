@@ -100,7 +100,6 @@ it("bounds list reads across two viewers and three streaming sessions for three 
         };
         for (const viewer of viewers) {
           viewer.source.publishEvent(event);
-          // Activity's sessions route subscribes to sessions.changed, not streaming messages.
           if (event.event === "sessions.changed") {
             viewer.activity.invalidate(event.payload);
           }

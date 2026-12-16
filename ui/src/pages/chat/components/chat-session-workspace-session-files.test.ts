@@ -25,7 +25,6 @@ function names(entries: ReturnType<typeof orderSessionFiles>) {
 }
 
 describe("orderSessionFiles", () => {
-  // The Gateway lists modified files before read files by path, never by time.
   const files = [
     file("zeta.txt", 3_000),
     file("report-10.pdf", 1_000),

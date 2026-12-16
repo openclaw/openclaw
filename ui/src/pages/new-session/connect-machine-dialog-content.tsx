@@ -14,10 +14,8 @@ export function ConnectMachineDialogContent(props: ReturnType<ConnectMachineSetu
     }
     yield Promise.race([request.completion, request.retired]);
   });
-  // The owner replays an in-flight request when the dialog content first loads.
   onSettled(() =>
     props.subscribeRequests((request) => {
-      // The native modal must finish opening before its operation joins an action.
       onSettled(() => {
         void presentRequest(request).catch(request.reportError);
       });

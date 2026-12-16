@@ -31,8 +31,6 @@ type Pending = {
   result: UsersChannelIdentityResult;
   close: () => void;
 };
-// One pending proof per own profile/channel/account, including across browser tabs.
-// Proofs are intentionally ephemeral; restart or lost initiating access requires a new sign-in.
 const pending = new Map<string, Pending>();
 const TIMEOUT_MS = 5 * 60_000;
 function cancel(key: string) {
@@ -52,7 +50,6 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
           throw new Error("Sign in with your own profile to link a channel account.");
         }
         const { params, context, client } = options;
-        // An unconfigured channel must not load its bundled runtime just to report status.
         const resolveChannelPlugin = (channelId: string) =>
           resolveChannelPluginRegistration(channelId, {
             loadedOnly: resolveChannelConfigRecord(context.getRuntimeConfig(), channelId) === null,
@@ -220,7 +217,6 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
             },
           })
           .then(async ({ code }) => {
-            // The OAuth callback is new work: admit it before exchanging its proof.
             const callbackAction = await preparePersonalProfileAction(
               options,
               "operator.sessions.read",

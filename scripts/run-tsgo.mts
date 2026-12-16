@@ -1,5 +1,3 @@
-// Runs the type checker (tsrs; tsgo where tsrs ships no binary) through local resource
-// policy and sparse-checkout guards.
 import type { ChildProcess, StdioOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -26,10 +24,6 @@ import {
 } from "./lib/tsgo-sparse-guard.mts";
 import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
 
-// Declared locally, as sibling scripts do, rather than imported from packages/:
-// a static import there resolves before the sparse-checkout guard can report a
-// missing project, turning a clean skip into ERR_MODULE_NOT_FOUND. Mirrors
-// normalization-core's MAX_TIMER_TIMEOUT_MS.
 const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 
 export function resolveTsgoTimeoutMs(env: NodeJS.ProcessEnv): number | undefined {
@@ -42,7 +36,6 @@ export function resolveTsgoTimeoutMs(env: NodeJS.ProcessEnv): number | undefined
   );
 }
 
-/** Prepare one compiler invocation; the caller owns its process group and deadline. */
 export function prepareTsgoCommand(
   args: string[],
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -69,7 +62,6 @@ export function prepareTsgoCommand(
     throw new Error(sparseGuardError);
   }
 
-  // Subdirectories share checkout ownership, but another checkout's install never does.
   const compilerPath = resolveRepoToolBinPath(
     resolveTypeCheckTool(process.platform, process.arch, env, finalArgs),
     {
@@ -94,7 +86,6 @@ export function prepareTsgoCommand(
   };
 }
 
-/** The caller holds artifact ownership until this compiler and its output are joined. */
 export async function runPreparedTsgoCommand(
   command: NonNullable<ReturnType<typeof prepareTsgoCommand>>,
   evidence: { evidenceId?: string; onEvidence?: () => void } = {},
@@ -107,8 +98,6 @@ export async function runPreparedTsgoCommand(
     if (tsBuildInfoFile) {
       fs.mkdirSync(path.dirname(path.resolve(command.cwd, tsBuildInfoFile)), { recursive: true });
     }
-    // Managed cleanup forwards SIGTERM before bounded SIGKILL escalation, then
-    // joins the compiler group and output before reporting a timeout.
     const config = readFlagValue(command.args, "-p") ?? readFlagValue(command.args, "--project");
     const capture =
       command.env.OPENCLAW_CI_STATIC_EVIDENCE === "1" &&
@@ -157,7 +146,6 @@ export async function runPreparedTsgoCommand(
         : {}),
     };
     const metricsDir = command.env.OPENCLAW_TSGO_METRICS_DIR?.trim();
-    // Keep CI output capture and cleanup callbacks on the same managed invocation.
     const code = metricsDir
       ? await (
           await import("./lib/tsgo-performance.mts")
@@ -188,7 +176,6 @@ export async function runPreparedTsgoCommand(
     console.error(
       `[tsgo] no completion after ${command.timeoutMs}ms; killed the tsgo process tree. Raise OPENCLAW_TSGO_TIMEOUT_MS for intentionally longer builds, or unset it to disable the watchdog.`,
     );
-    // CI collectors stop admitting work for watchdog exit 124.
     return 124;
   }
 }
@@ -205,7 +192,6 @@ async function main(): Promise<void> {
   if (!command) {
     return;
   }
-  // Preflight must refuse or skip before installed bootstrap dependencies load.
   const { withDistArtifactOwnership } = await import("./lib/dist-artifact-ownership.mts");
   const id = randomUUID();
   const evidenceId = `${id}:0`;

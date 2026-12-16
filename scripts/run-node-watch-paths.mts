@@ -1,4 +1,3 @@
-// Defines source/config paths that pnpm dev watches for rebuilds and restarts.
 import path from "node:path";
 import {
   BUNDLED_PLUGIN_PATH_PREFIX,
@@ -7,9 +6,6 @@ import {
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 
 const RUN_NODE_PACKAGE_SOURCE_ROOTS = [
-  // Root runtime code imports these package sources through tsconfig aliases,
-  // while pnpm dev/watch still runs the root dist entrypoint. Treat them like
-  // src/ so edits restart the same process that consumes them.
   "packages/ai/src",
   "packages/gateway-client/src",
   "packages/gateway-protocol/src",
@@ -26,18 +22,14 @@ const RUN_NODE_PACKAGE_SOURCE_ROOTS = [
   "packages/net-policy/src",
 ];
 
-/** Source roots whose changes require the root dev build pipeline. */
 export const runNodeSourceRoots = [
   "src",
   "ui/src/i18n/.i18n",
   ...RUN_NODE_PACKAGE_SOURCE_ROOTS,
   BUNDLED_PLUGIN_ROOT_DIR,
 ];
-/** Root config files whose changes invalidate the dev build. */
 export const runNodeConfigFiles = ["tsconfig.json", "package.json", "tsdown.config.ts"];
-/** Combined watch list used by the run-node wrapper. */
 export const runNodeWatchedPaths = [...runNodeSourceRoots, ...runNodeConfigFiles];
-/** Plugin metadata files that require a runtime restart even without source edits. */
 export const extensionRestartMetadataFiles = new Set(["openclaw.plugin.json", "package.json"]);
 
 const ignoredRunNodeRepoPathPatterns = [
@@ -46,7 +38,6 @@ const ignoredRunNodeRepoPathPatterns = [
 ];
 const extensionSourceFilePattern = /\.(?:[cm]?[jt]sx?)$/;
 
-/** Canonicalizes native paths without treating POSIX filename backslashes as separators. */
 export const normalizeRunNodePath = (filePath: unknown): string =>
   (typeof filePath === "string" ? filePath : "").replaceAll(path.sep, "/").replace(/^\.\/+/, "");
 
@@ -99,7 +90,6 @@ const isRelevantRunNodePath = (
   return false;
 };
 
-/** Creates a path classifier whose generated-output metadata can be refreshed. */
 export function createRunNodePathClassifier(params: { rootDir?: string } = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   let generatedPluginAssetPaths = new Set<string>();
@@ -132,10 +122,8 @@ const getDefaultRunNodePathClassifier = (): RunNodePathClassifier => {
   return defaultRunNodePathClassifier;
 };
 
-/** Returns true when a repo path should trigger a dev rebuild. */
 export const isBuildRelevantRunNodePath = (repoPath: unknown): boolean =>
   getDefaultRunNodePathClassifier().isBuildRelevantRunNodePath(repoPath);
 
-/** Returns true when a repo path should restart the running dev process. */
 export const isRestartRelevantRunNodePath = (repoPath: unknown): boolean =>
   getDefaultRunNodePathClassifier().isRestartRelevantRunNodePath(repoPath);

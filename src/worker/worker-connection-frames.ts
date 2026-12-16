@@ -85,7 +85,6 @@ const WORKER_REQUEST_SPECS = {
   },
   "tool-admission-cancel": {
     method: WORKER_TOOL_ADMISSION_CANCEL_METHOD,
-    // Both cancellation methods acknowledge the same { cancelled } payload.
     validateResponse: validateWorkerGatewayToolCancelResponseFrame,
   },
   "turn-admission": {
@@ -151,8 +150,6 @@ type WorkerResponseFrames = {
 type WorkerResponseFrame = WorkerResponseFrames[WorkerRequestKind];
 type PendingRequestValue = {
   kind: WorkerRequestKind;
-  // Durable replay can emit its terminal as the next socket frame. Reset the
-  // consumer cursor synchronously after validation, before Promise continuation.
   beforeResolve?: (frame: WorkerResponseFrame) => void;
 };
 type PendingRequest = PendingRequestEntry<WorkerResponseFrame, PendingRequestValue>;
@@ -256,8 +253,6 @@ export class WorkerConnectionFrameDispatcher {
     }
   }
 
-  // Use the turn socket's FIFO ordering, but never wait for a reply or interrupt
-  // the socket on a missing reply. Keep at most eight IDs until ACK or disconnect.
   sendModelObservation(observation: WorkerModelObservation): void {
     const socket = this.options.isReady() ? this.options.socket() : undefined;
     if (
@@ -354,14 +349,9 @@ export class WorkerConnectionFrameDispatcher {
       return Promise.reject(new WorkerConnectionInterruptedError(`worker ${kind} request aborted`));
     }
     let cancelSettlementTimer: ReturnType<typeof setTimeout> | undefined;
-    // Keep the original request pending until its terminal response. A late allow
-    // must still correlate, even though the cancelled caller has stopped waiting.
     const cancel = () => {
       if (this.options.socket() === readySocket && readySocket.readyState === WebSocket.OPEN) {
-        void this.request("tool-admission-cancel", { requestId: id }).catch(() => {
-          // Socket loss settles the original request. Never replay cancellation.
-        });
-        // Bound slot retention if the Gateway fails to send a terminal reply to a cancelled call.
+        void this.request("tool-admission-cancel", { requestId: id }).catch(() => {});
         cancelSettlementTimer = setTimeout(() => {
           this.options.interruptReadySocket(readySocket);
         }, this.options.requestTimeoutMs);
@@ -384,8 +374,6 @@ export class WorkerConnectionFrameDispatcher {
       timeoutMs: timeoutMs ?? this.options.requestTimeoutMs,
       timeoutError: () => new WorkerConnectionInterruptedError(`worker ${kind} response timed out`),
       onTimeout: () => {
-        // A policy can outlast the default RPC timeout and still own its Gateway
-        // slot. Consume one late reply. Keep explicit transport deadlines fatal.
         if (
           kind === "tool-admission" &&
           timeoutMs === undefined &&

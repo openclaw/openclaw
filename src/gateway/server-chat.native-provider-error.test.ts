@@ -273,7 +273,6 @@ it.each(["pre-start", "immediate", "deferred"] as const)(
     if (mode !== "pre-start") {
       expect(payload?.errorDetail).toMatchObject({ provider: "openai", model: "fixture-model" });
     }
-    // Only an accepted turn can have the partial assistant output projected below.
     if (mode !== "immediate") {
       return;
     }

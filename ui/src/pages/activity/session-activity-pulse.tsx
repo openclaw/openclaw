@@ -25,11 +25,9 @@ export function renderSessionActivityPulse(props: {
     const time = props.time;
     const pulse = props.pulse;
     const period = new Intl.DateTimeFormat(undefined, formats[time]);
-    // Few wide buckets (7 days, months) leave room for only three labels.
     const labels = pulse.buckets.length > 12 ? 4 : 2;
     const peak = Math.max(...pulse.buckets);
     return {
-      // The Gateway returns the first requested boundary, which can fall on a local half hour.
       label: (index: number) =>
         period.format(
           time === "24h"

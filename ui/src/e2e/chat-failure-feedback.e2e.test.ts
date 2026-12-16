@@ -83,7 +83,6 @@ suite.define(() => {
         await expect
           .poll(() => receipt.textContent())
           .toContain("Synthetic report ID: fixture-report");
-        // The header action is an outside click; reopen the ordinary details popover.
         await toggle.click();
         await notice.locator('[role="dialog"][data-phase="open"]').waitFor();
         expect(await toggle.getAttribute("aria-expanded")).toBe("true");

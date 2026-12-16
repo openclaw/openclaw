@@ -19,7 +19,6 @@ const log = createSubsystemLogger("git/network");
 const DEFAULT_RETRY_DELAYS_MS = [1_000];
 export const UPDATE_GIT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000] as const;
 
-/** Resolve owner-prepared Git argv without mistaking a global option value for a command. */
 export function gitCommandName(args: readonly string[]): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -44,7 +43,6 @@ export function gitCommandName(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** Clone retries require destination cleanup by the clone owner, not this argv classifier. */
 export function retryableGitNetworkOperation(
   args: readonly string[],
 ): GitNetworkOperation | undefined {
@@ -79,7 +77,6 @@ function isTransientGitFailure(result: GitNetworkResult): boolean {
   );
 }
 
-/** Retry settled network reads within their original deadline and caller-owned admission. */
 export async function withGitNetworkRetry<T extends GitNetworkResult>(
   operation: GitNetworkOperation | undefined,
   options: {

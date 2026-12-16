@@ -68,7 +68,6 @@ export async function irohRepository(
     const artifactCrate = path.join(repositoryRoot, irohCrate);
     const binary = path.join(artifactCrate, irohBinary);
     await fs.writeFile(binary, contents);
-    // Keep builds strictly newer even on coarse clocks, and older than later source edits.
     for (const input of [...irohNativeBuildInputs, "src/lib.rs"]) {
       await fs.utimes(path.join(artifactCrate, input), 100, 100);
     }
@@ -100,7 +99,6 @@ export async function irohRepository(
   if (opts.checkoutDrift === "pulled") {
     await git(checkout, "pull", "--ff-only");
   } else if (opts.checkoutDrift === "dirty") {
-    // This binary is newer than the dirty input, but still cannot match the target tree.
     await fs.writeFile(path.join(checkout, irohCrate, "Cargo.toml"), "locally modified\n");
     await fs.utimes(path.join(checkout, irohCrate, "Cargo.toml"), 300, 300);
     await fs.writeFile(path.join(checkout, irohCrate, irohBinary), "dirty build bytes");

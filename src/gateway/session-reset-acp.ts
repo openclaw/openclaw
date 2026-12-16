@@ -83,8 +83,6 @@ export async function closeAcpRuntimeForSession(params: {
       reason: params.reason,
       assertActive: params.assertCurrent,
     };
-    // A finished one-shot session closed its runtime when its turn ended; a reset only needs the
-    // fresh-session preparation below. Cancelling or closing it would start an agent process.
     const runtimeClosed =
       params.reason === "session-reset" &&
       acpMeta.mode === "oneshot" &&
@@ -148,7 +146,6 @@ export async function closeAcpRuntimeForSession(params: {
         return undefined;
       }
 
-      // Ownership repair failures must reach the caller before metadata is cleared.
       await tryPrepareFreshManagerRuntimeSession({
         deps: { getRuntimeBackend: getAcpRuntimeBackend },
         cfg: params.cfg,
@@ -187,8 +184,6 @@ export async function closeChildAcpRuntimesForParent(params: {
   reason: "session-reset" | "session-delete";
   assertCurrent?: () => void;
 }): Promise<void> {
-  // ACP children may belong to another agent. Keep each canonical owner while
-  // enumerating metadata; combining stores by bare key would collapse owners.
   let children: Array<{ sessionKey: string; agentId?: string }>;
   try {
     params.assertCurrent?.();
@@ -228,13 +223,6 @@ export async function closeChildAcpRuntimesForParent(params: {
     );
     return;
   }
-  // Close only direct ACP-backed children of the session being mutated; the
-  // parent itself is closed separately by the caller. Without this, child ACP
-  // sessions spawned via sessions_spawn are orphaned on parent reset/delete.
-  // Close children concurrently so total latency is bounded by a single ACP
-  // cleanup timeout window rather than scaling with the number of stuck
-  // children; per-child failures are logged best-effort and never propagated,
-  // so a stuck child cannot block or fail the parent mutation.
   params.assertCurrent?.();
   await Promise.allSettled(
     children.map(({ sessionKey, agentId }) =>

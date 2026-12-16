@@ -6,11 +6,6 @@ type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
 
-/**
- * Scribe's remainder check continues the same turn: its interim status is not an answer.
- * An unfinished saved plan does not continue here; the run reports it and the reply owner
- * queues the follow-up after the answer is delivered.
- */
 export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
   canRevise: boolean,

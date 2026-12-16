@@ -563,7 +563,6 @@ describe("SystemAgentChatEngine approval", () => {
         return setupResult();
       });
       if (!valid) {
-        // Flip only after the write: preflight succeeds, but hatching must not.
         const validSnapshot = mocks.readConfigFileSnapshot.getMockImplementation()!;
         mocks.readConfigFileSnapshot.mockImplementation(async () => {
           const snapshot = await validSnapshot();
@@ -629,8 +628,6 @@ describe("SystemAgentChatEngine approval", () => {
     await engine.handle("change the model");
     const declined = await engine.handle("no thanks");
 
-    // The decline voids the registered hash before the AI turn, so a later
-    // generic approval can never arm the stale mutation.
     expect(observedProposalOnSecondTurn).toBeUndefined();
     expect(declined.text).toContain("leaving it as is");
     expect(runAgentTurn).toHaveBeenCalledTimes(2);

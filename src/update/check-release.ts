@@ -1,4 +1,3 @@
-// Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
@@ -32,11 +31,9 @@ export type CheckReleaseResult = {
   ok: boolean;
   reason?: string;
   surfaces: ReleaseSurface[];
-  // Older releases do not include warnings in their result.
   warnings?: { code: string; message: string }[];
 };
 
-/** The upgrade inventory owns schema and recovery admission before the old Gateway stops. */
 export async function checkRelease(
   options: {
     env?: NodeJS.ProcessEnv;

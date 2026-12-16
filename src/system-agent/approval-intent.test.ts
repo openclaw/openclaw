@@ -1,4 +1,3 @@
-// Approval-intent tests: closed-list fast path plus model-judged classification.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as simpleCompletion from "../agents/simple-completion-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";

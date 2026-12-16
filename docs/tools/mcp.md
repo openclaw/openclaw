@@ -148,6 +148,8 @@ MCP bridge as `<server>__<tool>`, including when `tools.exec.host` is `"node"`.
 The Gateway owns the server connections, so Claude does not start duplicate
 stdio servers. Node execution does not change that mode's native Bash or user
 settings. See [CLI backend MCP overlays](/gateway/cli-backends#bundle-mcp-overlays).
+Native ACP chats, such as Antigravity, get the same tools inside the turn's
+`openclaw` server; see [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
 
 ## Interactive apps and plugin extensions
 

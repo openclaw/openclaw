@@ -215,5 +215,9 @@ agent()
     await fs.rm(file(sessionId), { force: true });
     return {};
   })
-  .onNotification(methods.agent.session.cancel, () => {})
+  .onNotification(methods.agent.session.cancel, () => {
+    if (holdPromptReply) {
+      receipts?.sendReceipt(path.join(directory, "cancelled"), "received");
+    }
+  })
   .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));

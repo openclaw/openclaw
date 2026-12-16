@@ -1,5 +1,3 @@
-// Verifies channel schema failures follow the plugin manifest trust boundary.
-
 import { describe, expect, it } from "vitest";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";

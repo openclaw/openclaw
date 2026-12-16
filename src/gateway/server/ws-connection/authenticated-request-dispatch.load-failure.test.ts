@@ -24,8 +24,6 @@ describe("authenticated request dispatcher load failures", () => {
         throw error;
       },
     }));
-    // Imported after doMock so the harness binds a dispatcher whose lazy runtime
-    // load hits the mocked failing module.
     const { createDispatchTestHarness, createOperatorWsClient } =
       await import("./authenticated-request-dispatch.test-support.js");
     const harness = createDispatchTestHarness({ connId: "stale-install-dispatch" });

@@ -93,7 +93,6 @@ export async function resolvesToExistingFile(
   }
 }
 
-// ELF, Mach-O, and fat executable headers, including both Mach-O byte orders.
 const BINARY_EXECUTABLE_MAGICS = new Set([
   0x7f454c46, 0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf,
   0xbfbafeca,

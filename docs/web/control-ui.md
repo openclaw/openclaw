@@ -51,11 +51,15 @@ When more than one item is available, use the visible previous/next buttons,
 Left/Right arrow keys, or touch swipes to browse; the counter shows your position.
 Older messages that have not been loaded are not fetched just to fill the viewer.
 
-Optional surfaces follow the permissions granted to the current connection.
-Session-only roles do not load the plugin UI catalog, Side Chat history, observer
-visibility, or remote session-link titles. Side Chat is hidden, and session links
-keep their locally available labels. MCP Apps discovery requires general write
-access. The Gateway continues to authorize every request.
+If you have session-only access, the Control UI loads the plugin catalog and
+browser assets. It hides features that list permissions you don’t have.
+Reading configuration and opening plugin tabs that use Gateway authentication
+require `operator.read`.
+
+Session-only roles don’t load Side Chat history, observer visibility, or remote
+session-link titles. Side Chat is hidden, and session links keep their locally
+available labels. MCP Apps discovery requires general write access. The Gateway
+continues to authorize every request.
 
 **Settings → Devices** displays the current device inventory while refreshing
 configuration separately. Binding controls keep their own loading and error
@@ -314,9 +318,9 @@ Saved desktop Details also restores session attribution, participant counts, and
 
 The saved Details snapshot also retains the running-process preview while reconnecting, so Processes does not appear later and push Automations down. Saved process rows cannot stop processes. Live process reads refresh the preview, remove finished processes, and hide it if access is denied.
 
-A chat without saved history opens with up to 24 messages. Scroll up or choose **Show earlier** to read older messages, even if the transcript fits on screen. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
+A chat without saved history opens with up to eight recent messages. Tool results start with a short preview; expand one to read its full output. Scroll up or choose **Show earlier** to read older messages. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
 
-If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action can take up to three paging steps to get past empty, overlapping, or hidden entries. Repeat the action if older history remains. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
+If the opening messages fit without scrolling, the chat can fetch up to 16 more with the same preview and byte limits before showing the transcript at its latest message. If this takes longer than two seconds, the opening messages appear with a retry action. An empty opening or a short restored transcript can also load one older page automatically. It does not fill the backscroll buffer. A reader action can take up to three paging steps to get past empty, overlapping, or hidden entries. Repeat the action if older history remains. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
 
 Earlier history is offered only when the Gateway provides a cursor or a loaded transcript entry can anchor the request. Tool activity summaries do not prevent loading older messages. If neither boundary exists, the control stays hidden and automatic loading stops without an error.
 
@@ -386,7 +390,7 @@ Use **Snooze → Choose another time** in a session menu to pick a future date a
 
 Snoozing also hides pinned sessions from the Active sidebar until they wake. Their pins and relative order are preserved, and snoozed sessions remain discoverable with the **Snoozed** or **All** filter.
 
-The chat header’s **Details** panel groups session information into collapsible sections separated by subtle dividers. **Environment** shows the workspace name, branch, worktree, execution device, and model. Absolute workspace paths stay out of the panel text and tooltips; use **Copy path** when you need the full path, copy the branch, or open **Show session files** to browse the workspace. The composer's context ring shows a compact usage breakdown, latest-run tokens, and provider plan limits. **View context** opens the complete report, Refresh, and compaction action in one side panel. Approximate usage keeps its `~` marker. **Changes** keeps pull requests, change totals, checks, and available publication actions together. Background tasks, automations, participants, and task progress retain their existing session-scoped actions. On wide conversations, Details docks beside the transcript; narrower conversations use a dismissible popover below the header. On desktop, use the **Details** toggle to open or close the panel; mobile keeps a close button inside the panel.
+The chat header’s **Details** panel groups session information into collapsible sections separated by subtle dividers. **Environment** shows the workspace name, branch, worktree, execution device, and model. Absolute workspace paths stay out of the panel text and tooltips; use **Copy path** when you need the full path, copy the branch, or open **Show session files** to browse the workspace. The composer's context ring shows a compact usage breakdown, latest-run tokens, and provider plan limits. When you return to a session or the connection recovers, the popover shows the breakdown and session total it last loaded for that session and model while fresh usage loads, with the total as a lower bound (`≥`) and the cache rate withheld until that load completes; a different session, model or account never reuses them. While a run adds tokens, the breakdown scales to the current token count. Token changes during an outstanding usage read are coalesced into one follow-up read, and the last total is shown as a lower bound (`≥`) until a complete total for the current count arrives; while the Gateway is still computing it, the popover retries with backoff. **View context** opens the complete report, Refresh, and compaction action in one side panel. Approximate usage keeps its `~` marker. **Changes** keeps pull requests, change totals, checks, and available publication actions together. Background tasks, automations, participants, and task progress retain their existing session-scoped actions. On wide conversations, Details docks beside the transcript; narrower conversations use a dismissible popover below the header. On desktop, use the **Details** toggle to open or close the panel; mobile keeps a close button inside the panel.
 
 Session details share concurrent reads across the sidebar, chat, and resource panels. Returning to a session reuses its details on the same connection, including updates received through complete session snapshots. Incomplete updates, explicit refreshes, and reconnects fetch current details; failed reads remain retryable.
 
@@ -696,10 +700,22 @@ control beside its heading to switch between **List** and **Grid** and to sort b
 **Default**, **Date**, **Name**, or **Type**. Default keeps the Gateway's file
 order followed by attachments in transcript order. Date puts the most recently
 modified files and most recently sent attachments first; entries without a
-recorded time, such as artifacts, follow in default order. The grid shows image
-previews once they load and large file icons for other files; untitled images
-show their picture without a caption. The choice is remembered in this browser
-for every session's Files panel. The project tree keeps its folder structure.
+recorded time, such as artifacts, follow in default order. Each image is named
+after its original filename, its description, or a readable file name from its
+source, or **Image** when it has none. When several attachments from the chat
+share a name, each keeps that name and the list shows its position among them in
+the default order, such as **2 of 3**.
+The grid shows image previews once they load and large file icons for other
+files; unnamed images show their picture without a caption. The choice is
+remembered in this browser for every session's Files panel. The project tree
+keeps its folder structure.
+
+Image previews load as their rows scroll into view. Selecting an image whose
+preview is still loading opens the viewer as soon as it arrives. An image that
+can't be loaded shows its error; **Retry** appears only when loading it again
+can help, such as a missing or interrupted download, and never while an image
+is still loading. On a phone, the error is a mark on the row: tap it to read the
+reason. The list doesn't move when it appears.
 
 Use **Show in chat** beside an attachment to jump to the message that shared it.
 If a transcript search is filtering the conversation, the jump clears the filter
@@ -831,7 +847,7 @@ refresh is pending or fails.
 To discover official Templates, open the agent switcher from the avatar at the top
 of the left rail, choose **New agent**, then select **Browse templates**
 next to the dialog’s Close button. You can also open
-**ClawHub → Templates** (find **ClawHub** in **Pages** if it is not pinned)
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and

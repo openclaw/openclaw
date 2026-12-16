@@ -37,7 +37,6 @@ export async function resolveManagedWorktreePathKeys(
       managedPaths.add(await canonicalPathKey(record.path));
     } catch (error) {
       if (isWorktreePermissionError(error)) {
-        // Unresolved registered paths cannot authorize deletion of possible aliases.
         return undefined;
       }
       if (!isMissingPathError(error)) {
@@ -53,8 +52,6 @@ export async function hasOrphanPathProtection(
   managedPaths: ReadonlySet<string>,
   customRoots: ReadonlySet<string>,
 ): Promise<boolean> {
-  // Exact retirement owns this namespace through its retained snapshot. An
-  // interrupted native operation can leave it without a .git marker.
   if (/^\.openclaw-retiring-[a-f0-9-]{36}$/u.test(path.basename(target))) {
     return true;
   }

@@ -1,5 +1,4 @@
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
-// Keep static: compiled-worker preparation belongs at collection, not in a hook or test deadline.
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -16,7 +15,6 @@ export const harnessHostAdmissionsForTest = new WeakMap<
   { admittedRunContext: AdmittedRunContext; close: () => void }
 >();
 
-/** Creates the same admitted authority and closure-bound host used by a real harness attempt. */
 export async function createAdmittedHostCapabilityTestFixture(
   attempt: Omit<HostAttempt, "admittedRunContext">,
   options: {

@@ -11,10 +11,8 @@ export const NATIVE_WORKER_LIFETIMES_KEY = Symbol.for("openclaw.nativeWorkerLife
 
 export type { NativeWorkerEvents, RetainedNativeWorker } from "@openclaw/worker-runtime/lifecycle";
 
-/** The host endpoint never crosses the supervisor transport. */
 export type NativeWorkerTaskPorts = { host: MessagePort; worker: MessagePort };
 
-/** Handle operations consume this owner contract without importing its controller. */
 export type NativeWorkerRuntime = {
   handles: { delete(id: number): boolean };
   failure?: Error;
@@ -29,7 +27,6 @@ type NativeWorkerOptions = Omit<WorkerOptions, "env" | "transferList"> & {
   shareEnvironment: boolean;
 };
 
-/** Captured with the execution source before its admission queue can yield. */
 export type NativeWorkerResourceDescriptor = Readonly<{
   moduleUrl: string;
   workerDataKey: string;
@@ -37,7 +34,6 @@ export type NativeWorkerResourceDescriptor = Readonly<{
   connect?: () => NativeWorkerResourceConnection;
 }>;
 
-/** The existing domain owner retains its counterpart and authoritative reader fences. */
 export type NativeWorkerResourceConnection = {
   port: MessagePort;
   service(): void;
@@ -50,13 +46,11 @@ type NativeWorkerResourceRequest = {
   attachment: BrokerResourceAttachment;
 };
 
-/** The original resource owner joins its native children before physical retirement. */
 export type NativeWorkerResourceOwner = {
   close(): Promise<void>;
   encodeCloseError?: (error: unknown) => unknown;
 };
 
-/** The resource owner exchanges plain messages; the host retains its real polling port. */
 export interface NativeWorkerResourcePort {
   on(event: "message", listener: (value: unknown) => void): unknown;
   on(event: "close", listener: () => void): unknown;

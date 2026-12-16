@@ -27,7 +27,6 @@ type WebSearchBindingFixtures = {
   preflightMethods: readonly string[];
 };
 
-/** Search-policy cases retain the binding suite's shared lifecycle setup and cleanup. */
 export function registerThreadWebSearchBindingTests({
   createPaths,
   createParams,

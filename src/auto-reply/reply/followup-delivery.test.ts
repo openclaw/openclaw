@@ -1,4 +1,3 @@
-// Tests follow-up reply delivery and route preservation.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
@@ -114,10 +113,8 @@ describe("resolveFollowupDeliveryDecision", () => {
       turn.queued.originatingChannel = turn.queued.run.messageProvider = channel;
       turn.queued.run.inputProvenance = { kind: "internal_system", sourceTool };
       turn.queued.run.suppressNextUserMessagePersistence = suppressNextUserMessagePersistence;
-      // WebChat automatic turns can already require a result before the person joins.
       turn.queued.run.terminalReplyExpectation =
         channel === "webchat" ? "result-required" : "optional";
-      // The person's message joined the operation while the automatic run was working.
       markReplyOperationUserReplyAccepted(turn.operation, "result-required");
       const execution = createSettledExecution(text);
       const decision = await decide(
@@ -141,6 +138,7 @@ describe("resolveFollowupDeliveryDecision", () => {
     turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
     turn.queued.originatingReplyToMode = "batched";
     turn.queued.messageId = "second-message";
+    turn.queued.messageIdChannel = "whatsapp";
     turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
     const execution = createSettledExecution(text);
     const decision = await decide(
@@ -159,6 +157,7 @@ describe("resolveFollowupDeliveryDecision", () => {
     turn.queued.originatingChatType = "direct";
     turn.queued.originatingReplyToMode = "first";
     turn.queued.messageId = "1700000000.000002";
+    turn.queued.messageIdChannel = "slack";
     const failure = { text: "Run failed", isError: true };
     const execution = createSettledExecution();
     execution.outcome = { ...execution.outcome, status: "failed", terminalFailurePayload: failure };
@@ -339,7 +338,6 @@ describe("resolveFollowupDeliveryDecision", () => {
         { assistantTranscriptOwned: true, deliverDespiteSourceReplySuppression: true },
       );
       const earlier = setReplyPayloadMetadata({ text: "Earlier" }, { precedingInputAnswer: true });
-      // Message-tool-only mode keeps plain final text private, earlier answers included.
       const kept = sourceReplyDeliveryMode === "automatic" ? [{ text: "Earlier" }] : [];
       const decision = await decide(
         turn,
@@ -708,7 +706,6 @@ describe("resolveFollowupDeliveryDecision", () => {
       kind: "internal_system",
       sourceTool: "session_goal_continue",
     };
-    // The person joined the automatic run; its ordinary final never reached the message tool.
     markReplyOperationUserReplyAccepted(turn.operation, "result-required");
     const execution = createSettledExecution("Here is the answer.");
     const decision = await decide(
@@ -792,7 +789,7 @@ describe("deliverFollowupDecision", () => {
         });
         expect(result).toEqual({ kind: "completed", payloads: matching ? payloads : [] });
         expect(deliveryState.routeReply).toHaveBeenCalledTimes(matching ? 0 : 1);
-        expect(source).not.toHaveBeenCalled(); // The runner publishes the one terminal batch.
+        expect(source).not.toHaveBeenCalled();
       } finally {
         deliveryState.followupRoute = undefined;
       }

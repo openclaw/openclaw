@@ -1,10 +1,4 @@
-// Error payload tests ensure embedded runs convert provider/tool failures into
-// concise user-facing replies without leaking raw provider bodies or secrets.
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-// Classification fixtures here exercise message/status tables. Provider-attributed
-// structured signals otherwise cross the plugin-consult gate and cold-materialize
-// the full bundled provider runtime, timing the unit test out under CI load
-// (src/agents/CLAUDE.md: no full-runtime cold loads for table coverage).
 vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../plugins/provider-hook-runtime.js")>();
   return {
@@ -52,7 +46,6 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
         lastToolError: {
           toolName: "bash",
           error: "rg: src/optional-panel: No such file or directory",
-          // Native command execution conservatively marks even searches as mutating.
           mutatingAction: true,
         },
       }),
@@ -149,8 +142,6 @@ describe("buildEmbeddedRunPayloads", () => {
   "request_id": "req_011CX7DwS7tSvggaNHmefwWg"
 }`;
   const expectOverloadedFallback = (payloads: ReturnType<typeof buildPayloads>) => {
-    // Overloaded JSON is normalized into stable copy rather than replayed as a
-    // raw provider object.
     expect(payloads).toHaveLength(1);
     expect(payloads[0]?.text).toBe(OVERLOADED_FALLBACK_TEXT);
   };
@@ -651,8 +642,6 @@ describe("buildEmbeddedRunPayloads", () => {
   });
 
   it("does not emit a synthetic billing error for successful turns with stale errorMessage", () => {
-    // Some providers leave stale errorMessage fields on otherwise successful
-    // assistant messages; stopReason/content decide user-facing output.
     const payloads = buildPayloads({
       lastAssistant: makeAssistant({
         stopReason: "stop",

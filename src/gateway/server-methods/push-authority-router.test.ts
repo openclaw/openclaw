@@ -18,7 +18,6 @@ import {
   createDispatchTestHarness,
   createOperatorWsClient,
 } from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
-// Keep the dispatcher's cold runtime import outside timed authority cases.
 import "../server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { pushHandlers } from "./push.js";
@@ -46,7 +45,6 @@ vi.mock("../../state/user-preferences.js", () => ({
   setCanonicalUserPreferences: vi.fn(),
 }));
 vi.mock("../session-sharing.js", async () => ({
-  // Web Push has no session target; keep unrelated session storage outside this router control.
   resolveSessionMutationAuthorization: vi.fn(() => ({ error: null })),
   SessionMutationAuthorizationChangedError: (
     await import("../session-mutation-authorization-error.js")

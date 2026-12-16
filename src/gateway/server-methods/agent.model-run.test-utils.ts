@@ -140,7 +140,7 @@ describe("one-shot Gateway inference", () => {
         { type: "event", event: MODEL_RUN_OUTPUT, seq: 1, payload: { requestId: "original" } },
         { type: "event", event: MODEL_RUN_OUTPUT, seq: 2, payload: { requestId: "original" } },
       ]);
-      emit("text_delta"); // The pending trailing receipt must not outlive its final response.
+      emit("text_delta");
       finish.resolve();
       await waitForAssertion(() => expect(respond).toHaveBeenCalledTimes(2));
       emit("text_delta");

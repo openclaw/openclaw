@@ -1,11 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/hook-isolation-measure.ts --expect-shared-history
-// Compare the same --calls/--samples with --prompt-chars 16 and 262144 on both revisions.
-// Add --unowned-history to cover callers without transcript-owner sealing.
-// Combine --unowned-history --projected-history for already-sanitized mutable worker model context.
-// Add --frozen-history for sealed projections without the transcript-owner marker.
-// Add --no-result to measure hooks that observe inputs without returning modifications.
-// Use --messages 200 --calls 1000 for the 0/1/3-hook prompt-envelope workload.
-// Counts, unprofiled CPU, and sampled allocations are separate passes; use built Gateway stress too.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { performance } from "node:perf_hooks";
@@ -188,7 +180,6 @@ const cells = sizes.flatMap((size) => {
   });
 });
 
-// Count native clones and JS graph enumerations separately from either measured pass.
 function countContentRoots(value: unknown, roots: Set<object>, seen = new Set<object>()): number {
   if (!value || typeof value !== "object" || seen.has(value)) {
     return 0;
@@ -197,7 +188,6 @@ function countContentRoots(value: unknown, roots: Set<object>, seen = new Set<ob
   if (roots.has(value)) {
     return 1;
   }
-  // The synthetic fixture contains only ordinary JSON envelopes and payloads.
   return Object.values(value).reduce<number>(
     (count, entry: unknown) => count + countContentRoots(entry, roots, seen),
     0,

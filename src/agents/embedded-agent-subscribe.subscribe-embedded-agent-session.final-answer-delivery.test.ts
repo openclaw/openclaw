@@ -175,7 +175,6 @@ describe("Responses final delivery", () => {
         { type: "text", text: `Alpha\n\n${citation}` },
         { type: "text", text: "Beta" },
       ]);
-      // Already delivered blocks are immutable; the terminal display corrects their metadata.
       expect(
         onAgentEvent.mock.calls
           .filter(([event]) => event.stream === "assistant")

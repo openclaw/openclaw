@@ -6,12 +6,13 @@ import type {
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "./chat-types.ts";
-import { isChatGoalDraftMode } from "./goal-draft.ts";
+import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = DurableComposerDraft &
+export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> &
+  StoredGoalDraft &
   DurableComposerDraftScope & {
     key: string;
     ownerKey: string;
@@ -128,6 +129,7 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     };
   }
   record.mentions = readHumanMentions(record.text, record.mentions);
+  record.previousInput = readPreviousInput(record.goalMode, record.previousInput);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;
 }

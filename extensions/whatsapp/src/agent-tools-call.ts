@@ -1,4 +1,3 @@
-// WhatsApp plugin tool places requester-bound calls through the MeowCaller companion CLI.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
@@ -31,8 +30,6 @@ const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
 const MEOWCALLER_ANSWER_TIMEOUT = "45s";
 const MEOWCALLER_MAX_DURATION = "65s";
 
-// One whatsmeow session database must not be driven by concurrent companion clients.
-// Reject overlap so model retries cannot duplicate calls or contend on auth state.
 const activeCallAccounts = new Set<string>();
 
 const WhatsAppCallToolSchema = Type.Object(

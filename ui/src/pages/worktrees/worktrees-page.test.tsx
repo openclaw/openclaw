@@ -877,7 +877,6 @@ describe("WorktreesPage lifecycle", () => {
       branches.resolve({ branches: [{ name: "main" }], headBranch: "main", defaultBranch });
       await waitForSolid(() => expect(page.model.createBranches).toEqual(["main"]));
       await waitForSolid(() => expect(page.model.createBranchesRefreshing).toBe(false));
-      // Opening and settling the branch read may update page readiness, never once per row.
       expect(access.mock.calls.length).toBeLessThan(8);
       expect(pending.mock.calls.length).toBeLessThan(8);
       expect(document.activeElement).toBe(open);

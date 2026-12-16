@@ -224,7 +224,6 @@ it.each([
   const session = makeSession({ maxOutputChars: cap });
   for (const chunk of chunks) {
     appendOutput(session, "stdout", chunk);
-    // Reads and poll drains must not consume or freeze the retained log.
     expect(session.aggregated.length).toBeLessThanOrEqual(cap);
     drainSession(session);
   }
@@ -376,7 +375,6 @@ it("expires by completion-relative deadlines without retiring captured poll or n
   expect(vi.getTimerCount()).toBe(0);
   vi.advanceTimersByTime(120_000);
   expect(getFinishedSession(short.id)).toBeUndefined();
-  // Completion order does not imply expiry order when agent durations differ.
   markExited(long, 0, null, "completed");
   vi.advanceTimersByTime(10_000);
   appendOutput(short, "stdout", "retained poll output");

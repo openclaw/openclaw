@@ -212,7 +212,6 @@ it("allows a configured bundled adapter to link before its channel runtime is re
   const completed = createDeferred();
   const exchangeIdentity = exchange.getMockImplementation()!;
   exchange.mockImplementationOnce(async (params) => {
-    // The authorization owner closes its signal after publishing the terminal result.
     completed.resolve(waitForAbortSignal(params.signal));
     return exchangeIdentity(params);
   });
@@ -275,7 +274,6 @@ it("links through the real Discord adapter, rejects replay and conflicts, and di
       adapter && {
         ...adapter,
         exchange(params) {
-          // Session close follows terminal publication, including the canonical store write.
           completed.resolve(waitForAbortSignal(params.signal));
           return adapter.exchange(params);
         },
@@ -449,7 +447,6 @@ it("issues replaceable, rate-limited link codes only for the member's configured
     message: "This channel account is not configured on this Gateway.",
   });
   const second = (await code())[1] as UsersChannelIdentityResult;
-  // Issuing again replaces the earlier code, and disconnecting withdraws the live one.
   expect(takeChannelLinkCode(`link ${first.code}`)).toBeUndefined();
   expect((await rpc(alice, { action: "disconnect", ...target }))[0]).toBe(true);
   expect(takeChannelLinkCode(`link ${second.code}`)).toBeUndefined();
@@ -459,7 +456,6 @@ it("issues replaceable, rate-limited link codes only for the member's configured
   expect((await code())[2]).toMatchObject({
     message: expect.stringMatching(/Too many link codes/),
   });
-  // The limit belongs to one profile.
   expect((await code(bob))[0]).toBe(true);
   await changeCanonicalUserChannelIdentity("link", owner(bob), {
     ...target,

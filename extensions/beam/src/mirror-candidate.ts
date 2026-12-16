@@ -11,11 +11,6 @@ export function beamMirrorId(catalogId: string, hostId: string, threadId: string
     .slice(0, 32);
 }
 
-/**
- * Reduce newest-first catalog items to chronological Beam uploads. Only user/agent
- * message text crosses the wire; reasoning, tool calls, tool results, and raw
- * payloads collapse into compact counts.
- */
 export function buildBeamMirrorItems(items: readonly CatalogExportItem[]) {
   const out: BeamCleanCandidate["items"] = [];
   const dropped = new Map<string, number>();
@@ -37,8 +32,6 @@ export function buildBeamMirrorItems(items: readonly CatalogExportItem[]) {
     const text = item.text?.trim();
     if ((item.type === "userMessage" || item.type === "agentMessage") && text) {
       flush();
-      // Grants rotate private speaker tokens. The cleaner needs only their equality
-      // within this selection, including when it trims an older part of the history.
       let speakerId: string | undefined;
       if (item.type === "userMessage" && item.speakerId) {
         speakerId = speakers.get(item.speakerId) ?? String(speakers.size + 1);

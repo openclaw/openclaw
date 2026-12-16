@@ -71,18 +71,12 @@ import { assertValidParams } from "./validation.js";
 const MANAGED_BY_ACCESS_MESSAGE =
   "This browser connects through OpenClaw ID. Manage access on the Access page.";
 
-/**
- * A Control UI browser (never a node) bound to an OpenClaw ID device key is managed by
- * OpenClaw ID membership while the feature is on: removing it as a device would be
- * undone by its next sign-in. With OpenClaw ID off there is no Access page.
- */
 function isManagedByOpenClawId(
   context: Pick<GatewayRequestContext, "getRuntimeConfig">,
   device: PairedDevice | null | undefined,
 ): boolean {
   return (
     device != null &&
-    // The Control UI is the only browser client; native apps and node hosts never use it.
     device.clientId === GATEWAY_CLIENT_IDS.CONTROL_UI &&
     !listApprovedPairedDeviceRoles(device).includes("node") &&
     hasOpenClawIdOperatorBinding(device.deviceId.trim()) &&
@@ -95,8 +89,6 @@ function redactPairedDevice(
   connected?: boolean,
   managedByOpenClawId = false,
 ): RedactedPairedDevice {
-  // Pairing lists are visible to operators; expose token lifecycle metadata
-  // without returning raw token material or the internal approved-scope set.
   const { tokens, approvedScopes: _approvedScopes, ...rest } = device;
   return {
     ...rest,
@@ -106,7 +98,6 @@ function redactPairedDevice(
   };
 }
 
-/** Refuses a device mutation of an OpenClaw ID browser; access is managed on the Access page. */
 function refuseOpenClawIdManaged(params: {
   authz: DeviceSessionAuthz;
   deviceId: string;
@@ -191,7 +182,6 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
       });
       return;
     }
-    // Other roles passed the admin guard; only operator tokens inherit the caller's scope cap.
     const callerScopes = role.trim() === "operator" ? authz.callerScopes : undefined;
     const result =
       operation === "rotate"
@@ -219,8 +209,6 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
       if (entry.role === "node") {
         invalidateNodeWakeState(normalizedDeviceId);
       }
-      // Claim after the awaited commit, while the caller is still current. Fence
-      // pipelined frames even if the claim fails; close after the synchronous reply.
       try {
         holdGatewayPolicyResponse(respond);
       } finally {
@@ -232,9 +220,6 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
           context.disconnectClientsForDevice?.(normalizedDeviceId, { role: entry.role });
         });
       }
-      // Record the delivery decision on the wire: an absent token alone cannot tell a
-      // client whether the rotation withheld the secret by policy or the response
-      // predates this field, and the two need different operator-facing outcomes.
       const deliversTokenInBand = Boolean(
         authz.callerDeviceId && authz.callerDeviceId === authz.normalizedTargetDeviceId,
       );
@@ -261,8 +246,6 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
       controlId: "device.token.revoke",
       role: entry.role,
     });
-    // Claim the reply and fence revoked clients before worker cleanup can yield.
-    // Cleanup and disconnect remain owned even when that claim fails.
     try {
       try {
         holdGatewayPolicyResponse(respond);
@@ -425,7 +408,6 @@ export type ManualDevicePairingDecision<Result> = {
   respond: (ok: boolean, payload?: Result, error?: Parameters<RespondFn>[2]) => void;
   requestId: string;
   authz: DeviceSessionAuthz;
-  /** The existing verified channel-owner flow may manage node roles without delegating admin scopes. */
   allowNonOperatorRoles?: boolean;
   assertCurrent?: () => void;
 };
@@ -444,8 +426,6 @@ export async function listManualDevicePairing(
   }
   return {
     pending: visibleList.pending,
-    // Live-connection state lets clients distinguish active pairings from
-    // stale ones; node-role links alone do not cover operator clients.
     paired: visibleList.paired.map((device) =>
       redactPairedDevice(
         device,
@@ -511,13 +491,9 @@ export async function approveManualDevicePairing({
     return;
   }
   const normalizedDeviceId = approved.device.deviceId.trim();
-  // Operator reapproval leaves the narrow requester live. Wake its identity-bound waiter only
-  // after durable token rotation, before any node-generation teardown can run.
   context.scopeUpgradeCoordinator?.notify(requestId, "approved");
   if (approved.nodePairingGenerationChanged) {
     invalidateNodeWakeState(normalizedDeviceId);
-    // Mark the retired node generation before publishing success so buffered
-    // node RPCs cannot retain authority while transport teardown is deferred.
     context.invalidateClientsForDevice?.(normalizedDeviceId, {
       role: "node",
       reason: "device-pairing-reapproved",
@@ -658,8 +634,6 @@ export const deviceHandlers: GatewayRequestHandlers = {
           return;
         }
         clearRemovedNodeRuntimeState({ nodeId: removed.deviceId, context });
-        // Removal can retire its requester. Keep only its final reply, without
-        // letting a failed claim or worker reconciliation skip client teardown.
         try {
           try {
             holdGatewayPolicyResponse(respond);
@@ -667,7 +641,6 @@ export const deviceHandlers: GatewayRequestHandlers = {
             context.invalidateClientsForDevice?.(removed.deviceId, {
               reason: "device-pair-removed",
             });
-            // A reused identity must not inherit the deleted pairing's tunnel bindings.
             await forgetDeviceTokenBindings(
               removed.deviceId,
               target ? listApprovedPairedDeviceRoles(target) : [],

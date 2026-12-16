@@ -137,16 +137,11 @@ export async function runActiveReplySteer(
   const isInboundUserMessage =
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
-  // Steer against the operation that owns THIS session's run slot. A native
-  // command continuation whose slot adoption was skipped still
-  // carries a source-keyed reservation; steering by its stale sessionId
-  // would miss the live target run.
   const activeReplyOperation = params.providedReplyOperation;
   const activeReplyKey = activeReplyOperation?.key;
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
     : undefined;
-  // Keep an attached backend fixed across admission; startup has no backend yet.
   const backendAtArrival = activeController?.attachment?.backend;
   let injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
   const isCurrentOwner = () =>
@@ -228,7 +223,6 @@ export async function runActiveReplySteer(
     await touchActiveSessionEntry();
     return "handled";
   };
-  // The native receipt owns settlement after handoff, even if a finalizer fails.
   let nativeOutcome: Promise<ReplyMessageInjectionOutcome> | undefined;
   let replayForbidden = false;
   try {
@@ -258,17 +252,12 @@ export async function runActiveReplySteer(
     }
     const steerSessionId = activeReplyOperation.sessionId;
     if (!backendAtArrival) {
-      // The exact operation survived startup; capture its first available backend
-      // before policy preparation can yield or replace that attachment.
       injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
     }
     if (!injectionTarget) {
       return await fallback("injection_unavailable");
     }
     assertReadCurrent();
-    // A different participant's ordinary guild message owns a separate task.
-    // Native acceptance consumes steering, so it cannot later be replayed if
-    // the model answers only the newest request. Keep custody in the FIFO queue.
     if (
       isInboundUserMessage &&
       (followupRun.originatingChannel ?? followupRun.run.messageProvider) === "discord" &&
@@ -301,7 +290,6 @@ export async function runActiveReplySteer(
           disableTools: followupRun.disableTools === true,
         })
       : undefined;
-    // Like the other joins, only host-recorded human ingress may borrow the active turn's authority.
     const collaborativeCaller =
       inboundCaller &&
       readReplyInputChannel(inboundCaller) &&
@@ -445,7 +433,6 @@ export async function runActiveReplySteer(
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
         : {}),
-      // Omission inherits the captured execution; followup custody keeps the incoming setting.
       ...(steeringAuthority.continuationKind
         ? {}
         : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
@@ -478,12 +465,9 @@ export async function runActiveReplySteer(
         finalization.outcome.runtimeReason,
       );
     }
-    // Accepted or indeterminate input cannot be abandoned for replay, even
-    // when the source's later adoption callback rejects.
     parked.consume("consumed");
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
-      // The runtime's error describes its receipt transport; the sender needs only the outcome.
       diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
@@ -515,8 +499,6 @@ export async function runActiveReplySteer(
   } finally {
     try {
       if (!custodyFinished) {
-        // Do not race cancellation against an in-flight native write: rejection
-        // of its receipt leaves acceptance unknown and therefore forbids replay.
         if (nativeOutcome) {
           try {
             const outcome = await nativeOutcome;
@@ -529,8 +511,6 @@ export async function runActiveReplySteer(
           parked.consume("consumed");
         } else {
           parked.fallback();
-          // Exceptional pre-handoff cleanup retains the queued input only when the
-          // controller did not retire it; cancelled input keeps its terminal outcome.
           const source = followupRun.controllerInput;
           if (source && !source.retirementRequested && !isFollowupRunAborted(followupRun)) {
             recordFollowupAdmission();

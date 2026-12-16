@@ -81,7 +81,6 @@ export function registerAlreadyCurrentUpdateTests() {
         exitCode: 0,
       })),
       {
-        // The existing updater's warning result is a note, not a failed step.
         name: "a warning note",
         result: pluginResult({
           status: "warning",
@@ -115,9 +114,7 @@ export function registerAlreadyCurrentUpdateTests() {
     ])("still maintains plugins with the serving code and records $name", async (expected) => {
       const { checkout, sha } = await repository();
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-      // The serving build was made from the target commit.
       vi.stubEnv("GIT_COMMIT", sha);
-      // The serving release's own `update plugins`: records its argv and prints its result.
       await fs.writeFile(
         path.join(checkout, "openclaw.mjs"),
         [
@@ -164,7 +161,6 @@ export function registerAlreadyCurrentUpdateTests() {
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);
         if (expected.result.status === "error") {
-          // The retry fact is the run's only plugin advice.
           expect(record?.origin.nextAction).toBeUndefined();
           expect(plugins?.failureFacts).toContainEqual(
             expect.objectContaining({ message: "Run `openclaw plugins update --all` to retry." }),

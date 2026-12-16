@@ -23,7 +23,6 @@ import { resolveFileRoot, type LoadedSessionFiles } from "./workspace-files.js";
 
 async function loadSessionFileRoot(loaded: GatewaySessionEntryRead, messageEntryId?: string) {
   if (!loaded.entry?.sessionId || loaded.entry.repositoryWorkspaceId) {
-    // Repository identity comes from the session owner; its files have no Gateway root.
     const rootless = {
       source: loaded.entry?.repositoryWorkspaceId
         ? { workspaceId: loaded.entry.repositoryWorkspaceId, root: null, fileRoot: null }
@@ -60,10 +59,6 @@ async function loadSessionFileRoot(loaded: GatewaySessionEntryRead, messageEntry
   };
 }
 
-/**
- * Reuse file-route workspace precedence, excluding remote-owned roots.
- * Exec-node sessions can otherwise fall back to a local agent directory.
- */
 export async function prepareLocalSessionWorkspaceRoot(params: {
   sessionKey: string;
   agentId?: string;
@@ -82,7 +77,6 @@ export async function prepareLocalSessionWorkspaceRoot(params: {
   return workspace.root && !getAgentWorkspaceAccess(workspace.root) ? workspace : undefined;
 }
 
-/** Retain workspace authority independently of the evictable planning-row cache. */
 export async function withSessionFileRoot<T>(
   params: {
     sessionKey: string;
@@ -141,7 +135,6 @@ export async function loadSessionFiles(
   assertSourceCurrent: () => void,
   assertReaderCurrent: () => void,
   filePath?: string,
-  /** Existence checks resolve paths directly and skip folding the transcript's touched files. */
   options: { touchedFiles?: boolean } = {},
 ): Promise<
   LoadedSessionFiles & {
@@ -185,8 +178,6 @@ export async function loadSessionFiles(
     storePath,
   } satisfies SessionTranscriptReadScope;
   const target = await resolveTranscriptReadTarget(scope);
-  // Entry-scoped reads without an explicit sessionFile always resolve to a canonical SQLite marker.
-  // Legacy transcript files are doctor-owned migration debt, not a runtime read path.
   const memory = captureSessionActorStorageOwner(scope, {
     assertCurrent: assertSourceCurrent,
     authorize() {},

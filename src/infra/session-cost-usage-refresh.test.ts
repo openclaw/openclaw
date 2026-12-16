@@ -67,7 +67,6 @@ vi.mock("./session-cost-usage-aggregation.js", async (importOriginal) => ({
   refreshCostUsageCacheForAgent: vi.fn(),
 }));
 
-// Fixture teardown must join refresh work before its files are removed.
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(() => onTestFinished(cleanup)),
 );
@@ -88,7 +87,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
       });
       refresh.mockResolvedValueOnce("busy");
       try {
-        // A full refresh request starts the busy retry ladder.
         request();
         await tick(0, 1);
         for (const [index, delayMs] of [
@@ -99,7 +97,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
         }
         await tick(4_999, 10);
         await vi.advanceTimersByTimeAsync(1);
-        // Schedule the next batch outside the timer tick, regardless of filesystem timing.
         fullRefresh.resolve("refreshed");
         await fullRefresh.promise;
         await tick(0, 12);
@@ -111,7 +108,6 @@ it("doubles consecutive busy delays, caps them, and resets after success", async
         expectNoTimers();
         await expectStale(params);
       } finally {
-        // Complete queued work even if an assertion failed before the final retry.
         refresh.mockResolvedValue("refreshed");
         fullRefresh.resolve("refreshed");
         await fullRefresh.promise;
@@ -247,8 +243,6 @@ async function withRefreshFixture(
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     const fixture = makeRefreshFixture(agentId, sessionFiles);
     try {
-      // Prepare real admission before fake time controls the refresh deadlines.
-      // A missing shared-state file requires an asynchronous filesystem probe on every batch.
       openOpenClawStateDatabase();
       await readAgentDeletionJournalStatusInWorker(agentId);
       if (fakeTimers) {
@@ -483,8 +477,8 @@ it.for([false, true])(
   },
 );
 
-test.for(["completes", "slow", "cancelled", "rollback"] as const)(
-  "bounds publication waiting when the request is %s without adopting background work",
+test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as const)(
+  "keeps reader and publisher lifetimes separate during a bounded wait (%s)",
   async (phase, { usage: { agentId, files, refresh, hold, dirty, read, newScope } }) => {
     const refreshOwner = newScope();
     const requestOwner = newScope();
@@ -498,8 +492,6 @@ test.for(["completes", "slow", "cancelled", "rollback"] as const)(
         ? loadSummary({ config, agentId, startMs: 0, endMs: Date.now() })
         : read(files[0], { maxPublicationWaitMs: 100 }),
     );
-    // Observe rejection immediately; scope cancellation must not become an
-    // unhandled rejection while the fake clock advances other work.
     const result = Promise.allSettled([reading]);
     await tick(0, 1);
     if (phase === "rollback") {
@@ -509,7 +501,10 @@ test.for(["completes", "slow", "cancelled", "rollback"] as const)(
       await vi.advanceTimersByTimeAsync(10_000);
       await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 1_000 });
     }
-    if (phase === "completes") {
+    if (phase === "publisher closes") {
+      refreshOwner.beginClose();
+      release.resolve("refreshed");
+    } else if (phase === "completes") {
       release.resolve("refreshed");
     } else if (phase === "cancelled") {
       requestOwner.beginClose(reason);
@@ -528,7 +523,7 @@ test.for(["completes", "slow", "cancelled", "rollback"] as const)(
             : { summaries: [null], cacheStatus: { status: "stale" } },
       });
     }
-    if (phase !== "completes") {
+    if (phase !== "completes" && phase !== "publisher closes") {
       expect(refreshOwner.hasPendingWork).toBe(true);
       expect(refreshOwner.signal.aborted).toBe(false);
     }
@@ -615,7 +610,6 @@ test("bounds pending backfill batches and preserves queued rebuilds across a bus
   });
   await scope.track(async () => request({ rebuildRows: [rebuild] }));
   await tick(0, 1);
-  // The first completed batch yields before admitting the next one.
   await tick(1, 2);
   expect(refresh.mock.calls[0]?.[0].rebuildRows).toEqual([rebuild]);
   expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual(pending.slice(0, 50));
@@ -661,11 +655,12 @@ test.for(["refreshed", "busy"] as const)(
 test.for([
   { failure: "abort", closing: true, level: "silent" },
   { failure: "abort", closing: false, level: "warn" },
+  { failure: "memory", closing: true, level: "warn" },
   { failure: "write", closing: true, level: "warn" },
   { failure: "cleanup", closing: true, level: "warn" },
 ] as const)(
   "settles $failure with $level logging when closing=$closing",
-  async ({ failure, closing, level }, { usage: { scope, refresh, hold, request } }) => {
+  async ({ failure, closing, level }, { usage: { scope, refresh, hold, request, read } }) => {
     const release = hold("refreshed");
     refresh.mockReturnValue(release.promise);
     const previousLogging = {
@@ -683,19 +678,25 @@ test.for([
     try {
       request();
       await tick(0, 1);
+      const reader = closing ? read().catch((cause: unknown) => cause) : undefined;
       if (closing) {
         scope.beginClose();
       }
       const aborted = new DOMException("This operation was aborted", "AbortError");
       const writeFailure = new Error("usage checkpoint write failed");
-      release.reject(
-        failure === "abort"
-          ? aborted
-          : failure === "write"
-            ? writeFailure
-            : new AggregateError([aborted, writeFailure], aborted.message),
-      );
+      const error = {
+        abort: aborted,
+        memory: Object.assign(new Error("worker exhausted"), { code: "ERR_WORKER_OUT_OF_MEMORY" }),
+        write: writeFailure,
+        cleanup: new AggregateError([aborted, writeFailure], aborted.message),
+      }[failure];
+      release.reject(error);
       await scope.runWhenIdle(() => {});
+      if (reader && (failure === "abort" || failure === "memory")) {
+        expect(await reader).toMatchObject({ summaries: [null] });
+      } else if (reader) {
+        expect(await reader).toBe(error);
+      }
       if (level === "silent") {
         expect(write).not.toHaveBeenCalled();
       } else {

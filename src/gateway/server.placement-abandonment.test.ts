@@ -37,7 +37,6 @@ import { createWorkerSessionPlacementStore } from "./worker-environments/placeme
 import { seedAttachedPlacementEnvironment } from "./worker-environments/placement-test-fixtures.js";
 import { createWorkerEnvironmentStore } from "./worker-environments/store.js";
 
-// Never capture a previous case's spy after a test timeout.
 const createTunnel = nodeTunnel.createNodeWorkerTunnelManager;
 let fixtureActive = false;
 
@@ -72,7 +71,6 @@ it.for(cases)(
   "$name",
   { timeout: 90_000 },
   async ({ persisted, failed, queueIsolation }, { expect, onTestFinished, signal }) => {
-    // Timeout cleanup must release HOME, SQLite, and the spy before another case.
     if (fixtureActive) {
       throw new Error("Previous placement abandonment fixture has not released its state");
     }
@@ -98,7 +96,6 @@ it.for(cases)(
           verifyCleanup: fixture.verifyCleanup,
           env: {
             OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-            // The configured loopback provider uses the built-in Responses adapter.
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
             OPENCLAW_SKIP_CHANNELS: "1",
             OPENCLAW_SKIP_GMAIL_WATCHER: "1",
@@ -231,7 +228,6 @@ it.for(cases)(
           await runQaGatewayFixture(
             () => disconnectGatewayClient(client),
             async () => {
-              // Only teardown acknowledges this offline device; the real manager drains it.
               cleaningUp = true;
               await server.close({ reason: "placement abandonment test cleanup" });
               gatewayStopped = true;

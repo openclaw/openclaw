@@ -91,7 +91,6 @@ export class ReefTrustStore {
     watchStores: readonly number[] = [0],
     ifEmptyStore?: number,
   ): Promise<PluginStateOperationReceipt<ReefTrustStateOperations[Type]["output"]>> {
-    // Peer reads must not ship the retained delivery namespace to the worker.
     const operation =
       watchStores.length === 1
         ? (this.#peerReadOperation ??= this.#operation(undefined, undefined, true))
@@ -284,7 +283,6 @@ export class ReefTrustStore {
   }
 
   async overdueOutboundDeliveries(olderThanMs: number, now = Date.now()) {
-    // Deliveries arriving after the empty read are picked up by the next periodic reconciliation.
     return (
       await this.#read(
         "overdueDeliveries",

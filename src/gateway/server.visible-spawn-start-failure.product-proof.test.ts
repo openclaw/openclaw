@@ -1,4 +1,3 @@
-// Exercise a write-only operator's visible sessions_spawn through a real Gateway and client.
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { json } from "node:stream/consumers";

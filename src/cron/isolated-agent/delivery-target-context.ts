@@ -39,7 +39,6 @@ type CronDeliveryReadPlan = Pick<
   boundThread?: ReturnType<typeof resolveSessionThreadInfo>;
 };
 
-/** Prepare owned delivery facts through the session worker; no borrowed view survives the read. */
 export async function readCronDeliveryTargetContexts(
   cfg: OpenClawConfig,
   requests: readonly CronDeliveryContextRequest[],
@@ -49,7 +48,6 @@ export async function readCronDeliveryTargetContexts(
     try {
       const { agentId, sessionKey, boundConversationKey } = request;
       const rawSessionKey = sessionKey?.trim();
-      // Identical targets share preparation only within this request, never across route changes.
       const key = JSON.stringify([agentId, rawSessionKey, boundConversationKey]);
       let plan = readPlans.get(key);
       if (!plan) {
@@ -115,8 +113,6 @@ export async function readCronDeliveryTargetContexts(
         sessionKeys: [
           ...new Set(
             plans.flatMap(({ threadSessionKey, mainSessionKey, boundThread }) => {
-              // A captured address and its thread parent refer to stored rows. Resolving
-              // either as a current alias can select a different conversation's recipient.
               if (boundThread && threadSessionKey) {
                 return [threadSessionKey, boundThread.baseSessionKey ?? threadSessionKey];
               }
@@ -133,13 +129,11 @@ export async function readCronDeliveryTargetContexts(
     }
   };
   const entries = new Map<CronDeliveryReadPlan, Entries>();
-  // Leave worker admission headroom for other session reads while listing large inventories.
   await runTasksWithConcurrency({
     limit: 8,
     tasks: [...batches.values()].map((batch) => async () => {
       const result = await read(batch);
       for (const plan of batch) {
-        // One unreadable target must not suppress healthy targets in the same store.
         entries.set(plan, !result.ok && batch.length > 1 ? await read([plan]) : result);
       }
     }),
@@ -181,8 +175,6 @@ export async function readCronDeliveryTargetContexts(
       mainSessionKey,
       rawSessionKey,
       threadSessionKey,
-      // Retain only the fields consumed by session delivery resolution, including
-      // the distinction between an absent entry and one without a route.
       main:
         context || selected
           ? {

@@ -449,7 +449,6 @@ it.each(["stale", "newer-write", "rebound-owner"])(
           if (!execution) {
             throw new Error("Missing real auth execution");
           }
-          // Release revokes the real borrow synchronously; its pending operation must settle first.
           void execution.release().catch(() => {});
           throw new SqliteWorkerError("Synthetic lost commit acknowledgment", "outcome-unknown");
         },

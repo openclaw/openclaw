@@ -1,4 +1,3 @@
-// Synthetic Open API transport proof; no live tenant or model execution.
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
@@ -133,7 +132,6 @@ it.each(["http-error", "nonzero", "missing-data", "missing-type", "visibility-on
         runtime.channel.inbound.buildContext = buildChannelInboundEventContext;
         runtime.channel.commands.shouldComputeCommandAuthorized = shouldComputeCommandAuthorized;
         runtime.channel.commands.isControlCommandMessage = isControlCommandMessage;
-        // Stop at the host turn boundary after real Feishu policy checks and context assembly.
         const run = vi
           .spyOn(runtime.channel.inbound, "run")
           .mockResolvedValue({ admission: { kind: "dispatch" }, dispatched: false });

@@ -15,14 +15,14 @@ extension OpenClawChatSQLiteTranscriptCache {
         // Every local user echo uses the `<runId>:user` convention. Requiring
         // explicit gateway proof also rejects a canceled echo captured by an
         // overlapping history reconciliation before its state row was deleted.
-        let canonicalOnly = messages.filter { message in
-            guard message.role.lowercased() == "user",
-                  let key = message.idempotencyKey,
-                  key.hasSuffix(":user")
+        guard !self.isRetired else { return }
+        let canonicalOnly = Array(messages.reversed().lazy.filter { message in
+            guard let key = message.idempotencyKey,
+                  key.hasSuffix(":user"),
+                  message.role.lowercased() == "user"
             else { return true }
             return canonicalMessageIdempotencyKeys.contains(key)
-        }
-        guard !self.isRetired else { return }
+        }.prefix(Self.maxCachedMessagesPerSession).reversed())
         let normalizedAgentID = Self.normalizedAgentID(agentID)
         let gatewayID = self.gatewayID
         do {
@@ -184,11 +184,20 @@ extension OpenClawChatSQLiteTranscriptCache {
         if let index = rollingInsertion {
             // Older caches can have consecutive sort keys. Rewrite the shorter side of the insertion.
             shift = previous.count - index < index + 1 ? 1 : 0
-        } else if previous.count == self.maxCachedMessagesPerSession, previous.count == bounded.count,
-                  let first = payloads.firstIndex(of: bounded[0].json), first > 0,
-                  zip(payloads[first...], bounded).allSatisfy({ $0 == $1.json })
-        {
-            shift = first
+        } else if previous.count == self.maxCachedMessagesPerSession, previous.count == bounded.count {
+            let last = payloads.count - 1
+            let offset = payloads.firstIndex(of: bounded[0].json) ??
+                bounded.lastIndex(where: { $0.json == payloads[last] }).map { last - $0 }
+            if let offset, offset > 0 {
+                func retainedBytes(shifting by: Int) -> Int {
+                    zip(payloads.dropFirst(by), bounded).reduce(0) { total, pair in
+                        total + (pair.0 == pair.1.json ? pair.0.count : 0)
+                    }
+                }
+                if retainedBytes(shifting: offset) > retainedBytes(shifting: 0) {
+                    shift = offset
+                }
+            }
         }
         for (index, message) in bounded.enumerated() {
             let offset = index + shift

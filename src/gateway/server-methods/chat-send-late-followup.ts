@@ -16,7 +16,6 @@ type DropReason =
   | "no-visible-content"
   | "delivery-failed";
 
-/** One Gateway admission owns the outcome of its queued reply, including concurrent duplicates. */
 export function createChatSendLateFollowupDisposition(params: {
   runId: string;
   retainSourceIdentity?: boolean;
@@ -80,7 +79,6 @@ export function createChatSendLateFollowupDisposition(params: {
           return recordDrop(batch, "origin-mismatch");
         }
         if (batch.completion.kind === "progress") {
-          // Queue acceptance is transient transport status, never part of the later answer.
           progressPayloads.push(
             ...batch.payloads.filter(
               (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
@@ -119,8 +117,6 @@ export function createChatSendLateFollowupDisposition(params: {
           if (terminal === "delivering" || terminal === "settled") {
             throw new Error("Queued source reply no longer owns recovery delivery");
           }
-          // A stalled live source hands its unanswered request to a queued
-          // recovery run, which then owns the only delivery for it.
           if (terminal === "pending") {
             terminal = "settled";
           }

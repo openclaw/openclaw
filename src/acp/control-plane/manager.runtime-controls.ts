@@ -93,7 +93,6 @@ function isUnsupportedOptionalTimeoutConfigRejection(key: string, error: unknown
   );
 }
 
-/** The adapter named the config option and refused its value, as claude-agent-acp does for `effort`. */
 export function isRejectedConfigOptionValue(error: unknown, key?: string): boolean {
   const description = describeConfigOptionRejection(error);
   const describesConfigOption =
@@ -156,9 +155,6 @@ export async function resolveManagerRuntimeCapabilities(params: {
       if (isAcpOwnerRepairRequired(error)) {
         throw error;
       }
-      // Status-derived option keys are an optional refinement. Keep the
-      // capability result usable for runtimes that expose controls but cannot
-      // answer status before a turn.
     }
   }
   return {
@@ -167,7 +163,6 @@ export async function resolveManagerRuntimeCapabilities(params: {
   };
 }
 
-/** Applies persisted runtime options to a live handle once per unique option signature. */
 export async function applyManagerRuntimeControls(params: {
   sessionKey: string;
   runtime: AcpRuntime;
@@ -230,7 +225,6 @@ export async function applyManagerRuntimeControls(params: {
         }
         for (const [key, requestedValue] of configOptions) {
           assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-          // Model changes can clamp or remove unsupported thinking before its turn in the replay.
           const value = key === thinkingConfigKey ? options.thinking : requestedValue;
           if (value === undefined) {
             continue;
@@ -267,7 +261,6 @@ export async function applyManagerRuntimeControls(params: {
               normalizeLowercaseStringOrEmpty(key) === "model" ? options.thinking : undefined,
             );
             if (!runtimeOptionsEqual(options, accepted)) {
-              // Persist each accepted change even if a later control fails.
               await params.onOptionsChanged(accepted);
               assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
               options = accepted;

@@ -30,8 +30,6 @@ export function resolveSimpleCompletionSelectionRequest(
     agentId: params.agentId,
     manifestPlugins: params.manifestPlugins,
   });
-  // Utility routing derives a provider-declared small model when unset and
-  // optional routing treats an empty utilityModel as "use the primary" (disabled).
   const modelRef =
     params.modelRef?.trim() ||
     (params.useUtilityModel

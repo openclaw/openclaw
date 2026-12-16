@@ -48,7 +48,6 @@ import { createCronScheduledRunId } from "./store/run-request-id.js";
 import { cronStreamScheduleKey } from "./stream-schedule.js";
 import type { CronJob } from "./types.js";
 
-// Capacity cases fill the default run slots; no spare memory admits an extra run.
 beforeEach(() => {
   mockCronAvailableMemory(0);
 });
@@ -294,7 +293,6 @@ it.for(["manual", "scheduled"] as const)(
         ).toBe(true);
         await withinTest(healthyStarted.promise, signal);
         expect(ran).toEqual([healthyJob.id]);
-        // A different service can still be preparing the same agent id.
         recordAgentDatabaseAdmissions(
           refusal.map((entry) => createAgentDatabaseInspectionRefusal({ ...entry, pending: true })),
           { source: "startup" },
@@ -355,7 +353,6 @@ it.for([
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await drainCronRunQueue(state);
         await withinTest(observed.promise, signal);
-        // A foreground request expires, while the same startup owner keeps preparing.
         const foreground = waitForPreparation(job.agentId, { env, forWrite: true });
         const timedOut = expect(foreground).rejects.toThrow(
           "Agent database verification and preparation in progress. Retry the request shortly.",
@@ -522,7 +519,6 @@ it("keeps owned running work out of recovery and queue database polling", async 
       awaitGateBeforeSettlement(entered.promise, completion, "owned run did not start"),
       signal,
     );
-    // Manual admission and queue activation reuse the loaded store and committed postimages.
     expect(loads).not.toHaveBeenCalled();
     await cron.start();
     const running = await cron.readJob(job.id);
@@ -532,7 +528,6 @@ it("keeps owned running work out of recovery and queue database polling", async 
     expect(running?.state.lastError).toBeUndefined();
     expect(loads).not.toHaveBeenCalled();
     loads.mockRestore();
-    // Consume the queue's committed publication once, then the loaded owner is current.
     await runCronSchedulerMaintenance(state);
     await drainCronRunQueue(state);
     const reads = vi.spyOn(stateRead, "executeExistingOpenClawStateRead");
@@ -759,7 +754,6 @@ it("retires a stale markerless receipt at startup so the job can run again", asy
     },
   });
   expect(active.launches).toHaveLength(1);
-  // Model a crash after job finalization but before the deferred receipt finish.
   runOpenClawStateWriteTransaction(({ db }) => {
     db.prepare(
       "UPDATE cron_jobs SET state_json = json_remove(state_json, '$.runningAtMs', '$.runningReceiptId') WHERE store_key = ? AND job_id = ?",
@@ -802,7 +796,6 @@ it("contains recovered scheduled launch failures without an unhandled rejection"
       },
     }),
   );
-  // Durable requests survive restart; this new owner has no caller completion to observe.
   state.store = await loadCronStore(storePath);
   const unhandled: unknown[] = [];
   const observe = (reason: unknown) => {

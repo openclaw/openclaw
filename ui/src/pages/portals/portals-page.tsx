@@ -149,10 +149,8 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
   );
 }
 
-/** Mounted only while expanded: Escape restores the list unless the focused app or a menu claims it. */
 function ExpandedKeys(props: { onRestore: () => void }) {
   onSettled(() =>
-    // A key typed inside the cross-origin frame stays with the app; the restore button stays reachable.
     listen(document, "keydown", (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
@@ -236,7 +234,7 @@ function PortalPreview(props: {
       aria-label={props.expanded ? props.portal.title : undefined}
       data-expanded={props.expanded ? "" : undefined}
     >
-      {/* A pinned portal is a page of its own: no bar, so no Escape shortcut back to the list. */}
+      {}
       <Show when={props.expanded && !props.pinned}>
         <ExpandedKeys onRestore={() => props.onExpand?.(false)} />
       </Show>
@@ -345,8 +343,7 @@ function PortalPreview(props: {
           </div>
         </header>
       </Show>
-      {/* Expanded and pinned: only the app, edge to edge; the rail and the Portals page unpin it.
-            Expanded and unpinned: title, Pin and the way back, nothing that closes the portal. */}
+      {}
       <Show when={!embedded() && (props.expanded ? !props.pinned : canLaunch())}>
         <header class="portals-preview__header">
           <Show
@@ -518,7 +515,6 @@ function PortalPreview(props: {
   );
 }
 
-/** A closed permanent portal: what happened and a one-click Reopen, also behind its rail pin. */
 function ClosedPortal(props: { model: PortalsModel; entry: ClosedPermanentPortal }) {
   const state = () => props.model.state();
   return (
@@ -587,7 +583,6 @@ function PortalReadiness(props: {
   );
 }
 
-// The session host supplies mobile presentation; pane width is not a platform signal.
 export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) {
   const state = () => props.model.state();
   const receipt = createMemo(() => state().listRead);
@@ -628,7 +623,6 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
         portal.id === (props.model.presentation().requestedPortalId ?? state().selectedPortalId),
     ),
   );
-  // The route's closed permanent portal, else the first one when no open portal is selected.
   const selectedClosed = createMemo(() => {
     if (selectedPortal()) {
       return undefined;
@@ -638,8 +632,6 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
     return routePortalId ? findClosedPermanentPortal(closed, routePortalId) : closed[0];
   });
   const application = useApplication();
-  // The Portals page URL owns its selection and expanded state, so rail pins, links and Back
-  // restore them. A permanent portal is addressed by its config name, as its rail pin is.
   const showPortal = (portal: PortalSummary, expanded: boolean, push = false) =>
     (push ? application.navigate : application.replace)("portals", {
       search: portalsRouteSearch({ portalId: portalPinKey(portal), expanded }),
@@ -664,7 +656,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
           when={props.model.presentation().embedded}
           fallback={
             <ShellLayoutBoundary traits={{ portalsPage: true, portalExpanded: expanded() }}>
-              {/* Expanded keeps the preview mounted and drops the page around it, so the app never reloads. */}
+              {}
               <Show when={!expanded()}>
                 <HubPageHeader
                   active="portals"
@@ -877,7 +869,6 @@ export const PortalsPage = defineSolidBridge<PortalsPageProps, PortalsPageMethod
   },
 );
 
-/** The Portals route passes its URL selection to the standalone page. */
 export function PortalsRoutePage(props: { routeData: string | undefined }) {
   const route = createMemo(() => readPortalsRoute({ search: props.routeData ?? "" }));
   return <PortalsPage routePortalId={route().portalId} expanded={route().expanded} />;

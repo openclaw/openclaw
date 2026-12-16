@@ -395,15 +395,12 @@ defineDiscordVoiceTests((h) => {
       };
       const failOtherSpeaker = async () => {
         const other = await openStream("u-failing");
-        // The native receiver destroys the speaker's subscription when decryption fails.
         other.stream.destroy(new Error("DecryptionFailed(InvalidCiphertext)"));
         await other.receiving;
       };
       const writePacket = async (stream: PassThrough, marker: number) => {
         consumed = createDeferred<void>();
         stream.write(Buffer.from([marker]));
-        // Decoder completion only posts IPC. The credit acknowledges that the
-        // parent consumed this frame and finished the recovery-state update.
         await consumed.promise;
       };
       const openHealthyStream = async () => {
@@ -428,7 +425,6 @@ defineDiscordVoiceTests((h) => {
       first.stream.end();
       await first.receiving;
       await entry.processingQueue;
-      // A fresh stream on the same entry still gets its own successful-audio reset.
       const healthy = await openHealthyStream();
       try {
         for (let failure = 1; failure <= 3; failure++) {

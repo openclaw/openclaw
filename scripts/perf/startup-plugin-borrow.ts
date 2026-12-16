@@ -1,12 +1,3 @@
-// Forty real no-op plugins: global Gateway startup followed by first-workspace preparation.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/startup-plugin-borrow.ts timing 5000
-// Repeat with allocation in separate processes, alternating base/candidate. --owner-module
-// selects a saved inbound-registry owner with relative imports resolved to this checkout.
-// Root metadata belongs to the first workspace, while the root load has no workspace, as at
-// Gateway startup. Use the production lifecycle-batch loader, including its identity cache.
-// Initial preparation and 100-warmup/5000-call acquisition are separate; warm calls may be
-// neutral. Sampled allocation includes collected main-isolate objects;
-// worker allocation and whole-Gateway peak RSS/readiness require the startup measurement.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -81,7 +72,6 @@ const config: OpenClawConfig = {
 };
 await fs.writeFile(configPath, JSON.stringify(config));
 
-// Import runtime owners after installing the isolated environment.
 const { loadAndActivateRootPluginRegistry } = await import("../../src/plugins/loader.js");
 const { createPluginCache, withPluginCache } = await import("../../src/plugins/plugin-cache.js");
 const { loadPluginMetadataSnapshot } =

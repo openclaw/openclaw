@@ -1,4 +1,3 @@
-// Worker mutation admission shared with sealed recovery; outcome policy stays in the facade.
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   CommandProcessCleanupError,
@@ -25,16 +24,13 @@ declare const SEALED_RUNTIME_BUILD: boolean;
 export type UpdateRunWriteOptions = UpdateRunLedgerOptions & {
   context?: OpenClawStateWorkerContext;
   signal?: AbortSignal;
-  /** Live caller custody only; recovery policy is checked in the worker transaction. */
   assertCurrent?: () => void;
-  /** Closing admission does not revoke writes that were already accepted. */
   assertAccepting?: () => void;
   retainSettlement?: (settled: Promise<void>) => void;
   requireNoRecovery?: true;
   pluginCohort?: PluginCohortRecoveryContinuation;
 };
 
-/** Capture the receipt before yielding and join its writer through native settlement. */
 export async function recordUpdateRunMutationAsync(
   runId: string,
   createCommand: (input: UpdateRunWriteInput) => UpdateRunWriteCommand,
@@ -76,8 +72,6 @@ export async function recordUpdateRunMutationAsync(
       redactPaths: captured.redactPaths,
     }),
   );
-  // Retain the accepted receipt before reading the current pair; settlement owns
-  // both that read and the write that rechecks its named transaction.
   const pending = (async () => {
     if (continuation) {
       const selected = { env: captured.env, path: context.admission.databasePath };
@@ -104,7 +98,6 @@ export async function recordUpdateRunMutationAsync(
     }
     const run = () =>
       runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
-        // Existing update history must not initialize the candidate's runtime schema.
         existingOnly:
           command.type !== "updateRuns.create" ||
           context.admission.identity.key.startsWith("file:"),
@@ -115,11 +108,9 @@ export async function recordUpdateRunMutationAsync(
           pluginCohort,
         ),
       });
-    // Sealed helpers never run beside a starting service and cannot load its inspection.
     if (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD) {
       return run();
     }
-    // A package hop restarts the service, whose startup migration briefly holds the database.
     const { readServiceStartupState } =
       await import("../cli/daemon-cli/service-start-maintenance.js");
     return readServiceStartupState(run, "repair");
@@ -134,7 +125,6 @@ export async function recordUpdateRunMutationAsync(
       command.type === "updateRuns.recordStep" &&
       !isRequiredUpdateRunStep(command.input.step)
     ) {
-      // Broker overload certifies non-dispatch; only advisory receipts may be dropped.
       assertCurrent();
       return { kind: "bookkeeping-skipped" as const };
     }

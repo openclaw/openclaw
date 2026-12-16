@@ -505,7 +505,6 @@ describe("exec approval signed agent runtime", () => {
         });
         const approval = claimAgentRunApprovalAuthority(localDelegated, []);
         vi.mocked(resolveCommandAnalysisSummaryForDisplay).mockImplementationOnce(async () => {
-          // Approval preparation can yield while the run moves to a new transcript.
           registerAgentRunContext("run-1", { sessionId: "later-session" });
           return null;
         });
@@ -552,7 +551,6 @@ describe("exec approval signed agent runtime", () => {
         await resolve(resolutionOpts);
         expect(respond.mock.calls[0]).toMatchObject({ 0: true });
         await pending;
-        // A second operator cannot claim the first operator's decision.
         client.authenticatedUserId = "late-user";
         await resolve(resolutionOpts);
         expect(events).toHaveLength(1);
@@ -738,7 +736,6 @@ describe("exec approval signed agent runtime", () => {
   it("sanitizes display-only cwd and resolvedPath in the stored request", async (testContext) => {
     await withApproval(testContext, async (fixture) => {
       const opts = requestOptions(identity(false));
-      // Reviewer paths escape invisible characters; policy values remain closed enums.
       Object.assign(opts.params, {
         cwd: "/tmp/safe‮evil",
         resolvedPath: "/usr/bin/echo​x",

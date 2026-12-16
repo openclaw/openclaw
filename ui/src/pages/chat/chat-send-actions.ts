@@ -59,15 +59,10 @@ const resetRetryState = (
     !entry.attachmentStorageError &&
     entry.queueMode !== "steer" &&
     !entry.intent;
-  // An ID-less post-clear review barrier has no transport attempt to preserve.
   const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
   return {
     ...entry,
-    // Local payload failure cannot erase an uncertain transport attempt. Keep its
-    // identity until the explicitly admitted retry actually reaches transport.
     sendAttempts: attempted ? entry.sendAttempts : 0,
-    // A failed delivery keeps its diagnostic while an explicit retry waits for
-    // run admission; the transcript uses it to retain the same optimistic row.
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
@@ -102,22 +97,13 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   await retryQueuedChatMessage(host, id);
 }
 
-/**
- * Moves a queued row to the target row's position in its own movable segment. A locked row
- * ends that segment, so the move can never carry a message past work the drain
- * is still waiting on. Every changed row commits as one durable unit, so a
- * storage failure mid-permutation leaves the prior order intact instead of a
- * partially reshuffled queue.
- */
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";
 
-/** Resume after Stop: the head row sends now, or after a run the user started meanwhile. */
 export function resumeChatQueue(host: ChatHost): void {
   setChatQueuePaused(host, false);
   void flushChatQueueForEvent(host);
 }
 
-/** Discards the rows Stop parked; an open row edit keeps its source and draft. */
 export function clearChatQueue(host: ChatHost): void {
   const parked = parkedChatQueueRows(host);
   for (const item of host.chatQueue) {
@@ -146,8 +132,6 @@ export function moveQueuedChatMessage(
     return "rejected";
   }
   const scope = owner.snapshot(host, located.scope);
-  // Stable targets survive display filtering and intervening queue changes.
-  // Inspect edits before splitting so crossing a peer's edit remains a visible conflict.
   const offeredSegment = chatQueueMovableSegments(scope).find((rows) =>
     rows.some((row) => row.id === id),
   );
@@ -177,7 +161,6 @@ export function moveQueuedChatMessage(
   const reordered = scope
     .map((item) => movedById.get(item.id) ?? item)
     .toSorted(compareChatQueueOrder);
-  // Expanding equal positions must not carry a row across a locked neighbor.
   if (reordered.some((item, index) => !segmentIds.has(item.id) && scope[index]?.id !== item.id)) {
     return "noop";
   }

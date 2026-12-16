@@ -1,4 +1,3 @@
-/** Shared fixture for the Scribes tab tests: a fake page host whose Gateway answers from a world. */
 import { vi } from "vitest";
 import type { Page } from "./page-context.js";
 import { scribes } from "./scribes-view.js";
@@ -16,7 +15,6 @@ export const reviewJob = {
 };
 
 export function installScribeDialogStub() {
-  // HTMLDialogElement is incomplete in jsdom.
   Object.assign(HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) {
       this.open = true;
@@ -28,7 +26,6 @@ export function installScribeDialogStub() {
 }
 
 let gateways = 0;
-// A fake page host: Gateway reads answer from `world`; writes are recorded.
 export function fixture(world: {
   sessions?: Record<
     string,
@@ -40,7 +37,6 @@ export function fixture(world: {
   missingTools?: string[];
   canWrite?: boolean;
   canAdmin?: boolean;
-  /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
 }) {
   installScribeDialogStub();
@@ -84,7 +80,6 @@ export function fixture(world: {
         return { files: [{ name: "MEMORY.md", missing: false, size: 8192 }] };
       case "cron.run":
         return { ok: true, enqueued: true, runId: "run-1" };
-      // A declarative add answers `{ created, job }`; an update answers the job.
       case "cron.add":
         return { created: true, job: { id: "job-new", enabled: true, ...params, state: {} } };
       case "cron.update":
@@ -117,7 +112,6 @@ export function fixture(world: {
     canWrite: world.canWrite ?? true,
     canAdmin: world.canAdmin ?? world.canWrite ?? true,
   };
-  // Tried updates are kept per Gateway, by base path: each fixture is its own Gateway.
   const basePath = `/gateway-${++gateways}`;
   const host = { request, connection, sessions: { create, open }, basePath };
   const load = vi.fn(async () => true);

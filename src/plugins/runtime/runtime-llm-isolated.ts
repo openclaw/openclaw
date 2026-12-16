@@ -33,7 +33,6 @@ const ISOLATED_COMPLETION_ERRORS = new Map<unknown, readonly [LlmCompleteErrorCo
   ],
 ]);
 
-// Keep native and prompt-fallback schemas within the model-context budget.
 const MAX_OUTPUT_SCHEMA_UTF8_BYTES = 1_024;
 
 function selectOutputSchema(

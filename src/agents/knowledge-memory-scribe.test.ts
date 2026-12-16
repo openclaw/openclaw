@@ -1,5 +1,14 @@
-import { expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createOpenClawReadTool, createSandboxedReadTool } from "./agent-tools.read.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
+import { MemoryScribeWork, wrapReadSourceCapture } from "./knowledge-memory-scribe.js";
+import { createReadTool } from "./sessions/tools/read.js";
+import { createContainerWorkspaceSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 
 it("reports only the checkpoint outcomes observed during this Memory import", async () => {
   const files = [
@@ -62,3 +71,109 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
   expect(next).toContain('Check "MEMORY.md" with its SHA-256');
   expect(work.report()).toMatch(/^Scribe status: needs attention/);
 });
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("returns receipts only for selected Memory sources in the import workspace", async () => {
+  const root = tempDirs.make("memory-sources-");
+  const work = new MemoryScribeWork(["daily-notes"]);
+  const read = wrapReadSourceCapture(
+    createReadTool(root),
+    root,
+    (readPage) => work.observe({ completed: [], readPage }),
+    { sources: work.sources },
+  );
+  const eligible = "memory/2026-12-11-reset-note.md";
+  for (const file of [eligible, "memory/notes.md", "MEMORY.md", "nested/" + eligible]) {
+    const path = join(root, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "Workspace text.");
+    const page = await read.execute("read", { path });
+    const text = page.content.find((c) => c.type === "text")?.text;
+    expect(text).toContain("Workspace text.");
+    expect(text?.includes('"readReceipt":'), file).toBe(file === eligible);
+  }
+});
+
+it("delivers the complete source and its receipt across the model's result limit", async () => {
+  const root = tempDirs.make("memory-read-");
+  const source = "x".repeat(16_000);
+  const path = join(root, "MEMORY.md");
+  await writeFile(path, source);
+  const work = new MemoryScribeWork(["memory-md"]);
+  const contextWindow = 32_000;
+  const read = wrapReadSourceCapture(
+    createOpenClawReadTool(createReadTool(root), {
+      cwd: root,
+      modelContextWindowTokens: contextWindow,
+    }),
+    root,
+    (readPage) => work.observe({ completed: [], readPage }),
+  );
+  const first = await read.execute("start", { path });
+  expect(await boundToolResult(first, contextWindow, false)).toBe(first);
+  if (first.details.kind !== "truncated" || first.details.continuation.kind !== "cursor") {
+    throw new Error("Expected a continuation for the end of the note");
+  }
+  const { offset, cursor } = first.details.continuation;
+  const last = await read.execute("end", { path, offset, cursor });
+  expect(await boundToolResult(last, contextWindow, false)).toBe(last);
+  expect(last.content[0]).toMatchObject({ text: expect.stringContaining('"readReceipt":') });
+  expect(last.details).toMatchObject({
+    kind: "text",
+    content: source.slice(first.details.content.length),
+  });
+});
+
+it.each(["host", "sandbox"] as const)(
+  "requires consecutive %s reads of the same source version through EOF",
+  async (reader) => {
+    const root = tempDirs.make("memory-read-");
+    const file = "MEMORY.md";
+    const contents = "Opening.\r\nMiddle.\r\nEnd.\r\n";
+    const cwd = join(root, "task");
+    await mkdir(cwd);
+    const write = (text: string) => writeFile(join(reader === "sandbox" ? cwd : root, file), text);
+    const target = { path: file, sha256: createHash("sha256").update(contents).digest("hex") };
+    await write(contents);
+    const work = new MemoryScribeWork(["memory-md"]);
+    const bridge = reader === "sandbox" ? createContainerWorkspaceSandboxFsBridge(root) : undefined;
+    const sourceRoot = bridge ? "/workspace/task" : root;
+    const readPath = bridge ? "/workspace/task/" + file : join(root, file);
+    const read = wrapReadSourceCapture(
+      bridge
+        ? createSandboxedReadTool({ root, bridge })
+        : createOpenClawReadTool(createReadTool(cwd), { cwd }),
+      bridge ? root : cwd,
+      (readPage) => work.observe({ completed: [], readPage }),
+      { bridge, workspaceDir: sourceRoot, sources: work.sources },
+    );
+    const canComplete = () => work.observe({ completed: [], requireRead: target });
+    const page = (offset: number) => read.execute("read", { path: readPath, offset, limit: 1 });
+    expect(await work.observe({ files: [target], completed: [], sourceRoot })).toContain(
+      JSON.stringify({ path: readPath }),
+    );
+    await page(1);
+    expect(work.continueIncomplete("Scribe status: failed")).toBeUndefined();
+    expect(work.continueIncomplete("Scribe status: done")).toContain(
+      JSON.stringify({ path: readPath, offset: 2 }),
+    );
+    await work.observe({ completed: [] }, target);
+    expect(work.report()).toContain("Could not confirm the import for 1 file.");
+    await page(3);
+    expect(await canComplete()).toContain(JSON.stringify({ path: readPath, offset: 2 }));
+    await write(contents.replace("Opening", "Changed"));
+    await page(2);
+    await write(contents);
+    await page(3);
+    expect(await canComplete()).not.toBe(true);
+    await work.observe({ files: [{ path: file }], completed: [], sourceRoot });
+    for (const offset of [1, 2, 1, 3]) {
+      await page(offset);
+    }
+    await work.observe({ files: [target], completed: [], sourceRoot });
+    expect(await canComplete()).toBe(true);
+    await write("x".repeat(1024 * 1024) + "\nEnd.\n");
+    await expect(page(2)).resolves.toMatchObject({ details: { kind: "text", content: "End.\n" } });
+  },
+);

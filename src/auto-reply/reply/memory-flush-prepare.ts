@@ -6,6 +6,7 @@ import { prepareConversationCapabilityProfile } from "../../agents/conversation-
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { captureUserMessageExcerptResolver } from "../../agents/tools/user-message-excerpt.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -70,7 +71,6 @@ export async function prepareMemoryFlushAttempt(params: {
     auth: followupRun.run,
   }).run;
   if (params.recoveryContextTokenBudget !== undefined) {
-    // Overflow recovery needs its smaller prompt, not the source's personal bootstrap or checkpoint.
     maintenanceRun.sessionUserProfileId = undefined;
   }
   if (isToolsMemoryFlushPlan(plan)) {
@@ -83,7 +83,6 @@ export async function prepareMemoryFlushAttempt(params: {
       ...context,
       config: params.cfg,
       sessionKey: sourcePolicySessionKey,
-      // Provider-specific policy belongs to the selected fallback attempt.
       sandboxToolPolicy: params.sandboxToolPolicy,
       operatorAuthority: followupRun.operatorAuthority,
       pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
@@ -114,7 +113,6 @@ export async function prepareMemoryFlushAttempt(params: {
     { agentId, sessionKey, storePath: params.storePath },
     params.cfg,
   );
-  // Only a native provider consumes audiences; other tool-plan owners resolve none.
   const sourceAudience =
     isToolsMemoryFlushPlan(plan) && getMemoryProviderRuntime()
       ? await resolveMemoryAudienceFromEntry(
@@ -122,7 +120,6 @@ export async function prepareMemoryFlushAttempt(params: {
             agentId,
             sessionKey,
             sessionId: sessionEntry.sessionId,
-            // Maintenance copies carry the source turn's owner status apart from their own grant.
             senderIsOwner: followupRun.memoryAudienceSenderIsOwner ?? followupRun.run.senderIsOwner,
             storePath: sourceStorePath,
             resolveAgentStorePath: (hopAgentId) =>
@@ -132,7 +129,6 @@ export async function prepareMemoryFlushAttempt(params: {
           sessionEntry,
         )
       : undefined;
-  // The source turn's own attempt resolves the same lineage and owns the operator warning.
   if (sourceAudience?.status === "denied") {
     log.debug("memory flush skipped: source turn has no memory audience", {
       event: "memory_flush_no_audience",
@@ -144,15 +140,12 @@ export async function prepareMemoryFlushAttempt(params: {
     });
     return null;
   }
-  // The caller releases both grants once the flush run settles; a preparation
-  // failure before that hand-off releases them here.
   let delegated: MemoryAudienceGrant | undefined;
   const release = () => {
     delegated?.release();
     sourceAudience?.release();
   };
   try {
-    // The detached transcript keeps maintenance messages out of the source session.
     params.assertCurrent();
     const memorySession = await prepareMemoryFlushSession({
       admission: params.preflightAdmission,
@@ -179,7 +172,6 @@ export async function prepareMemoryFlushAttempt(params: {
     maintenanceRun.sessionId = memorySession.sessionId;
     maintenanceRun.sessionKey = memorySession.sessionKey;
     maintenanceRun.sessionFile = memorySession.sessionFile;
-    // Delegation shares source revocation while binding tool use to the detached session.
     params.assertCurrent();
     delegated = sourceAudience
       ? await delegateMemoryAudience(sourceAudience.audience, {
@@ -196,6 +188,9 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: sessionEntry.compactionCount ?? 0,
           }),
+          resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
+            memorySession.sessionManager.buildSessionContext().messages,
+          ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,
           lookupToolNames: plan.lookupToolNames,

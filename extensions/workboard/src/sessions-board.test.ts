@@ -20,7 +20,6 @@ import {
 import { WorkboardBoardStore } from "./store-boards.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 
-// The service consumes the redaction contract, not the host diagnostics scheduler.
 vi.mock("openclaw/plugin-sdk/logging-core", () => ({
   redactToolPayloadText: (text: string) => text,
 }));
@@ -231,7 +230,6 @@ it("redacts unreadable references and removes only visible picks or confirmed de
     hiddenSessionKeys: [hidden.key],
   };
   const board = await createFixture([visible, restricted, hidden], { spec: { scope } });
-  // The board rows stay cached while readability of its saved references changes.
   board.selectOnce({ sessions: [visible] });
   expect((await board.read()).board.sessions.scope).toEqual(scope);
   board.state.sessions = [visible];
@@ -244,7 +242,6 @@ it("redacts unreadable references and removes only visible picks or confirmed de
     hiddenSessionKeys: [hidden.key],
   });
 
-  // A later reset can clear the last references once their deletion is confirmed.
   board.readFacts.mockResolvedValueOnce({
     sessions: [],
     confirmedAbsentSessionKeys: [restricted.key, hidden.key],
@@ -255,14 +252,12 @@ it("redacts unreadable references and removes only visible picks or confirmed de
 
 it("edits the picked list and clears a legacy exclusion the facts reader cannot route", async () => {
   const [kept, dropped] = [facts("kept"), facts("dropped")];
-  // Older boards accept hidden keys of any length; the facts reader rejects a batch with one.
   const legacy = `agent:main:${"x".repeat(600)}`;
   const board = await createFixture([kept, dropped], {
     spec: { scope: { includeSessionKeys: [kept.key, dropped.key], hiddenSessionKeys: [legacy] } },
   });
 
   await board.update({ scopeChanges: { includeSessionKeys: [kept.key] } });
-  // Only the removed pick is verified; the untouched exclusion never reaches the reader.
   expect(board.readFacts.mock.calls.map(([input]) => input.sessionKeys)).toEqual([[dropped.key]]);
   expect((await board.stored()).sessions.scope).toEqual({
     includeSessionKeys: [kept.key],
@@ -907,7 +902,6 @@ it("applies view.agentId before paging without widening board scope", async () =
   );
   expect(matching.sessions.map(({ key }) => key)).toEqual([mainRow.key]);
 
-  // Requesting an agent outside the board's saved scope cannot widen board scope.
   board.selectFacts.mockClear();
   const outside = await board.read({ agentId: "writer" });
   expect(outside.sessions).toEqual([]);

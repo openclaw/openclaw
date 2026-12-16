@@ -229,7 +229,6 @@ it("refuses nested creation when its actual task relay retires during physical p
       signal,
     );
     assert(host && worker, "Expected the actual host and outer task worker");
-    // Retire the real owner while leaving the native request waiting; cancellation alone would only test assertWaiting.
     host.workerRetiring(worker, "closed");
     inspecting.release();
     await withinTest(outcome, signal);
@@ -270,7 +269,6 @@ it.for([
       return created;
     });
     const pool = createPool();
-    // Unowned run retains its actual completion in the retiring slot; owned task.result intentionally rejects early.
     const result = pool.run(
       { path: databasePath, nested: true, broker: true, writeProof: true },
       {},

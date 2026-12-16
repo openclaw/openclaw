@@ -1,4 +1,3 @@
-/** English Knowledge copy for settings, stores, maintenance, access, vocabulary and the session panel; merged by `en.ts`. */
 export default {
   stores: {
     agent: "Agent",

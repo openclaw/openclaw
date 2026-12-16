@@ -228,7 +228,6 @@ it.each(["api-key", "subscription", "native-command"] as const)(
       placementOwnerEpoch: 1,
     };
     params.sandbox = sandbox;
-    // The ordinary Gateway route resolves availability auth before worker placement.
     params.resolvedApiKey = "synthetic-gateway-availability-key";
     const runtimePlan = createCodexRuntimePlanFixture();
     params.runtimePlan = {
@@ -236,7 +235,6 @@ it.each(["api-key", "subscription", "native-command"] as const)(
       auth: {
         ...runtimePlan.auth,
         selectedAuthMode: authRequirement,
-        // prepareNativeCommandAuth leaves routing to the worker's native configuration.
         modelRoute:
           authRequirement === "native-command"
             ? undefined

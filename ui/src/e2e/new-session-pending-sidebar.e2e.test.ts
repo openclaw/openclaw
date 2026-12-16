@@ -154,8 +154,6 @@ suite.define(() => {
           await page.getByRole("button", { name: "Start session", exact: true }).click();
           await gateway.waitForRequest("sessions.create");
           await page.locator("openclaw-pending-session-create .chat-pane__header").waitFor();
-          // The sidebar adds nothing until the Gateway lists the session; only the
-          // chat header shows the naming placeholder.
           if (mode !== "chip") {
             await page.locator('[data-agent-id="main"]').waitFor();
           }
@@ -243,7 +241,6 @@ suite.define(() => {
 
         const top = (locator: typeof existing) =>
           locator.evaluate((element) => Math.round(element.getBoundingClientRect().top));
-        // No placeholder takes a slot, so existing rows hold still until admission.
         const existingTop = await top(existing);
         expect(await page.locator(".sidebar .skeleton").count()).toBe(0);
 

@@ -4,9 +4,6 @@ import { resolveSessionFileReadTarget } from "./session-file-read.js";
 import { getSessionWorkspaceFile, type LoadedSessionFiles } from "./workspace-files.js";
 import { openWorkspaceRoot } from "./workspace-fs.js";
 
-/** No offset prepares metadata only; GET pulls one bounded window at a time.
- * Concurrent edits fail at the next window; bytes already delivered cannot be recalled.
- */
 export async function readSessionFileDownloadWindow(
   params: LoadedSessionFiles & {
     path: string;

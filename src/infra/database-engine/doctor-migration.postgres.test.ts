@@ -56,8 +56,6 @@ import { resolveDatabaseFamilyEngines } from "./registry.js";
 import { assertRepositoryDiskMigration } from "./repository-disk-migration.test-support.js";
 import { statePortProvider } from "./state-port.js";
 
-// Keep the actual read contracts in-process so all consumers see the
-// synthetic migration registration.
 const reads = vi.hoisted(() => ({
   capture: vi.fn<typeof StateReadWorker.captureOpenClawStateReadSource>(),
   retire: vi.fn<typeof StateReadWorker.retireIdleOpenClawStateReadWorkers>(),
@@ -191,7 +189,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
     };
     backup = await statePortProvider.loadDescriptor(undefined, target - 1);
 
-    // The reference anchor must stay outside the update backup's state inventory.
     const referenceRoot = dirs.make("doctor-pg-agent-reference-");
     const targetNamespace = withEngineStoreAdmission(() => {
       using anchor = openNodeSqliteDatabase(path.join(referenceRoot, "agent.sqlite"));
@@ -228,8 +225,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
 
   async function prepareSource(schema: StoreSchema, state: "source" | "migrated" = "source") {
     closeOpenClawStateDatabaseForTest();
-    // Historical versions own different credentials, publication columns, and indexes.
-    // Build their registered DDL instead of relabeling the current predecessor.
     await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
     using anchor = openNodeSqliteDatabase(pathname);
     publishSqliteDatabaseSchemaChange(anchor);
@@ -254,7 +249,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
         .fromSchema,
       version: sourceVersion,
     };
-    // Build an honestly absent optional fragment, rather than dropping a sealed table.
     await prepareSource(
       provenance
         ? source
@@ -484,8 +478,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
 
   it("refuses live Gateway custody before creating a backup or running a migration", async () => {
     await prepare();
-    // Use the Gateway's physical owner primitive without booting a newer
-    // runtime, which would itself run the registered forward migration.
     const gateway = acquireGatewayStateOwner({
       databasePath: pathname,
       payload: { ...defaultPayload(pathname), role: "gateway", port: 19483 },
@@ -607,7 +599,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
               `UPDATE "${namespace}".config_machine_state SET value_json = '"foreign"' WHERE state_key = 'doctor.fixture'`,
             );
           }
-          // The installed driver's descriptor has no knowledge of the candidate's schema.
           Object.assign(stateEngineSchema, installed);
           await lock!.run(() => capture.settle());
           expect(warnings).toEqual([]);
@@ -651,7 +642,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
         namespace = restored.namespace;
         expect(await readRows()).toEqual([{ value_json: '"before"' }]);
         expect(await readMeta()).toMatchObject({ version: String(target) });
-        // Relocation reseals the catalog for its new namespace under the installed schema.
         expect(admit(installed)?.version).toBe(target);
         expect(
           await rows(`SELECT last_value, is_called FROM "${namespace}".audit_events_sequence_seq`),
@@ -661,7 +651,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
       }
     },
   );
-  // Green CI runs 39068774273/39071119824 measured p95 at 104s before fixture reuse.
   it.each([
     [27, false],
     [27, true],
@@ -702,8 +691,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
         postgresTextSearchVersion: migration.fromSchema.postgresTextSearchVersion,
         postgresMigrations: [],
       };
-      // Build the actual historical layout; dropping current columns would leave
-      // PostgreSQL attribute-number holes and change the later migration catalog.
       let agentNamespace = withEngineStoreAdmission(() => {
         using anchor = openNodeSqliteDatabase(agentPath);
         const engine = openEngineStore({
@@ -904,8 +891,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
             warn: (message) => warnings.push(message),
           })!;
           await lock!.run(() => capture.admit());
-          // Keep the registered DDL and predecessor resolution; add observable
-          // candidate writes to prove rollback restores retained rows and allocation.
           const migrationWithCandidateWrites = {
             ...migration,
             sql: `${migration.sql}

@@ -51,11 +51,9 @@ export type SqliteSchemaInput = {
   id: string;
   store: string;
   sql: string;
-  /** Build-only setup for computed fragments that require extensions, such as dimensioned vec0 DDL. */
   prepare?: (database: DatabaseSync) => void | Promise<void>;
 };
 
-/** Exact source strings accepted by each owner's expected-schema inspection. */
 export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const inputs: SqliteSchemaInput[] = [];
   const add = (id: string, store: SqliteSchemaInput["store"], sql: string) => {
@@ -65,7 +63,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const version of [42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
-  // An already-loaded updater can read replacement catalog assets after a build swap.
   const beforeSessionInbox = withLegacySessionInbox(getOpenClawStatePredecessorSchema(42));
   add("state-before-session-inbox", "state", beforeSessionInbox);
   const beforeWorkshopActivity = withLegacyWorkshopActivity(beforeSessionInbox);
@@ -179,7 +176,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     }
   }
 
-  // These owner subsets are intentionally narrower than their declared feature fragments.
   for (const table of [
     "agent_database_leases",
     "agent_deletion_journal",
@@ -248,7 +244,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   add("state-retired-commitments", "state", RETIRED_COMMITMENTS_SCHEMA_SQL);
   add("state-retired-commitments-shipped", "state", SHIPPED_RETIRED_COMMITMENTS_SCHEMA_SQL);
 
-  // Pre-v8 stores are supported without legacy session tables. Equal targets share one input.
   for (let version = 1; version <= OPENCLAW_AGENT_SCHEMA_VERSION; version += 1) {
     add(`agent-version-${version}`, "agent", getOpenClawAgentMigrationSchema(version));
   }

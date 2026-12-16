@@ -28,7 +28,6 @@ const beforeAgentReplyObserver = resolveGlobalSingleton<
   AsyncLocalStorage<BeforeAgentReplyObserverScope>
 >(BEFORE_AGENT_REPLY_OBSERVER_KEY, () => new AsyncLocalStorage());
 
-/** Attaches durable admission bookkeeping without moving hook ownership out of the runner. */
 export function withBeforeAgentReplyObserver<T>(
   observer: BeforeAgentReplyObserver,
   run: () => T,
@@ -36,12 +35,10 @@ export function withBeforeAgentReplyObserver<T>(
   return beforeAgentReplyObserver.run({ ...observer }, run);
 }
 
-/** Preserves the full plugin reply contract, including private payload metadata. */
 export function buildHandledBeforeAgentReplyPayloads(reply?: ReplyPayload): ReplyPayload[] {
   return [reply ?? { text: SILENT_REPLY_TOKEN }];
 }
 
-/** Runs the reply claim hook once for one admitted turn, across model fallbacks. */
 export function runBeforeAgentReplyForTurn(params: {
   runId: string;
   trigger?: string;
@@ -73,8 +70,6 @@ export function runBeforeAgentReplyForTurn(params: {
       await params.awaitSessionDiffBaseline?.();
       assertCurrent?.();
       const observerScope = beforeAgentReplyObserver.getStore();
-      // Nested agent runs inherit async context. Bind recovery to the first runner
-      // so a hook-spawned child cannot checkpoint its parent's admitted turn.
       const observer =
         observerScope && (!observerScope.runId || observerScope.runId === params.runId)
           ? observerScope

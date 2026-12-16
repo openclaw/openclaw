@@ -26,9 +26,7 @@ type WorkerObservation = {
 };
 declare global {
   interface Window {
-    /** Installed before startup in the isolated heavy-content fixture. */
     heavyContentWorkers: WorkerObservation;
-    /** Native ClipboardItems retained only by the synthetic page clipboard. */
     heavyContentImageClipboard: ClipboardItem[];
     heavyContentCopiedImage?: Blob;
     heavyContentExpectedInput?: { card: string; sidebar: string };
@@ -61,7 +59,6 @@ const nestedInputRows = Array.from({ length: 5_000 }, (_, index) => ({
   value: "x".repeat(32),
 }));
 
-/** Sizes intentionally exercise both sides of the existing 40,000-character parse limit. */
 const heavyContentFixtures = [
   {
     id: "code",
@@ -178,7 +175,6 @@ async function denseToolPreview(page: Page, fixture: Fixture): Promise<Interacti
 async function assertToolOutputLoaded(page: Page) {
   const output = page.locator('.chat-tool-output[aria-busy="false"]');
   await output.waitFor();
-  // CopyButton owns a nested hidden status region; only direct notices describe loading failure.
   if (await output.locator(':scope > p[role="status"], :scope > p[role="alert"]').count()) {
     throw new Error("Tool output did not load its complete message");
   }
@@ -237,7 +233,6 @@ function codeSource(fixture: Fixture) {
 async function settleCode(page: Page, fixture: Fixture, full = false) {
   const code = page.locator(`${pane} .chat-bubble`).last().locator("pre code");
   if (fixture.id === "auto-code" || fixture.id === "unsupported-code") {
-    // A no-op reply has no visible syntax marker, so observe the worker's real completion.
     await page.waitForLoadState("networkidle");
     await frames(page);
     if ((await code.getAttribute("data-code-highlight")) !== null) {
@@ -287,7 +282,6 @@ async function prepare(page: Page, gateway: MockGatewayControls) {
   }
   runs.set(page, runId);
   await page.evaluate(() => {
-    // Mark delivery in the page, before the real fixture transport invokes the app.
     // SAFETY: This scenario installs its synthetic Gateway before preparation.
     const transport = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
     const emit = transport.emit.bind(transport);
@@ -612,13 +606,11 @@ export const heavyContentScenarios: InteractionScenario[] = heavyContentFixtures
           throw new Error("Dense tool source must stay within its stated workload and loader cap");
         }
         if (fixture.kind === "native-images") {
-          // Generate once outside the measured interval; every arm receives identical bytes.
           nativeImageSources ??= createHeavyContentImageSources();
         }
         await setupHeavyContentPage(page);
       },
     };
-    // Native image cards publish with the final message; Markdown images also stream.
     const streams = fixture.kind === "native-images" ? [false] : [false, true];
     const scenarios: InteractionScenario[] = streams.map((stream) => ({
       route: shared.route,
@@ -744,7 +736,6 @@ export const heavyContentScenarios: InteractionScenario[] = heavyContentFixtures
         }
         const distance = geometry.height * 0.75;
         const scrollSteps = Math.ceil(geometry.travel / distance);
-        // Traverse viewport bands; a single jump skips intermediate paint and image work.
         for (let step = 0; step < scrollSteps; step++) {
           await page.mouse.wheel(0, distance);
           await frames(page);
@@ -982,8 +973,6 @@ export const heavyContentScenarios: InteractionScenario[] = heavyContentFixtures
                 sessionId: session.sessionId,
                 messages: [message],
               });
-              // A bodyless committed-message event requests an authoritative history refresh.
-              // Replacing an already-persisted live row is not the live append contract.
               await gateway.emitGatewayEvent("sessions.changed", {
                 sessionKey,
                 phase: "message",
@@ -1389,7 +1378,6 @@ heavyContentScenarios.push({
     if (requests.thumbnail === 0 || requests.full <= fullRequestsBefore) {
       throw new Error("Native image copy did not load its original after the distinct thumbnail");
     }
-    // Deep validation is outside the action-to-readiness interval.
     const receipt = await page.evaluate(async (source) => {
       const blob = window.heavyContentCopiedImage!;
       const actual = new Uint8Array(await blob.arrayBuffer());
@@ -1423,7 +1411,6 @@ heavyContentScenarios.push({
   run: async (page) => imageCopyEvidence.get(page)!,
 });
 
-// The real attachment reader caps text at 256 KiB; this fenced document is 258,899 B.
 const denseCode = Array.from(
   { length: 5_000 },
   (_, index) =>

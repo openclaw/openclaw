@@ -1,4 +1,3 @@
-// Shared shipped-boundary inventory for generation and deterministic candidate checks.
 import { execFileSync } from "node:child_process";
 import {
   extractChangelogReleaseSections,
@@ -12,7 +11,6 @@ function git(rootDir: string, args: string[]) {
   return execFileSync("git", args, {
     cwd: rootDir,
     encoding: "utf8",
-    // Full-message logs across divergent stable baselines exceed 64 MiB.
     maxBuffer: 1024 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }).trimEnd();
@@ -38,7 +36,6 @@ export function cumulativeShippedPullRequests(
       if (!parsed || (compareReleaseVersions(parsed.version, baseline.version) ?? 1) > 0) {
         continue;
       }
-      // A beta draft in a stable tag is not evidence that its work shipped.
       if (baseline.channel === "stable" && parsed.channel !== "stable") {
         continue;
       }
@@ -54,8 +51,6 @@ export function cumulativeShippedPullRequests(
     try {
       parseContributionRecordProvenance(section.source);
     } catch (error) {
-      // Old cumulative ledgers used stale "merged PRs" totals. Keep their
-      // explicit rows readable without treating that total as audited evidence.
       if (
         /^This audited record covers the complete \S+ history: [0-9]+ merged PRs?\./mu.test(
           section.source,
@@ -90,8 +85,6 @@ export function loadChangelogShippedBaseline(
   const selected =
     sections.find((section) => section.version === ref.slice(1)) ??
     sections.find((section) => section.version === baseVersion);
-  // Immutable historical releases can lack records. Retain uncertain work rather
-  // than infer PR membership from prose, a closeout commit, or an issue reference.
   const diagnostics: string[] = [];
   if (!selected || !parseContributionRecordProvenance(selected.source)) {
     diagnostics.push(
@@ -107,8 +100,6 @@ export function loadChangelogShippedBaseline(
     diagnostics,
   );
   if (target && pullRequests.size > 0) {
-    // Compare immutable histories, not moving main, for reproducible candidate
-    // validation. Only a recorded carrier can establish a shipped alias.
     const commits = (range: string) =>
       git(rootDir, ["log", "--format=%H%x1f%s%x1f%an%x1f%ae%x1f%B%x1e", range])
         .split("\x1e")
@@ -297,10 +288,6 @@ export function canonicalMainHistoryFor(section: string) {
   return commit;
 }
 
-// Evidence that a recorded exclusion shipped in an immutable stable tag: a PR number
-// cited by any commit (squash subject or backport carrier body) reachable from the tag.
-// Beta record rows are not evidence; they can describe work that never reached stable.
-// This only accepts an existing exclusion; it never widens the stable shipped set.
 export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = process.cwd()) {
   const messages = execFileSync(
     "git",

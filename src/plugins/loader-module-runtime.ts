@@ -47,8 +47,6 @@ import {
 } from "./sdk-alias.js";
 import type { OpenClawPluginDefinition } from "./types.js";
 
-// Preserve the existing enumeration order, appending surfaces added to the runtime contract.
-// Scoped runtime proxies also ask for descriptors after their get trap returns.
 const LAZY_RUNTIME_PROPERTIES = {
   version: true,
   decisions: true,
@@ -180,7 +178,6 @@ export function createPluginModuleLoader(options: {
   loaderFilename?: string;
   installNativeSdkResolver?: boolean;
   expectedSourceDigests?: Readonly<Record<string, string>>;
-  /** Explicit development reload targets; empty unless the Gateway opted in. */
   bundledCodeReloadPluginIds?: readonly string[];
 }) {
   const cache = getPluginCache();
@@ -214,10 +211,8 @@ export function createPluginModuleLoader(options: {
     rootDir: string;
     registry: PluginRegistry;
     standalone?: boolean;
-    /** Installer-proven identity when the plugin source cannot change in place. */
     immutableInstallIdentity?: string;
   };
-  // Only uncached inspections of immutable installs may share evaluated code.
   const inspection = (owner: Owner) =>
     getPluginRegistryInspectionResources(owner.registry) === undefined
       ? {}
@@ -263,10 +258,6 @@ export function createPluginModuleLoader(options: {
     });
   return Object.assign(load, {
     async prepare(modulePath: string, owner: Owner): Promise<void> {
-      // Compute workers already own retained native-ESM source captures. Keep their
-      // inline acquisition path so a prepared artifact cannot compete with that owner.
-      // An inspection that joins a retained native ESM artifact binds it synchronously;
-      // acquiring another worker capture would only be discarded.
       const retained = () =>
         hasRetainedNativeEsmArtifact({
           origin: owner.record.origin,
@@ -305,9 +296,6 @@ export function createPluginModuleLoader(options: {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
             throw new PluginInventoryRetiredError();
           }
-          // Reentrant loading may have installed this exact owner while acquisition
-          // yielded, or a concurrent inspection retained the same native ESM artifact.
-          // Never replace its module identity with a second capture.
           if (getPluginInstance(owner.record) || retained()) {
             await preparedArtifact?.artifact.disposeAsync();
             return;
@@ -346,14 +334,12 @@ function formatPluginRuntimeModuleResolutionError(params: {
   ].join("; ");
 }
 
-/** Lazily materializes the broad plugin runtime only when registration reads it. */
 export function createLazyPluginRuntime(params: {
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
   runtimeOptions?: CreatePluginRuntimeOptions;
   inspectionResources?: PluginRegistryInspectionResources;
 }): PluginRuntime {
-  // Inspections own their cache through physical disposal; raw runtime views retain theirs.
   const cache = params.inspectionResources ? new WeakRef(getPluginCache()) : getPluginCache();
   type RuntimeModule = {
     createPluginRuntime?: PluginRuntimeFactory;
@@ -425,7 +411,6 @@ export function createLazyPluginRuntime(params: {
     return resolvedRuntime;
   };
   const getRuntimeProperty = (prop: PropertyKey, ...receiver: [] | [unknown]): unknown => {
-    // Prepared metadata and host facades must not initialize broad runtime services.
     if (!resolvedRuntime) {
       if (
         prop === "gateway" ||
@@ -458,7 +443,6 @@ export function createLazyPluginRuntime(params: {
       : Reflect.get(resolveRuntime(), prop, receiver[0]);
   };
   const resolveLazyRuntimeDescriptor = (prop: PropertyKey): PropertyDescriptor | undefined => {
-    // Once loaded, assignment through the proxy must see the owner's real descriptor.
     if (resolvedRuntime || !Object.hasOwn(LAZY_RUNTIME_PROPERTIES, prop)) {
       return Reflect.getOwnPropertyDescriptor(resolveRuntime() as object, prop);
     }
@@ -469,7 +453,6 @@ export function createLazyPluginRuntime(params: {
         return getRuntimeProperty(prop);
       },
     };
-    // Host and policy facets retain their getter-only contract before loading too.
     if (prop !== "modelAuth" && prop !== "modelConfig" && prop !== "llm") {
       descriptor.set = (value: unknown) => {
         Reflect.set(resolveRuntime() as object, prop, value);
@@ -521,11 +504,8 @@ export function createLazyPluginRuntime(params: {
       return Reflect.getPrototypeOf(resolveRuntime() as object);
     },
   });
-  // Reserve this proxy's private owner slot without initializing its broad runtime.
   prepareGatewayContextBindingOwner(runtime);
   preparingOwner = false;
-  // Injected accessors remain deferred. A plain host facet can carry its owner
-  // without reading a lazy runtime surface or initializing broad services.
   const subagent: unknown = params.runtimeOptions
     ? Object.getOwnPropertyDescriptor(params.runtimeOptions, "subagent")?.value
     : undefined;

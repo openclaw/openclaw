@@ -60,7 +60,6 @@ export function normalizeOpenRouterBaseUrl(baseUrl: string | undefined): string 
 }
 
 export function resolveOpenRouterApiBaseUrl(baseUrl: string | undefined): string {
-  // Credentialed catalog, inference, and usage paths must share one validated provider destination.
   const normalized =
     normalizeOpenRouterBaseUrl(baseUrl) ?? normalizeBaseUrl(baseUrl, OPENROUTER_BASE_URL);
   const parsed = URL.parse(normalized);
@@ -84,7 +83,6 @@ export function resolveOpenRouterSsrfPolicy(
   >,
   request?: ModelProviderConfig["request"],
 ) {
-  // Explicit deny must override the configured-origin trust used by normal proxy requests.
   return requestConfig.allowPrivateNetwork
     ? { allowPrivateNetwork: true }
     : request?.allowPrivateNetwork === false
@@ -152,7 +150,10 @@ function readOpenRouterModalities(
   return (direction === "input" ? input : output).split("+").filter(Boolean);
 }
 
-function buildOpenRouterLiveModel(row: unknown): ModelDefinitionConfig | undefined {
+function buildOpenRouterLiveModel(
+  row: unknown,
+  options?: { catalogOwnsReasoningEfforts?: boolean },
+): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
   const id = normalizeOptionalString(record?.id);
   const architecture = asOptionalRecord(record?.architecture);
@@ -179,6 +180,10 @@ function buildOpenRouterLiveModel(row: unknown): ModelDefinitionConfig | undefin
     ...(Array.isArray(record?.supported_parameters)
       ? { compat: { ...reasoning?.compat, supportsTools: supportedParameters.includes("tools") } }
       : {}),
+    // On the canonical route the in-process capability cache owns effort
+    // metadata and follows refreshes; mark the copied fields so the thinking
+    // hook can replace them without touching operator declarations (#160758).
+    ...(options?.catalogOwnsReasoningEfforts && reasoning ? { catalogReasoningEfforts: true } : {}),
     cost: normalizeOpenRouterModelPricing(record?.pricing) ?? { ...OPENROUTER_DEFAULT_COST },
     contextWindow,
     maxTokens:
@@ -236,7 +241,6 @@ export async function buildOpenrouterLiveProvider(params: {
     ttlMs: OPENROUTER_MODELS_CACHE_TTL_MS,
     auditContext: "openrouter-model-discovery",
     policy: resolveOpenRouterSsrfPolicy(requestConfig, params.request),
-    // Destination and request policy isolate cached rows between proxy tenants and auth overrides.
     cacheKeyParts: [
       "openrouter",
       "model-rows",
@@ -246,11 +250,14 @@ export async function buildOpenrouterLiveProvider(params: {
     ],
     buildRequestHeaders: ({ apiKey, discoveryApiKey }) =>
       resolveRequest(discoveryApiKey ?? apiKey).headers,
-    // A successful live list is the catalog; static rows are only the fallback.
     projectRows: (rows) =>
       rows
         .flatMap((row) => {
-          const model = buildOpenRouterLiveModel(row);
+          const model = buildOpenRouterLiveModel(row, {
+            // Effort capabilities on the canonical route follow the provider's
+            // capability cache; proxy catalogs keep owning their discovered rows.
+            catalogOwnsReasoningEfforts: requestConfig.baseUrl === OPENROUTER_BASE_URL,
+          });
           return model ? [model] : [];
         })
         .toSorted((a, b) => a.id.localeCompare(b.id)),

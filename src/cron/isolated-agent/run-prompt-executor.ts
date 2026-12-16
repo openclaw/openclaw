@@ -1,4 +1,3 @@
-/** Executes one isolated cron prompt with model fallback candidates. */
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
@@ -10,6 +9,7 @@ import {
   applyCliSessionBindingResult,
   assertCliSessionBindingResultCommitAllowed,
 } from "../../agents/cli-session.js";
+import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
@@ -22,7 +22,6 @@ import {
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
-import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
@@ -42,7 +41,6 @@ import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provena
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import {
   assertCronCandidateSandboxPlacement,
-  assertCronCliAccessProgram,
   assertCronRuntimeAuthorityCandidate,
   resolveCliChildAbortSignal,
   resolveCronSandboxPlacement,
@@ -50,7 +48,6 @@ import {
 } from "./run-admission.js";
 import { finalizeCronPromptForResolvedTools } from "./run-delivery-trace.js";
 import {
-  getCliSessionBinding,
   resolveBootstrapWarningSignaturesSeen,
   resolveCronAgentLane,
   resolveFastModeState,
@@ -71,7 +68,6 @@ const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
   () => import("./run-embedded.runtime.js"),
 );
 
-/** Creates the model-fallback executor for one isolated cron prompt run. */
 export function createCronPromptExecutor(
   params: Omit<
     CronRunExecutionParams,
@@ -139,12 +135,8 @@ export function createCronPromptExecutor(
   const currentAttemptCommittedMedia = () =>
     hasNewGeneratedMediaTaskForSessionKey(params.runSessionKey, attemptMediaTaskIds);
 
-  // Resolved once per isolated run from the prepared session entry; every
-  // candidate (initial, fallback, override) reuses the same placement facts.
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
-  // The run's selected account belongs to its own provider; a candidate on another
-  // provider selects its account like an interactive fallback.
   const resolveLiveAuth = (provider: string) =>
     resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
     resolveProviderIdForAuth(params.liveSelection.provider, {
@@ -156,7 +148,6 @@ export function createCronPromptExecutor(
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
-    // A retry can fail during preparation, before any backend start callback.
     params.lifecycle.beginAttempt();
     const sessionTarget = {
       agentId: params.agentId,
@@ -193,7 +184,6 @@ export function createCronPromptExecutor(
       scheduledExecution,
       operatorAuthority: params.operatorAuthority,
       admissionSource: params.admissionSource,
-      // A child running in its parent's workspace loses every effect once that parent resets.
       ...(params.occurrence.childParent?.binding
         ? { assertSourceCurrent: params.occurrence.childParent.assertCurrent }
         : {}),
@@ -210,16 +200,9 @@ export function createCronPromptExecutor(
       executionIdentity: params.executionIdentity,
     });
     params.onPromptAdmission(cronAdmission);
-    // Sessions this attempt spawns resolve memory through the row's receipt, so
-    // it must name this occurrence's admitted parent before the agent runs.
     await params.recordScheduledMemoryParent?.(
       resolveScheduledRunMemoryReceipt(scheduledExecution.result),
     );
-    // Record the cron source fact at its producer for the run's lifetime so
-    // exec-approval creation and standing-grant use never infer job identity
-    // from session keys or run ids. Cleared when the run settles. A job whose
-    // config cannot be canonicalized simply keeps standing grants inert; the
-    // run itself must never fail for this diagnostic-side registration.
     using cronRunExecSource = new DisposableStack();
     try {
       cronRunExecSource.defer(
@@ -231,9 +214,7 @@ export function createCronPromptExecutor(
           standingGrantAuthority: cronAdmission.standingGrantAuthority,
         }),
       );
-    } catch {
-      // Non-canonicalizable job config: no grant registration for this run.
-    }
+    } catch {}
     const { modelResolve, currentChannelId } = await prepareCronModelResolveInput({
       ...params,
       trigger,
@@ -309,11 +290,6 @@ export function createCronPromptExecutor(
           candidateRuntime,
           cliExecution,
         });
-        // CLI backends execute on the gateway host; a session whose configured
-        // sandbox claims containment must fail closed instead of dispatching
-        // there. Covers every candidate: initial selection, fallbacks, and
-        // harness/runtime overrides. Unowned preflight errors are terminal for
-        // the whole fallback chain, so this cannot silently switch models.
         sandboxPlacement ??= resolveCronSandboxPlacement({
           cfg: params.cfgWithAgentDefaults,
           agentId: params.agentId,
@@ -326,8 +302,6 @@ export function createCronPromptExecutor(
           cliExecution,
           executionProvider,
         });
-        // The validated candidate that admits detached work owns its continuation
-        // even if the provider throws before returning result metadata.
         const modelChanged = setCronSessionRuntimeModel({
           entry: params.cronSession.sessionEntry,
           provider: providerOverride,
@@ -343,16 +317,12 @@ export function createCronPromptExecutor(
           !cliExecution &&
           !modelChanged &&
           !harnessChanged;
-        // Preparation already saved this embedded candidate and initialized its continuation.
-        // Native bindings and later attempts still publish their owner before execution.
         if (!reusePreparedSession) {
           await params.persistSessionEntry();
           await params.persistRunContinuationSession?.(undefined, {
             cliExecutionProvider: cliExecution ? executionProvider : undefined,
           });
         }
-        // CLI providers can resume provider-native sessions; embedded providers
-        // use OpenClaw's transcript/session file plus prompt-cache affinity.
         const fastModeState = resolveFastModeState({
           cfg: params.cfgWithAgentDefaults,
           provider: providerOverride,
@@ -361,7 +331,6 @@ export function createCronPromptExecutor(
           sessionEntry: params.cronSession.sessionEntry,
           sessionModel: speedModel,
         });
-        // Snapshot mutable session and transcript facts only when the runtime is invoked.
         const buildCommonRunParams = () =>
           ({
             preparedRunAdmission: cronAdmission.preparedRunAdmission,
@@ -374,8 +343,6 @@ export function createCronPromptExecutor(
             trigger,
             jobId: params.job.id,
             toolBindings: scheduledKnowledgeScribeBindings(job),
-            // Embedded, Codex and CLI candidates share this one sender bit for the run;
-            // the CLI loopback reads the same decision from the run's context.
             ...cronAdmission.scheduledSender,
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
@@ -389,7 +356,6 @@ export function createCronPromptExecutor(
             timeoutMs: params.timeoutMs,
             runId,
             lane: resolveCronAgentLane(params.lane),
-            // Scheduling permits silence; an announce route only selects where output goes.
             terminalReplyExpectation: "optional",
             skillsSnapshot: params.skillsSnapshot,
             messageChannel,
@@ -436,13 +402,11 @@ export function createCronPromptExecutor(
           params.job.cyberAccessProgram ??
           params.cronSession.sessionEntry.cyberAccessProgram;
         if (cliExecution) {
-          assertCronCliAccessProgram(cyberAccessProgram, providerOverride);
           const allowCliAuthProfileForwarding = cliBackendAcceptsAuthProfileForwarding({
             provider: executionProvider,
             config: params.cfgWithAgentDefaults,
             agentId: params.agentId,
           });
-          // Keep CLI work visible to recovery until execution and settlement finish.
           const deferredLifecycle = createDeferredEmbeddedRunLifecycleManager({
             runId,
             agentId: params.agentId,
@@ -456,18 +420,29 @@ export function createCronPromptExecutor(
           });
           try {
             const cliAbortSignal = deferredLifecycle.signal;
-            const result = await withLocalSessionPlacementTurnSettlement(
+            const result = await withAdmittedCliCandidate(
               {
-                sessionId: params.cronSession.sessionEntry.sessionId,
-                sessionKey: params.runSessionKey,
-                agentId: params.agentId,
-                runId,
+                claim: {
+                  sessionId: params.cronSession.sessionEntry.sessionId,
+                  sessionKey: params.runSessionKey,
+                  agentId: params.agentId,
+                  runId,
+                },
+                admission: {
+                  preparedRunAdmission: cronAdmission.preparedRunAdmission,
+                  abortSignal: cliAbortSignal,
+                  trigger,
+                  isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
+                },
+                provider: executionProvider,
+                readMode: "writable",
+                getSessionEntry: () => params.cronSession.sessionEntry,
               },
-              async (assertSettlementCurrent) => {
+              async ({ assertSettlementCurrent, cliSessionBinding: storedBinding }) => {
                 const diagnosticOwner = deferredLifecycle.handoffToCli();
                 const cliSessionBinding = params.cronSession.isNewSession
                   ? undefined
-                  : await getCliSessionBinding(params.cronSession.sessionEntry, executionProvider);
+                  : storedBinding;
                 const authProfileId = allowCliAuthProfileForwarding
                   ? await resolveCliExecutionAuthProfileId({
                       cliExecutionProvider: executionProvider,
@@ -498,6 +473,7 @@ export function createCronPromptExecutor(
                   storePath: params.cronSession.storePath,
                   persistAssistantTranscript: true,
                   modelProvider: providerOverride,
+                  cyberAccessProgram,
                   requesterModel: { provider: providerOverride, model: modelOverride },
                   modelHasVision: plan.modelHasVision,
                   provider: executionProvider,
@@ -509,8 +485,6 @@ export function createCronPromptExecutor(
                   abortSignal: cliAbortSignal,
                 });
                 const classification = runOptions.classifyResult(candidateResult);
-                // Cleanup can seal this run after rejection. Publish the candidate
-                // to the live entry only once the base persistence owner accepts it.
                 const settledEntry = { ...params.cronSession.sessionEntry };
                 if (
                   (candidateResult.meta.agentMeta?.clearCliSessionBinding === true ||
@@ -534,19 +508,12 @@ export function createCronPromptExecutor(
                 }
                 return candidateResult;
               },
-              {
-                preparedRunAdmission: cronAdmission.preparedRunAdmission,
-                abortSignal: cliAbortSignal,
-                trigger,
-                isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
-              },
             );
             bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
               result.meta?.systemPromptReport,
             );
             return result;
           } catch (error) {
-            // Process cancellation must retain the owner's terminal reason across fallback.
             deferredLifecycle.signal.throwIfAborted();
             throw error;
           } finally {
@@ -554,8 +521,6 @@ export function createCronPromptExecutor(
           }
         }
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
-        // Embedded runs receive both the explicit route and the current-channel
-        // id so message-tool policy can target the same chat as fallback delivery.
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
@@ -566,8 +531,6 @@ export function createCronPromptExecutor(
           agentDir: params.agentDir,
           provider: providerOverride,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
-          // Same capability the reply path and agent command prepare: harness-native effort lists
-          // (Codex `max`) reach the runtime model only through it.
           modelThinkingCapability: plan.modelThinkingCapability,
           requestedRouteResolution: "resolved",
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
@@ -575,11 +538,9 @@ export function createCronPromptExecutor(
           cyberAccessProgram,
           authProfileId: runOptions.authProfileId ?? liveAuth?.authProfileId,
           authProfileIdSource: runOptions.authProfileId ? "user" : liveAuth?.authProfileIdSource,
-          // An explicit account pin on a scheduled run never rotates onto another account.
           ...(runOptions.authProfileId || liveAuth?.authProfileIdSource === "user"
             ? { allowAuthProfileFallback: false }
             : {}),
-          // Cron keeps overload failures local while sharing real credential failures.
           authProfileFailurePolicy: runOptions.authProfileFailurePolicy ?? "local_transient",
           verboseLevel: params.resolvedVerboseLevel,
           runTimeoutOverrideMs: params.runTimeoutOverrideMs,
@@ -599,6 +560,7 @@ export function createCronPromptExecutor(
           disableMessageTool: !sourceDelivery.messageTool.enabled,
           forceMessageTool: sourceDelivery.messageTool.force,
           allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          releaseUnstartedProbe: runOptions.releaseUnstartedProbe,
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           abortSignal: params.abortSignal,
           onLaneWait: params.onLaneWait,
@@ -616,9 +578,7 @@ export function createCronPromptExecutor(
         params.lifecycle.capture("error", error);
         throw error;
       })
-      .finally(() => {
-        cronRunExecSource.dispose();
-      });
+      .finally(() => cronRunExecSource.dispose());
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
       params.lifecycle.getDeferredError(),

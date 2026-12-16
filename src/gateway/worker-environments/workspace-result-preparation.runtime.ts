@@ -112,7 +112,6 @@ async function publicationStageSource(
     baseManifestRef: `sha256:${sha256(baseManifestRaw)}`,
     currentManifestRef: `sha256:${sha256(currentManifestRaw)}`,
     readVerifiedContent: async (entry: WorkerWorkspaceManifestEntry) => {
-      // Keep only metadata between passes; never retain the complete blob inventory.
       const content =
         inline.get(entry.path) ??
         (await readGitHubRepositoryPublicationBlob(stagingRoot, entry.path.slice("blobs/".length)));
@@ -145,8 +144,6 @@ export async function buildWorkspaceStageInput(
               });
             }),
         };
-  // A rejected baseline is not recoverable guest output. Only the current path
-  // rejection below can cross the existing worker error-code boundary as such.
   const base = parseWorkerWorkspaceManifest(
     bufferView(source.baseManifestRaw).toString("utf8"),
     source.baseManifestRef,
@@ -166,7 +163,6 @@ export async function buildWorkspaceStageInput(
     throw error;
   }
   const compared = parseChangedWorkspaceResult(base, current);
-  // Deletions are represented by the authenticated manifests and need no blob.
   await writeWorkspaceGitInput({
     assertBeforeMutation,
     inputPath: params.inputPath,

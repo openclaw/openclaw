@@ -47,7 +47,6 @@ import "../../styles/debug-data.css";
 const formatJson = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
 
 function CodeBlock(props: { title: string; value: unknown; format?: (value: unknown) => string }) {
-  // The highlighter escapes source text; preserve the generated nodes until that value changes.
   const value = createMemo(() => props.value);
   const format = createMemo(() => props.format ?? formatJson);
   const content = createMemo(() => highlightJsonHtml(format()(value())));
@@ -122,7 +121,6 @@ export function DebugPage() {
       state.diagnosticsError = formatUiError(error);
     },
   });
-  // Poll admission stays quiet; only a completed live read publishes.
   const live = createPageRequest(() => {}, {
     task: async (source: Parameters<typeof loadCommandLaneDiagnostics>[0], { signal }) => {
       const [heartbeat, lanes] = await Promise.all([
@@ -143,7 +141,6 @@ export function DebugPage() {
   });
 
   function observeRequest(request: { readonly read: Promise<unknown> | null }) {
-    // Keep promise identity synchronous; only the ready memo consumes it.
     const receipt = createMemo(
       () => {
         revision();
@@ -151,13 +148,11 @@ export function DebugPage() {
       },
       { equals: (previous, next) => previous.completion === next.completion },
     );
-    // The page deliberately retains snapshots while owner updates stay immediate.
     return { receipt, ready: createDeferred(() => receipt().completion) };
   }
   const diagnosticsRead = observeRequest(diagnostics);
   const liveRead = observeRequest(live);
 
-  // Accepted errors survive retries; a full success clears both read owners.
   const readFeedback = () => {
     latest(diagnosticsRead.ready);
     latest(liveRead.ready);
@@ -182,7 +177,6 @@ export function DebugPage() {
       return;
     }
     if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
-      // These diagnostics need operator.read; show the Gateway's denial without the calls.
       needsRefresh = false;
       state.diagnosticsError = formatMissingOperatorReadScopeMessage("gateway diagnostics");
       publish();
@@ -215,7 +209,6 @@ export function DebugPage() {
     }
   }
   onSettled(() => {
-    // Every connection transition aborts diagnostics and retires RPC results before reconnect.
     const stopGateway = context.gateway.subscribe(() => {
       const snapshot = context.gateway.snapshot;
       if (lifecycle.transition(snapshot)) {
@@ -232,7 +225,6 @@ export function DebugPage() {
       syncPolling();
       publish();
     });
-    // Each agent transition aborts prior diagnostics, including A-to-B-to-A changes before rendering.
     const stopSelection = context.settingsAgentSelection.subscribe(({ selectedId: next }) => {
       if (agent === next) {
         return;

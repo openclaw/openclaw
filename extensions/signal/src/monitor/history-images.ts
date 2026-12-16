@@ -20,7 +20,6 @@ import type {
   SignalHistoryEntry,
 } from "./event-handler.types.js";
 
-// Bound fetches as well as model inputs, matching the shared recent-history image budget.
 const MAX_HISTORY_IMAGES = 4;
 const HISTORY_IMAGE_MAX_AGE_MS = 30 * 60_000;
 
@@ -64,7 +63,6 @@ export async function resolveSignalGroupHistoryContext(params: {
     historyKey: groupId,
     limit: deps.historyLimit,
   });
-  // Pass images through current-turn media so embedded and ACP runtimes both receive them.
   const images = await fetchSignalHistoryImages(deps, entry, groupId);
   return { body, inboundHistory, media: [...(entry.media ?? []), ...images] };
 }
@@ -91,7 +89,6 @@ async function fetchSignalHistoryImages(
     channel: "signal",
     accountId: deps.accountId,
   });
-  // The generic group map describes shared policy fields. This is a Signal-only setting.
   const groups: SignalAccountConfig["groups"] = resolveChannelGroups(
     turn.cfg,
     "signal",
@@ -129,7 +126,6 @@ async function fetchSignalHistoryImages(
       quoted,
     }));
   });
-  // Reserve space for the explicit reply target before taking the newest ambient photos.
   candidates.sort((left, right) => Number(left.quoted) - Number(right.quoted));
   const fetchedImages = await Promise.all(
     candidates.slice(-MAX_HISTORY_IMAGES).map(async ({ attachment, messageId }) => {
@@ -178,7 +174,6 @@ export function forgetSignalHistoryImages(
   const adminDelete = message?.adminDelete;
   const remoteDelete = message?.remoteDelete;
   const target = adminDelete ?? remoteDelete;
-  // signal-cli 0.14.8 reports the deleted message ID as remoteDelete.timestamp.
   const timestamp =
     target?.targetTimestamp ??
     target?.targetSentTimestamp ??

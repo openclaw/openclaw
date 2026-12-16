@@ -34,7 +34,6 @@ function listDoctorSessionTranscriptTargets(params: DoctorSessionTranscriptScanP
   );
 }
 
-/** Each snapshot closes its cursors before a repair; each pass owns only its read connection. */
 export async function scanDoctorSessionTranscripts(
   params: DoctorSessionTranscriptScanParams & { title: string; failureLabel: string },
   visit: (context: {
@@ -57,7 +56,6 @@ export async function scanDoctorSessionTranscripts(
       scan.complete();
       continue;
     }
-    // The read connection and any repair must use the admitted owner, not a mutable alias.
     const target = scan ? { ...candidate, sqlitePath: scan.databasePath } : candidate;
     let clean = true;
     const reportTargetError = (message: string, error: unknown) => {
@@ -107,13 +105,6 @@ export async function scanDoctorSessionTranscripts(
   }
 }
 
-/**
- * Read-only: whether a repair built on {@link scanDoctorSessionTranscripts} with the same
- * parameters would rewrite a session. `plan` answers per session from the same snapshot
- * the repair reads; a failed read is undecidable. Targets an update has already scanned
- * clean are skipped, as the repair skips them. The agent stores are read live (see
- * {@link decideDoctorPendingFromLiveStores}).
- */
 export async function checkDoctorSessionTranscriptsPending(
   params: DoctorSessionTranscriptScanParams,
   plan: (context: {
@@ -122,7 +113,6 @@ export async function checkDoctorSessionTranscriptsPending(
     target: ExistingAgentDatabaseTarget;
   }) => DoctorMaintenancePending,
 ): Promise<DoctorMaintenancePending> {
-  // Resolving the targets reads the agent registry in the state database.
   return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath(params.env)], () => {
     const targets = listDoctorSessionTranscriptTargets(params).flatMap((candidate) => {
       const scan = params.cleanScanIdentity

@@ -277,7 +277,6 @@ describe("stuck session diagnostics threshold", () => {
       vi.setSystemTime(30_000);
       await clock.advanceBy(30_000 - progressAt);
 
-      // Delay the host wake itself; a wall-clock change alone permits other jobs to re-arm it.
       vi.setSystemTime(30_000 + tickAt);
       await clock.advanceBy(tickAt);
 
@@ -295,7 +294,6 @@ describe("stuck session diagnostics threshold", () => {
     "reports silent %s at its threshold without ownerless recovery",
     (activeWorkKind) => {
       const isModel = activeWorkKind === "model_call";
-      // The embedded case deliberately exercises the production default.
       startGatewayDiagnosticHeartbeat(
         createTestGatewayScheduler("fake-timers"),
         { diagnostics: { enabled: true } },
@@ -346,7 +344,6 @@ describe("stuck session diagnostics threshold", () => {
     const debugSpy = vi.spyOn(diagnosticLogger, "debug").mockImplementation(() => undefined);
     startModel();
     await vi.advanceTimersByTimeAsync(60_000);
-    // The same log path still reports the long-running phase before the stall.
     await vi.waitFor(() => expectLoggerMessageContaining(debugSpy, "long-running session"));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(lastEvent("session.stalled")).toMatchObject({
@@ -417,7 +414,6 @@ describe("stuck session diagnostics threshold", () => {
       markDiagnosticEmbeddedRunStarted({ ...session, runId: "run-1" });
       startModel(repeatedRequest);
       if (activeWorkKind === "tool_call") {
-        // An open tool must not hide mature repeated-request evidence.
         startTool("read", "read-during-retries");
       }
 

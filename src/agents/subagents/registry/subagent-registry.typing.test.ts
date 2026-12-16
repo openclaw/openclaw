@@ -67,7 +67,6 @@ it.each([
       [];
     let pendingSend: Promise<void> | undefined;
     const enteredSend = createDeferredCore();
-    // Core must follow the channel's declared typing capability, never its name.
     const channel =
       scenario === "other channel" ? "discord" : scenario === "no typing" ? "plain" : "telegram";
     const sendTypingGuarded: NonNullable<ChannelHeartbeatAdapter["sendTypingGuarded"]> = async (

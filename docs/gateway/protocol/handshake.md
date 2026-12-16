@@ -327,6 +327,13 @@ unsupported capability declarations.
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
 
+Clients advertising `session-editor-attachment-warnings` can receive
+`editorAttachmentsIncomplete: true` in `sessions.fork` and `sessions.rewind` results.
+Show the notice with the restored draft and its surviving attachments. The Gateway
+omits the field for other clients and for complete results. It restores stored files within the
+receiving composer’s file and frame limits. The current upload policy applies when
+the person sends the draft.
+
 For one-shot `agent` requests with `modelRun: true`, a client can declare
 `model-run-output` in `connect.params.caps`. If `hello-ok.features.events`
 lists `model-run-output`, the ordinary `accepted` response starts the idle

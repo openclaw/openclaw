@@ -184,14 +184,12 @@ it.for([true, false])(
 );
 
 beforeAll(async () => {
-  // Load the lazy host-test runtime before any case registers its ACP backend.
   const admission = await createAdmittedHostCapabilityTestFixture({ runId: "acpx-owner-setup" });
   admission.closeHost();
   admission.closeAdmission();
 });
 
 afterEach(async (context) => {
-  // Join timed-out cases before shared hooks reset plugin state, preserving the test failure.
   const run = fixtureRuns.get(context);
   fixtureRuns.delete(context);
   await run?.catch(() => {});

@@ -14,7 +14,14 @@ import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { writerState } from "../provider-state.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
-import { createModel, outputMessage } from "./openai-responses-prompt-observer.test-support.js";
+import { PersistentResponsesTurn } from "./openai-responses-continuation.js";
+import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
+import {
+  createModel,
+  outputMessage,
+  requestBody,
+  sseResponse,
+} from "./openai-responses-prompt-observer.test-support.js";
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import {
@@ -40,6 +47,201 @@ function thinking(id: string, encrypted_content: string | null | undefined) {
   const signature = { id, type: "reasoning", summary: [], content: [], encrypted_content };
   return { type: "thinking", thinking: "", thinkingSignature: JSON.stringify(signature) };
 }
+
+it.each([true, false])(
+  "switches existing history to Persistent before the new user input (stored: %s)",
+  async (stored) => {
+    const sessionId = "persistent-transition";
+    const deadline = {
+      type: "reasoning_deadline",
+      id: "rd_switch",
+      deadline: "2026-12-12T12:00:00Z",
+      reason: "updated",
+    };
+    const astra = { ...model, id: "gpt-6.3-astra", reasoning: true };
+    const host = getAiTransportHost();
+    const requests: Record<string, unknown>[] = [];
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (_, init) => {
+        requests.push(await requestBody(init));
+        const answer =
+          requests.length === 2
+            ? wireCall("lookup", "cache_probe")
+            : outputMessage("Done.", `msg_${requests.length}`);
+        const output = requests.length === 2 ? [deadline, answer] : [answer];
+        return sseResponse([
+          ...output.map((item, index) => outputItem("done", item, index)),
+          completedResponse(`resp_${requests.length}`, output, { store: stored }),
+        ]);
+      },
+    });
+    try {
+      const messages: Context["messages"] = [userMessage("First question.", 1)];
+      const send = async (persistentReasoning?: PersistentResponsesTurn) => {
+        const stream = createOpenAIResponsesTransportStreamFn();
+        const options = {
+          apiKey: "synthetic-history-key",
+          sessionId,
+          transport: "sse",
+          reasoningEffort: "high",
+          persistentReasoning,
+          onPayload: (payload: unknown) =>
+            isRecord(payload) ? { ...payload, store: stored } : payload,
+        } satisfies OpenAIResponsesOptions;
+        return (await stream(astra, { messages }, options)).result();
+      };
+      const first = await send();
+      expect(first.stopReason).toBe("stop");
+      messages.push(first, userMessage("Follow-up.", 2));
+      const turn = new PersistentResponsesTurn();
+      const next = await send(turn);
+      expect(next.errorMessage).toBeUndefined();
+      expect(requests[1]?.input).toEqual([
+        expect.objectContaining({ role: "user" }),
+        expect.objectContaining({ role: "assistant" }),
+        {
+          type: "configuration_update",
+          tools: { add: [{ definition: { type: "clock" } }] },
+          reasoning: { experimental: { persistent: { deadline: "24h" } } },
+        },
+        expect.objectContaining({ role: "user" }),
+      ]);
+      expect(requests[1]?.reasoning).toBeUndefined();
+      expect(requests[1]?.tools).not.toContainEqual({ type: "clock" });
+      const call = next.content.find((item) => item.type === "toolCall");
+      assert(call);
+      messages.push(next, makeTextToolResult(call.id, call.name, "Done.", false, 3));
+      const answer = await send(turn);
+      expect(answer.stopReason).toBe("stop");
+      expect(requests[2]?.reasoning).toBeUndefined();
+      const result = expect.objectContaining({ type: "function_call_output" });
+      if (stored) {
+        expect(requests[2]?.previous_response_id).toBe("resp_2");
+        expect(requests[2]?.input).toEqual([result]);
+      } else {
+        const prefix = requests[1]?.input;
+        assert(Array.isArray(prefix));
+        expect(requests[2]?.input).toEqual([
+          ...prefix,
+          deadline,
+          expect.objectContaining({ type: "function_call" }),
+          result,
+        ]);
+      }
+      messages.push(answer, userMessage("Back to high.", 4));
+      const high = await send();
+      expect(high.stopReason).toBe("stop");
+      expect(requests[3]?.input).not.toContainEqual(
+        expect.objectContaining({ type: "configuration_update" }),
+      );
+      expect(requests[3]?.input).not.toContainEqual(deadline);
+      expect(requests[3]?.reasoning).toMatchObject({ effort: "high" });
+      messages.push(high, userMessage("Persistent again.", 5));
+      expect((await send(new PersistentResponsesTurn())).stopReason).toBe("stop");
+      const replay = requests[4]?.input;
+      assert(Array.isArray(replay));
+      expect(replay.slice(-2)).toMatchObject([{ type: "configuration_update" }, { role: "user" }]);
+      expect(replay).not.toContainEqual(deadline);
+      expect(replay.filter((item) => item.type === "configuration_update")).toHaveLength(1);
+    } finally {
+      configureAiTransportHost(host);
+      cleanupSessionResources(sessionId);
+    }
+  },
+);
+
+it("replays Persistent timing around encrypted reasoning after hosted search and transcript reopen", async () => {
+  const sessionId = "persistent-timing-history";
+  const astra = { ...model, id: "gpt-6.3-astra", reasoning: true };
+  const deadline = {
+    type: "reasoning_deadline",
+    id: "rd_1",
+    deadline: "2026-12-12T12:00:00Z",
+    reason: "activated",
+  };
+  const reminder = {
+    type: "current_time_reminder",
+    id: "ctr_1",
+    current_time: "2026-12-11T12:00:00Z",
+  };
+  const clock = [
+    { type: "clock_call", id: "cc_1", call_id: "time" },
+    { type: "clock_call_output", id: "cco_1", call_id: "time", output: "2026-12-11T12:00:01Z" },
+  ];
+  const search = { type: "web_search_call", id: "ws_1", status: "completed" };
+  const reasoning = reasoningItem("rs_1", "encrypted_1");
+  const answer = outputMessage("First answer.", "msg_1");
+  const host = getAiTransportHost();
+  const requests: Record<string, unknown>[] = [];
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (_, init) => {
+      requests.push(await requestBody(init));
+      const output =
+        requests.length === 1
+          ? [deadline, search, reminder, reasoning, ...clock, answer]
+          : [outputMessage("Second answer.", "msg_2")];
+      return sseResponse([
+        ...output.map((item, index) => outputItem("done", item, index)),
+        completedResponse(`resp_${requests.length}`, output),
+      ]);
+    },
+  });
+  try {
+    const send = async (messages: Context["messages"], persistent = true) => {
+      const stream = createOpenAIResponsesTransportStreamFn();
+      const options = {
+        apiKey: "synthetic-history-key",
+        sessionId,
+        ...writerState(sessionId),
+        transport: "sse",
+        persistentReasoning: persistent ? new PersistentResponsesTurn() : undefined,
+      } satisfies OpenAIResponsesOptions;
+      return (await stream(astra, { messages }, options)).result();
+    };
+    const first = userMessage("First question.", 1);
+    const assistant = await send([first]);
+    expect(assistant.stopReason).toBe("stop");
+    cleanupSessionResources(sessionId);
+    const saved = JSON.stringify(sanitizeTranscriptMessage(assistant));
+    const next = await send([first, JSON.parse(saved), userMessage("Follow-up.", 2)]);
+    expect(next.errorMessage).toBeUndefined();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.previous_response_id).toBeUndefined();
+    const { id: _id, ...wireReasoning } = reasoning;
+    expect(requests[1]?.input).toEqual([
+      expect.objectContaining({ role: "user" }),
+      deadline,
+      reminder,
+      wireReasoning,
+      ...clock,
+      expect.objectContaining({ role: "assistant", content: answer.content }),
+      expect.objectContaining({ role: "user" }),
+    ]);
+    const history = [first, JSON.parse(saved), userMessage("Switch to high.", 3)];
+    const high = await send(history, false);
+    expect(high.stopReason).toBe("stop");
+    expect(requests[2]?.input).not.toContainEqual(deadline);
+    cleanupSessionResources(sessionId);
+    const transcript = JSON.stringify([...history, sanitizeTranscriptMessage(high)]);
+    const reopened: Context["messages"] = JSON.parse(transcript);
+    const resumed = await send([...reopened, userMessage("Resume.", 4)]);
+    expect(resumed.stopReason).toBe("stop");
+    expect(requests[3]?.input).toMatchObject([
+      { role: "user" },
+      wireReasoning,
+      { role: "assistant" },
+      { role: "user" },
+      { role: "assistant" },
+      { type: "configuration_update" },
+      { role: "user" },
+    ]);
+  } finally {
+    configureAiTransportHost(host);
+    cleanupSessionResources(sessionId);
+  }
+});
 
 it("preserves terminal reasoning bytes from warm continuation through cold transcript replay", async () => {
   const sessionId = "reasoning-container-prefix";

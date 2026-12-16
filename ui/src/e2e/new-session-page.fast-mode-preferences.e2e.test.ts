@@ -89,7 +89,6 @@ suite.define(() => {
       const expectSpeed = (value: "on" | "off", checked = "true") =>
         pollAttribute(speed(value), "aria-checked").toBe(checked);
       const reopen = async (enabled: boolean) => {
-        // A fresh document must restore identity preferences without the browser projection.
         if (source === "identity") {
           await page.evaluate((key) => localStorage.removeItem(key), storageKey);
         }

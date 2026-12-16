@@ -45,7 +45,6 @@ import {
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 
-// Native Swift stores may create only these canonical objects before Node owns schema bootstrap.
 const NATIVE_STARTUP_BOOTSTRAP_OBJECTS = new Set([
   "table:device_auth_tokens",
   "index:idx_device_auth_tokens_updated",
@@ -104,7 +103,6 @@ export function isUninitializedNativeStartupDatabase(
   ) {
     return false;
   }
-  // Reuse admission's physical catalog across the read and initialization handles.
   const objects = schema
     ? [
         ...[...schema.tables].map((name) => ({ type: "table", name })),
@@ -258,8 +256,6 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         if (needsSchema) {
           ensureStartupMigrationCheckpointSchema(db, pathname, env);
         }
-        // Bootstrap/additive repair is a separate mutation boundary. Only unchanged
-        // schema can share the initial proof with a subsequent lease claim.
         if (schemaCookie !== undefined && readSqliteSchemaCookie(db) !== schemaCookie) {
           assertSqliteIntegrity(db, pathname);
         }
@@ -267,8 +263,6 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         checkpointAdmission.publish(db, true);
         return { value: callback(db) };
       };
-      // Native bootstrap can rebuild checkpoint tables as STRICT. Foreign keys
-      // must be disabled before the enclosing inspection transaction begins.
       const restoreForeignKeys =
         options.atomic === true &&
         !getStateRuntimeSchemaAdmission(db) &&
@@ -279,9 +273,6 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         db.exec("PRAGMA foreign_keys = OFF;");
       }
       try {
-        // Inspection and conditional claim must see the same integrity-proven generation.
-        // A deferred snapshot lets WAL writers proceed during verification. A changed
-        // snapshot cannot upgrade to a writer, so no proof crosses an intervening commit.
         result = options.atomic
           ? withSqlitePostCommitPublications(db, () =>
               runSqliteDeferredTransactionSync(db, operate, {
@@ -297,8 +288,6 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         }
       }
       if (result) {
-        // This private connection closes below; carry its proof across metadata retirement.
-        // A blocked checkpoint merely leaves the next boot to validate normally.
         try {
           truncateSqliteWal(db, pathname);
           seal = prepareSqliteDatabaseCleanClose(db);
@@ -317,14 +306,11 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
     if (result) {
       return result.value;
     }
-    // No callback ran. Reopen and revalidate under schema ownership, retaining
-    // that owner until the atomic checkpoint transaction commits or rolls back.
     return withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () => open(true));
   };
   return open(false);
 }
 
-/** Admit only recognized native bootstrap; versioned state stays on the read-only path. */
 export function initializeNativeOpenClawStateConnection(
   options: OpenClawStateDatabaseOptions,
   initializeCanonicalSchema: (

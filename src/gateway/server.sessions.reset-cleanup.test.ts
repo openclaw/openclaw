@@ -491,7 +491,6 @@ test("sessions.patch rejects an archive queued behind a rotated session", async 
   await writeSessionStore({
     entries: { [sessionKey]: sessionStoreEntry(initialSessionId) },
   });
-  // Resolve the lazy handler/config imports before queue ordering begins.
   await Promise.all([getSessionsHandlers(), getGatewayConfigModule()]);
   const gate = createRequestGate();
   const blocker = runExclusiveSessionLifecycle({
@@ -578,7 +577,6 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
 }) => {
   installAcpRuntimeBackendWithFreshSession();
   await seedMainSession({
-    // Both lineage fields identify direct children.
     "acp-child-1": sessionStoreEntry("sess-c1", { spawnedBy: "agent:main:main" }),
     "acp-child-2": sessionStoreEntry("sess-c2", { spawnedBy: "agent:main:main" }),
     "acp-child-3": sessionStoreEntry("sess-c3", { parentSessionKey: "agent:main:main" }),
@@ -599,7 +597,6 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     seedAcp(sessionKey, { runtimeSessionName: `runtime:${sessionKey}` });
   }
 
-  // All children must enter cancellation before any is released.
   const childrenEntered = createDeferred();
   const releaseChildren: Array<() => void> = [];
   acpManagerMocks.cancelSession.mockImplementation(async (...args: unknown[]) => {
@@ -635,7 +632,6 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     }
     const reset = await resetPromise;
     expect(reset.ok).toBe(true);
-    // Direct-child cleanup must neither orphan children nor cascade to peers/grandchildren.
     expect(closedAcpKeys()).toEqual(
       expect.arrayContaining([
         "agent:main:main",
@@ -677,7 +673,6 @@ test("sessions.reset prepares finished one-shot ACP children fresh without cance
     meta: { ...readAcpSessionEntry({ sessionKey: running })!.acp!, state: "running" },
   });
   seedAcp(persistent, { runtimeSessionName: `runtime:${persistent}` });
-  // Every counted mock takes the ACP target as its first argument.
   const callsFor = (mock: { mock: { calls: unknown } }, key: string) =>
     (mock.mock.calls as Array<[{ sessionKey?: string }]>).filter(
       ([request]) => request.sessionKey === key,
@@ -688,8 +683,6 @@ test("sessions.reset prepares finished one-shot ACP children fresh without cance
     acpManagerMocks.closeSession.mockClear();
     prepareFreshSession.mockClear();
     expect((await resetMainSession()).ok).toBe(true);
-    // A finished one-shot child keeps its fresh-session preparation and pending identity, so its
-    // next turn starts a new conversation; it gets no cancel or close (each starts an agent).
     for (const key of finished) {
       expect([
         callsFor(acpManagerMocks.cancelSession, key),

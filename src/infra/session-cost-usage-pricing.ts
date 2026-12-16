@@ -33,7 +33,6 @@ const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined =
   };
 };
 
-/** Code Mode control calls run other tools; each inner call is counted as itself instead. */
 const isCodeModeControlCall = (name: string, args: unknown): boolean => {
   const record = asOptionalObjectRecord(args);
   return (
@@ -95,11 +94,9 @@ const usageMessageFields = [
   "is_error",
 ] as const;
 
-/** Read accounting fields from a large record without expanding opaque JSON bodies. */
-export function readLargeUsageCostTranscriptRecord(json: string) {
+export function readLargeUsageCostTranscriptRecord(json: string, includeTools = true) {
   const root = scanJsonObjectFields(json, usageEventFields);
   if (!root.valid || json.includes("\0")) {
-    // The lexical scanner has a nesting limit and permits SQLite's trailing NUL.
     return { event: JSON.parse(json) as unknown };
   }
   const readFields = (fields: typeof root.last) =>
@@ -125,7 +122,7 @@ export function readLargeUsageCostTranscriptRecord(json: string) {
     projected.details = readFields(scanJsonObjectFields(details.text, ["toolName"]).last);
   }
   const usage = parseUsageCostTranscriptRecord(event, (visit) => {
-    if (content?.kind !== "array") {
+    if (!includeTools || content?.kind !== "array") {
       return;
     }
     scanJsonObjectFields(content.text, [], (text) => {
@@ -178,8 +175,6 @@ export const parseUsageCostTranscriptRecord = (
 
   const usageRaw =
     (message.usage as UsageLike | undefined) ?? (entry.usage as UsageLike | undefined);
-  // Usage reports count only measured turns. A turn whose provider usage is unknown (a failed or
-  // interrupted request) adds no tokens or cost; it still counts as a message.
   const reported = usageRaw?.usageReport?.state === "unavailable" ? undefined : usageRaw;
   const usage = reported ? (normalizeUsage(reported) ?? undefined) : undefined;
 
@@ -211,7 +206,6 @@ export const parseUsageCostTranscriptRecord = (
       const type = normalizeOptionalString(block.type)?.toLowerCase();
       if (isToolCallContentType(type)) {
         const name = normalizeOptionalString(block.name);
-        // Suppress only the first legacy mirror; repeated calls still count.
         if (name && name === unmatchedTopLevelName) {
           unmatchedTopLevelName = undefined;
         } else if (name && !isCodeModeControlCall(name, block.arguments)) {
@@ -271,7 +265,6 @@ type UsageCostEstimateEntry = ParsedTranscriptEntry & { usage: NormalizedUsage }
 export function needsUsageCostEstimate(
   entry: ParsedTranscriptEntry | null,
 ): entry is UsageCostEstimateEntry {
-  // Recorded estimates include request-time service tiers the current catalog cannot recover.
   return (
     Boolean(entry?.usage) &&
     !entry?.costBreakdown?.status &&
@@ -279,10 +272,6 @@ export function needsUsageCostEstimate(
   );
 }
 
-/**
- * Counters above the context marker's prompt cover several model calls, and their sum cannot
- * recover each request's tier. A sum inside the lowest tier keeps every call there, so it is exact.
- */
 function hasAmbiguousRequestTier(usage: NormalizedUsage, cost: ModelCostConfig): boolean {
   const secondTier = cost.tieredPricing?.[1];
   const context = usage.contextUsage;
@@ -293,7 +282,6 @@ function hasAmbiguousRequestTier(usage: NormalizedUsage, cost: ModelCostConfig):
   return promptTokens > context.promptTokens && promptTokens >= secondTier.range[0];
 }
 
-/** Prices one transcript row's counters, or returns undefined when their sum hides request tiers. */
 export function estimateTranscriptUsageCost(
   usage: NormalizedUsage,
   cost: ModelCostConfig,
@@ -305,7 +293,6 @@ export function estimateTranscriptUsageCost(
   return Number.isFinite(estimated.total) ? estimated : undefined;
 }
 
-/** Whether the catalog price can change this entry's estimate; read before applying it. */
 export function usageCostEstimateUsesPricing(entry: UsageCostEstimateEntry): boolean {
   return entry.costTotal === undefined || computeUsageTokenTotals(entry.usage).totalTokens > 0;
 }

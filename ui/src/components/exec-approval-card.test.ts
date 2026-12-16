@@ -440,7 +440,6 @@ describe("exec approval card", () => {
         ["Allow while this App is open", "allow-always"],
         ["Deny", "deny"],
       ] as const;
-      // The right-aligned modal footer keeps its primary decision at the trailing edge.
       const order = variant === "modal" ? expected.toReversed() : expected;
       expect(actions.map((button) => button.textContent?.trim())).toEqual(
         order.map(([label]) => label),
@@ -565,7 +564,6 @@ describe("exec approval card", () => {
     );
     const disclosure = container.querySelector<HTMLDetailsElement>("details")!;
     const cancel = vi.fn();
-    // JSDOM lacks Web Animations; retain the resource returned to the real click handler.
     const animate = vi.fn(() => ({ cancel, onfinish: null }));
     Object.defineProperty(disclosure, "animate", { configurable: true, value: animate });
     disclosure

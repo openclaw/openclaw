@@ -55,7 +55,6 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
 } from "./provider-secret-egress.js";
 
-/** Decision SDK dispatch uses the existing prepared generation and credential owner, without a fake chat Model. */
 export async function executePreparedDecision(params: {
   provider: DecisionProviderV2;
   registration: PluginProviderRegistration;
@@ -117,8 +116,6 @@ export async function executePreparedDecision(params: {
         if (!providerConfig?.baseUrl) {
           return { status: "unavailable", reason: "unsupported-input" };
         }
-        // An explicitly configured endpoint may serve IDs absent from the catalog.
-        // Seed only route identity; the provider must supply decision capabilities.
         row = {
           provider,
           id: modelId,
@@ -136,8 +133,6 @@ export async function executePreparedDecision(params: {
         capability: "decision",
       });
       if (route) {
-        // Capability routing precedes auth. Never guess among physical destinations
-        // or carry stale catalog capabilities into a provider-selected endpoint.
         if (route.kind !== "routes" || route.routes.length !== 1) {
           return { status: "unavailable", reason: "unsupported-input" };
         }
@@ -154,8 +149,6 @@ export async function executePreparedDecision(params: {
           inference: { chat: row.inference?.chat ?? false, ...(decision ? { decision } : {}) },
         };
       } else {
-        // Reuse the selected normal provider's existing catalog hook for protocol facts,
-        // including explicitly configured custom model IDs. No provider rediscovery or chat Model.
         const supplemental = await canonical.provider.augmentModelCatalog?.({
           config: prepared.config,
           agentDir: prepared.agentDir,
@@ -219,8 +212,6 @@ export async function executePreparedDecision(params: {
           createProviderModelCatalogIdNormalizer(row.provider),
         );
         const request = sanitizeConfiguredModelProviderRequest(providerConfig.request);
-        // Catalog projections omit authored headers; use the normal model resolver's
-        // provider → model → request precedence before private provider handoff.
         const resolved = resolveProviderRequestConfig({
           provider: row.provider,
           api: model.api,
@@ -271,8 +262,6 @@ export async function executePreparedDecision(params: {
               env: process.env,
               provider: row.provider,
               modelId: row.id,
-              // Exchange needs transport identity, not catalog limits or capabilities.
-              // Keep the private request and credential owners on this projection.
               model: attachProviderAuthAuthority(
                 attachModelProviderRequestTransport(
                   {
@@ -305,8 +294,6 @@ export async function executePreparedDecision(params: {
           prepared.config,
         );
       } catch (error) {
-        // Profile lookup uses ordinary errors too. Fail closed without changing accounts;
-        // cancellation and generation loss remain distinct rejection paths.
         assertPrepared();
         if (error instanceof UnsupportedProviderRuntimeAuthCapabilityError) {
           return { status: "unavailable", reason: "unsupported-input" };
@@ -318,7 +305,6 @@ export async function executePreparedDecision(params: {
       if (!assertPrepared()) {
         return { status: "unavailable", reason: "unsupported-input" };
       }
-      // A route rewrite cannot carry a hosted billing claim into another endpoint.
       if (!modelTransportRoutesMatch(row, model) && model.inference?.decision) {
         const { billing: _billing, ...decision } = model.inference.decision;
         model.inference = { ...model.inference, decision };
@@ -329,7 +315,6 @@ export async function executePreparedDecision(params: {
         "decision provider handoff",
       );
       const request = getModelProviderRequestTransport(egressModel);
-      // Structured cloning omits symbol-attached exchange overrides. Preserve their private owner facts too.
       const privateModel = attachProviderAuthAuthority(
         attachModelProviderRequestTransport(
           structuredClone(egressModel),
@@ -377,8 +362,6 @@ export async function executePreparedDecision(params: {
       });
     },
   ).catch((error: unknown): ProviderDecisionOutcomeV2 => {
-    // Caller, cancellation and generation checks run before the credential fence.
-    // A retired physical credential owner is unavailable auth, never a caller contract failure.
     if (!assertCurrent()) {
       return { status: "unavailable", reason: "unsupported-input" };
     }

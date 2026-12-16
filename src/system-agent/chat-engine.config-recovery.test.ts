@@ -44,6 +44,33 @@ it("stages and applies an exact config command without preparing helper inferenc
   await engine.dispose();
 });
 
+it("stages a key-only env.vars unset for host approval and applies it only after approval", async () => {
+  useTempStateDir();
+  const prepareInference = vi.fn(async () => {
+    throw new Error("helper inference is unavailable");
+  });
+  const engine = new RuntimeSystemAgentChatEngine({
+    prepareInference,
+    operatorApprovalOnly: true,
+  });
+  await engine.handle("config unset env.vars.EXAMPLE_NAME");
+  const proposal = expectDefined(engine.getPendingOperatorProposal(), "env.vars unset proposal");
+  expect(proposal.operation).toEqual({
+    kind: "config-unset",
+    path: "env.vars.EXAMPLE_NAME",
+  });
+  expect(operationMocks.runConfigUnset).not.toHaveBeenCalled();
+  expect(await engine.resolveOperatorApproval("allow-once", proposal.hash)).toMatchObject({
+    applied: true,
+  });
+  expect(operationMocks.runConfigUnset).toHaveBeenCalledOnce();
+  expect(operationMocks.runConfigUnset.mock.calls[0]?.[0]).toMatchObject({
+    path: "env.vars.EXAMPLE_NAME",
+  });
+  expect(prepareInference).not.toHaveBeenCalled();
+  await engine.dispose();
+});
+
 it("keeps a delegated exact proposal pending until an exact host decision", async () => {
   const prepareInference = vi.fn(async () => {
     throw new Error("helper inference is unavailable");

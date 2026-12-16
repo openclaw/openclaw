@@ -892,6 +892,7 @@ esac
       mkdir -p "$PREFIX/tools/node/bin"
       ln -s "$FIXTURE_NODE" "$PREFIX/tools/node/bin/node"
 
+      install_node() { :; }
       ensure_git() { :; }
       resolve_git_openclaw_ref() { printf 'main\\n'; }
       checkout_git_openclaw_ref() {
@@ -1007,6 +1008,7 @@ esac
         resolve_git_openclaw_ref() { printf 'main\\n'; }
         checkout_git_openclaw_ref() { :; }
         git() { return 0; }
+        install_node() { :; }
         ensure_pnpm() { printf 'unexpected mutation' >&2; return 99; }
         install_openclaw_from_git "$ROOT/repo"
       `

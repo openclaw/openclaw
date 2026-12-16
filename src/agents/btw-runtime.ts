@@ -67,8 +67,6 @@ import type { SandboxContext } from "./sandbox/types.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { sanitizeImageBlocks } from "./tool-images.js";
 import { normalizeUsage, type NormalizedUsage } from "./usage.js";
-// Planning and immediate resolution share one scoped snapshot so provider
-// bindings and cooldown decisions cannot diverge inside a side question.
 export async function prepareBtwRuntimeAuth(params: {
   cfg: OpenClawConfig;
   model: Model;
@@ -306,13 +304,10 @@ async function toSimpleContextMessages(params: {
 }): Promise<Message[]> {
   const contextMessages: Message[] = [];
   for (const message of params.messages) {
-    // Read the role without narrowing `message`; the casts below are from the transcript entry.
     const role = isRecord(message) ? message.role : undefined;
     if (role !== "user" && role !== "assistant") {
       continue;
     }
-    // BTW is a no-tools path, so keep only user-visible blocks from prior
-    // messages and strip hidden reasoning/tool replay data.
     let sanitizedMessage: Message | undefined;
     if (role === "user") {
       // SAFETY: transcript entries with role "user" are persisted user Messages; only content is read and replaced.
@@ -437,7 +432,6 @@ export async function resolveRuntimeModel(params: {
 }> {
   const preparedModelRuntime = params.preparedModelRuntime;
   const { config: cfg, agentDir, workspaceDir } = preparedModelRuntime;
-  // Model, credentials, and tool policy must share the native owner's prepared tuple.
   const nativeOwnership = await readSessionRuntimeOwnershipAsync({ ...params, config: cfg });
   const modelRef = nativeOwnership?.modelRef ?? params;
   const { authStorage, modelRegistry } = preparedModelRuntime.createStores();
@@ -547,22 +541,11 @@ export type RunBtwSideQuestionParams = Omit<
   | "authProfileIdSource"
 > & {
   agentId: string;
-  /**
-   * A tool-free session fork. Built-in runtime sessions run it here (`runSessionFork`); a
-   * harness with its own side-question fork (Codex) runs it with every tool call denied.
-   */
   sessionFork?: () => Promise<{ text: string }>;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Background consumers collect usage without recording a user-facing reply. */
   onUsage?: (usage: NormalizedUsage | undefined) => void;
-  /**
-   * Set by gateway-hosted callers so the prepared runtime resolves the owner the
-   * gateway published. Left unset by local callers such as the embedded TUI,
-   * which must not borrow the active registry's subagent and node capabilities.
-   */
   allowGatewaySubagentBinding?: boolean;
-  /** Internal execution identity; never reuse a parent/correlation run id. */
   authorityRunId?: string;
 };
 
@@ -658,7 +641,6 @@ export async function runCliBtwSideQuestion(params: {
     });
     const hookRunner = getGlobalHookRunner();
     if (hookRunner) {
-      // The prompt carries the conversation as text, so it passes the CLI turn gate.
       prepared.beforeModelRequest = createCliModelRequestGate({
         hookRunner,
         hookContext: {
@@ -700,7 +682,6 @@ export async function runCliBtwSideQuestion(params: {
   }
 }
 
-/** The visible answer may finish before cooperating provider and cleanup work settles. */
 export async function withBtwPreparedRuntime(
   input: Parameters<typeof acquirePublishedPreparedModelRuntime>[0],
   run: (snapshot: PreparedModelRuntimeSnapshot) => Promise<ReplyPayload | undefined>,

@@ -60,17 +60,28 @@ struct ChatActivityChild: Equatable, Identifiable {
 
     /// Rows already known to be the chat's children (a `spawnedBy` page), in launch order. A swarm's members
     /// stay out: the swarm progress view above the composer already shows them.
-    static func roster(_ rows: [OpenClawChatSessionEntry]) -> [Self] {
-        rows.filter { $0.archived != true && $0.swarmGroupId == nil }.sorted { left, right in
-            let l = (left.createdAt ?? left.startedAt ?? .greatestFiniteMagnitude, left.startedAt ?? 0, left.key)
-            let r = (right.createdAt ?? right.startedAt ?? .greatestFiniteMagnitude, right.startedAt ?? 0, right.key)
-            return l < r
-        }.enumerated().map { index, row in
+    static func roster<Rows: Collection>(
+        _ rows: Rows,
+        workingOnly: Bool = false) -> [Self] where Rows.Element == OpenClawChatSessionEntry
+    {
+        let launchOrder = rows.indices.compactMap { index -> (
+            key: (Double, Double, String),
+            index: Rows.Index,
+            state: State)? in
+            let row = rows[index]
+            guard row.archived != true, row.swarmGroupId == nil else { return nil }
+            let state = self.state(of: row)
+            guard !workingOnly || !state.isFinished else { return nil }
+            let created = row.createdAt ?? row.startedAt ?? .greatestFiniteMagnitude
+            return ((created, row.startedAt ?? 0, row.key), index, state)
+        }.sorted { $0.key < $1.key }
+        return launchOrder.enumerated().map { index, entry in
+            let row = rows[entry.index]
             let activeModel = ChatPayloadDecoding.trimmedNonEmptyString(row.activeModel)
             return Self(
                 key: row.key,
                 name: ChatSessionSidebarModel.displayName(for: row),
-                state: self.state(of: row),
+                state: entry.state,
                 startedAt: row.startedAt,
                 endedAt: row.endedAt,
                 runtimeMs: row.runtimeMs,
@@ -89,7 +100,7 @@ struct ChatActivityChildren {
     private(set) var rows: [String: OpenClawChatSessionEntry] = [:]
 
     var roster: [ChatActivityChild] {
-        ChatActivityChild.roster(Array(self.rows.values))
+        ChatActivityChild.roster(self.rows.values)
     }
 
     mutating func observe(page: [OpenClawChatSessionEntry], parentKey: String, advertised: [String]) {

@@ -1,5 +1,3 @@
-// Synthetic loopback-only browser observation beside the canonical Team-shaped workload.
-// node --import ./scripts/tsx.mjs scripts/perf/current-work-refetch-browser.mjs --url http://127.0.0.1:41471 --output .local/current-work-browser-base --label base
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";

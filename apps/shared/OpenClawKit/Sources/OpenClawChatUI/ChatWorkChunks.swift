@@ -2,39 +2,32 @@ import Foundation
 
 enum ChatWorkPartKind {
     case visible
+    case text
     case work
 }
 
 struct ChatWorkChunk<Part> {
-    let isWork: Bool
-    let parts: [Part]
+    let kind: ChatWorkPartKind
+    var parts: [Part]
+    var isWork: Bool {
+        self.kind == .work
+    }
 }
 
-/// Preserve ordered visible parts individually; fold only contiguous work.
-/// Callers classify typed content, retaining source action identity and block IDs.
-/// No chunk inherits a run's duration.
 enum ChatWorkChunks {
     static func project<Part>(
         _ parts: [Part],
         kind: (Part) -> ChatWorkPartKind) -> [ChatWorkChunk<Part>]
     {
         var result: [ChatWorkChunk<Part>] = []
-        var work: [Part] = []
-        func flush() {
-            if !work.isEmpty {
-                result.append(ChatWorkChunk(isWork: true, parts: work))
-                work = []
-            }
-        }
         for part in parts {
-            if kind(part) == .work {
-                work.append(part)
+            let current = kind(part)
+            if current != .visible, result.last?.kind == current {
+                result[result.count - 1].parts.append(part)
             } else {
-                flush()
-                result.append(ChatWorkChunk(isWork: false, parts: [part]))
+                result.append(ChatWorkChunk(kind: current, parts: [part]))
             }
         }
-        flush()
         return result
     }
 }
@@ -61,64 +54,50 @@ extension OpenClawChatMessage {
               !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript,
               self.content.count > 1,
               self.content.contains(where: \.isWorkContent),
-              self.content.contains(where: { $0.isVisibleWorkBoundary(role: self.role) })
+              let lastVisible = self.content.lastIndex(where: { $0.isVisibleWorkBoundary(role: self.role) })
         else { return [self] }
-        // Inline reasoning can span text blocks. Keep its envelope intact so the
-        // bubble parser retains context and the reasoning display control still works.
-        let text = self.content.compactMap { content -> String? in
-            ChatMessageVisibleText.isVisibleContentType(content.type, role: self.role) ? content.text : nil
-        }.joined(separator: "\n")
+
+        func visibleText(_ block: OpenClawChatMessageContent) -> String? {
+            ChatMessageVisibleText.isVisibleContentType(block.type, role: self.role) ? block.text : nil
+        }
+        let text = self.content.compactMap(visibleText).joined(separator: "\n")
         guard !AssistantTextParser.segments(from: text).contains(where: { $0.kind == .thinking })
         else { return [self] }
-        let parts = Array(self.content.enumerated()).filter { entry in
-            entry.element.isWorkContent || entry.element.isVisibleWorkBoundary(role: self.role)
+        let parts = self.content.indices.filter { index in
+            let block = self.content[index]
+            return block.isWorkContent || block.isVisibleWorkBoundary(role: self.role)
         }
-        // Empty text between prose blocks can carry paragraph boundaries. It
-        // may be ignored between tools, but cannot change the envelope's text.
-        let filteredText = parts.compactMap { entry -> String? in
-            ChatMessageVisibleText.isVisibleContentType(entry.element.type, role: self.role)
-                ? entry.element.text : nil
-        }.joined(separator: "\n")
-        guard filteredText.trimmingCharacters(in: .whitespacesAndNewlines) ==
-            text.trimmingCharacters(in: .whitespacesAndNewlines)
-        else { return [self] }
-        let lastVisible = parts.last { $0.element.isVisibleWorkBoundary(role: self.role) }?.offset
-        let projected = ChatWorkChunks.project(parts) { entry in
-            entry.element.isWorkContent ? .work : .visible
+        if parts.count != self.content.count {
+            let filteredText = parts.compactMap { visibleText(self.content[$0]) }.joined(separator: "\n")
+            guard filteredText.trimmingCharacters(in: .whitespacesAndNewlines) ==
+                text.trimmingCharacters(in: .whitespacesAndNewlines)
+            else { return [self] }
         }
-        var chunks: [ChatWorkChunk<(offset: Int, element: OpenClawChatMessageContent)>] = []
-        for chunk in projected {
-            if !chunk.isWork,
-               chunk.parts.allSatisfy({
-                   ChatMessageVisibleText.isVisibleContentType($0.element.type, role: self.role)
-               }),
-               let last = chunks.last, !last.isWork,
-               last.parts.allSatisfy({
-                   ChatMessageVisibleText.isVisibleContentType($0.element.type, role: self.role)
-               })
-            {
-                chunks[chunks.count - 1] = ChatWorkChunk(isWork: false, parts: last.parts + chunk.parts)
-            } else {
-                chunks.append(chunk)
-            }
+        let chunks = ChatWorkChunks.project(parts) { index in
+            let block = self.content[index]
+            if block.isWorkContent { return .work }
+            return ChatMessageVisibleText.isVisibleContentType(block.type, role: self.role) ? .text : .visible
         }
-        // Keep Markdown parser context across folded work. Plain narration can
-        // still bound independent work; syntax-sensitive envelopes stay whole.
-        if chunks.filter({ !$0.isWork }).count > 1,
+        if chunks.count(where: { !$0.isWork }) > 1,
            text.range(
                of: #"[`*_~\[\]<>\\$|#:]|(?:^|\n)(?: {4}|\t|\s*(?:[-+=]|\d+[.)]\s))"#,
                options: .regularExpression) != nil
         { return [self] }
+        let completedReply = self.isCompletedReply
+        let recordedToolResults = self.content.filter(\.isToolResult)
         return chunks.map { chunk in
             var part = self
-            part.content = chunk.parts.map(\.element)
-            part.presentationBlockIndex = chunk.parts[0].offset
-            part.presentationCompletedReply = self.isCompletedReply
-            part.presentationRecordedToolResults = self.content.filter(\.isToolResult)
-            part.presentationOwnsFooter = chunk.parts.contains { $0.offset == lastVisible }
-            // An envelope's execution activity belongs only to its tool part.
-            let calls = Set(part.content.compactMap(\.id))
-            part.activity = chunk.isWork ? self.activity?.filter { calls.contains($0.toolCallId ?? "") } : nil
+            part.content = chunk.parts.map { self.content[$0] }
+            part.presentationBlockIndex = chunk.parts.first
+            part.presentationCompletedReply = completedReply
+            part.presentationRecordedToolResults = recordedToolResults
+            part.presentationOwnsFooter = chunk.parts.contains(lastVisible)
+            if chunk.isWork, let activity = self.activity {
+                let calls = Set(part.content.compactMap(\.id))
+                part.activity = activity.filter { calls.contains($0.toolCallId ?? "") }
+            } else {
+                part.activity = nil
+            }
             return part
         }
     }

@@ -31,7 +31,6 @@ beforeEach(() => {
   const root = tempDirs.make("openclaw-deepseek-profile-");
   const pluginRoot = path.join(root, "bundled", "deepseek");
   fs.mkdirSync(pluginRoot, { recursive: true });
-  // Real manifest/package metadata, with executable entrypoints that must never run.
   for (const file of ["openclaw.plugin.json", "package.json"]) {
     fs.copyFileSync(path.join(repoRoot, "extensions/deepseek", file), path.join(pluginRoot, file));
   }

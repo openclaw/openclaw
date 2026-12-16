@@ -18,7 +18,6 @@ export type UpdateCheckLifecycle = UpdateCheckNotifications & {
   signal: AbortSignal;
   campaign?: UpdateCampaignController;
   installStatus?: StartupInstallStatus;
-  /** Background owner policy admits the first campaign from an interactive result. */
   announceDevGitUpdate?: (
     target: Extract<NonNullable<UpdateScheduleState["target"]>, { kind: "git" }>,
     installStatus: StartupInstallStatus,
@@ -61,7 +60,6 @@ export function createGatewayUpdateLifecycle(
         signal.throwIfAborted();
         const result = await resolveStartupInstallStatus(false, signal);
         signal.throwIfAborted();
-        // A fresh interactive probe may have already adopted the installation.
         if (!lifecycle.installStatus || lifecycle.installStatus.status.error) {
           lifecycle.installStatus = result;
         }
@@ -112,8 +110,6 @@ export function createGatewayUpdateLifecycle(
       scope.beginClose();
       scheduled.beginClose();
       lifecycle.campaign?.clear();
-      // Replacement owns the predecessor's drain too. Aborting alone does not
-      // join a Git transport or maintenance process that is still shutting down.
       return (stopping ??= Promise.allSettled([predecessor, scope.drain(), scheduled.stop()]).then(
         () => undefined,
       ));

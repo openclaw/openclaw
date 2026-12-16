@@ -73,7 +73,6 @@ it.each(["success", "failure"])("archives via the keyboard with %s feedback", as
   }
   const scope = { agentId: "main", expectedSessionId: row.sessionId };
   expect(press(pane).defaultPrevented).toBe(true);
-  // The shortcut holds the archive behind the same Undo window as the header menu.
   await vi.waitFor(() => expect(undoToast()).toHaveLength(1));
   expect(sessions.archiveVisibility(row.key)).toBe("pending");
   expect(patch).not.toHaveBeenCalled();

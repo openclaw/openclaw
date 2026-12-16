@@ -4,7 +4,6 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 
-/** Native continuity reported to authorized prompt hooks, decided by the thread binding owner. */
 export function resolveCodexPromptContinuity(params: {
   initialNativeThreadId?: string;
   nativeThreadAction?: "started" | "resumed" | "forked";
@@ -15,13 +14,11 @@ export function resolveCodexPromptContinuity(params: {
     ? params.nativeThreadAction !== "started"
     : Boolean(params.currentNativeThreadId);
   return {
-    // A started thread replaced the binding this attempt began with: rotation or failed resume.
     state: resumed ? "resumed" : params.initialNativeThreadId ? "invalidated" : "fresh",
     history: params.historyIncluded ? "included" : "none",
   } as const;
 }
 
-/** A fresh thread may only have an answer left in the bounded window; tools alone are not continuity. */
 export function hasCodexContinuity(messages: readonly AgentMessage[], freshThread: boolean) {
   return messages.some(
     (message) =>
@@ -35,10 +32,8 @@ export function hasCodexContinuity(messages: readonly AgentMessage[], freshThrea
   );
 }
 
-/** Compact silent notifications, not their results: a later report may still need every value. */
 export function selectFreshHistory(messages: readonly AgentMessage[]): AgentMessage[] {
   const history: AgentMessage[] = [];
-  // Projection retains a bounded suffix. A duplicate must point forward to a retained copy.
   const outputs = new Map<string, number>();
   for (let index = messages.length - 1; index >= 0; index--) {
     const reply = messages[index]!;
@@ -104,7 +99,6 @@ function compactSilentExecSuccess(
   };
 }
 
-/** Visible local conversation a resumed native thread has not seen yet. */
 export function selectCodexStaleBindingDelta(
   messages: readonly AgentMessage[],
   binding: { threadId: string; historyCoveredThrough?: string },
@@ -132,8 +126,6 @@ export function selectCodexStaleBindingDelta(
         typeof message.idempotencyKey === "string" &&
         message.idempotencyKey.startsWith(nativeThreadPrefix)
       ) &&
-      // Origin alone does not imply coverage: temporary threads and host-admitted
-      // user rows belong in the unseen delta. Unqualified rows rely on the cutoff.
       !mirrorIdentity?.startsWith(nativeThreadPrefix) &&
       Number.isFinite(timestamp) &&
       timestamp > (Number.isFinite(cutoff) ? cutoff : 0)

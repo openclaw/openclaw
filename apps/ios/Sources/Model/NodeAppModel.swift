@@ -77,6 +77,7 @@ struct GatewaySessionInfo: Equatable {
     var serverName: String?
     var remoteAddress: String?
     var hasAdminScope = false
+    var roleAllowsAdmin: Bool?
     var profileID: String?
 }
 
@@ -101,17 +102,15 @@ enum GatewaySessionPhase: Equatable {
     }
 
     func applying(_ event: GatewaySessionEvent) -> GatewaySessionPhase {
-        switch (self, event) {
+        if case let .addressResolved(address) = event, var info = self.connectedInfo {
+            info.remoteAddress = address
+            return .connected(info)
+        }
+        return switch (self, event) {
         case let (_, .connected(info)):
             .connected(info)
         case (.paused, _):
             self
-        case let (.connected(info), .addressResolved(address)):
-            .connected(GatewaySessionInfo(
-                serverName: info.serverName,
-                remoteAddress: address,
-                hasAdminScope: info.hasAdminScope,
-                profileID: info.profileID))
         case (_, .addressResolved), (.idle, .dropped), (.connecting, .attemptStarted):
             self
         case let (_, .failed(problem?)) where problem.pauseReconnect || problem.needsPairingApproval:
@@ -4667,8 +4666,7 @@ extension NodeAppModel {
               self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
         else { return }
         guard let route = await self.operatorGateway.currentRoute() else { return }
-        let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route)
-        let profileID = await self.operatorGateway.currentReactionAccess(ifCurrentRoute: route)?.userID
+        let access = await self.operatorGateway.currentReactionAccess(ifCurrentRoute: route)
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
         guard await self.operatorGateway.currentRoute() == route,
@@ -4686,8 +4684,9 @@ extension NodeAppModel {
         }
         self.apply(
             .connected(GatewaySessionInfo(
-                hasAdminScope: scopes?.contains("operator.admin") == true,
-                profileID: profileID)),
+                hasAdminScope: access?.scopes?.contains("operator.admin") == true,
+                roleAllowsAdmin: access?.roleAllowsAdmin,
+                profileID: access?.userID)),
             to: .operator,
             route: (routeGeneration, stableID))
         await self.refreshDesktopObserveAvailability(

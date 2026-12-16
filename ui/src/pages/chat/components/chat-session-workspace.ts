@@ -49,7 +49,6 @@ export function refreshSessionWorkspace(state: SessionWorkspaceHost, refreshFile
   const retired = refreshSessionWorkspaceState(state, refreshFiles);
   if (retired) {
     const next = resolveSessionDiffSidebarContent(state);
-    // The same workspace keeps its accepted totals until the replacement read lands.
     if (next?.kind === "session-diff" && next.owner === retired.owner) {
       next.uncommitted = retired.uncommitted;
     }
@@ -72,7 +71,6 @@ export async function readWorkspaceContent<T>(
     loadSessionWorkspaceArtifactContent,
     loadSessionWorkspaceFileContent,
   } = await retryControlUiImport(() => import("./chat-session-workspace-content.runtime.ts"));
-  // Loading code cannot transfer an admitted preview to a replacement connection or checkout.
   return state.connected && state.client === client && isCurrentSessionWorkspace(state, workspace)
     ? read({
         checkFileLinkAvailability,
@@ -166,8 +164,6 @@ export function openSessionWorkspaceFile(
   const path = (document?.absolutePath ?? document?.path)?.replaceAll("\\", "/");
   let requestPath = path ? path.slice(0, path.lastIndexOf("/") + 1) + target.path : target.path;
   if (document && !document.root) {
-    // Repository readers accept root-relative paths, not host paths or in-root dot segments.
-    // Keep leading .. segments intact so the native reader still rejects an escape.
     const parts: string[] = [];
     for (const part of requestPath.replaceAll("\\", "/").split("/")) {
       if (!part || part === ".") {
@@ -179,7 +175,6 @@ export function openSessionWorkspaceFile(
         parts.push(part);
       }
     }
-    // An explicit relative path must not fall back to a workspace-wide basename search.
     requestPath = `./${parts.join("/") || "."}`;
   }
   return openFile(state, getSessionWorkspace(state), target.path, {
@@ -193,7 +188,6 @@ export function openSessionWorkspaceFile(
   });
 }
 
-/** Turns settled transcript file links that `openSessionWorkspaceFile` cannot open into text. */
 function checkSessionWorkspaceFileLinks(
   state: SessionWorkspaceHost,
   links: HTMLElement[],
@@ -202,13 +196,9 @@ function checkSessionWorkspaceFileLinks(
   const workspace = getSessionWorkspace(state);
   readWorkspaceContent(state, workspace, (runtime) =>
     runtime.checkFileLinkAvailability(state, workspace, links, scope),
-  ).catch(() => {
-    // Links stay usable when the check cannot load. main.ts owns lazy-chunk fetch
-    // recovery through the Vite preload-error listener.
-  });
+  ).catch(() => {});
 }
 
-/** Resolve a chat reference without moving the original attachment's history ownership. */
 function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: string) {
   if (!isManagedOutgoingMediaSource(href)) {
     return false;
@@ -237,8 +227,6 @@ function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: 
       if (workspace.artifacts?.error) {
         throw new Error(workspace.artifacts.error);
       }
-      // The locator omits the media family. Current metadata supplies the exact ID;
-      // neither a filename nor a guessed image/media prefix can select saved bytes.
       const artifact = workspace.artifacts?.loaded
         ? workspace.artifacts.items.find((item) => {
             const managed = parseManagedOutgoingArtifactId(item.id);
@@ -359,8 +347,6 @@ export function prepareSessionWorkspace(
       origin: "session" | "workspace",
       disposition?: "pinned" | "preview",
     ) => {
-      // Session paths are cwd-relative; browser rows are workspace-root-relative.
-      // Keep the origin explicit so a nested cwd cannot shadow the selected browser file.
       const opts =
         origin === "workspace"
           ? { requestPath: workspaceBrowserFilePath(workspace.list?.root, path) }
@@ -385,8 +371,6 @@ export function prepareSessionWorkspace(
       ) {
         return false;
       }
-      // This new catalog destination replaces its old query without reading that query first.
-      // Selecting the catalog retains open readers and their unsaved drafts.
       workspace.catalogNavigation = undefined;
       selectSessionWorkspacePreview(state, null);
       workspace.browserPath = "";
@@ -444,7 +428,6 @@ export function resolveSessionDiffSidebarContent(
         return false;
       }
       try {
-        // Inspect the actual reader capability without selecting a tab or touching its draft.
         const loaded = await readWorkspaceContent(state, workspace, (runtime) =>
           runtime.loadSessionWorkspaceFileContent(
             state,
@@ -466,14 +449,12 @@ export function resolveSessionDiffSidebarContent(
           Boolean(loaded.content.edit)
         );
       } catch {
-        // Reading actions remain available; the ordinary open owns errors and revalidation.
         return false;
       }
     },
   );
 }
 
-/** One permission scope drives both retained Markdown restoration and availability answers. */
 export function sessionWorkspaceFileLinkProps(
   state: SessionWorkspaceHost,
   session: { permissionMode?: string | null } | null | undefined,

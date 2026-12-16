@@ -1,5 +1,3 @@
-/** Immutable decision facts for action boundaries without an owner-native record. */
-
 import { sql, type Selectable } from "kysely";
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
@@ -187,7 +185,6 @@ function pruneDecisionFactsAfterInsert(
   if (remaining === 0) {
     return;
   }
-  // Count the compact index instead of stepping over every retained tuple.
   const rowCount =
     normalizeSqliteNumber(
       executeSqliteQueryTakeFirstSync(
@@ -209,7 +206,6 @@ function pruneDecisionFactsAfterInsert(
   );
 }
 
-/** Record one immutable fact only when its action owner has no native durable record. */
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
   options: ExecutionDecisionFactOptions & { database: OpenClawStateDatabase },
@@ -415,7 +411,6 @@ function projectDecisionMetadata(
     : unknownDecisionReceipt(metadata, "decision_fact_record_corrupt", "decision.fact.valid");
 }
 
-/** Summarize at most 128 owner rows; the 129th makes coverage explicitly unknown. */
 export function summarizeExecutionDecisionFactsForContextInDatabase(
   db: EngineConnection,
   params: {
@@ -440,8 +435,6 @@ export function summarizeExecutionDecisionFactsForContextInDatabase(
   if (count === 0) {
     return { count: 0, missingEvidence: [] };
   }
-  // Whole-set coverage stays conservative without parsing an unbounded
-  // collection of retained JSON receipts on the Gateway event loop.
   if (count > EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS) {
     return {
       count,
@@ -536,7 +529,6 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   };
 }
 
-/** Delete one bounded batch without creating the optional table. */
 export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };

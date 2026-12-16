@@ -568,7 +568,6 @@ describe("sidebar attention source publication", () => {
       undefined,
       overlays as unknown as ApplicationContext["overlays"],
     );
-    // Each loaded source reconciles stored dismissals before it publishes.
     const published = vi.fn();
     store.subscribe(published);
     store.activate(SidebarAttentionStoreOwner);
@@ -576,7 +575,6 @@ describe("sidebar attention source publication", () => {
     expect(store.entries).toEqual([expect.objectContaining({ type: "update", dismissal: null })]);
     expect(dismissalState(harness)).toEqual({ updateAvailable: [runDismissal.signature] });
 
-    // Turning automatic updates off retires the campaign; the dismissed outcome stays dismissed.
     snapshot.updateSchedule = { channel: "stable", autoEnabled: false } as never;
     expect(store.entries).toEqual([]);
   });

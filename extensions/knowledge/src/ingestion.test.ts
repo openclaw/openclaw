@@ -26,7 +26,6 @@ import {
 
 const tempDirs = useTestTempDirs();
 
-// Guard fields that fence an edit, withdrawal or verification to one observed revision.
 const guard = (r: any) => ({ id: r.id, expectedRevision: r.revision, expectedHash: r.hash });
 
 async function batchFixture() {
@@ -265,7 +264,6 @@ it("source ID/hash receipts survive replacement; changed bytes require reconcili
   expect(second.items![0]!.id).toBe(meeting!.id);
   expect(second.items![0]!.revision).toBe(2);
   expect((await service.records_detail({}, f.owner)).total).toBe(4);
-  // An earlier export returning does not silently return a receipt from the wrong version.
   expect((await service.source_check(f.input.source, f.owner)).state).toBe("changed");
   await service.withdraw(
     { requestId: randomUUID(), ...guard(second.items![0]), reason: "Explicit test withdrawal" },
@@ -503,7 +501,6 @@ it("evidence changed before acceptance rejects the entire batch", async () => {
 it("verification reports unavailable index instead of a false pass", async () => {
   const f = await batchFixture(),
     receipt = await f.service.publish_batch(f.input, f.owner);
-  // A malformed projection is not authoritative data; verification must report failure.
   f.store.withDatabase((db) =>
     db.exec("DROP TABLE keyword_state_v1; CREATE TABLE keyword_state_v1 (wrong TEXT)"),
   );

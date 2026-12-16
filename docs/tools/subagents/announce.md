@@ -33,6 +33,12 @@ Public completion delivery resolves the requester's current session admission.
 If that turn is still preparing its backend after recovery, delivery waits for
 readiness before steering, rather than queuing the result behind the waiting parent.
 An idle requester receives a fresh completion input.
+Before delivery, OpenClaw waits for the completed child run itself to settle, for
+example a retry after compaction, but not for later work in the child session. A
+follow-up queued to the child with `sessions_send` does not hold the first
+result, and only helpers that the completed run started hold it back. Children
+spawned with `cleanup: "delete"` still wait for the whole child session to go
+idle before their result is delivered and the session is removed.
 Consumption is distinct from sending a reply to the user. A later cancellation
 does not turn a consumed private result into failed delivery; restart recovery
 and the existing completion retention window remain unchanged.
@@ -165,9 +171,13 @@ parent as soon as it and its descendants settle. Siblings that are still running
 or paused on their own `sessions_yield`, keep their completion wake and wake the
 parent again when they finish; a result is delivered once. The wake names the
 siblings that are still working, so the parent can act on the ready results or
-call `sessions_yield` again to wait for the rest. A still-running child from an
-earlier requester turn does not delay that batch's result; the earlier batch
-retains its own completion wake.
+call `sessions_yield` again to wait for the rest. A parent that is not itself a
+subagent may also end that turn with `NO_REPLY` when nothing needs the user's
+attention yet; the remaining results wake it again. In that turn, a reply whose
+last line is `NO_REPLY` is silent as a whole, and so is a turn that ends at an
+`already_pending` re-yield: text written before either stays in the transcript
+but is not delivered. A still-running child from an earlier requester turn does
+not delay that batch's result; the earlier batch retains its own completion wake.
 
 Private results are addressed to the current requester chat by its recorded agent
 and session key, regardless of the session store path recorded at spawn. If a new

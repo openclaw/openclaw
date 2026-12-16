@@ -8,7 +8,6 @@ type CardUpdates = {
 };
 const owners = new WeakMap<ApplicationGateway, Map<Document, CardUpdates>>();
 
-/** Share wakeups; each card retains synchronous request retirement and publication authority. */
 export function subscribeClawHubCardUpdates(
   gateway: ApplicationGateway,
   document: Document,
@@ -44,7 +43,6 @@ export function subscribeClawHubCardUpdates(
     const stopGateway = gateway.subscribe((snapshot) => {
       const nextConnected = snapshot.phase === "connected";
       const nextPluginGeneration = snapshot.pluginCapabilities?.generation;
-      // These are exactly the shared inputs read by each card's load admission.
       const changed =
         client !== snapshot.client ||
         connected !== nextConnected ||
@@ -53,7 +51,6 @@ export function subscribeClawHubCardUpdates(
       connected = nextConnected;
       pluginGeneration = nextPluginGeneration;
       if (changed || pendingGatewayUpdate) {
-        // Match Gateway delivery: a callback may synchronously replace this publication.
         pendingGatewayUpdate = true;
         if (notify(false, () => gateway.snapshot === snapshot)) {
           pendingGatewayUpdate = false;

@@ -15,7 +15,6 @@ export type AssistantDockOwner = {
   readonly homeOpen?: boolean;
 };
 
-/** Application-local adapter. The mounted assistant panel owns all dock state. */
 export class AssistantDock {
   private owner: AssistantDockOwner | undefined;
   private homeSelectionTarget: HomeSelectionTarget | undefined;

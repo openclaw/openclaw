@@ -42,7 +42,6 @@ it.each<{
     cause: "node-unsupported",
   },
   {
-    // The field's largest bucket: the site code hid ENOSPC behind global-install-failed.
     label: "npm ENOSPC behind a generic install failure",
     steps: [
       {
@@ -67,7 +66,6 @@ it.each<{
 });
 
 it("names the real cause in the reviewed report even when the step text is redacted", async () => {
-  // 276 field reports read "Reason code: global-install-failed" with the npm detail redacted.
   await preparePublicUpdateFailureIdentifiers();
   const record = running([
     {

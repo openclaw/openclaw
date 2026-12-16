@@ -10,7 +10,6 @@ import {
 } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
-// Advance for code-only migrations, validation rules, or serialized fact changes.
 const integrityPolicyRevision = 3;
 
 export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
@@ -21,7 +20,6 @@ export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
     return undefined;
   }
   const runtime = [native.runtime.nodeVersion, native.runtime.bunVersion ?? null];
-  // Keep the exact old tuple for seals that predate decomposed library identity.
   const legacyStorageIdentity = JSON.stringify([
     native.version,
     storageIdentity.sourceId,
@@ -45,7 +43,6 @@ export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
     schema.update(OPENCLAW_STATE_SCHEMA_SQL);
   }
   return {
-    // Not stored: tells an agent version migration from a same-version catalog change.
     version: kind === "agent" ? OPENCLAW_AGENT_SCHEMA_VERSION : undefined,
     schemaIdentity: hash.digest("hex"),
     identity: {
@@ -53,7 +50,6 @@ export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
       sqlite: {
         version: native.version,
         sourceId: storageIdentity.sourceId,
-        // SQLite's COMPILER entry reports toolchain identity, not a feature.
         compileOptions: storageIdentity.compileOptions
           .split(",")
           .filter((option) => !option.startsWith("COMPILER="))

@@ -213,7 +213,6 @@ suite.define(() => {
       expect(
         await page.getByText("Work in place on the selected device.", { exact: false }).isVisible(),
       ).toBe(false);
-      // Gateway checkout probes never run against a path that exists only on the device.
       expect(await gateway.getRequests("worktrees.branches")).toHaveLength(0);
       await message.fill("Plan the catalog review.");
       await start.click();
@@ -232,7 +231,6 @@ suite.define(() => {
           }),
         },
       });
-      // Writers can apply a path without listing device directories.
       const folderChoice = page.locator('[data-value="device-folder"]');
       await folderChoice.waitFor();
       await folderChoice.click();

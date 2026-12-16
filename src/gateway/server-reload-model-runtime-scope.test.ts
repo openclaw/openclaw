@@ -24,6 +24,37 @@ it.each<[paths: string[], agentIds: string[] | undefined]>([
   expect(result).toEqual(agentIds ? new Set(agentIds) : undefined);
 });
 
+it("distinguishes alias creation and removal from other edits under collapsed model paths", () => {
+  const ref = "acp-antigravity/model.with.dots";
+  const named: OpenClawConfig = { agents: { defaults: { models: { [ref]: { alias: "after" } } } } };
+  const retains = (
+    before: OpenClawConfig,
+    after: OpenClawConfig,
+    paths = diffConfigPaths(before, after),
+  ) =>
+    createGatewayModelRuntimeReload().prepare(
+      createHotTailPlan({ changedPaths: paths }),
+      before,
+      after,
+    ).scope.retainNativeInventory === true;
+  expect(retains({}, named)).toBe(true);
+  expect(retains(named, {})).toBe(true);
+  expect(retains({}, { agents: { defaults: { models: { [ref]: {} } } } })).toBe(false);
+  expect(
+    retains(
+      {},
+      {
+        agents: { defaults: { models: { [ref]: { alias: "after", params: { temperature: 1 } } } } },
+      },
+    ),
+  ).toBe(false);
+  expect(
+    retains({}, { agents: { ...named.agents, entries: { main: { workspace: "/new" } } } }),
+  ).toBe(false);
+  expect(retains({}, { ...named, plugins: { enabled: false } })).toBe(false);
+  expect(retains({}, named, ["<root>"])).toBe(false);
+});
+
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([
   ["binding", { bindings: [{ agentId: "other", match: { channel: "slack" } }] }],
   ["hook", { hooks: { allowedAgentIds: ["main", "other"] } }],

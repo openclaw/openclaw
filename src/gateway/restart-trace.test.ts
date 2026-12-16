@@ -1,5 +1,9 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
+import { controllerTarget } from "../sessions/controller-core.test-support.js";
+import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   collectGatewayProcessMemoryUsageMb,
@@ -7,15 +11,18 @@ import {
   finishGatewayRestartTrace,
   formatGatewayPendingCloseSteps,
   measureGatewayCloseStep,
+  measureGatewayPeriodicMaintenanceChild,
   measureGatewayRestartTrace,
   recordGatewayRestartTraceSpan,
   startGatewayRestartTrace,
 } from "./restart-trace.js";
+import { createGatewayCloseEntrypoints } from "./server-lifecycle-close.js";
+import { prepareGatewayRunShutdown } from "./server-run-shutdown.js";
 
 const logInfo = vi.hoisted(() => vi.fn());
 // mock-isolation: Capture diagnostics without opening the process-wide log destination.
 vi.mock("../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => ({ info: logInfo }),
+  createSubsystemLogger: () => ({ info: logInfo, isEnabled: () => false }),
 }));
 
 describe("gateway shutdown diagnostics", () => {
@@ -144,6 +151,127 @@ describe("gateway shutdown diagnostics", () => {
     closing.resolve();
     await closing.settled;
     expect(formatGatewayPendingCloseSteps()).toBe("none");
+  });
+
+  it("reports every live maintenance child and effect groups after ten seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const prefix = "restart.close.periodic-maintenance";
+    for (let index = 0; index < 8; index++) {
+      wait(`runtime-${index}`, undefined, true);
+    }
+    wait("restart.close.session-markers");
+    await advance();
+    expect(logInfo.mock.calls.some(([line]) => line.includes("pending details"))).toBe(false);
+    function maintenanceChild(name: string) {
+      const deferred = createDeferredCore();
+      const settled = measureGatewayPeriodicMaintenanceChild(name, () => deferred.promise);
+      const child = { ...deferred, settled };
+      waits.push(child);
+      return child;
+    }
+    const coldStorage = maintenanceChild("session-cold-storage");
+    maintenanceChild("scheduler");
+    const worktree = maintenanceChild("worktree");
+    maintenanceChild("media-cleanup");
+    const pending = createDeferredCore();
+    const effects = [
+      { producer: "reply-turn", operation: "reply-database-release", activeCallbacks: 1 },
+    ];
+    const settled = measureGatewayCloseStep(
+      "restart.close.session-admissions",
+      () => pending.promise,
+      undefined,
+      () => ({ effects }),
+    );
+    waits.push({ ...pending, settled });
+    await advance();
+    expect(logInfo).toHaveBeenCalledWith(
+      `shutdown pending details: ${prefix} {"children":["session-cold-storage","scheduler","worktree","media-cleanup"]}`,
+    );
+    expect(logInfo).toHaveBeenCalledWith(
+      `shutdown pending details: restart.close.session-admissions ${JSON.stringify({ effects })}`,
+    );
+    coldStorage.resolve();
+    worktree.resolve();
+    await Promise.all([coldStorage.settled, worktree.settled]);
+    await advance();
+    expect(logInfo).toHaveBeenCalledWith(
+      `shutdown pending details: ${prefix} {"children":["scheduler","media-cleanup"]}`,
+    );
+  });
+
+  it("reports captured effects at ten seconds while restart markers are pending", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const resolveGatewayContext = () => undefined;
+    const effect = await beginSessionEffect({
+      target: controllerTarget("pending-restart.sqlite", "agent:main:pending-restart"),
+      resolveGatewayContext,
+      producer: "reply-turn",
+      inspectAwaitedOperation: () => "reply-database-release",
+      isSettling: () => true,
+    });
+    const markers = createDeferredCore();
+    const writing = createDeferredCore();
+    const prepared = runWithProcessCleanupBudget({ deadline: 60_000, warn: vi.fn() }, () =>
+      prepareGatewayRunShutdown({
+        resolveGatewayContext,
+        warnings: [],
+        persistRunningSessionsForRestart: () => {
+          writing.resolve();
+          return markers.promise;
+        },
+      }),
+    );
+    try {
+      await writing.promise;
+      await advance();
+      expect(logInfo.mock.calls.some(([line]) => line.includes("pending details"))).toBe(false);
+      await advance();
+      expect(logInfo).toHaveBeenCalledWith(
+        'shutdown pending details: restart.close.session-abort {"effects":[{"producer":"reply-turn","operation":"reply-database-release","activeCallbacks":0,"effects":1,"settling":1,"releaseRequested":0}]}',
+      );
+    } finally {
+      effect.release();
+      markers.resolve();
+      await (
+        await prepared
+      ).released;
+    }
+  });
+
+  it("keeps the ten-second report on schedule across successive Gateway close phases", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { runClose } = createGatewayCloseEntrypoints(
+      new LegacyPluginSdkResourceHost(),
+      async () => async () => {},
+      async () => {},
+    );
+    const markers = createDeferredCore();
+    const admissions = createDeferredCore();
+    const joining = createDeferredCore();
+    const closing = runClose(async () => {
+      await measureGatewayCloseStep("restart.close.session-abort", () => markers.promise);
+      joining.resolve();
+      await measureGatewayCloseStep(
+        "restart.close.session-admissions",
+        () => admissions.promise,
+        undefined,
+        () => ({ effects: [] }),
+      );
+    });
+    try {
+      await advance();
+      markers.resolve();
+      await joining.promise;
+      await advance();
+      expect(logInfo).toHaveBeenCalledWith(
+        'shutdown pending details: restart.close.session-admissions {"effects":[]}',
+      );
+    } finally {
+      markers.resolve();
+      admissions.resolve();
+      await closing;
+    }
   });
 
   it("keeps the parent ready duration when recording child spans", () => {

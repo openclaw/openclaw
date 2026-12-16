@@ -154,6 +154,7 @@ describe("operation grammar", () => {
     "config unset",
     "config unset gateway..port",
     "config unset gateway[",
+    'config unset env.vars["EXAMPLE_NAME=secret"]',
   ])("keeps malformed or sensitive paths off model fallback: %s", (input) => {
     expect(parseOperation(input)).toEqual({
       kind: "none",
@@ -182,6 +183,16 @@ describe("operation grammar", () => {
     [
       'config unset agents.defaults.models["openai/gpt-5.2"].params.fastMode',
       { kind: "config-unset", path: 'agents.defaults.models["openai/gpt-5.2"].params.fastMode' },
+      true,
+    ],
+    [
+      "config unset env.vars.EXAMPLE_NAME",
+      { kind: "config-unset", path: "env.vars.EXAMPLE_NAME" },
+      true,
+    ],
+    [
+      "config unset env.vars.EXAMPLE_API_KEY",
+      { kind: "config-unset", path: "env.vars.EXAMPLE_API_KEY" },
       true,
     ],
     ["connect telegram", { kind: "channel-setup", channel: "telegram" }, false],

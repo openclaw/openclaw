@@ -1,4 +1,3 @@
-/** Canonical debug-proxy capture header redaction. */
 import { Headers as UndiciHeaders } from "undici";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
@@ -31,8 +30,6 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("redacts a registered secret pasted into an otherwise innocuous header", () => {
-    // The name check alone would pass this through; value redaction is what
-    // keeps a leaked token out of the capture.
     registerSecretValueForRedaction("super-secret-value");
     const redacted = redactedCaptureHeaders({ "x-trace-note": "ctx super-secret-value end" });
     expect(redacted?.["x-trace-note"]).not.toContain("super-secret-value");
@@ -81,7 +78,6 @@ describe("redactedCaptureHeaders", () => {
   it("masks mixed form and JSON spellings without rewriting unrelated escapes", () => {
     const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "m +/α" });
     const ordinary = String.raw`keep %2d \u002e \/: `;
-    // An encoded plus is literal; only the source + in form data denotes a space.
     for (const reflection of ["%6d+%2B%2f%Ce%b1", String.raw`\u006d +\/\u03B1`]) {
       expect(redactCaptureText(ordinary + reflection, redactHeaderValues)).toBe(ordinary + "***");
     }
@@ -145,8 +141,6 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("flattens node's array-valued headers instead of dropping them", () => {
-    // node:http exposes repeated headers as arrays; the standalone proxy feeds
-    // those in directly.
     const redacted = redactedCaptureHeaders({
       "set-cookie": ["a=1", "b=2"],
       via: ["1.1 a", "1.1 b"],

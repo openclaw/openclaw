@@ -77,8 +77,6 @@ afterEach(() => {
 
 describe("web media loading", () => {
   beforeAll(() => {
-    // Ensure state dir is stable and not influenced by other tests that stub OPENCLAW_STATE_DIR.
-    // Also keep it outside the OpenClaw temp root so default localRoots doesn't accidentally make all state readable.
     stateDirSnapshot = captureEnv(["OPENCLAW_STATE_DIR"]);
     process.env.OPENCLAW_STATE_DIR = path.join(
       path.parse(os.tmpdir()).root,
@@ -176,7 +174,6 @@ describe("local media root guard", () => {
   ])("$name", async ({ persistent }) => {
     const file = await fs.realpath(tinyPngFile);
     const actualLstatSync = fsSync.lstatSync;
-    // Keep the fixture's real root before the Windows platform mock changes temp-path resolution.
     const realTmpRoot = resolvePreferredOpenClawTmpDir();
     let unknownInspections = 0;
 

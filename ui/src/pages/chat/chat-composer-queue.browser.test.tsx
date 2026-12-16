@@ -162,7 +162,6 @@ it.each([1, 2].flatMap((count) => [false, true].map((server) => ({ count, server
       mimeType: "text/plain",
       selectionAnnotation: { text: "x", comment: "Note", sessionKey: "main", start: 0, end: 1 },
     }));
-    // Display projection can retain labels without fetchable URLs.
     const media = attachments.map(({ fileName }) => ({ fileName }));
     const message = { role: "user", content: " \n\t", __openclaw: { media } };
     const { container } = drawQueue(null, {

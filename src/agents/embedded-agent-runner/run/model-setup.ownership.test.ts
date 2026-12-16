@@ -34,8 +34,6 @@ import {
 import { createModelOwnershipFixture as createFixture } from "./model-setup.ownership.test-support.js";
 import { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 
-// Installation is outside this composition. Selection, concrete model resolution,
-// prepared-route validation, and usage persistence use their production owners.
 vi.mock("../../harness/runtime-plugin.js", () => ({
   ensureSelectedAgentHarnessPlugin: async () => undefined,
 }));
@@ -275,8 +273,6 @@ describe("model chat and native model ownership", () => {
   );
 
   it("retains admitted account routes when projecting native model capabilities", async () => {
-    // First prove the admitted route without authored transport; then prove configured policy
-    // through the same runtime owner using a subscription-compatible authored endpoint.
     for (const authoredContextTokenCap of [undefined, 500_000]) {
       const config: OpenClawConfig = {};
       if (authoredContextTokenCap !== undefined) {
@@ -320,7 +316,6 @@ describe("model chat and native model ownership", () => {
         }),
       };
       const admitted = capturePreparedModelRuntimeCatalog(source, source);
-      // The orchestrator adds project facts without retaining the capture's object identity.
       const projected = Object.freeze({ ...admitted, projectKey: null });
       expect(projected.modelCatalog.entries).toEqual([{ ...model, nativeRuntime: "codex" }]);
       expect(projected.modelCatalog.routeVariants).toEqual([]);
@@ -654,7 +649,6 @@ describe("model chat and native model ownership", () => {
   it("rereads native ownership when the writer claim follows run admission", async () => {
     const fixture = await createFixture({}, () => ({ model: "native", auth: "native" }));
     const admission = await assertAgentHarnessRunAdmission(fixture.runParams);
-    // The lane claims the writer after admission, as the run orchestrator does.
     await patchSessionEntryCore(fixture.target, () => ({ activeWriterRunId: "claimed-writer" }));
     fixture.runParams.sessionTarget = {
       ...fixture.target,

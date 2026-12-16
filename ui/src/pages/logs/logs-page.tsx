@@ -41,7 +41,6 @@ function LogsPage() {
   const context = useApplication();
   const [status, setStatus] = createSignal(createPanelRefreshStatus(), { ownedWrite: true });
   const [file, setFile] = createSignal<string | null>(null, { ownedWrite: true });
-  // Keep chronological indexes while overwriting only the slots evicted by this receipt.
   const [slots, setSlots] = createStore<LogRow[]>([], { shallow: true });
   const [firstSlot, setFirstSlot] = createSignal(0, { ownedWrite: true });
   const entries = createMemo(() => {
@@ -115,8 +114,6 @@ function LogsPage() {
     },
     ensureInitialData: (change) => {
       const quiet = !change.identityChanged && status().hasLoaded;
-      // A same-Gateway reconnect resumes the cursor; a full window costs a busy Gateway one
-      // file read and redaction pass per reconnect.
       void loadLogs({ reset: !quiet || cursor === null, quiet }).then((current) => {
         if (current && !quiet) {
           scrollToEnd?.();
@@ -133,7 +130,6 @@ function LogsPage() {
     }
     cancelRequest();
     if (!hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null)) {
-      // The Gateway refuses logs.tail without operator.read; show that denial without the call.
       retainEntries([], true);
       setTruncated(false);
       setStatus({
@@ -165,7 +161,6 @@ function LogsPage() {
       if (!isCurrent()) {
         return false;
       }
-      // Cursors belong to one server boot and file. Finish the reset before publishing a new source.
       const sourceChanged = !resetCursor && previousFile !== null && payload.file !== previousFile;
       if (sourceChanged) {
         payload = await tail();
@@ -180,7 +175,6 @@ function LogsPage() {
       const reset = resetCursor || sourceChanged || payload.reset || previousCursor === null;
       const evicted = retainEntries(nextEntries, reset);
       nextRowId += nextEntries.length;
-      // Truncation belongs to the displayed history until a complete tail replaces it.
       setTruncated(Boolean(payload.truncated) || (!reset && truncated()) || evicted);
       cursor = payload.cursor;
       cursorBootId = bootId;

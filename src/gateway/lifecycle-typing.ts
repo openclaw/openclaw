@@ -5,7 +5,6 @@ import { createTypingCallbacks, type TypingCallbacks } from "../channels/typing.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayLifecycleTypingParams } from "./server-instance-runtime.types.js";
 
-/** Cosmetic activity only: the original command still owns all final delivery and retries. */
 export function createLifecycleTypingManager(options: {
   isAvailable: () => boolean;
   getConfig: () => OpenClawConfig;
@@ -95,7 +94,6 @@ export function createLifecycleTypingManager(options: {
             stop();
             await adapter.clearTyping?.(target);
           },
-          // Use the same configured budget as the command, not an unbounded indicator.
           maxDurationMs: resolveAgentTimeoutMs({ cfg }),
           onStartError: (error) => {
             if (controller.signal.aborted && error === controller.signal.reason) {

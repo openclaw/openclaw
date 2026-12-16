@@ -400,7 +400,6 @@ describe("Codex app-server model catalog", () => {
   });
 
   it("lists again for each account an unowned app-server switches to without notifying", async () => {
-    // Same client and account revision: only the account Codex reports changes.
     const accounts = {
       a: { account: { type: "chatgpt", email: "a@example.test" }, requiresOpenaiAuth: true },
       b: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
@@ -416,7 +415,6 @@ describe("Codex app-server model catalog", () => {
       current = account;
       await owner.load(catalogParams, undefined);
     }
-    // One listing per account change; a repeat on the same account reuses its own list.
     expect(listed).toEqual(["a", "b", "a"]);
   });
 

@@ -66,7 +66,6 @@ it("prepares setup after Doctor config repair before auto-enabling a repaired pl
           });
           const repairNote = "Completed configured plugin install repair.";
           installRepair.mockImplementationOnce(async () => {
-            // The earlier configRepair preparation succeeded but did not prepare setup.
             expect(cache.setupModules.has(`setup:${id}:${doctorSource}:no-state-operations`)).toBe(
               true,
             );

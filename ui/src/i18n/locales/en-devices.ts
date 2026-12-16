@@ -2,8 +2,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerRouteSubtitlesEnglish } from "./en-route-subtitles.ts";
 import { en } from "./en.ts";
 
-// Devices-page and pairing-dialog copy follows those lazy consumers, rather
-// than making every Control UI startup pay for controls it may never open.
 const enDevices = {
   devices: {
     readOnly: {

@@ -70,7 +70,6 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const { gateway, composer } = await openComposer(page);
       await composer.fill(prompt);
-      // Home alone stops at the wrapped visual line; the command belongs at the draft start.
       await composer.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
       await composer.pressSequentially("/loo");
 
@@ -87,7 +86,6 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       await screenshot(page, "leading-command-completed.png", composer);
 
-      // Completing inside a colon-terminated skill consumes the entire token.
       await composer.fill("Please use /wether:");
       await composer.press("Control+End");
       for (let index = 0; index < 5; index += 1) {
@@ -105,7 +103,6 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const { gateway, composer } = await openComposer(page);
       await composer.fill(prompt);
-      // Home alone stops at the wrapped visual line; the command belongs at the draft start.
       await composer.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
       await composer.pressSequentially("/goa");
       const picker = page.locator(".slash-menu[role='listbox']");

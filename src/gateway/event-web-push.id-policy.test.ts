@@ -21,24 +21,51 @@ import {
 const mocks = vi.hoisted(() => ({ subscriptions: vi.fn(), paired: vi.fn(), send: vi.fn() }));
 let authorityCompleted = createDeferred();
 
-// Membership, canonical profile roles and session visibility use their real owners.
 // mock-isolation: Select synthetic paired subscriptions and capture provider delivery.
 vi.mock("../infra/push-web.js", () => ({
-  withBoundWebPushSubscriptions: (async (_stateDir, prepare) => {
-    try {
-      return (await prepare(mocks.subscriptions(), () => {}))?.start();
-    } finally {
+  getWebPushEventBindings: (async (mayNotify) => {
+    const subscriptions: readonly BoundWebPushSubscription[] = await mocks.subscriptions();
+    if (!subscriptions.some(mayNotify)) {
       authorityCompleted.resolve();
+      return undefined;
     }
-  }) satisfies typeof import("../infra/push-web.js").withBoundWebPushSubscriptions,
-  hasBoundWebPushSubscriptions: async () => true,
+    return {
+      subscriptions,
+      withCurrent: async (prepare, start) => {
+        if (prepare) {
+          await prepare();
+        }
+        try {
+          return start(
+            (await mocks.subscriptions()).filter((current: BoundWebPushSubscription) =>
+              subscriptions.some(
+                (original) =>
+                  original.subscriptionId === current.subscriptionId &&
+                  original.userProfileId === current.userProfileId &&
+                  original.deviceId === current.deviceId,
+              ),
+            ),
+          );
+        } finally {
+          authorityCompleted.resolve();
+        }
+      },
+    };
+  }) satisfies typeof import("../infra/push-web.js").getWebPushEventBindings,
   prepareWebPushNotificationSender: async () => mocks.send,
 }));
 vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
-  withCurrentDevicePairingSnapshot: (async (_stateDir, prepare, preparePublication) => {
+  withCurrentDevicePairingSnapshot: (async (
+    _stateDir,
+    prepare,
+    preparePublication,
+    withPublication,
+  ) => {
     await preparePublication?.();
-    return prepare(mocks.paired())?.start();
+    const paired = mocks.paired();
+    const start = () => ({ value: prepare(paired)?.start() });
+    return (withPublication ? await withPublication(start) : start()).value;
   }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
 }));
 
@@ -186,7 +213,6 @@ describe("Web Push ID canonical profile policy", () => {
             ? undefined
             : () => (membership === "removed" ? undefined : principal),
         );
-        // An untargeted session event: every current member who can read the session.
         createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).handleEvent(
           "cron",
           { action: "finished", status: "error", jobId: "membership-job" },
@@ -219,7 +245,6 @@ describe("Web Push OpenClaw ID owner alerts", () => {
       const owner = ensureProfileForEmail("push-owner@example.test");
       const cfg: OpenClawConfig = { gateway: { openclawId: { enabled: true } } };
       setRuntimeConfigSnapshot(cfg);
-      // An agent filter does not apply to alerts about the claw itself.
       const ownerBrowser = {
         ...makeSubscription("owner-browser", owner.id),
         devicePreferences: { enabled: true, label: "", agentIds: ["research"] },

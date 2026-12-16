@@ -101,7 +101,6 @@ function tooltip() {
     ":scope > openclaw-tooltip",
   )!;
 }
-/** Rail pins and the Pages control in drawn order. */
 function railOrder(sidebar: Sidebar) {
   return Array.from(
     sidebar.querySelectorAll<HTMLElement>(".sidebar-rail__pin, .sidebar-rail [data-rail-more]"),
@@ -405,7 +404,6 @@ describe("personal navigation rail", () => {
       });
       const navigate = vi.fn();
       sidebar.onNavigate = navigate;
-      // Portal links load lazily, off the boot path; their directory then follows portal events.
       await vi.dynamicImportSettled();
       await waitForSolid(() =>
         expect(rail(sidebar, "portal:notes")?.querySelector("a")).not.toBeNull(),
@@ -418,7 +416,6 @@ describe("personal navigation rail", () => {
       expect(link(sidebar, "portal:notes").getAttribute("href")).toBe(
         "/portals?portal=notes&view=expanded",
       );
-      // A portal pin sits with the page pins, before the Pages ("more") control.
       expect(railOrder(sidebar)).toEqual(["route:cron", "portal:notes", "more"]);
       link(sidebar, "portal:notes").click();
       expect(navigate).toHaveBeenCalledWith("portals", { search: "?portal=notes&view=expanded" });
@@ -455,7 +452,6 @@ describe("personal navigation rail", () => {
       "portal:notes",
       "more",
     ]);
-    // The pin menu's Move up moves it between two built-in pins, like any page pin.
     await sidebar.sidebarMenus.preloadMenuRenderer();
     for (let step = 0; step < 2; step += 1) {
       rail(sidebar, "portal:notes")!.dispatchEvent(
@@ -477,7 +473,6 @@ describe("personal navigation rail", () => {
       "route:usage",
       "more",
     ]);
-    // A built-in pin dragged past the portal pin lands after it.
     const transfer = createDataTransferStub();
     drag(link(sidebar, "route:cron"), "dragstart", transfer);
     const target = rail(sidebar, "route:plugins")!;
@@ -491,7 +486,6 @@ describe("personal navigation rail", () => {
       "route:cron",
       "route:usage",
     ]);
-    // The order is the saved preference: a fresh rail draws the same order.
     const reloaded = await fixture({ sidebarEntries: [...sidebar.sidebarEntries] });
     expect(railOrder(reloaded.sidebar)).toEqual([
       "portal:notes",
@@ -500,7 +494,6 @@ describe("personal navigation rail", () => {
       "route:usage",
       "more",
     ]);
-    // Unpinned and pinned again from More, it goes where a new page pin goes: last before "more".
     rail(sidebar, "portal:notes")!.dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
     );
@@ -529,7 +522,6 @@ describe("personal navigation rail", () => {
 
   it("keeps a pin whose portal is closed and pins open portals from More", async () => {
     const { sidebar, gateway, dom } = await fixture({ sidebarEntries: ["portal:gone"] });
-    // A closed portal's pin stays reachable for unpinning and names its key.
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(link(sidebar, "portal:gone").textContent).toContain("gone"));
     gateway.publishEvent("portal.changed", {
@@ -607,7 +599,6 @@ describe("personal navigation rail", () => {
       );
     }
     expect(toggle).not.toHaveBeenCalled();
-    // A view control reopens a collapsed panel.
     await update(sidebar, { navigationCollapsed: true });
     await click(sidebar, '[data-navigation-view="online"]');
     expect(sidebar).toMatchObject({ navigationView: "online", navigationCollapsed: false });
@@ -729,7 +720,6 @@ describe("personal navigation rail", () => {
         expect(shortcut).not.toBeNull();
         shortcut!.click();
         await sidebar.updateComplete;
-        // The opened page decides whether a sidebar shows; only Home's panel collapses it.
         const home = selector === ".sidebar-footer-bar__home";
         expect(sidebar.navigationCollapsed, selector).toBe(home && !mobile);
       }
@@ -900,7 +890,6 @@ describe("personal navigation rail", () => {
     expect(describeRead).toHaveBeenCalledTimes(1);
     await seed(sidebar, [cached]);
     expect(loaded.getAttribute("aria-label")).toBe("Release notes");
-    // Once the authoritative row loads, it wins over the scoped descriptor snapshot.
     append({ key, label: "Current title", icon: "🚀" });
     await settleLitElement(sidebar);
     expect(link(sidebar, `session-rail:${key}`).getAttribute("aria-label")).toBe("Current title");
@@ -921,7 +910,6 @@ describe("personal navigation rail", () => {
       drag(source, "dragstart", transfer);
       drag(target, "dragover", transfer);
       drag(target, "drop", transfer);
-      // DOM dispatch discards the category assignment promise.
       return assignCategory.mock.results.findLast((result) => result.type === "return")!.value;
     };
     const patch = vi.spyOn(sessions.sessions, "patch");

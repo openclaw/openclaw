@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover exec approval behavior.
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -104,8 +103,6 @@ describe("parseExecApprovalRequested", () => {
 });
 
 describe("parsePluginApprovalRequested", () => {
-  // Matches the actual gateway broadcast shape: title/description/severity/pluginId
-  // are nested inside payload.request (PluginApprovalRequestPayload)
   const validPayload = {
     id: "plugin-1",
     createdAtMs: 1000,

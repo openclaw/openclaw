@@ -129,7 +129,6 @@ export function createActivityPageState(context: ApplicationContext) {
 
   function syncSessionActivity(reason: "query" | "retry" | "authority" = "query") {
     const snapshot = context.gateway.snapshot;
-    // Session-scoped operators may read sessions.list, matching the roster activity store.
     const accessLost =
       snapshot.phase === "connected" &&
       snapshot.hello !== null &&
@@ -231,7 +230,6 @@ export function createActivityPageState(context: ApplicationContext) {
     inspectorAbort = abort;
     const read = { kind: pageKind, completion: createDeferredCore() };
     inspectorRead = read;
-    // Inspection may settle after its route retires; preserve its error for an active reader.
     void read.completion.promise.catch(() => undefined);
     inspectorClient = client;
     const pageStatus = pageKind === "decisions" ? "decisionPageStatus" : "executionPageStatus";
@@ -365,7 +363,6 @@ export function createActivityPageState(context: ApplicationContext) {
   const gateway = context.gateway;
   applyGatewaySnapshot(gateway, gateway.snapshot, true);
   const stopEvents = gateway.subscribeEvents((event) => applyGatewayEvent(gateway, event));
-  // Gateway receipts retire inspector requests and session presentation before replacement reads start.
   const stopGateway = gateway.subscribe((snapshot) =>
     applyGatewaySnapshot(gateway, snapshot, false),
   );
@@ -392,7 +389,6 @@ export function createActivityPageState(context: ApplicationContext) {
       if (location && routeData) {
         presentedRoute = { location, data: routeData };
       }
-      // Receipt focus must not retry a failed inspection of the same evidence page.
       if (inspectorRequestKey(routeData) !== inspectorSelectorKey) {
         syncRunInspector(context.gateway, context.gateway.snapshot);
       }

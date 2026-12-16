@@ -83,9 +83,7 @@ export async function renameForumTopicTelegram(
 
 type TelegramCreateForumTopicOpts = TelegramApiCallOpts &
   Pick<TelegramMessageActionOpts, "assertPlatformSendAuthorized"> & {
-    /** Icon color for the topic (must be one of 0x6FB9F0, 0xFFD67E, 0xCB86DB, 0x8EEE98, 0xFF93B2, 0xFB6F5F). */
     iconColor?: TelegramCreateForumTopicParams["icon_color"];
-    /** Custom emoji ID for the topic icon. */
     iconCustomEmojiId?: string;
   };
 
@@ -95,7 +93,6 @@ type TelegramCreateForumTopicResult = {
   chatId: string;
 };
 
-/** Requires the bot's can_manage_topics permission. */
 export async function createForumTopicTelegram(
   chatId: string,
   name: string,
@@ -114,7 +111,6 @@ export async function createForumTopicTelegram(
     { ...opts, assertPlatformSendAuthorized },
     async (context): Promise<TelegramCreateForumTopicResult> => {
       const { cfg, account, api, ownerAgentId } = context;
-      // Creating a topic always targets the base chat and retains raw Bot API errors.
       const { chatId: normalizedChatId, request: requestWithDiag } = await prepareTelegramOutbound({
         to: chatId,
         context,

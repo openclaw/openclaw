@@ -269,7 +269,6 @@ suite.define(() => {
         await polledVisible(details).toBe(true);
         await polledVisible(progress).toBe(true);
         const waitForLayoutToSettle = async (surface: Locator) => {
-          // Surface motion and the desktop/mobile conversation reservation settle separately.
           await expect
             .poll(() =>
               surface.evaluate((panel) => {
@@ -308,7 +307,6 @@ suite.define(() => {
           "/workspace/openclaw/session-details",
         );
         expect(await details.locator('[data-details-group="context"]').count()).toBe(0);
-        // A dock is nonmodal: composing, including Escape, must not close it.
         await composer.click();
         await page.keyboard.press("Escape");
         expect(await details.isVisible()).toBe(true);
@@ -317,7 +315,6 @@ suite.define(() => {
         await trigger.focus();
         await trigger.press("Enter");
         await polledAttribute(details, "role").toBe("dialog");
-        // Desktop Details is nonmodal; verify Tab between its native sections.
         await details.locator('[data-details-group="people"] > summary').focus();
         await page.keyboard.press("Tab");
         await expect
@@ -376,7 +373,6 @@ suite.define(() => {
         await page.getByRole("button", { name: "Undo", exact: true }).click();
         await expect.poll(showSetting).not.toBe(false);
         await polledCount(progress).toBe(1);
-        // The toast is outside Details; Undo restores the setting without reopening it.
         expect(await trigger.getAttribute("aria-expanded")).toBe("false");
         await trigger.click();
         await polledVisible(progress).toBe(true);

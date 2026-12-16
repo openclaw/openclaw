@@ -28,7 +28,6 @@ import {
   retargetReplySourceForExecution,
 } from "./reply-source-binding.js";
 
-/** Runs a prepared reply turn after session, prompt, queue, and policy state are resolved. */
 export async function runPreparedReply(
   inputParams: RunPreparedReplyParams,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
@@ -42,7 +41,6 @@ export async function runPreparedReply(
   );
 }
 
-// Attribute acquisitions before preparation; the admitted runner adds its run ID.
 async function runPreparedReplyWithOwner(
   inputParams: RunPreparedReplyParams,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
@@ -80,7 +78,6 @@ async function runPreparedReplyWithOwner(
           agentId: dispatchRuntime.agentId,
           agentDir: dispatchRuntime.agentDir,
           allowGatewaySubagentBinding: true,
-          // Inventory is agent-owned; context.workspaceDir remains the execution boundary.
           workspaceDir: dispatchRuntime.workspaceDir,
           preserveWorkspaceDirOnRefresh: false,
           runtimePluginSelections: [
@@ -104,7 +101,6 @@ async function runPreparedReplyWithOwner(
       if (!(error instanceof PreparedModelRuntimePublicationSupersededError)) {
         throw error;
       }
-      // Dispatch captured a selection, not execution. Re-admit before any model/tool work starts.
       preparedRuntime = await runOutsidePreparedModelRuntimePluginGenerationScope(() =>
         runOutsidePluginRuntimeGenerationScope(() => acquireRuntime()),
       );

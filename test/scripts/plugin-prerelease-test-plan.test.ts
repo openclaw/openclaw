@@ -558,7 +558,8 @@ export const createExtensionTestShards = () => [{
     expect(evaluate(exclusions.env.NODE_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
     expect(evaluate(exclusions.env.EXTENSION_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
     const extensionJob = workflow.jobs["plugin-prerelease-extension-shard"];
-    expect(extensionJob.strategy).toMatchObject({ "max-parallel": 12, "fail-fast": false });
+    expect(extensionJob.strategy).toMatchObject({ "fail-fast": false });
+    expect(evaluate(extensionJob.strategy["max-parallel"])).toBe(12);
     expect(
       extensionJob.steps.find((step: WorkflowStep) => step.name === "Run extension shard").env,
     ).toMatchObject({

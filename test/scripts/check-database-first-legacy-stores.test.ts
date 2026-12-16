@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   collectDatabaseFirstLegacyStoreViolations,
 } from "../../scripts/check-database-first-legacy-stores.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const parser = createNativeTypeScriptParser();
 afterAll(() => parser.close());
@@ -158,6 +160,78 @@ async function collectFixtureSources(filenames: string[], roots: string[]) {
 }
 
 describe("check-database-first-legacy-stores", () => {
+  it("checks committed production changes and scans the full tree for analysis changes or unavailable diffs", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-legacy-store-diff-"));
+    try {
+      const env = {
+        ...createNestedGitEnv(),
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.test",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.test",
+      };
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+      const commit = (...files: string[]) => {
+        git("add", "--all", "--", ...files);
+        git("commit", "-qm", "fixture");
+        return git("rev-parse", "HEAD");
+      };
+      const run = (base: string) =>
+        spawnSync(
+          "node",
+          [
+            "--preserve-symlinks-main",
+            "--import",
+            "./scripts/tsx.mjs",
+            "scripts/check-database-first-legacy-stores.mts",
+            "--base",
+            base,
+          ],
+          { cwd: root, env, encoding: "utf8" },
+        );
+      const write = (file: string, destination: string) =>
+        fs.writeFile(
+          path.join(root, file),
+          `import { writeFile } from "node:fs/promises";\nawait writeFile(${JSON.stringify(destination)}, "{}");\n`,
+        );
+
+      git("init", "-q");
+      await fs.mkdir(path.join(root, "src"));
+      for (const directory of ["scripts", "node_modules"]) {
+        await fs.symlink(path.resolve(directory), path.join(root, directory), "junction");
+      }
+      await write("src/existing.ts", "sessions.json");
+      await write("src/deleted.ts", "sessions.json");
+      const base = commit("src");
+
+      await fs.rm(path.join(root, "src/deleted.ts"));
+      await write("src/change.test.ts", "sessions.json");
+      await write("src/change.ts", "events.jsonl.zst");
+      const allowed = commit("src");
+      const scopedPass = run(base);
+      expect(scopedPass.status, scopedPass.stderr).toBe(0);
+      expect(scopedPass.stdout).toContain("1 changed production files");
+
+      await write("src/change.ts", "events.jsonl");
+      const beforeInputChange = commit("src/change.ts");
+      const scopedFailure = run(allowed);
+      expect(scopedFailure.status, scopedFailure.stderr).toBe(1);
+      expect(scopedFailure.stderr).toContain("src/change.ts:2 legacy store filesystem write");
+      expect(scopedFailure.stderr).not.toContain("src/existing.ts");
+
+      await fs.writeFile(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      commit("pnpm-lock.yaml");
+      for (const fullBase of [beforeInputChange, "missing-base", ""]) {
+        const full = run(fullBase);
+        expect(full.status, full.stderr).toBe(1);
+        expect(full.stderr).toContain("src/existing.ts:2 legacy store filesystem write");
+      }
+    } finally {
+      await fs.rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("skips generated extension assets and dist bundles", async () => {
     expect(
       await collectFixtureSources(
@@ -336,6 +410,14 @@ describe("check-database-first-legacy-stores", () => {
       "allows fs copy calls reading from legacy store paths": fsPromisesCase`
         await fs.copyFile("sessions.json", "state/openclaw.sqlite.import");
       `(),
+      "flags only the exact retired trajectory events filename": sourceCase`
+        import { root } from "../infra/fs-safe.js";
+        const archive = await root(outputDir);
+        await archive.create("run/events.jsonl.zst", bytes);
+        await archive.create("run/events.jsonl", bytes);
+        await archive.create("run\\\\events.jsonl", bytes);
+        await archive.create("events.jsonl", bytes);
+      `(filesystemWriteViolations(5, 6, 7)),
       "flags legacy paths destructured from for-of tuple entries": sourceCase`
         import path from "node:path";
         import { root as fsRoot } from "openclaw/plugin-sdk/security-runtime";

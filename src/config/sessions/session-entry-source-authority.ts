@@ -29,7 +29,6 @@ import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Capture the owner once; effect predicates read its current acknowledged entry. */
 export function captureSessionEntryMetadataRead(
   scope: {
     agentId?: string;
@@ -60,13 +59,11 @@ export function captureSessionEntryMetadataRead(
   };
 }
 
-/** Retain a selected entry's authority while its predicates move into the destination writer. */
 export function captureSessionEntrySourceAssertion(params: {
   scope: { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
   readSource?: CapturedSessionEntryReadSource;
   expected: Partial<SessionEntry> | undefined;
   fields: readonly (keyof SessionEntry)[];
-  /** Borrow the selecting reader's publication lifetime instead of selecting the same row again. */
   preparedEntry?: ReturnType<typeof retainPreparedSessionEntryPredicate>;
   assertCurrent: () => void;
   assertHostCurrent?: () => void;
@@ -166,7 +163,6 @@ export function captureSessionEntrySourceAssertion(params: {
       );
       const database = { agentId: source.agentId, path: source.path, env };
       const retained = retainSessionHistoryWorkerDatabase(database);
-      // Join receipt publication before dispatch so a newer write cannot certify an older read.
       const predicate =
         params.preparedEntry ??
         retainPreparedSessionEntryPredicate({
@@ -191,7 +187,6 @@ export function captureSessionEntrySourceAssertion(params: {
         if (!active || (sharedAdmission && !admission?.isCurrent()) || !predicate.isCurrent()) {
           params.refuse();
         }
-        // Unhosted workers retain the same physical-source checks as native reads.
         if (!sharedAdmission) {
           if (![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)) {
             params.refuse();

@@ -1,4 +1,6 @@
+import path from "node:path";
 import { z } from "zod";
+import { lstatIfExists } from "../../../infra/path-existence.js";
 import {
   setRuntimeContextDataRanges,
   type RuntimeContextDataRange,
@@ -15,8 +17,8 @@ import {
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import type { SandboxContext } from "../../sandbox/types.js";
 
-/** Hidden custom transcript message that carries runtime context into model conversion. */
 export type RuntimeContextCustomMessage = {
   role: "custom";
   customType: string;
@@ -39,14 +41,11 @@ export type RuntimeContextCustomMessage = {
   timestamp: number;
 };
 
-/** Adds turn context without separating an inline prompt header from its user text. */
 export function appendCurrentInboundContext(
   context: CurrentInboundPromptContext | undefined,
   fragments: RuntimeContextFragment[],
   legacyText = fragments.map((fragment) => fragment.text).join("\n\n"),
 ): CurrentInboundPromptContext {
-  // A space joiner binds the existing context's trailing header to the user body.
-  // Later additions must precede that context in both full and resumed prompts.
   const inline = context?.promptJoiner === " ";
   const append = (text?: string) =>
     (inline ? [legacyText, text] : [text, legacyText]).filter(Boolean).join("\n\n");
@@ -85,7 +84,29 @@ export function buildCurrentInboundPrompt(params: {
   return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
 }
 
-/** Bind context to its queued user turn without changing user-authored bytes. */
+export async function appendWorkspaceDependencyNotice(
+  context: CurrentInboundPromptContext | undefined,
+  sandbox: SandboxContext | null | undefined,
+) {
+  if (
+    sandbox?.workspaceSource !== "managed-worktree" ||
+    (await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules"))) ||
+    !(await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml")))?.isFile()
+  ) {
+    return context;
+  }
+  const installCommand =
+    sandbox.docker.network === "none"
+      ? "pnpm install --offline --frozen-lockfile"
+      : "pnpm install --frozen-lockfile";
+  return appendCurrentInboundContext(context, [
+    {
+      kind: "runtime-instruction",
+      text: `At the start of this turn, dependencies are not installed in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
+    },
+  ]);
+}
+
 export function attachSteeringRuntimeContext(
   message: AgentMessage,
   context: CurrentInboundPromptContext | undefined,
@@ -103,8 +124,6 @@ export function attachSteeringRuntimeContext(
   if (!runtimeContext) {
     return;
   }
-  // The enumerable symbol survives in-memory message copies but never enters
-  // transcript JSON or provider payloads. Queue cancellation stays atomic.
   for (const target of [runtimeContext, message]) {
     Object.defineProperty(target, STEERING_RUNTIME_CONTEXT, {
       configurable: true,
@@ -114,7 +133,6 @@ export function attachSteeringRuntimeContext(
   }
 }
 
-/** Materialize an attached carrier immediately before its owning user turn. */
 export function materializeSteeringRuntimeContext(messages: AgentMessage[]): AgentMessage[] {
   if (!messages.some((message) => Reflect.get(message, STEERING_RUNTIME_CONTEXT))) {
     return messages;
@@ -130,14 +148,12 @@ export function materializeSteeringRuntimeContext(messages: AgentMessage[]): Age
   return projected;
 }
 
-/** Returns the carrier bound to this queued user turn. */
 export function getSteeringRuntimeContext(
   message: AgentMessage,
 ): RuntimeContextCustomMessage | undefined {
   return Reflect.get(message, STEERING_RUNTIME_CONTEXT);
 }
 
-/** Selects explicit producer context without interpreting any prompt text as provenance. */
 export function resolveRuntimeContextPromptParts(params: {
   effectivePrompt: string;
   transcriptPrompt?: string;
@@ -206,7 +222,6 @@ const systemUpdateDetailsSchema = z.object({
     .optional(),
 });
 
-/** Preserve shipped system-update rows as operator messages on every replay. */
 export function projectSystemUpdateMessage(message: AgentMessage): AgentMessage | undefined {
   if (message.role !== "custom" || !isOpenClawSystemUpdateMessage(message)) {
     return undefined;

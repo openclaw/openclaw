@@ -94,9 +94,7 @@ it.skipIf(process.platform === "win32")(
       if (Number.isInteger(descendantPid) && descendantPid > 0) {
         try {
           process.kill(descendantPid, "SIGKILL");
-        } catch {
-          /* Already retired. */
-        }
+        } catch {}
       }
     }
   },

@@ -1,11 +1,11 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { raceWithTimeout } from "@openclaw/retry";
-import type { ThinkLevel } from "../../auto-reply/thinking.shared.js";
+import type { ThinkingCatalogEntry, ThinkLevel } from "../../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
-import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../model-profile.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../model-runtime-aliases.js";
@@ -18,7 +18,6 @@ import { resolveCandidateAgentRuntime } from "../thinking-runtime.js";
 
 export type RunEntryCandidateRoute = { kind: "cli"; backend: string } | { kind: "embedded" };
 
-/** Select a candidate's CLI route without reinterpreting a locked harness as a backend. */
 export function resolveRunEntryCliRuntime(params: {
   config: OpenClawConfig;
   provider: string;
@@ -60,19 +59,21 @@ export function resolveRunEntryCandidateRoute(
 
 export type RunEntryThinkingInput = {
   pinnedLevel?: ThinkLevel;
-  catalog?: ModelCatalogEntry[];
-  configuredCatalog?: ModelCatalogEntry[];
+  catalog?: ThinkingCatalogEntry[];
+  configuredCatalog?: ThinkingCatalogEntry[];
   preparedModelProfile?: PreparedCandidateModelProfile;
+  selected?: { provider: string; model: string; level?: ThinkLevel; explicit: boolean };
+  runtimeSessionEntry?: Pick<SessionEntry, "agentHarnessId" | "agentRuntimeOverride">;
   loadCatalog?: (
     provider: string,
     model: string,
     agentRuntime: string,
-  ) => Promise<ModelCatalogEntry[]>;
+  ) => Promise<ThinkingCatalogEntry[]>;
 };
 
 export type RunEntryCandidatePlan = {
   runtime: string;
-  thinkingCatalog?: ModelCatalogEntry[];
+  thinkingCatalog?: ThinkingCatalogEntry[];
   thinkLevel: ThinkLevel;
   requestedThinkLevel: ThinkLevel;
   thinkingExplicit: boolean;
@@ -92,7 +93,7 @@ export function createRunEntryCandidatePlanner(params: {
 }) {
   const thinking = params.thinking;
   let previousProfile = thinking?.preparedModelProfile;
-  const loads = new Map<string, Promise<ModelCatalogEntry[]>>();
+  const loads = new Map<string, Promise<ThinkingCatalogEntry[]>>();
   return async (
     provider: string,
     model: string,
@@ -104,17 +105,24 @@ export function createRunEntryCandidatePlanner(params: {
       modelId: model,
       agentId: params.agentId,
       sessionKey: params.sessionKey,
-      sessionEntry: params.sessionEntry,
+      sessionEntry: thinking?.runtimeSessionEntry ?? params.sessionEntry,
       agentRuntime: agentHarnessRuntimeOverride,
     });
-    const configuredLevel =
-      thinking?.pinnedLevel ??
-      resolveConfiguredThinkingDefault({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        provider,
-        model,
-      });
+    const selected =
+      thinking?.selected &&
+      normalizeProviderId(provider) === normalizeProviderId(thinking.selected.provider) &&
+      model === thinking.selected.model
+        ? thinking.selected
+        : undefined;
+    const configuredLevel = selected
+      ? selected.level
+      : (thinking?.pinnedLevel ??
+        resolveConfiguredThinkingDefault({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          provider,
+          model,
+        }));
     let catalog = thinking?.catalog;
     if (
       thinking?.loadCatalog &&
@@ -176,7 +184,7 @@ export function createRunEntryCandidatePlanner(params: {
           ? configuredLevel
           : selection.level,
       requestedThinkLevel: selection.requestedLevel,
-      thinkingExplicit: configuredLevel !== undefined,
+      thinkingExplicit: selected ? selected.explicit : configuredLevel !== undefined,
       preparedModelProfile,
       ...prepareModelRunCapabilities(
         [catalog, thinking?.configuredCatalog ?? []],

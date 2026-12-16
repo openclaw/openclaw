@@ -271,7 +271,6 @@ describe("ClawHub chat recommendations", () => {
     });
     vi.mocked(context.navigate).mockClear();
 
-    // A second click before the config queue admits the first must not install twice.
     part(card, "install")!.click();
     part(card, "install")!.click();
     await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
@@ -296,7 +295,6 @@ describe("ClawHub chat recommendations", () => {
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
 
-    // The Gateway asks for a review that only the plugin page presents.
     const warned = mount(async (method) => {
       if (method === "plugins.install") {
         throw new GatewayRequestError({
@@ -373,7 +371,6 @@ describe("ClawHub chat recommendations", () => {
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.textContent).toBe("Reopen authorization");
     expect([...card.querySelectorAll(".chat-clawhub-card__actions .primary")]).toEqual([link]);
-    // A provider that needs a pasted callback still gets the interactive wizard.
     prompt.resolve({
       done: false,
       status: "running",
@@ -384,7 +381,6 @@ describe("ClawHub chat recommendations", () => {
     );
   });
 
-  // A saved pending authorization is not a live one: the card must still offer sign-in.
   it.each(["requires-authorization", "pending-authorization", "unauthenticated"] as const)(
     "offers sign-in for an installed plugin until its account is connected (%s)",
     async (unauthorized) => {
@@ -406,7 +402,6 @@ describe("ClawHub chat recommendations", () => {
         recommendation,
         "research",
       );
-      // Without the sign-in method there is nowhere to send the operator.
       await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
       expect(request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
 
@@ -566,7 +561,6 @@ describe("ClawHub chat recommendations", () => {
       part(card, "install")!.click();
       if (recovery === "install") {
         await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
-        // Another chat or the Plugins page may consume this shared retry receipt.
         const retry = pluginInstallOperations(context.gateway).progress.get(
           "install:" + recommendation.id,
         )?.retry;

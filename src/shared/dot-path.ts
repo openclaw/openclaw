@@ -15,7 +15,6 @@ function parseQuotedBracketPathSegment(value: string): unknown {
     throw new SyntaxError("Unterminated quoted path segment");
   }
 
-  // Retain the path grammar's control-character rejection and silent line separators.
   const normalized = value.replace(/\\(?:\r\n|[\s\S])|[\s\S]/g, (token, index: number) => {
     if (token.startsWith("\\")) {
       const escaped = token[1];
@@ -82,7 +81,6 @@ function findBracketPathClose(path: string, open: number): number {
   return -1;
 }
 
-/** Reads diagnostic path identity without applying object-mutation key restrictions. */
 export function tokenizeConcreteConfigPath(raw: string): ParsedConcreteConfigPath {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -160,7 +158,6 @@ export function tokenizeConcreteConfigPath(raw: string): ParsedConcreteConfigPat
   return { tokens: parts, quotedNumericSegments };
 }
 
-/** Retains quoted numeric-key provenance while rejecting unsafe object-key segments. */
 export function parseConcreteConfigPathWithProvenance(raw: string): ParsedConcreteConfigPath {
   const parsed = tokenizeConcreteConfigPath(raw);
   for (const segment of parsed.tokens) {
@@ -171,17 +168,14 @@ export function parseConcreteConfigPathWithProvenance(raw: string): ParsedConcre
   return parsed;
 }
 
-/** Parses one concrete path while keeping explicit array brackets distinct from quoted keys. */
 export function parseConcreteConfigPathTokens(raw: string): ConcreteConfigPathSegment[] {
   return parseConcreteConfigPathWithProvenance(raw).tokens;
 }
 
-/** Parses one concrete config path into the existing string-segment CLI contract. */
 export function parseConcreteConfigPath(raw: string): string[] {
   return parseConcreteConfigPathTokens(raw).map(String);
 }
 
-/** Appends one config path segment without confusing literal record keys with traversal. */
 export function appendConfigPathSegment(path: string, segment: string | number): string {
   if (typeof segment === "number") {
     return `${path}[${segment}]`;
@@ -192,7 +186,6 @@ export function appendConfigPathSegment(path: string, segment: string | number):
   return path ? `${path}.${segment}` : segment;
 }
 
-/** Formats concrete tokens, recovering array indices from their actual source containers. */
 export function formatConcreteConfigPath(
   segments: readonly ConcreteConfigPathSegment[],
   source?: unknown,
@@ -211,7 +204,6 @@ export function formatConcreteConfigPath(
   }, "");
 }
 
-/** Reads object paths, optionally restricting array keys to canonical config indexes. */
 export function readObjectPath(
   root: unknown,
   path: readonly string[],
@@ -234,7 +226,6 @@ export function readObjectPath(
   return current;
 }
 
-/** Joins path segments into their dotted-path representation. */
 export function toDotPath(segments: readonly string[]): string {
   return segments.join(".");
 }

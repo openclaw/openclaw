@@ -58,7 +58,6 @@ function endStaleWindows(options: StaleWindowOptions, cutoff: number, now: numbe
   );
 }
 
-/** End running windows whose session entry was cleared and can no longer complete them. */
 export async function repairStaleInvalidEntryWindows(params: {
   apply: boolean;
   env: NodeJS.ProcessEnv;

@@ -238,7 +238,6 @@ it("keeps session UI tools callable without native JavaScript discovery", async 
     },
   );
   expect(thread.config["features.code_mode"]).toBe(false);
-  // A model without tool_search and Code Mode receives only direct specs.
   const callable = bridge.specs.filter((spec) => spec.type === "function");
   expect(callable.map((spec) => spec.name)).toEqual(tools.map((tool) => tool.name));
   expect(callable.every((spec) => spec.deferLoading !== true)).toBe(true);

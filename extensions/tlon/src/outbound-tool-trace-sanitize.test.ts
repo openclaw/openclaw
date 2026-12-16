@@ -1,4 +1,3 @@
-// Prove sanitization through the delivery hook and actual Urbit HTTP pokes.
 import { once } from "node:events";
 import http from "node:http";
 import { text as readBody } from "node:stream/consumers";

@@ -42,9 +42,7 @@ const configWith = (ownAccounts: readonly string[], sharedAuthor = "Shared") => 
   };
 };
 
-/** The Gateway owns which agents carry their own account; this mock keeps that fact in the page. */
 async function installGitHubAccounts(page: Page) {
-  // Runs after the mock Gateway's own init script, before the app's first request.
   await page.addInitScript(() => {
     const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
     const facts = (login: string, source: string, credentialKind: string) => ({
@@ -192,7 +190,6 @@ suite.define(() => {
         await expect(agent("pr-irrigator")).toContainText("Uses the shared agent account");
         await expect(agent("pr-irrigator")).toContainText("@shared-octocat");
 
-        // A shared change reaches agents that inherit it; agents with their own account keep it.
         await gateway.setMethodResponse("config.get", configWith(["release-notes"], "New shared"));
         await button("Change shared agent account").click();
         const sharedSetup = section.locator(

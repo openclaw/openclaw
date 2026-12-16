@@ -684,6 +684,35 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertEqual(testedDestinations, destinations)
     }
 
+    func testUsageContentSwipeOpensSidebarWithoutTakingVerticalScroll() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "usage", name: "sidebar-usage"),
+            additionalArguments: ["--openclaw-usage-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let headline = app.descendants(matching: .any)["Usage.Headline"].firstMatch
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        let tabs = app.segmentedControls["Usage.Tab"]
+        let usage = tabs.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let limits = tabs.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        usage.press(forDuration: 0.1, thenDragTo: limits, withVelocity: .slow, thenHoldForDuration: 0.1)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Show"])
+        tabs.buttons["Usage"].tap()
+        XCTAssertTrue(headline.waitForExistence(timeout: 5))
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        let up = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.22))
+        start.press(forDuration: 0.1, thenDragTo: up, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertFalse(headline.isHittable)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Show"])
+
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.6))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Hide"])
+        try self.closeSidebarWithSlowDrag()
+        try self.openSidebarWithSlowEdgeDrag()
+    }
+
     func testSidebarEdgeDragPreservesPushedScreenBackGesture() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
         self.launchApp(

@@ -132,7 +132,6 @@ suite.define(() => {
       ).toBe("underline");
       await participant.hover();
 
-      // The decorative avatar link stays out of the tab order; the name link is the target.
       await trigger.focus();
       await page.keyboard.press("Tab");
       expect(await identity.evaluate((element) => document.activeElement === element)).toBe(true);
@@ -150,7 +149,6 @@ suite.define(() => {
         await activityPage.locator(`[data-activity-session="${selectedSessionKey}"]`).count(),
       ).toBe(0);
 
-      // Reopen the session with its Sessions list; Activity shows the People list.
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, selectedSessionKey));
       await expect.poll(() => ownerTitle.getAttribute("aria-label")).toBe("Owners: All owners");
       await row.waitFor({ state: "visible" });
@@ -174,7 +172,6 @@ suite.define(() => {
       await waitForActivity(page, adaPath, filterSearch);
       await expect.poll(() => activityPage.getByRole("searchbox").inputValue()).toBe("Ada");
       await expectVisible(adaIdentity);
-      // An exact missing bookmark must never broaden into another person's shared prefix.
       const missingUrl = new URL(`/activity?person=${missingId}`, suite.server.baseUrl);
       await page.goto(missingUrl.href);
       await expectVisible(missingPerson);

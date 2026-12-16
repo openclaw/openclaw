@@ -138,7 +138,7 @@ function runChangedPathsWorkflow(repo: string, base: string, env: NodeJS.Process
 }
 
 describe("run-opengrep.sh", () => {
-  it.each(["--help"])("prints complete usage without shell bootstrap code for %s", (flag) => {
+  it.each(["--help", "-h"])("prints complete usage without shell bootstrap code for %s", (flag) => {
     const repo = createTempDir("openclaw-run-opengrep-help-");
     copyRunOpengrepFiles(repo);
     const result = spawnSync("bash", ["scripts/run-opengrep.sh", flag], {

@@ -147,7 +147,6 @@ function checkNotesCoverage(
   const other: string[] = [];
   const range = recordedTarget + ".." + targetSha;
   let before = recordedTarget;
-  // Attribute the actual delta introduced on the release line, including merge resolutions.
   for (const line of git(
     "log",
     "--first-parent",

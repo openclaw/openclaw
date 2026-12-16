@@ -303,9 +303,6 @@ export async function collectRuntimeToolSchemaFindings(
           if (excludeServerNames.has(serverName) || server.auth !== "oauth") {
             continue;
           }
-          // A private database cannot isolate refresh-token rotation at the server.
-          // Discarding its replacement would strand the live owner on a spent token.
-          // This also covers refresh-capable auth profiles, not just MCP-native OAuth.
           excludeServerNames.add(serverName);
           const diagnostic: McpToolCatalogDiagnostic = {
             serverName,
@@ -335,7 +332,6 @@ export async function collectRuntimeToolSchemaFindings(
           excludeServerNames,
           safeServerNamesByServer,
         });
-        // Equivalent non-OAuth catalogs share one probe; refresh-capable profiles are deferred.
         const runtimeContext = staticMcpConfig.fingerprint;
         if (
           !bundleRuntimeByContext.has(runtimeContext) &&
@@ -430,7 +426,6 @@ export async function collectRuntimeToolSchemaFindings(
     }
     if (inspection && options.deferInspectionDisposal) {
       const resource = inspection;
-      // The deferred inspection retains the metadata that admitted its plugin callbacks.
       resources.defer(() => resource.release());
       const deferredResources = resources.move();
       let disposalDeferred = false;

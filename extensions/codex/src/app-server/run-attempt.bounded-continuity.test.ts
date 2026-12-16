@@ -204,8 +204,6 @@ describe("Codex bounded assistant continuity", () => {
 
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {
     const { params, manager } = await createHistory();
-    // This user turn alone passes the shared 16 MiB history guard; tool-body omission cannot
-    // make it fit.
     manager.appendMessage(
       userMessage("Explain the synthetic migration plan." + "x".repeat(16 * 1024 * 1024), 1),
     );
@@ -240,7 +238,6 @@ describe("Codex bounded assistant continuity", () => {
         web_search: "disabled",
       }),
     });
-    // Continuity owns logical attempt time while real worker preparation completes.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const harness = createStartedThreadHarness();
     const run = runCodexAppServerAttempt(params);
@@ -292,8 +289,6 @@ describe("Codex bounded assistant continuity", () => {
     await run.waitForTurnAccepted();
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
-    // The first build fixes thread instructions; a new-thread continuity projection
-    // rebuilds only turn input after the actual startup lifecycle is known.
     expect(beforePromptBuild).toHaveBeenCalledTimes(2);
     const [hookInput, hookContext] = mockCall(beforePromptBuild, "before_prompt_build");
     const firstHookInput = requireRecord(hookInput, "hook input");
@@ -329,8 +324,6 @@ describe("Codex bounded assistant continuity", () => {
     const pluginSystemContexts = `${wrappedPluginSystemContext("pre system")}\n\n${wrappedPluginSystemContext("post system")}`;
     const developerInstructions = requestParams(harness, "thread/start").developerInstructions;
     assert(typeof developerInstructions === "string");
-    // Plugin system context rides after the immutable thread policy, which can carry more
-    // than the hook's system prompt; each part is applied once.
     expect(developerInstructions.split("custom codex system")).toHaveLength(2);
     expect(developerInstructions.split(pluginSystemContexts)).toHaveLength(2);
     expect(developerInstructions.indexOf("custom codex system")).toBeLessThan(

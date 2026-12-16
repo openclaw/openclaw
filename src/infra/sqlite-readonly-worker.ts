@@ -65,8 +65,6 @@ export function resolveSqliteInspectionBudget(
   pathname: string,
   sizeBytes: number | bigint | undefined,
 ): { timeoutMs: number; size: string } {
-  // Copy reads source and writes private files; comparison reads both again.
-  // Leave tenfold headroom below the cloud-storage rate for old, slow disks.
   const timeoutMs = resolveTimerTimeoutMs(
     SQLITE_INSPECTION_TIMEOUT_MS +
       Math.ceil(
@@ -90,7 +88,6 @@ export function resolveSqliteInspectionBudget(
   return { timeoutMs, size };
 }
 
-/** Sum serial SQLite inspection budgets without overflowing Node timers. */
 export function resolveAggregateSqliteInspectionTimeoutMs(
   operation: string,
   databases: readonly { path: string; sizeBytes: bigint | undefined }[],
@@ -127,13 +124,10 @@ export function readSqliteInspectionBudget(
         }
       }
     }
-  } catch {
-    // Let the child report the source error with its normal diagnostics.
-  }
+  } catch {}
   return resolveSqliteInspectionBudget(operation, pathname, sizeBytes);
 }
 
-/** Runtime preparation reads file sizes without blocking the Gateway thread. */
 export async function readSqliteInspectionBudgetAsync(
   operation: string,
   pathname: string,
@@ -151,9 +145,7 @@ export async function readSqliteInspectionBudgetAsync(
         }
       }
     }
-  } catch {
-    // Let the child report the source error with its normal diagnostics.
-  }
+  } catch {}
   return resolveSqliteInspectionBudget(operation, pathname, sizeBytes);
 }
 
@@ -183,12 +175,10 @@ export async function withSqliteReadOnlyWorkerScope<T>(
   }
 }
 
-/** A retained startup inspection is cancelled by its Gateway, not by its foreground wait. */
 export function isSqliteInspectionDeadlineOwnedByCaller(): boolean {
   return readOnlyWorkerScope.getStore()?.deadlineOwnedByCaller === true;
 }
 
-/** Bind a one-shot inspection to the active scope's cancellation and close join. */
 export function runScopedSqliteInspection<T>(
   signal: AbortSignal | undefined,
   inspect: (signal: AbortSignal | undefined) => Promise<T>,
@@ -231,12 +221,10 @@ function sqliteReadOnlyWorkerArgv(args: string[]) {
   };
 }
 
-/** Capture launch facts before awaiting another session's retirement. */
 export function captureSqliteReadOnlyWorkerLaunch(
   env?: NodeJS.ProcessEnv,
   source?: SqliteAuthProfileReadOptions["source"],
 ): SqliteReadOnlyWorkerLaunch {
-  // Read requests use the Gateway broker; staging sessions retain native close custody.
   const broker = source === undefined ? undefined : getSpawnBroker();
   return {
     runtimeGeneration: captureRuntimeWorkerSource(
@@ -244,7 +232,6 @@ export function captureSqliteReadOnlyWorkerLaunch(
     ).runtimeGeneration,
     env: {
       ...withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv(env)),
-      // Auth readers pin this default explicitly; equivalent roots share one child.
       OPENCLAW_STATE_DIR: resolveStateDir(env),
     },
     cwd: tryProcessCwd() ?? tmpdir(),
@@ -260,7 +247,6 @@ export function createScopedSqliteReadOnlyWorker(
   },
 ): ReturnType<typeof createSqliteReadOnlyWorkerSession> {
   const workerUrl = resolveRuntimeProcessEntrypointUrl("sqliteReadOnly");
-  // Launch facts are captured before any asynchronous process admission.
   return runInDetachedAsyncContext(() =>
     createSqliteReadOnlyWorkerSession({
       ...launch,
@@ -274,7 +260,6 @@ export function createScopedSqliteReadOnlyWorker(
       ],
       requestArgs: sqliteReadOnlyWorkerRequestArgs,
       readBudget: (pathname) => readSqliteInspectionBudgetAsync("read-only snapshot", pathname),
-      // Detached staging ownership retains its own budget inside caller-owned inspection scopes.
       deadlineOwnedByCaller:
         launch.retainLifetime === false ? () => false : isSqliteInspectionDeadlineOwnedByCaller,
       timeoutError: (pathname, timeoutMs, size) =>
@@ -357,9 +342,6 @@ export function runSqliteReadOnlyWorker(
       return runSqliteReadOnlyWorkerOnce(pathname, options);
     }
     const scopedOptions = { ...options, signal };
-    // Native backups can stall with persistent IPC on Node 26. Only artifact-
-    // preserving raw sync reads reuse a child; backups and concurrent readers
-    // stay one-shot, preserving POSIX source-lock isolation.
     const useScopedWorker = options.mode === "sync" && !scope.busy;
     if (useScopedWorker) {
       scope.busy = true;
@@ -393,7 +375,6 @@ export function closeSqliteReadOnlyWorkersForBroker(broker: SpawnBrokerHost): Pr
   return sqliteReadOnlyWorkerPool.closeBroker(broker);
 }
 
-/** Installation maintenance has no database path or database-size budget. */
 export async function reclaimAbandonedSqliteSnapshots(
   signal: AbortSignal,
 ): Promise<SqliteSnapshotReclamation> {
@@ -426,7 +407,6 @@ export function runSqliteReadOnlyWorkerOnce(
   },
 ): Promise<SqliteReadOnlyWorkerValue> {
   if (options.mode === "auth-profile-rows" || options.mode === "operation") {
-    // Requests without a lexical scope share the same bounded process owner.
     return sqliteReadOnlyWorkerPool.run(
       pathname,
       options,
@@ -500,7 +480,6 @@ export function runOneShotSqliteInspection<T>(
           encoding: "utf8",
           windowsHide: true,
           env,
-          // Inheriting the current directory avoids a redundant chdir that can fail under sudo -u.
           ...(cwd === tryProcessCwd() ? {} : { cwd }),
           maxBuffer: SQLITE_READONLY_WORKER_MAX_BUFFER,
           timeout: params.deadlineOwnedByCaller ? undefined : timeoutMs,
@@ -533,7 +512,6 @@ export function runOneShotSqliteInspection<T>(
         }
       };
       stop = abort;
-      // Retain snapshot and generation custody through diagnosis and result publication.
       const finishClose = async () => {
         nativeClosed = true;
         try {
@@ -622,7 +600,6 @@ export function runSqliteReadOnlyWorkerSync(
   if (runtimeFailure) {
     throw runtimeFailure;
   }
-  // A spawnSync error does not carry a readable result; Node may not have created its pipes.
   const output: SqliteReadOnlyWorkerOutput = result.error
     ? {
         kind: "launch-failed",

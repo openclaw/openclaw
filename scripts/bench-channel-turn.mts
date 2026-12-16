@@ -1,4 +1,3 @@
-// Build the QA channel first: OPENCLAW_BUILD_PRIVATE_QA=1 pnpm build:runtime
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -70,8 +69,6 @@ if (values["tool-invocations"]) {
   await measureToolInvocations();
   process.exit(0);
 }
-// A seeded catalog followed by a fresh session per turn exercises MCP materialization.
-// -1 holds tools/list forever; 3000 is the slow-server control. No timeout override.
 const mcpListDelayMs =
   values["mcp-list-delay-ms"] === undefined ? undefined : Number(values["mcp-list-delay-ms"]);
 if (
@@ -131,7 +128,6 @@ if (!Number.isSafeInteger(toolArgsChars) || toolArgsChars < 0) {
   console.error("--tool-args-chars must be a non-negative integer");
   process.exit(2);
 }
-// Brace-dense TypeScript, like a coding agent writing a source file.
 const toolCallSource = readFileSync(new URL(import.meta.url), "utf8");
 const toolCallContent = toolCallSource
   .repeat(Math.ceil(toolArgsChars / toolCallSource.length))
@@ -279,13 +275,11 @@ try {
   });
   const mockProvider = cfg.models?.providers?.openai;
   if (toolArgsChars > 0 && mockProvider) {
-    // Malformed tool-call argument repair wraps Chat Completions streams, not Responses.
     mockProvider.api = "openai-completions";
     for (const model of mockProvider.models) {
       model.api = "openai-completions";
     }
     cfg.models = { ...cfg.models, providers: { "mock-completions": mockProvider } };
-    // One session per turn keeps large tool-call histories below the context window.
     cfg.session = { dmScope: "per-peer" };
   }
   cfg.agents = {
@@ -433,7 +427,6 @@ try {
     });
     const finalOutboundMs = Date.now() - start;
     const firstOutboundMs = await firstOutbound;
-    // Exact completion follows dispatch, preview cleanup and receipt settlement.
     const deadline = Date.now() + 180000;
     while (!state.hasCompletedInboundEvent("default", inboundCursor)) {
       if (gateway.exitCode !== null || gateway.signalCode !== null) {
@@ -523,7 +516,6 @@ try {
   process.off("SIGTERM", onSigterm);
 }
 
-/** Measures custody and progress through the real wrapper, harness and subscription handler. */
 async function measureToolInvocations() {
   const integerOption = (
     name:
@@ -552,7 +544,6 @@ async function measureToolInvocations() {
   if (!gcLog || !process.execArgv.includes("--trace-gc-nvp")) {
     throw new Error("--tool-invocations requires --trace-gc-nvp and --tool-gc-log <stdout-log>");
   }
-  // Source imports and fixture construction are deliberately outside all sampling windows.
   const [
     { Session },
     { Type },
@@ -633,7 +624,6 @@ async function measureToolInvocations() {
     description: "Emit synthetic progress for allocation measurement.",
     parameters: Type.Object({}, { additionalProperties: true }),
     async execute(toolCallId, args) {
-      // Real tools may mutate their inputs; snapshots must neither alias nor freeze them.
       mutationOf(args).executor = true;
       for (let index = 0; index < progressEvents; index++) {
         handleToolExecutionUpdate(ctx, {
@@ -737,7 +727,6 @@ async function measureToolInvocations() {
     argumentClones = 0;
     const startFile = values["tool-start-file"];
     if (samplePhase === "warm-0" && startFile) {
-      // Release both prepared processes with the same future capture timestamp.
       writeFileSync(`${startFile}.${process.pid}.ready`, "ready");
       const deadline = Date.now() + 120000;
       while (!existsSync(startFile)) {
@@ -791,7 +780,6 @@ async function measureToolInvocations() {
           overCadenceCalls += 1;
         }
       }
-      // Keep both sides at the same offered rate and drain observer callbacks naturally.
       await delay(Math.max(0, windowStart + count * cadenceMs - performance.now()));
       await immediate();
     } finally {
@@ -842,7 +830,6 @@ async function measureToolInvocations() {
     };
   };
   try {
-    // Identify the main isolate once; this forced collection is outside every capture.
     writeGatewayGcTraceMarker("identify-start");
     globalThis.gc();
     writeGatewayGcTraceMarker("identify-stop");

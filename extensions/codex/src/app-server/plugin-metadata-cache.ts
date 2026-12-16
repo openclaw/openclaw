@@ -1,10 +1,5 @@
 import type { v2 } from "./protocol.js";
 
-// Matches the sibling app-inventory cache window: upstream refreshes its remote
-// catalog in the background, so settled negatives must expire rather than deny
-// a configured plugin for the whole process lifetime. The window is measured on
-// elapsed time (performance.now) because the cache is process-local and the
-// TTL should track real freshness, not the host wall clock.
 const CODEX_PLUGIN_METADATA_CACHE_TTL_MS = 60 * 60 * 1_000;
 
 export type CodexPluginMetadataQueryKind = "curated-global" | "installed";
@@ -35,12 +30,6 @@ type LoadCodexPluginMetadataParams<QueryKind extends CodexPluginMetadataQueryKin
   requestParams: CodexPluginMetadataRequestParams<QueryKind>;
   catalogScope?: string;
   request: CodexPluginMetadataRequest<QueryKind>;
-  /**
-   * Guards against fail-open responses: upstream plugin/list only warns when a
-   * remote catalog fetch fails with omitted marketplaceKinds, returning local
-   * marketplaces with empty marketplaceLoadErrors. Such a snapshot must not
-   * settle for the process lifetime, or configured plugins never recover.
-   */
   cacheable?: (response: CodexPluginMetadataResponse<QueryKind>) => boolean;
 };
 
@@ -73,11 +62,9 @@ export class CodexPluginMetadataCache {
       this.entries.delete(entryKey);
       return undefined;
     }
-    // The entry key binds the runtime, query kind, and installed request scope.
     return entry.response as CodexPluginMetadataResponse<QueryKind>;
   }
 
-  /** Returns a fresh snapshot or coalesces one catalog or installed-plugin request. */
   async load<QueryKind extends CodexPluginMetadataQueryKind>(
     params: LoadCodexPluginMetadataParams<QueryKind>,
   ): Promise<CodexPluginMetadataResponse<QueryKind>> {
@@ -106,8 +93,6 @@ export class CodexPluginMetadataCache {
         params.queryKind === "installed" ? "plugin/installed" : "plugin/list"
       ) as CodexPluginMetadataMethod<QueryKind>;
       const response = await params.request(method, params.requestParams);
-      // Invalidation during a load is best effort: a late snapshot may survive
-      // until the next invalidation or TTL expiry. This cache grants no authority.
       if (response.marketplaceLoadErrors.length === 0 && (params.cacheable?.(response) ?? true)) {
         this.entries.set(entryKey, {
           appCacheKey: params.appCacheKey,
@@ -149,7 +134,6 @@ function buildMetadataCacheEntryKey(
   requestParams?: v2.PluginListParams | v2.PluginInstalledParams,
   catalogScope?: string,
 ): string {
-  // Workspace roots, catalog kinds, and install suggestions each scope discovery.
   const names =
     queryKind === "installed"
       ? (requestParams as v2.PluginInstalledParams | undefined)?.installSuggestionPluginNames

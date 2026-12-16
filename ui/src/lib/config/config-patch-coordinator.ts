@@ -18,8 +18,6 @@ export function createConfigPatchCoordinator(options: {
   scheduleAutoSave: () => void;
 }) {
   const { state } = options;
-  // Recovery belongs to the rejected operation, not the unchanged whole-form
-  // draft. The write owner clears it when that connection or intent is retired.
   let failedPatch: (() => ConfigPatchBuildResult) | null = null;
   const queue = (
     resolveOptions: () => ConfigPatchBuildResult,
@@ -28,7 +26,6 @@ export function createConfigPatchCoordinator(options: {
     options.appliedRefresh.cancel();
     return options
       .dispatch(async (onSubmitted) => {
-        // A drained autosave can start its own refresh while this patch waits.
         options.appliedRefresh.cancel();
         const client = state.client;
         const epoch = currentConfigConnectionEpoch(state);

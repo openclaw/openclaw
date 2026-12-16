@@ -3,7 +3,6 @@ type BrowserEvaluateOptions = {
   timeoutMs: number;
 };
 
-/** Serialized by Playwright; this body only runs in the browser. */
 export function evaluateBrowserFunction(
   ...args: [options: BrowserEvaluateOptions] | [element: Element, options: BrowserEvaluateOptions]
 ): unknown {
@@ -53,13 +52,11 @@ export type BrowserWaitPredicateState = {
   settled?: { kind: "value"; value: unknown } | { error: unknown; kind: "error" };
 };
 
-/** Serialized by Playwright; state stays in the original browser document. */
 export function evaluateBrowserWaitPredicate(state: BrowserWaitPredicateState): boolean {
   if (state.document !== globalThis.document) {
     throw new Error("Wait predicate document changed");
   }
   if (!state.predicate) {
-    // Global evaluation preserves the page function's ordinary `this` binding.
     // eslint-disable-next-line no-eval -- caller JavaScript executes only in the browser
     const candidate: unknown = globalThis.eval(`(${state.source})`);
     if (typeof candidate !== "function") {

@@ -132,15 +132,12 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
           }
         } else if (body.includes(grandchildTask)) {
           record("grandchild");
-          // The provider is the only substituted boundary. Keep the descendant alive
-          // until both public spawn receipts and the idle parent are observed.
           grandchildStarted.resolve(response);
         } else {
           record("unexpected");
           reply(response, "NO_REPLY");
         }
       };
-      // Attach rejection handlers before the model can report an unsuccessful spawn.
       const receipts = Promise.all([childAccepted.promise, grandchildAccepted.promise]);
       void receipts.catch(() => undefined);
       const initialRunId = "participation-native-parent";
@@ -271,7 +268,6 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
           );
           expect(JSON.stringify(history.messages)).not.toContain(privateResult);
         }
-        // A same-socket RPC fences prior event delivery before the negative disclosure check.
         await invited.request(
           "chat.history",
           { agentId: "main", sessionKey: parent.key },

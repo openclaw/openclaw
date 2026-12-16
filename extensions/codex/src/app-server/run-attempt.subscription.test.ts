@@ -110,7 +110,6 @@ describe("Codex attempt subscription recovery", () => {
   });
 
   it("revokes native submission custody when an unstamped parent session is replaced", async () => {
-    // Worker preparation must not race this authority check's execution deadline.
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const params = sessionParams("unstamped-parent");
     const target = {
@@ -313,7 +312,6 @@ describe("Codex attempt subscription recovery", () => {
                   });
                 } else if (revoked === "expired") {
                   resources.state.nativeSettlementExpired = true;
-                  // No optional retention may enter a lease or durable row read.
                   vi.spyOn(
                     prompt.context.runtime.connection.bindingStore,
                     "withLease",
@@ -432,9 +430,6 @@ describe("Codex attempt subscription recovery", () => {
           await rowWaiting.promise;
           const authority = resources.nativeProcessAuthority!;
           expect(authority.hasCurrentProcesses(harness.client, threadId)).toBe(false);
-          // Native inventory arrives while foreground row admission is waiting.
-          // Its real owner must survive that reader's failure and publish under
-          // fresh cleanup admission, without replaying a started publication.
           const confirm = authority.prepareBackgroundCommands(
             harness.client,
             { threadId, turnId: "turn-1" },

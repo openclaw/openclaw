@@ -186,7 +186,6 @@ it.each([
 it("skips HTTP-blocked ports before Linux permission fallback", async () => {
   host.range = "1 1711";
   host.rejectPort.mockReturnValue("EPERM");
-  // Select the first safe shard so +7 first hits Fetch-blocked port 1719.
   await withEnvAsync({ VITEST_WORKER_ID: String(64 - (process.pid % 64)) }, async () => {
     const port = await allocate([0, 7], true);
     expect(port).toBe(1728);

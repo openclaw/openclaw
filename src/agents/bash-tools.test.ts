@@ -385,7 +385,6 @@ describe("background completion notifications", () => {
 
   it.each([
     { name: "defaults to notifying a chat provider", chat: true, emits: true },
-    // Dashboard and API sessions have no chat provider; silent success still wakes them.
     { name: "defaults to notifying a non-chat session", chat: false, emits: true },
     {
       name: "honors an explicit silent override",

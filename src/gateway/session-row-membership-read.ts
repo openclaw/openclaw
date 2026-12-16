@@ -28,7 +28,6 @@ import { readSessionRowEntry as readStoredSessionRowEntry } from "./session-row-
 import * as records from "./session-row-projection-record.js";
 import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 
-/** Inodes can be reused after deletion; aliases share only the same file generation. */
 function findStoreGeneration(
   stores: ReadonlyMap<string, records.SessionRowStore>,
   storePath: string,
@@ -40,7 +39,6 @@ function findStoreGeneration(
   return previous && matches(previous) ? previous : [...stores.values()].find(matches);
 }
 
-/** Reconciliation outlives display residency; exact reads consume bounded, fixed key batches. */
 export function createSessionRowFactsReadiness(
   rows: ReadonlyMap<string, records.Row>,
   owner: () => Parameters<typeof withReadySessionRows>[0],
@@ -67,7 +65,6 @@ export function createSessionRowFactsReadiness(
   return {
     track,
     invalidate(row: records.Row, domain: true | "category") {
-      // A category-only publication cannot downgrade unresolved structural facts.
       const next = row.unresolvedDatabaseFacts === true ? true : domain;
       row.unresolvedDatabaseFacts = next;
       if (rows.has(records.identity(row))) {
@@ -94,7 +91,6 @@ export function createSessionRowFactsReadiness(
       return change;
     },
     needsPreparation: () => categories.size > 0,
-    /** Prepare the categories pending at this call; later ones wait for the next caller. */
     async prepare(this: void) {
       const pending = [...categories];
       for (let start = 0; start < pending.length; start += MAX_SESSION_ROW_FACTS_KEYS) {
@@ -120,7 +116,6 @@ export function createSessionRowFactsReadiness(
   };
 }
 
-/** Readiness and synchronous sharing selection share the resident row owner's lifetime. */
 export function createSessionRowMembershipReadAccess(params: {
   membership: ReturnType<typeof createSessionMembershipProjection>;
   runInOwner: <T>(read: () => T) => T;
@@ -139,7 +134,6 @@ export function createSessionRowMembershipReadAccess(params: {
   const needsMembershipPreparation = () =>
     params.isActive() &&
     (params.topologyDirty() || membership.needsPreparation || params.needsRowFactsPreparation());
-  /** Await the current topology and membership reads once; later changes reach the next read. */
   async function prepareMembershipFacts() {
     if (params.isActive() && params.topologyDirty()) {
       await params.runInOwner(params.topology);
@@ -189,7 +183,6 @@ export function createSessionRowMembershipReadAccess(params: {
       if (!row) {
         throw new Error("Session store changed while preparing authorization");
       }
-      // Memory rows retain actor custody and never describe a physical database source.
       if (isIncognitoSessionKey(row.key)) {
         return undefined;
       }
@@ -213,14 +206,12 @@ export function createSessionRowMembershipReadAccess(params: {
     },
     needsMembershipPreparation,
     sessionGroupTargets() {
-      // Serve published membership; invalidations during this request reach the next one.
       if (!params.isActive() || params.topologyDirty()) {
         throw new Error("Session group membership changed; prepare current facts before reading");
       }
       return membership.groupTargets();
     },
     sharingTarget,
-    /** Refresh uncertainty fences effects but does not retire a shared session resource. */
     sharingTargetState(query: records.Lookup) {
       if (!params.isActive() || isIncognitoSessionKey(query.key)) {
         return { status: "missing" as const };
@@ -246,7 +237,6 @@ export function createSessionRowMembershipReadAccess(params: {
   };
 }
 
-/** Replacements retire their grants before new committed sharing metadata becomes visible. */
 export function createSessionRowEntryReadAccess(
   membership: ReturnType<typeof createSessionMembershipProjection>,
 ) {
@@ -307,7 +297,6 @@ export function createSessionRowEntryReadAccess(
             await prepareCombinedSessionStoreForGatewayAsync(cfg, options, [
               ...new Set([...listAgentIds(cfg), ...[...rows.values()].map((row) => row.agentId)]),
             ]);
-          // Pin sources and resident entries before a worker wait can invalidate their rows.
           const captures = preparedStore.reads.flatMap(({ storeTarget: physical }) => {
             const file = readDatabasePathIdentitySync(physical.storePath);
             if (!file.key.startsWith("file:")) {
@@ -381,7 +370,6 @@ export function createSessionRowEntryReadAccess(
                   entries.set(target.storePath, capturedEntries);
                 }
               }
-              // Reject replaced sources before publishing their rows and sharing metadata.
               for (const [index, { target, file }] of captures.entries()) {
                 owners[index]!.assertCurrent();
                 assertExistingDatabaseIdentity(target.storePath, file.key, file.birthtime);

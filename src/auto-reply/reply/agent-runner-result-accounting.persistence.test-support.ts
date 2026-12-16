@@ -379,7 +379,6 @@ export function observeCompletionCommands(
                   const result = worker.execute(command, commandOptions);
                   const lostReplyError = options.lostReplyError;
                   if (lostReplyError && command.type !== "session.actor.read") {
-                    // Lose only the response after the real worker has completed its write.
                     return result.then(() => {
                       throw lostReplyError;
                     });

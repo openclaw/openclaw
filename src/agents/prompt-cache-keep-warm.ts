@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
@@ -29,7 +30,13 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  isCompletionReportInputProvenance,
+  isHostGeneratedInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
@@ -43,6 +50,7 @@ import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retent
 import { resolveFastModeState } from "./fast-mode.js";
 import { matchesIdleCompactionHistory } from "./prompt-cache-idle-compaction.js";
 import {
+  clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
   promptCacheKeepWarmCandidateKey as candidateKey,
@@ -54,9 +62,11 @@ import {
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
+  isSteeredTurnInput,
   prepareSessionFork,
   readSessionForkPin,
   readSessionForkTurn,
+  readTrailingToolBatch,
   resolveSessionForkModel,
   runSessionFork,
 } from "./session-fork-run.js";
@@ -65,6 +75,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "./session-maintenance/run.js";
+import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import {
   collectCheckpointMessages,
   runCheckpointCompaction,
@@ -75,72 +86,52 @@ import { createCompactionRequestBudget } from "./sessions/compaction/request-bud
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
+import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
 import type { NormalizedUsage } from "./usage.js";
-
-/**
- * Keep-warm for idle interactive sessions: shortly before the provider's known prompt-cache
- * lifetime ends, send one read-only prewarm of the session's own request (a tool-free session
- * fork with `cachePrewarm`), so the user's next turn reads the cache instead of rewriting it.
- *
- * Large sessions (any turn kind) end the series with an idle summary instead: after two pings,
- * the slot's request is the session's own request plus the compaction checkpoint instruction.
- * The result is held in memory; the next request boundary commits it only if the cache went
- * cold meanwhile, so a warm return keeps the full history and a cold one skips the rewrite.
- *
- * Every decision comes from stored facts read when a ping is due: the session row (its
- * `promptCacheKeepWarm` record of the last prewarm) and the transcript's last provider
- * response (its request time, route, prompt size and cache-write tier). Cron maintenance owns
- * the wake; this module keeps only due times, so a Gateway restart resumes a series where the
- * stored record left it.
- */
 
 const log = createSubsystemLogger("agents/prompt-cache-keep-warm");
 
-/** Smaller prompts gain too little per return to spend requests on. */
 const MIN_PROMPT_TOKENS = 50_000;
-/** Return probability keeps falling with idle time; stop an abandoned session's pings. */
 const MAX_SERIES_MS = 12 * 60 * 60_000;
 const MAX_PINGS = 24;
 const UNPRICED_PINGS = 3;
-/** A failed ping (often a rate limit) pauses the whole provider. */
 const PROVIDER_BACKOFF_MS = 15 * 60_000;
-/** The request must reach the provider this long before expiry. */
 const EGRESS_MARGIN_MS = 10_000;
 const PING_TIMEOUT_MS = 60_000;
-/** The prewarm's trailing item; it is never cached or answered. */
 const PREWARM_PROMPT = ".";
-/** From this size a cold return costs enough that an idle summary pays for itself. */
 const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
-/** A return during the first pings keeps the full history; the summary takes the next slot. */
 const IDLE_COMPACTION_PINGS = 2;
+
+const NOTED_SKIPS = new Set([
+  "route changed",
+  "fast mode auto",
+  "model unavailable",
+  "near context limit",
+  "no known warmable lifetime",
+  "prewarm unsupported on the ultrafast tier",
+  "not interactive",
+]);
+const MAX_NOTED_SKIPS = 256;
 
 type Route = { provider: string; model: string };
 
-/** One idle stretch on one prefix, as read from the row and transcript at a wake. */
 type Series = {
   anchorEntryId: string;
   route: Route;
   ttlMs: number;
   maxPings: number;
   pings: number;
-  /** The last human interaction; the series ends 12 hours after it. */
   interactionAt: number;
   promptTokens: number;
-  /** Set when the series ends with an idle summary. */
   compaction?: { settings: CompactionSettings; contextWindow: number };
 };
 
-// Omit tool result bodies: the plan reads usage and timestamps only.
 const TRANSCRIPT_LIMITS = {
   maxBytes: 8_388_608,
   maxEvents: 20_000,
   toolResultOverflow: "omit",
 } as const;
 
-/**
- * Ski-rental bound: pings stop before they cost more than half of one rewrite, which saves
- * `write − read` per prompt token when the user returns warm. Prices per token of one tier.
- */
 export function resolvePromptCacheKeepWarmMaxPings(
   cost: { input?: number; cacheRead?: number; cacheWrite?: number } | undefined,
   ttlMs: number,
@@ -150,14 +141,11 @@ export function resolvePromptCacheKeepWarmMaxPings(
   if (!(input > 0 && read > 0)) {
     return UNPRICED_PINGS;
   }
-  // The 1h write tier costs 2x input, as usage pricing charges it.
   const write = ttlMs >= MAX_WARM_TTL_MS ? 2 * input : Math.max(cost?.cacheWrite ?? 0, input);
-  // The epsilon keeps decimal prices such as 4.8 / 0.4 from flooring to 11.
   const pings = Math.floor((write - read) / (2 * read) + 1e-9);
   return Math.min(MAX_PINGS, Math.max(1, pings));
 }
 
-/** After a start, sessions active within the longest warmable lifetime may still be warm. */
 async function recoverCandidates(cfg: OpenClawConfig, now: number): Promise<void> {
   const targets = await resolveAllAgentSessionStoreTargetsAsync(cfg);
   for (const target of targets) {
@@ -178,12 +166,6 @@ async function recoverCandidates(cfg: OpenClawConfig, now: number): Promise<void
 
 type Plan = { series: Series; touchAt: number; source: TranscriptEntryAnchor | undefined };
 
-/**
- * What the row's prewarm record still says about this transcript. Its count stands until a
- * human turn after the last prewarm (an automation turn re-anchors the same idle stretch; a
- * reset or new transcript starts with a human turn); its time is a cache touch only for the
- * tail reply and route it warmed.
- */
 export function readStoredPromptCacheKeepWarm(
   entry: Pick<SessionEntry, "lastInteractionAt" | "promptCacheKeepWarm">,
   anchorEntryId: string,
@@ -204,7 +186,6 @@ export function readStoredPromptCacheKeepWarm(
   };
 }
 
-/** Reads the stored facts and returns the session's plan, or why it gets no ping. */
 async function readPlan(
   cfg: OpenClawConfig,
   candidate: Candidate,
@@ -261,13 +242,12 @@ async function readPlan(
   }
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
+  const settled = readSettledReply(branch, entry.status === "done");
   if (
     !last ||
-    last.type !== "message" ||
-    last.message.role !== "assistant" ||
-    last.message.stopReason !== "stop" ||
+    !settled ||
     branch
-      .slice(lastMessageIndex + 1)
+      .slice(settled.index + 1)
       .some(
         (item) =>
           item.type === "compaction" || item.type === "reset" || item.type === "model_change",
@@ -275,7 +255,7 @@ async function readPlan(
   ) {
     return "no settled reply";
   }
-  const reply: AssistantHistoryMessage = last.message;
+  const { reply, handoff } = settled;
   const route = { provider: reply.provider, model: reply.model };
   const usage = reply.usage;
   const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
@@ -285,17 +265,15 @@ async function readPlan(
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
   }
-  // Auto mode picks the tier from a run's own clock; a fresh prewarm run cannot recover the
-  // tier the parent's last request used, so it could write a cold cache on the other tier.
-  if (
-    resolveFastModeState({
-      cfg,
-      provider: route.provider,
-      model: route.model,
-      agentId: candidate.agentId,
-      sessionEntry: entry,
-    }).requestMode === "auto"
-  ) {
+  const fastMode = resolveFastModeState({
+    cfg,
+    provider: route.provider,
+    model: route.model,
+    agentId: candidate.agentId,
+    sessionEntry: entry,
+    sessionModel: resolveSessionSpeedModelRef(cfg, entry, candidate.agentId),
+  });
+  if (fastMode.requestMode === "auto") {
     return "fast mode auto";
   }
   const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
@@ -325,31 +303,34 @@ async function readPlan(
   if (promptTokens >= maxPromptTokens) {
     return "near context limit";
   }
-  const api = resolved.model.api;
-  if (api !== "anthropic-messages" && !isOpenAIResponsesApi(api)) {
-    return "no known warmable lifetime";
-  }
   const extraParams = resolveExtraParams({
     cfg,
     provider: route.provider,
     modelId: route.model,
     agentId: candidate.agentId,
   });
+  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
+    ...extraParams,
+    cacheRetention: retention,
+    fastMode: fastMode.requestMode,
+  });
+  if (refusal) {
+    return refusal;
+  }
   const ttlMs = resolvePromptCacheLifetimeMs({
     model: resolved.model,
     route,
     readBranch: () => branch,
-    retention: parseCacheRetention(extraParams?.cacheRetention),
+    retention,
     promptCacheTtl: extraParams?.promptCacheTtl,
   });
   if (ttlMs === undefined || ttlMs > MAX_WARM_TTL_MS) {
     return "no known warmable lifetime";
   }
   const anchorAt = reply.timestamp;
-  // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
-  // summary, unless compaction is off or a selected context engine may own it.
   let compaction: Series["compaction"];
-  if (idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS) {
+  if (!handoff && idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,
@@ -360,13 +341,18 @@ async function readPlan(
     }).getCompactionSettings();
     compaction = settings.enabled ? { settings, contextWindow } : undefined;
   }
-  // A person started the turn that made the last request: the row records an interaction at
-  // (chat) or after (agent command) that turn's input. Automation and event turns record none.
-  const turnInput = branch
-    .slice(0, lastMessageIndex)
-    .findLast((item) => item.type === "message" && item.message.role === "user");
+  const turnInput = branch[findTurnInputIndex(branch, settled.index)];
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
-  const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
+  let turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
+  let interactionAt = entry.lastInteractionAt;
+  if (handoff) {
+    const origin = await readHandoffOrigin(branch, settled.index, candidate);
+    if (!origin) {
+      return "not interactive";
+    }
+    turnStartedAt = origin.inputAt;
+    interactionAt = origin.continued ? origin.inputAt : interactionAt;
+  }
   if (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000)) {
     return "not interactive";
   }
@@ -377,15 +363,120 @@ async function readPlan(
     ttlMs,
     maxPings: resolvePromptCacheKeepWarmMaxPings(resolved.model.cost, ttlMs),
     pings,
-    // An automation-driven session's idle stretch starts at its last reply.
     interactionAt: compaction
       ? Math.max(entry.lastInteractionAt ?? 0, anchorAt)
-      : (entry.lastInteractionAt ?? anchorAt),
+      : (interactionAt ?? anchorAt),
     promptTokens,
     ...(compaction ? { compaction } : {}),
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
+}
+
+function findTurnInputIndex(branch: ReturnType<SessionManager["getBranch"]>, end: number): number {
+  return branch.findLastIndex(
+    (item, index) =>
+      index < end &&
+      item.type === "message" &&
+      item.message.role === "user" &&
+      !isSteeredTurnInput(item.message),
+  );
+}
+
+function readPersonInputAt(item: ReturnType<SessionManager["getBranch"]>[number] | undefined) {
+  if (item?.type !== "message" || typeof item.message.timestamp !== "number") {
+    return undefined;
+  }
+  const provenance = normalizeInputProvenance(Reflect.get(item.message, "provenance"));
+  return isHostGeneratedInputProvenance(provenance) ? undefined : item.message.timestamp;
+}
+
+async function readHandoffOrigin(
+  branch: ReturnType<SessionManager["getBranch"]>,
+  end: number,
+  candidate: Candidate,
+): Promise<{ inputAt: number; continued: boolean } | undefined> {
+  const { listAwaitedSubagentSpawningRunIds } =
+    await import("./subagents/registry/subagent-registry-requester-yield.js");
+  const runIds = listAwaitedSubagentSpawningRunIds({
+    requesterSessionKey: candidate.sessionKey,
+    requesterAgentId: candidate.agentId,
+  });
+  if (!runIds) {
+    return undefined;
+  }
+  if (runIds.size === 0) {
+    const { hasExecYieldWake } = await import("./bash-process-registry.js");
+    if (!hasExecYieldWake({ agentId: candidate.agentId, sessionKey: candidate.sessionKey })) {
+      return undefined;
+    }
+  }
+  const inputIndex = findTurnInputIndex(branch, end);
+  const input = branch[inputIndex];
+  if (
+    input?.type !== "message" ||
+    !isCompletionReportInputProvenance(Reflect.get(input.message, "provenance"))
+  ) {
+    const inputAt = readPersonInputAt(input);
+    return inputAt === undefined ? undefined : { inputAt, continued: false };
+  }
+  if (runIds.size !== 1) {
+    return undefined;
+  }
+  const isRunRow = (item: (typeof branch)[number] | undefined) =>
+    item?.type === "message" &&
+    (item.message.role === "assistant" || item.message.role === "toolResult");
+  const spawnedAt = branch.findIndex(
+    (item, index) =>
+      index < inputIndex &&
+      isRunRow(item) &&
+      item.type === "message" &&
+      runIds.has(readSessionTranscriptRunId(item.message) ?? ""),
+  );
+  const spawnInputIndex = spawnedAt < 0 ? -1 : findTurnInputIndex(branch, spawnedAt);
+  const inputAt =
+    spawnInputIndex < 0 || branch.slice(spawnInputIndex + 1, spawnedAt).some(isRunRow)
+      ? undefined
+      : readPersonInputAt(branch[spawnInputIndex]);
+  return inputAt === undefined ? undefined : { inputAt, continued: true };
+}
+
+function readSettledReply(
+  branch: ReturnType<SessionManager["getBranch"]>,
+  runDone: boolean,
+): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
+  const batch = readTrailingToolBatch(branch);
+  if (!batch) {
+    return undefined;
+  }
+  const { assistant: reply, index } = batch;
+  if (batch.results.length === 0 && !batch.withdrawnMail) {
+    return reply.stopReason === "stop" ? { reply, index, handoff: false } : undefined;
+  }
+  const yielded = batch.results.some(
+    (result) =>
+      result.toolName === "sessions_yield" &&
+      !result.isError &&
+      (batch.yieldMarker ||
+        (runDone &&
+          isResumingAlreadyPendingSessionsYieldResult(result.toolName, {
+            details: readToolResultPayload(result),
+          }))),
+  );
+  return reply.stopReason === "toolUse" && yielded && batch.outstanding.length === 0
+    ? { reply, index, handoff: true }
+    : undefined;
+}
+
+function readToolResultPayload(message: {
+  content: ReadonlyArray<{ type: string; text?: string }>;
+}): unknown {
+  const text = message.content.find((block) => block.type === "text")?.text;
+  try {
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number): boolean {
@@ -398,7 +489,6 @@ type SlotOutcome =
   | {
       ok: true;
       usage: NormalizedUsage | undefined;
-      /** An idle summary that passed validation, and when its last response ended. */
       summary?: {
         result: CompactionResult;
         endedAt: number;
@@ -407,11 +497,6 @@ type SlotOutcome =
       };
     };
 
-/**
- * The idle summary: the compaction checkpoint instruction sent as a fork of the session's own
- * request, so it reads the warm cache like a ping. It regenerates once on a structural failure
- * and never falls back to a cold request, which would cost what the summary saves.
- */
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
@@ -602,7 +687,6 @@ async function scheduleIdleMemoryFlush(
   }
 }
 
-/** One candidate at its due time: plan, wait, lapse, ping or summarize. Returns its next wake. */
 async function processCandidate(
   cfg: OpenClawConfig,
   candidate: Candidate,
@@ -654,10 +738,28 @@ async function processCandidate(
   if (held) {
     state.held.discard(key, held);
   }
+  const { notedSkips } = state;
+  const noted = `${key}\0${entry.sessionId}`;
   if (typeof plan === "string") {
-    log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
+    if (!NOTED_SKIPS.has(plan)) {
+      log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
+    } else if (notedSkips.get(noted) !== plan) {
+      notedSkips.delete(noted);
+      notedSkips.set(noted, plan);
+      for (const oldest of notedSkips.keys()) {
+        if (notedSkips.size <= MAX_NOTED_SKIPS) {
+          break;
+        }
+        notedSkips.delete(oldest);
+      }
+      log.info("Prompt cache keep-warm skipped", {
+        sessionKeyHash: redactIdentifier(candidate.sessionKey),
+        reason: plan,
+      });
+    }
     return undefined;
   }
+  notedSkips.delete(noted);
   const { series, touchAt, source } = plan;
   const now = Date.now();
   const leadMs = resolvePromptCacheKeepWarmLeadMs(series.ttlMs);
@@ -666,7 +768,8 @@ async function processCandidate(
   if (now < dueAt) {
     return dueAt;
   }
-  if (now > dueAt + leadMs / 2) {
+  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
+  if (now > (summarize ? dueAt + leadMs / 2 : expiresAt - EGRESS_MARGIN_MS)) {
     log.debug(`Keep-warm lapsed for ${candidate.sessionKey}: the cache may already be cold`);
     return undefined;
   }
@@ -679,7 +782,6 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
-  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({
@@ -691,7 +793,6 @@ async function processCandidate(
   if (model?.provider !== series.route.provider || model.model !== series.route.model) {
     return undefined;
   }
-  // A prewarm has no caller and runs no tools, so it never holds owner authority.
   const requester = { ...turn?.requester, senderIsOwner: false };
   const prepared = await prepareSessionFork({
     config: cfg,
@@ -705,6 +806,7 @@ async function processCandidate(
     return undefined;
   }
   const startedAt = Date.now();
+  let late = false;
   const outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -731,9 +833,9 @@ async function processCandidate(
           timeoutMs: PING_TIMEOUT_MS,
           cachePrewarm: true,
           abortSignal: signal,
-          // A late wake must not pay to write a cache that already expired.
           assertCallerCurrent: () => {
             if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+              late = true;
               throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
             }
           },
@@ -746,7 +848,9 @@ async function processCandidate(
                   settled.result.meta.agentMeta?.lastCallUsage ??
                   settled.result.meta.agentMeta?.usage,
               }
-            : settled,
+            : late
+              ? { ...settled, cancelled: true }
+              : settled,
       );
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -830,7 +934,6 @@ async function processCandidate(
         promptCacheExpiresAt: startedAt + series.ttlMs,
       },
     },
-    // Bookkeeping: the session's activity order and maintenance stay as they were.
     {
       preserveActivity: true,
       skipMaintenance: true,
@@ -844,19 +947,13 @@ async function processCandidate(
         }),
     },
   );
-  // The summary ends the series: further pings would keep the cache warm and it would never apply.
   return !summarize && pings < series.maxPings ? startedAt + series.ttlMs - leadMs : undefined;
 }
 
-/**
- * Cron maintenance's keep-warm pass: recovers candidates once after start, then handles the
- * due ones one at a time. Returns the next wake time.
- */
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
   const cfg = getRuntimeConfig();
   if (cfg.agents?.defaults?.promptCacheKeepWarm === false) {
-    state.candidates.clear();
-    state.held.clear();
+    clearPromptCacheKeepWarmState();
     return Infinity;
   }
   if (isMemoryPressureHigh()) {
@@ -872,7 +969,6 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
       log.warn(`Prompt cache keep-warm recovery failed: ${formatErrorMessage(error)}`);
     });
   }
-  // Map iteration tolerates the deletes below and visits candidates noted during a ping.
   for (const [key, candidate] of state.candidates) {
     if (signal.aborted) {
       break;
@@ -894,7 +990,6 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
         );
       }
     }
-    // A transcript change during the pass replaced this candidate; keep the newer one.
     if (state.candidates.get(key) !== candidate) {
       continue;
     }

@@ -284,6 +284,7 @@ it.each([true, false])(
     git(target, "remote", "add", "origin", pathToFileURL(origin).href);
     git(target, "fetch", "--no-tags", ...(shallow ? ["--depth=1"] : []), "origin", releaseSha);
     git(target, "checkout", "--quiet", "--detach", "FETCH_HEAD");
+    const originalConfig = git(target, "config", "--local", "--list");
 
     expect(() => resolvePreviousReleaseTag({ rootDir: target, fetchOnMiss: false })).toThrow(
       "Could not resolve a previous reachable release tag",
@@ -293,6 +294,9 @@ it.each([true, false])(
     expect(git(target, "rev-parse", "HEAD")).toBe(releaseSha);
     expect(git(target, "rev-parse", "--is-shallow-repository")).toBe("false");
     expect(git(target, "rev-list", "--count", "HEAD")).toBe("2");
+    if (!shallow) {
+      expect(git(target, "config", "--local", "--list")).toBe(originalConfig);
+    }
     expect(refs().split("\n")).toEqual(["refs/tags/v2026.5.1", "refs/tags/v2026.6.1"]);
   },
 );

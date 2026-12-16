@@ -38,7 +38,6 @@ import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
 
-// Keys bind as one parameter each; stay well below SQLite and PostgreSQL limits.
 const KEY_BATCH_SIZE = 2_000;
 
 function assertUsageQuarterWorker(): void {
@@ -53,31 +52,16 @@ function monthKey(ms: number, fallback: string): string {
 
 export type UsageCostQuarterSnapshotEntry = {
   row: { key: string; valueJson: string; updatedAt: number; bodyBytes: number };
-  /** Absent when the report rows carry the rollup facts; the envelope was not read. */
   envelope?: UsageCostRollupEnvelope;
-  /** Validity and freshness facts: the envelope's, or the ones stored beside report rows. */
   facts?: UsageCostRollupFacts;
-  /**
-   * Validity and freshness already decided in SQL from the source's fact columns; the
-   * envelope and facts were not read (`readSessionUsageSourceStatesInDatabase`).
-   */
   checked?: { fresh: boolean; scannedAt: number };
-  /** Present only when the caller asked for untimestamped usage. */
   body?: Uint8Array | null;
-  /** Expected in-range months, each with its stored quarter row once paired with its partition. */
   months: Array<{ date: string; valueJson: string | null; blob: Uint8Array | null }>;
   missingMonths: number;
-  /** Report table rows belong to this rollup update; months and body were not read. */
   currentRows?: true;
-  /** The report rows' source id, with `currentRows`. */
   sourceId?: number;
 };
 
-/**
- * Requested rollups' partitions in the range's months, each paired with its quarter row
- * while both share `updated_at` (`null` otherwise: the month awaits its backfill).
- * Filter in SQLite so unrelated partition blobs never enter the worker heap.
- */
 export function readUsageCostQuarterMonthsInDatabase(
   db: EngineConnection,
   params: {
@@ -102,7 +86,6 @@ export function readUsageCostQuarterMonthsInDatabase(
         .onRef("q.updated_at", "=", "p.updated_at"),
     )
     .select((eb) => {
-      // Partition keys are the quoted rollup key, ":" and the `YYYY-MM-01` month.
       const dateStart = eb(eb.fn<number>("length", ["p.key"]), "-", eb.val(9));
       const header = eb.fn<number>("octet_length", ["q.value_json"]);
       const body = eb.fn<number>("length", ["q.blob"]);
@@ -146,7 +129,6 @@ export function readUsageCostQuarterMonthsInDatabase(
   return found;
 }
 
-/** Rollup rows of the given keys, while each row keeps the observed `updated_at`. */
 export function readUsageCostRollupRowsInDatabase(
   db: EngineConnection,
   rows: ReadonlyArray<{ key: string; updatedAt: number }>,
@@ -169,19 +151,11 @@ export function readUsageCostRollupRowsInDatabase(
   return found;
 }
 
-/** Report sources keyed by rollup key, as `readSessionUsageSourcesInDatabase` returns them. */
 type UsageReportSources = ReadonlyMap<
   string,
   { sourceId: number; updatedAt: number; facts: string | null }
 >;
 
-/**
- * Read rollup envelopes and their in-range quarter rows inside one read snapshot.
- * A quarter row counts only while its partition has the same `updated_at`.
- * With `reportSources`, a rollup whose report table rows belong to its current update is
- * marked `currentRows` instead; its quarter rows and body stay unread, and its envelope
- * too when the facts stored beside the rows answer validity and freshness.
- */
 export function readUsageCostQuarterSnapshotInDatabase(
   db: EngineConnection,
   params: {
@@ -209,13 +183,10 @@ export function readUsageCostQuarterSnapshotInDatabase(
           .select((eb) => eb.fn.countAll<number>().as("count"))
           .where("scope", "=", USAGE_COST_ROLLUP_SCOPE),
       ).rows[0]?.count;
-  // Key probes cost several times a sequential read: scan the scopes when the report
-  // asks for a large share of the cached sessions (the usual all-sessions overview).
   const scanShare = (count: number) => stored !== undefined && count * 4 >= stored;
   const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
   const { reportSources } = params;
   if (reportSources?.size) {
-    // Update times come from the index; the rollup values stay unread.
     for (const keys of scanShare(requested.size)
       ? [undefined]
       : chunkItems([...requested], KEY_BATCH_SIZE)) {
@@ -243,7 +214,6 @@ export function readUsageCostQuarterSnapshotInDatabase(
       }
     }
   }
-  // Rollups answered by report rows never read their envelope or body.
   const unread = [...requested].filter((key) => !entries.has(key));
   const scan = scanShare(unread.length);
   const keyBatches = <T>(keys: readonly T[]) =>
@@ -300,7 +270,6 @@ export function readUsageCostQuarterSnapshotInDatabase(
         entry.sourceId = source.sourceId;
         continue;
       }
-      // Same bytes as usageCostPartitionKey, quoting the session key once.
       const prefix = `${JSON.stringify(row.key)}:`;
       for (const date of envelope?.projection?.dates ?? []) {
         if (date >= startMonth && date <= endMonth) {
@@ -334,7 +303,6 @@ export function readUsageCostQuarterSnapshotInDatabase(
       })
       .where("q.scope", "=", USAGE_COST_QUARTER_SCOPE)
       .$if(keys !== undefined, (current) => current.where("q.key", "in", keys!))
-      // Keys end with their month; skip other months before their blobs are read.
       .$if(keys === undefined, (current) =>
         current.where((eb) => {
           const month = eb.fn<string>("substr", [
@@ -373,7 +341,6 @@ function quarterPairsQuery(db: EngineConnection) {
     .where("p.scope", "=", USAGE_COST_PARTITION_SCOPE);
 }
 
-/** Rollup ids whose partitions lack a paired quarter row (upgrade backfill or old-build writes). */
 export function listUsageCostQuarterGapsInDatabase(
   db: EngineConnection,
   rollupIds?: readonly string[],
@@ -403,7 +370,6 @@ export function listUsageCostQuarterGapsInDatabase(
   return gaps;
 }
 
-/** Months of one rollup whose quarter row is paired with the current partition. */
 export function readUsageCostQuarterDatesInDatabase(
   db: EngineConnection,
   rollupId: string,
@@ -420,18 +386,12 @@ export function readUsageCostQuarterDatesInDatabase(
 }
 
 export type UsageCostQuarterBackfillRow = {
-  /** Partition key shared by the quarter row. */
   key: string;
-  /** Partition header observed when the quarter row was derived. */
   partitionValueJson: string;
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
 };
 
-/**
- * Derive missing quarter rows from a session's stored partitions, without a transcript
- * scan. `undefined` means a partition cannot be decoded and the session needs a rebuild.
- */
 export function deriveUsageCostQuarterBackfill(
   rollupId: string,
   stored: { partitions: UsageCostPartition[]; quarterDates: ReadonlySet<string> } | undefined,
@@ -454,12 +414,6 @@ export function deriveUsageCostQuarterBackfill(
   return rows;
 }
 
-/**
- * Add quarter rows derived from existing partitions. Each insert copies the
- * partition's `updated_at` and applies only while the partition header is the
- * one the worker decoded, so a concurrent rewrite is never paired with stale data.
- * Report table rows apply only while their rollup row keeps the observed `updated_at`.
- */
 export function writeSessionCostUsageQuartersInDatabase(
   db: EngineConnection,
   input: {

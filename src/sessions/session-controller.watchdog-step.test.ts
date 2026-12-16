@@ -24,7 +24,6 @@ it("names the after-answer step a stalled run is in at its stop and cleanup expi
     resetTriggered: false,
   });
   operation.setPhase("running");
-  // The backend ignores the stop, as a run stuck after its answer does.
   operation.attachBackend({ kind: "embedded", runId: "run", cancel: vi.fn() });
   const warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
   try {

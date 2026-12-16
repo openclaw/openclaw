@@ -8,10 +8,6 @@ const groupDropWarned = createDedupeCache({
   maxSize: MAX_GROUP_DROP_WARNINGS,
 });
 
-/**
- * Normal-mode operator warning for a group outside the groups allowlist. Emitted once per
- * account and group, by whichever stage rejects the message first.
- */
 export function warnWhatsAppGroupNotRegistered(params: {
   cfg: OpenClawConfig;
   accountId: string;
@@ -19,7 +15,6 @@ export function warnWhatsAppGroupNotRegistered(params: {
   warn: (context: Record<string, unknown>, message: string) => void;
 }): void {
   const { cfg, accountId, conversationId } = params;
-  // One cache for every stage that rejects the group, so the warning appears once.
   if (groupDropWarned.check(JSON.stringify([accountId, conversationId, "group registry"]))) {
     return;
   }
