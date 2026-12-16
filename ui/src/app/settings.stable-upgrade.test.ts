@@ -2,9 +2,16 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_SIDEBAR_ENTRIES } from "../app-navigation.ts";
 import { installSettingsStorageLifecycle, setTestLocation } from "../test-helpers/settings-node.ts";
+import { rememberProfileAppearanceIdentity } from "./server-prefs-profile.ts";
 import { createProfilePrefsServer } from "./server-prefs.test-support.ts";
 import { flushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
-import { loadSettings, patchSettings } from "./settings.ts";
+import {
+  dictationAudioConsent,
+  dictationAudioEnabled,
+  setDictationAudioEnabled,
+  loadSettings,
+  patchSettings,
+} from "./settings.ts";
 
 const scope = "wss://gateway.example";
 const settingsKey = "openclaw.control.settings.v1:" + scope;
@@ -46,6 +53,23 @@ beforeEach(() => {
 afterEach(async () => {
   resetServerUiPrefsSync();
   await vi.dynamicImportSettled();
+});
+
+it("scopes microphone audio opt-in to one Gateway and profile and revokes old clips", () => {
+  rememberProfileAppearanceIdentity(scope, "first");
+  expect(dictationAudioConsent()).toBeUndefined();
+  setDictationAudioEnabled(true);
+  const first = dictationAudioConsent();
+  expect(first?.aborted).toBe(false);
+  expect(dictationAudioEnabled(loadSettings("wss://another.example"))).toBe(false);
+  rememberProfileAppearanceIdentity(scope, "second");
+  expect(dictationAudioConsent()).toBeUndefined();
+  expect(first?.aborted).toBe(true);
+  rememberProfileAppearanceIdentity(scope, "first");
+  const next = dictationAudioConsent();
+  expect(next?.aborted).toBe(false);
+  setDictationAudioEnabled(false);
+  expect(next?.aborted).toBe(true);
 });
 
 it("preserves stable browser settings without reviving retired navigation when settings change", () => {

@@ -6,7 +6,12 @@ import type {
   NativeDeviceSettingsSnapshot,
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
-import { loadSettings, patchSettings } from "../../app/settings.ts";
+import {
+  dictationAudioEnabled,
+  setDictationAudioEnabled,
+  loadSettings,
+  patchSettings,
+} from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
@@ -707,11 +712,20 @@ export function Talk(props: TalkViewProps) {
           />
         </SettingsSection>
       </SettingsPage>
-      <Show when={props.settingsDisclosed !== false}>
-        <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
-          {props.editor}
-        </SettingsDisclosure>
-      </Show>
+      <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
+        <SettingsSection>
+          <SettingsToggleRow
+            setting="local.dictationAudio"
+            title={t("talkPage.dictationAudio")}
+            description={t("talkPage.dictationAudioDescription")}
+            checked={dictationAudioEnabled(chimes())}
+            onChange={(enabled) => {
+              setChimes(setDictationAudioEnabled(enabled));
+            }}
+          />
+        </SettingsSection>
+        <Show when={props.settingsDisclosed !== false}>{props.editor}</Show>
+      </SettingsDisclosure>
     </section>
   );
 }

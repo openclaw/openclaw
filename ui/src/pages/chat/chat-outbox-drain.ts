@@ -17,6 +17,7 @@ import {
   readChatResetTargetAccess,
   type ChatCommandTarget,
 } from "./chat-commands.ts";
+import type { DictationAudio } from "./chat-dictation.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
@@ -42,6 +43,7 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
+  dictationAudio?: DictationAudio;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
   expectedLeafEntryId?: string | null;

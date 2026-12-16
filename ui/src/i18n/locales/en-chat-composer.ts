@@ -287,6 +287,8 @@ const catalog = {
       selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",
     },
     sendErrors: {
+      dictationResend:
+        "Audio delivery wasn’t confirmed. Check the conversation before sending the transcript again as text.",
       disconnected: "Reconnect to continue.",
       newSessionBusy:
         "Wait for the current reply and queued messages before starting a new session.",

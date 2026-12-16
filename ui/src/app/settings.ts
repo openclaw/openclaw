@@ -434,6 +434,7 @@ export function loadUiPreferences(
       catalogOpenTarget: normalizeCatalogOpenTarget(parsed.catalogOpenTarget),
       realtimeTalkInputDeviceId: normalizeOptionalString(parsed.realtimeTalkInputDeviceId),
       realtimeTalkVideoDeviceId: normalizeOptionalString(parsed.realtimeTalkVideoDeviceId),
+      dictationAudioProfiles: normalizeUniqueTrimmedStringList(parsed.dictationAudioProfiles),
       talkChimeStart: parsed.talkChimeStart !== false,
       talkChimeEnd: parsed.talkChimeEnd !== false,
       talkChimeReply: parsed.talkChimeReply !== false,
@@ -489,6 +490,43 @@ let settingsChangeListener: SettingsChangeListener | null = null;
 
 export function setSettingsChangeListener(listener: SettingsChangeListener | null) {
   settingsChangeListener = listener;
+}
+
+let dictationConsent: { scope: string; controller: AbortController } | undefined;
+
+export function dictationAudioConsent(): AbortSignal | undefined {
+  const settings = loadSettings();
+  const scope = dictationAudioEnabled(settings)
+    ? JSON.stringify([settings.gatewayUrl, dictationAudioProfile(settings)])
+    : undefined;
+  if (dictationConsent?.scope !== scope) {
+    dictationConsent?.controller.abort();
+    dictationConsent = scope ? { scope, controller: new AbortController() } : undefined;
+  }
+  return dictationConsent?.controller.signal;
+}
+
+function dictationAudioProfile(settings: Pick<UiSettings, "gatewayUrl">): string {
+  const id = resolveProfileAppearanceProfileId(settings.gatewayUrl);
+  return id ? `profile:${id}` : "local";
+}
+
+export function dictationAudioEnabled(settings: UiPreferences): boolean {
+  return settings.dictationAudioProfiles?.includes(dictationAudioProfile(settings)) === true;
+}
+
+export function setDictationAudioEnabled(enabled: boolean) {
+  const settings = loadSettings();
+  const profile = dictationAudioProfile(settings);
+  const profiles = new Set(settings.dictationAudioProfiles);
+  if (enabled) {
+    profiles.add(profile);
+  } else {
+    profiles.delete(profile);
+    dictationConsent?.controller.abort();
+    dictationConsent = undefined;
+  }
+  return patchSettings({ dictationAudioProfiles: [...profiles] });
 }
 
 export function patchSettings(
@@ -595,6 +633,9 @@ export function saveSettings(
     catalogOpenTarget: next.catalogOpenTarget === "terminal" ? "terminal" : undefined,
     realtimeTalkInputDeviceId: normalizeOptionalString(next.realtimeTalkInputDeviceId),
     realtimeTalkVideoDeviceId: normalizeOptionalString(next.realtimeTalkVideoDeviceId),
+    dictationAudioProfiles: next.dictationAudioProfiles?.length
+      ? next.dictationAudioProfiles
+      : undefined,
     talkChimeStart: next.talkChimeStart,
     talkChimeEnd: next.talkChimeEnd,
     talkChimeReply: next.talkChimeReply,

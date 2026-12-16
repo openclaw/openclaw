@@ -291,6 +291,7 @@ export function createChatComposerContext(
     if (state.composerDraftScope !== draftScope || recalling() || !canSubmitDraft(draft)) {
       return false;
     }
+    const audio = state.dictation?.takeClip(draft);
     state.composerComposing = false;
     state.tasks()?.clearAccepted();
     interaction.setComposition(null);
@@ -303,7 +304,9 @@ export function createChatComposerContext(
       void goalComposer.submit(submissionAction);
       return true;
     }
-    const completion = props.onSend(followUpModeOverride, submissionAction);
+    const completion = audio
+      ? props.onSend(followUpModeOverride, submissionAction, audio)
+      : props.onSend(followUpModeOverride, submissionAction);
     syncComposerDraftAfterSend(state.composerTextarea);
     if (completion) {
       void completion.then(settleSubmittedCommandMenus, () => undefined);
@@ -397,6 +400,7 @@ export function createChatComposerContext(
       inputType: event.inputType,
     };
     if (!state.composerComposing && !event.isComposing) {
+      state.dictation?.discardClip();
       markComposerInputIntent(state, composerDraftKey(props));
       state.emojiMenu.complete(event, canCompose);
     }
@@ -407,6 +411,7 @@ export function createChatComposerContext(
     if (target !== state.composerTextarea) {
       return;
     }
+    state.dictation?.discardClip();
     const hasInputIntent = consumeComposerInputIntent(state, draftKey);
     if (state.composerComposing || event.isComposing) {
       interaction.setComposition({ key: draftKey, value: target.value });

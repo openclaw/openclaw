@@ -26,6 +26,7 @@ import {
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { supportsDictationAudio } from "./chat-dictation.ts";
 import { readChatFailureEvidence, retirePrivateChatFailure } from "./chat-failure-evidence.ts";
 import {
   chatGoalCreationObjective,
@@ -36,9 +37,10 @@ import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-st
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { enqueueChatMessage } from "./chat-queue.ts";
+import { enqueueChatMessage, readQueuedMessageById } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
+  restoreRejectedChatDelivery,
   cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
@@ -635,12 +637,48 @@ export async function handleSendChat(
     if (!inlineEdit) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
-    const admissionResult = chatOutboxOwner(host).admit(
-      host,
-      admission,
-      queued,
-      inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
-    );
+    let dictationAudio: ChatSendSubmitOptions["dictationAudio"];
+    if (
+      opts.dictationAudio &&
+      fromComposer &&
+      !connectionBound &&
+      !widgetPrompt &&
+      !recoveryRunId &&
+      !replyTarget &&
+      !attachmentsToSend.length &&
+      !effectiveMentions?.length &&
+      acceptsAmbientContext &&
+      !applyRunPolicy &&
+      !pendingSettings &&
+      uploadsEnabled(host.uploadConfig) &&
+      canSendVolatileQueueItem(host, queued)
+    ) {
+      const supported = await supportsDictationAudio(host, submittedSessionKey, submittedAgentId);
+      const current = readQueuedMessageById(host, queued.id);
+      if (
+        !current ||
+        current.sendState !== queued.sendState ||
+        current.text !== queued.text ||
+        current.sendAttempts
+      ) {
+        return false;
+      }
+      if (!submissionOwnerIsCurrent() || !submittedConnectionIsCurrent()) {
+        restoreRejectedChatDelivery(host, queued, recovery);
+        return false;
+      }
+      if (supported && canSendVolatileQueueItem(host, queued) && !hasDirectSessionRun(host)) {
+        dictationAudio = opts.dictationAudio;
+      }
+    }
+    const admissionResult = dictationAudio
+      ? undefined
+      : chatOutboxOwner(host).admit(
+          host,
+          admission,
+          queued,
+          inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
+        );
     const admittedDurably = admissionResult === "admitted";
     if (admittedDurably) {
       guard.releaseAttachments();
@@ -659,6 +697,7 @@ export async function handleSendChat(
       retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
     }
     if (
+      admissionResult !== undefined &&
       !admittedDurably &&
       (queued.attachments?.length ||
         inlineEdit?.sourceWasDurable ||
@@ -686,6 +725,7 @@ export async function handleSendChat(
       (deliveryItem) =>
         deliverChatQueueItem(host, deliveryItem, {
           ...recovery,
+          dictationAudio,
           queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
           ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
           ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
@@ -695,6 +735,21 @@ export async function handleSendChat(
           storageMode: admittedDurably ? "durable" : "memory",
         }),
     );
+    if (dictationAudio && sendResult !== "sent") {
+      const guidance = t("chat.sendErrors.dictationResend");
+      if (!restoreRejectedChatDelivery(host, queued, recovery)) {
+        chatOutboxOwner(host).change(
+          host,
+          queued.id,
+          (row) => ({ ...row, sendState: "failed", sendError: guidance }),
+          true,
+        );
+      }
+      if (submissionOwnerIsCurrent()) {
+        setChatError(host, guidance);
+      }
+      return false;
+    }
     return sendResult !== "failed";
   };
   const accepted = await withChatSubmitGuard(

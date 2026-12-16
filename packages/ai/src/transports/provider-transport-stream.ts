@@ -44,13 +44,15 @@ function createProviderOwnedGoogleTransportStreamFn(
       },
     });
   const streamFn = resolveStream(model.provider) ?? resolveStream("google") ?? undefined;
-  return streamFn
-    ? (requestModel, context, options) =>
-        streamFn(requestModel, context, {
-          ...options,
-          headers: resolveOpencodeSessionHeaders(requestModel, options),
-        })
-    : undefined;
+  if (!streamFn) {
+    return undefined;
+  }
+  const delegated: StreamFn = (requestModel, context, options) =>
+    streamFn(requestModel, context, {
+      ...options,
+      headers: resolveOpencodeSessionHeaders(requestModel, options),
+    });
+  return Object.assign(delegated, { audioInputApi: streamFn.audioInputApi });
 }
 
 type TransportDispatch = {

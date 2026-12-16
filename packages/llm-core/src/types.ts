@@ -611,11 +611,14 @@ export interface ImagesModel<TApi extends ImagesApi = ImagesApi> extends Omit<
   output: ("text" | "image")[];
 }
 
-export type StreamFn = (
-  model: Model,
-  context: Context,
-  options?: SimpleStreamOptions,
-) => AssistantMessageEventStreamLike | Promise<AssistantMessageEventStreamLike>;
+export type StreamFn = {
+  (
+    model: Model,
+    context: Context,
+    options?: SimpleStreamOptions,
+  ): AssistantMessageEventStreamLike | Promise<AssistantMessageEventStreamLike>;
+  readonly audioInputApi?: "openai-responses" | "openai-completions" | "google-generative-ai";
+};
 
 export type CompleteSimpleFn = (
   model: Model,

@@ -25,6 +25,7 @@ import type {
 } from "../../sessions/session-fork-context.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import { dictationBodyObserver } from "../dictation-audio.js";
 import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -434,7 +435,13 @@ export function wrapStreamFnWithProviderPromptState(params: {
       originalOnPayload,
       () => !params.transformPayload,
     );
-    modelRequestBodyState(observedOptions).hasFinalPolicy = Boolean(params.transformPayload);
+    const dictation = dictationBodyObserver();
+    if (dictation) {
+      modelRequestBodyState(observedOptions).requireHttp = true;
+    }
+    modelRequestBodyState(observedOptions).hasFinalPolicy = Boolean(
+      params.transformPayload || dictation,
+    );
     modelRequestBodyState(observedOptions).encode = async (payload, finalizePayload) => {
       const finalPayload = params.transformPayload
         ? await params.transformPayload(payload, model, context, options)
@@ -458,6 +465,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
         wire.egress = promptObservation?.egress;
         wire.payloadVariant = promptObservation?.payloadVariant;
       }
+      dictation?.(encoded!.body);
       return encoded!;
     };
     responsesPromptObserver.set(observedOptions, (observation) => {

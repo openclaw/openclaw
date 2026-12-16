@@ -462,6 +462,9 @@ const enSettings = {
     chimesSection: {
       title: "Status chimes",
     },
+    dictationAudio: "Transcript + audio",
+    dictationAudioDescription:
+      "Send the original recording with unedited dictation up to 30 seconds in supported chats. It can include background sounds or words the transcript missed.",
     chimeStart: "Listening",
     chimeEnd: "Call end",
     chimeReply: "Ready for reply",

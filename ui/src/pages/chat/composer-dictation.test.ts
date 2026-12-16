@@ -10,9 +10,32 @@ import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { renderComposerVoiceButtonSolid } from "./components/chat-composer-controls.tsx";
-import { ComposerDictationSession, placeComposerDictation } from "./composer-dictation-session.ts";
+import {
+  DictationClip,
+  ComposerDictationSession,
+  placeComposerDictation,
+} from "./composer-dictation-session.ts";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { MockDictationAudioContext, type MockAudioProcessor } from "./talk/input.test-support.ts";
+
+it("encodes the full microphone clip once, dropping overlong or revoked recordings", () => {
+  const consent = new AbortController();
+  const clip = new DictationClip(consent.signal);
+  clip.append(Float32Array.of(-1, 0));
+  clip.append(Float32Array.of(1));
+  expect(Buffer.from(clip.take()?.wavBase64 ?? "", "base64").toString("hex")).toBe(
+    "524946462a00000057415645666d74201000000001000100401f0000803e000002001000646174610600000000800000ff7f",
+  );
+  expect(clip.take()).toBeUndefined();
+  const long = new DictationClip(consent.signal);
+  long.append(new Float32Array(30 * 8000));
+  long.append(Float32Array.of(1));
+  expect(long.take()).toBeUndefined();
+  const revoked = new DictationClip(consent.signal);
+  revoked.append(Float32Array.of(1));
+  consent.abort();
+  expect(revoked.take()).toBeUndefined();
+});
 
 type GatewayListener = (event: GatewayEventFrame) => void;
 const listeners = new Set<GatewayListener>();

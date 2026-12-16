@@ -20,6 +20,7 @@ export function createComposerDictationOptions(
     readDictationReady: devicePicker.readDictationReady,
     realtimeTalkActive: props.realtimeTalkActive === true,
     recovery: props.dictationRecovery,
+    readDraft: () => state.dictationSelection?.value || props.getDraft?.() || props.draft,
     canRestore: () => !state.composerComposing,
     onRecovered: () => {
       const interrupted = t("chat.composer.dictationDisconnected");

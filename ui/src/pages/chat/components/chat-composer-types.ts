@@ -28,6 +28,7 @@ import type { HumanMentionInput } from "../../../lib/chat/human-mentions.ts";
 import type { PresentationBinding } from "../../../lib/presentation.ts";
 import type { ProviderUsageDisplayProps } from "../../../lib/provider-quota-summary.ts";
 import type { SessionToolOverrides } from "../../../lib/sessions/patch.ts";
+import type { DictationAudio } from "../chat-dictation.ts";
 import type { PaneOutboxRecovery } from "../chat-outbox-recovery.tsx";
 import type { ChatPaneModelControl } from "../chat-pane-model-control.tsx";
 import type { ChatRealtimeView } from "../chat-realtime.ts";
@@ -218,6 +219,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
     submissionAction?: Event,
+    dictationAudio?: DictationAudio,
   ) => void | Promise<boolean | void>;
   onToggleRealtimeTalk?: () => void;
   onToggleRealtimeCamera?: () => void;

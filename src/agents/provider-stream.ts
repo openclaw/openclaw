@@ -121,6 +121,10 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           );
         }
       : providerWrappedStreamFn;
+  const audioInputApi = (providerStreamFn ?? transportFallback)?.audioInputApi;
+  if (audioInputApi && !preparedStreamFn.audioInputApi) {
+    Object.assign(preparedStreamFn, { audioInputApi });
+  }
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }

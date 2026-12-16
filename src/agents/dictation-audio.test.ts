@@ -1,0 +1,272 @@
+import { text } from "node:stream/consumers";
+import {
+  createOpenAICompletionsTransportStreamFn,
+  createOpenAIResponsesTransportStreamFn,
+} from "@openclaw/ai/transports";
+import type { StreamFn } from "@openclaw/llm-core";
+import { afterEach, expect, it } from "vitest";
+import "../llm/ai-transport-host.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import {
+  withDictationAudio,
+  withDictationRequest,
+  prepareDictationRoute,
+  supportsDictationAudio,
+  assertDictationSelection,
+} from "./dictation-audio.js";
+import { wrapStreamFnWithProviderPromptState } from "./embedded-agent-runner/provider-prompt-state.js";
+import { submitEmbeddedAttemptPrompt } from "./embedded-agent-runner/run/attempt-prompt-submit.js";
+import {
+  createBaseInput,
+  createSession,
+} from "./embedded-agent-runner/run/attempt-prompt-submit.test-support.js";
+import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+const turn = {
+  runId: "run",
+  sessionKey: "agent:main:example",
+  provider: "fixture",
+  model: "custom-audio",
+  wavBase64: "UklGRgAAd2F2ZQ==",
+};
+const google = async () =>
+  (
+    await loadBundledPluginFacade<{ createGoogleGenerativeAiTransportStreamFn: () => StreamFn }>({
+      pluginId: "google",
+      artifactBasename: "api.js",
+    })
+  ).createGoogleGenerativeAiTransportStreamFn();
+const routes = [
+  {
+    api: "openai-responses",
+    create: createOpenAIResponsesTransportStreamFn,
+    response: {
+      type: "response.completed",
+      response: {
+        id: "resp_test",
+        status: "completed",
+        output: [
+          {
+            id: "msg_test",
+            type: "message",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "ok", annotations: [] }],
+          },
+        ],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      },
+    },
+  },
+  {
+    api: "openai-completions",
+    create: createOpenAICompletionsTransportStreamFn,
+    response: {
+      id: "chatcmpl_test",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: turn.model,
+      choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+    },
+  },
+  {
+    api: "google-generative-ai",
+    create: google,
+    response: {
+      candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+    },
+  },
+] as const;
+function fixture(api: (typeof routes)[number]["api"], baseUrl: string) {
+  const model = makeProviderModelFixture({ api, id: turn.model, provider: turn.provider, baseUrl });
+  const row: ModelDefinitionConfig = {
+    id: model.id,
+    name: model.name,
+    reasoning: false,
+    input: ["text", "audio"],
+    cost: model.cost,
+    contextWindow: 16000,
+    maxTokens: 4096,
+  };
+  const cfg: OpenClawConfig = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl,
+          api,
+          models: [row],
+        },
+      },
+    },
+  };
+  return { model, cfg, row, run: { ...turn, model, config: cfg } };
+}
+afterEach(closeProviderTransportDispatcherPool);
+it.each(routes)(
+  "sends the clip exactly once over $api without changing recorded prompt state",
+  async ({ api, create, response }) => {
+    const requests: string[] = [];
+    await withServer(
+      async (req, res) => {
+        requests.push(await text(req));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(
+          `data: ${JSON.stringify(response)}\n\n${api === "openai-completions" ? "data: [DONE]\n\n" : ""}`,
+        );
+      },
+      async (origin) => {
+        const { model, run } = fixture(api, origin + "/v1");
+        const streamFn = await create();
+        const state = {};
+        const stream = wrapStreamFnWithProviderPromptState({
+          streamFn,
+          state,
+          effectiveContextTokenBudget: 16000,
+        });
+        const { activeSession } = createSession();
+        activeSession.agent.streamFn = stream;
+        const send = () =>
+          activeSession.agent.streamFn(
+            model,
+            { messages: [{ role: "user", content: "same transcript", timestamp: 1 }] },
+            { apiKey: "fixture" },
+          );
+        await withDictationAudio(turn, async (delivery) => {
+          await prepareDictationRoute(run, "main", streamFn.audioInputApi, undefined);
+          expect(delivery.confirmed).toBe(false);
+          const input = createBaseInput();
+          await submitEmbeddedAttemptPrompt({
+            ...input,
+            activeSession,
+            attempt: { ...input.attempt, runId: turn.runId, sessionKey: turn.sessionKey },
+            transcriptPrompt: "same transcript",
+            promptActiveSession: async (_prompt, options) => {
+              options?.preflightResult?.(true);
+              const result = await (await send()).result();
+              expect(result.errorMessage).toBeUndefined();
+              expect(delivery.confirmed).toBe(true);
+              await (await send()).result();
+            },
+          });
+          expect(delivery.confirmed).toBe(true);
+          expect(JSON.stringify(state)).not.toContain(turn.wavBase64);
+          expect(() => withDictationRequest(turn, model, "same transcript", send)).toThrow(
+            /again as text/,
+          );
+          expect(() => assertDictationSelection(turn, "other", model.id, "openclaw")).toThrow(
+            /again as text/,
+          );
+        });
+        await (await withDictationRequest(turn, model, "same transcript", send)).result();
+        expect(requests).toHaveLength(3);
+        expect(requests[0]).toContain("same transcript");
+        expect(requests[0]?.split(turn.wavBase64)).toHaveLength(2);
+        expect(requests[0]).toContain(
+          api === "google-generative-ai" ? '"mimeType":"audio/wav"' : '"type":"input_audio"',
+        );
+        expect(requests[1]).not.toContain(turn.wavBase64);
+        expect(requests[2]).not.toContain(turn.wavBase64);
+      },
+    );
+  },
+);
+it("recognizes a provider delegating to the Google transport", async () => {
+  const { cfg } = fixture("google-generative-ai", "https://fixture.example/v1beta");
+  expect(await supportsDictationAudio({ cfg, agentId: "main", ...turn })).toBe(true);
+});
+it("checks explicit thinking, advertised modalities and string-only routes", async () => {
+  const { cfg, row } = fixture("openai-completions", "https://fixture.example/v1");
+  const params = { cfg, agentId: "main", ...turn };
+  expect(await supportsDictationAudio({ ...params, thinking: "persistent" })).toBe(false);
+  expect(await supportsDictationAudio({ ...params, thinking: "high" })).toBe(true);
+  row.compat = { requiresStringContent: true };
+  expect(await supportsDictationAudio(params)).toBe(false);
+  row.compat = undefined;
+  row.input = ["text"];
+  expect(await supportsDictationAudio(params)).toBe(false);
+});
+it.each(["rejected", "interrupted", "rewritten"])(
+  "keeps delivery unconfirmed and prevents replay when %s",
+  async (scenario) => {
+    let hits = 0;
+    await withServer(
+      async (req, res) => {
+        hits++;
+        const body = await text(req);
+        if (scenario === "interrupted") {
+          res.destroy();
+          return;
+        }
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: body } }));
+      },
+      async (origin) => {
+        const { model, run } = fixture("openai-completions", origin + "/v1");
+        const streamFn = createOpenAICompletionsTransportStreamFn();
+        const stream = wrapStreamFnWithProviderPromptState({
+          streamFn,
+          state: {},
+          effectiveContextTokenBudget: 16000,
+        });
+        await withDictationAudio(turn, async (delivery) => {
+          await prepareDictationRoute(run, "main", streamFn.audioInputApi, undefined);
+          const result = await (
+            await withDictationRequest(turn, model, "transcript", () =>
+              stream(
+                model,
+                {
+                  messages: [
+                    {
+                      role: "user",
+                      content: scenario === "rewritten" ? "a different message" : "transcript",
+                      timestamp: 1,
+                    },
+                  ],
+                },
+                { apiKey: "fixture" },
+              ),
+            )
+          ).result();
+          expect(result.stopReason).toBe("error");
+          expect(result.errorMessage).not.toContain(turn.wavBase64);
+          expect(delivery.confirmed).toBe(false);
+          expect(hits).toBe(scenario === "rewritten" ? 0 : 1);
+        });
+      },
+    );
+  },
+);
+it("refuses changed, unavailable and custom routes before starting the stream", async () => {
+  const { model, run, row } = fixture("openai-responses", "https://fixture.example/v1");
+  await withDictationAudio(turn, async (delivery) => {
+    expect(
+      withDictationRequest(
+        { ...turn, sessionKey: "agent:main:other" },
+        model,
+        "transcript",
+        () => "other",
+      ),
+    ).toBe("other");
+    expect(() => assertDictationSelection(turn, turn.provider, turn.model, "cli")).toThrow(
+      /again as text/,
+    );
+    await expect(prepareDictationRoute(run, "main", undefined, undefined)).rejects.toThrow(
+      /again as text/,
+    );
+    await expect(
+      prepareDictationRoute(run, "main", "openai-responses", "websocket"),
+    ).rejects.toThrow(/again as text/);
+    row.input = ["text"];
+    await expect(prepareDictationRoute(run, "main", "openai-responses", undefined)).rejects.toThrow(
+      /again as text/,
+    );
+    expect(() => withDictationRequest(turn, model, "transcript", () => "unreachable")).toThrow(
+      /again as text/,
+    );
+    expect(delivery.confirmed).toBe(false);
+  });
+});

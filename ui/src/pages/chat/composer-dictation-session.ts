@@ -6,11 +6,14 @@ import { t } from "../../i18n/index.ts";
 import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictation.ts";
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { pcm16WavHeader } from "../../lib/pcm-wav.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { showToast } from "../../lib/toast.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import {
   floatToG711Ulaw,
+  floatToPcm16,
   measureRealtimeTalkAudioFrame,
   RealtimeTalkMediaStreamMeter,
   RealtimeTalkPcmInputPump,
@@ -25,6 +28,46 @@ const DICTATION_ENCODING = "g711_ulaw";
 const DICTATION_SAMPLE_RATE_HZ = 8000;
 const DICTATION_FIRST_FRAME_SAMPLES = 256;
 const DICTATION_RELAY_PACKET_SAMPLES = 4096;
+
+export class DictationClip {
+  private pcm: Uint8Array | undefined = new Uint8Array(DICTATION_SAMPLE_RATE_HZ * 30 * 2);
+  private length = 0;
+  private readonly stopListening: () => void;
+
+  constructor(consent: AbortSignal) {
+    this.stopListening = listen(consent, "abort", this.discard, { once: true });
+  }
+
+  readonly discard = () => {
+    this.pcm = undefined;
+    this.stopListening();
+  };
+
+  append(samples: Float32Array) {
+    if (!this.pcm) {
+      return;
+    }
+    if (this.length + samples.length * 2 > this.pcm.length) {
+      this.discard();
+      return;
+    }
+    this.pcm.set(floatToPcm16(samples), this.length);
+    this.length += samples.length * 2;
+  }
+
+  take() {
+    const pcm = this.pcm;
+    this.discard();
+    if (!pcm || !this.length) {
+      return;
+    }
+    const header = pcm16WavHeader(DICTATION_SAMPLE_RATE_HZ, this.length);
+    const wav = new Uint8Array(header.length + this.length);
+    wav.set(header);
+    wav.set(pcm.subarray(0, this.length), header.length);
+    return { wavBase64: bytesToBase64(wav) };
+  }
+}
 
 type DictationSessionResult = {
   sessionId: string;
@@ -216,6 +259,7 @@ export class ComposerDictationSession {
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
       fastFirstFrame?: boolean;
+      clip?: DictationClip;
       recovery?: ComposerDictationRecoveryTarget;
     },
   ) {
@@ -354,6 +398,7 @@ export class ComposerDictationSession {
         if (this.stopped || !samples.length) {
           return;
         }
+        this.options?.clip?.append(samples);
         if (firstFrame || !fastFirstFrame) {
           this.queueAudio(samples);
         } else {
@@ -391,6 +436,9 @@ export class ComposerDictationSession {
       this.gatewayDisconnected || this.failed ? this.transcriptSnapshot() : this.waitForLateFinal();
     void this.stopAndClose(true).catch(() => undefined);
     const text = await transcript;
+    if (!text || this.gatewayDisconnected || this.failed || this.discarded) {
+      this.options?.clip?.discard();
+    }
     if (this.recoveryInterrupted) {
       return "";
     }
@@ -407,6 +455,7 @@ export class ComposerDictationSession {
   }
 
   async cancel(preserveRecovery = false): Promise<void> {
+    this.options?.clip?.discard();
     this.discarded = true;
     this.preserveRecovery = preserveRecovery;
     if (this.recoveryRecordingId && !preserveRecovery) {

@@ -92,6 +92,7 @@ export function resolveEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
 }
 
 export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
+  audioInputApi?: StreamFn["audioInputApi"];
   streamFn: StreamFn;
   strategy: string;
   wrapApiKey: (streamFn: StreamFn) => StreamFn;
@@ -121,6 +122,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     options: Parameters<typeof wrapEmbeddedAgentStreamFn>[1],
     strategy: string,
   ) => ({
+    audioInputApi: streamFn.audioInputApi,
     streamFn: wrapEmbeddedAgentStreamFn(streamFn, options),
     strategy,
     wrapApiKey: wrapRunApiKey,

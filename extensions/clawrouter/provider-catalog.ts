@@ -167,7 +167,10 @@ function parseCatalogInput(
     (modality): modality is "text" | "image" | "audio" =>
       modality === "text" ||
       modality === "image" ||
-      (api === "openai-responses" && modality === "audio"),
+      (modality === "audio" &&
+        (api === "openai-responses" ||
+          api === "openai-completions" ||
+          api === "google-generative-ai")),
   );
   return input.length > 0 ? input : ["text"];
 }

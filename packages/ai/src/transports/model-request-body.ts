@@ -124,6 +124,7 @@ type FinalizeModelRequestPayload = (payload: unknown) => unknown;
 type ModelRequestBodyState = {
   enabled?: boolean;
   hasFinalPolicy?: boolean;
+  requireHttp?: boolean;
   reportsBytes?: boolean;
   encode?: (
     payload: unknown,

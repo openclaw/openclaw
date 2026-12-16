@@ -637,7 +637,9 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
 }
 
 export function createGoogleGenerativeAiTransportStreamFn(): StreamFn {
-  return createGoogleTransportStreamFn("google-generative-ai");
+  return Object.assign(createGoogleTransportStreamFn("google-generative-ai"), {
+    audioInputApi: "google-generative-ai" as const,
+  });
 }
 
 export function createGoogleVertexTransportStreamFn(): StreamFn {

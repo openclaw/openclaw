@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { setDictationAudioEnabled } from "../../app/settings.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
@@ -41,6 +42,51 @@ import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
+
+it.each(["rejected", "uncertain", "provider"])(
+  "keeps %s dictation out of the outbox and retries only as text",
+  async (failure) => {
+    vi.stubGlobal("location", new URL("https://example.test/chat"));
+    setDictationAudioEnabled(true);
+    onTestFinished(() => {
+      setDictationAudioEnabled(false);
+    });
+    const send = vi.fn().mockResolvedValue({ status: "started" });
+    if (failure === "uncertain") {
+      send.mockRejectedValueOnce(
+        new GatewayProtocolRequestTimeoutError({
+          method: "chat.send",
+          timeoutMs: 30000,
+          requestSent: true,
+        }),
+      );
+    } else if (failure === "rejected") {
+      send.mockResolvedValueOnce({ status: "error" });
+    }
+    const host = makeChatHost({
+      chatMessage: "Keep these words",
+      requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
+    });
+    await handleSendChat(host, undefined, { dictationAudio: { wavBase64: "clip" } });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ dictationAudio: { wavBase64: "clip" } }),
+    );
+    if (failure === "provider") {
+      handleChatGatewayEvent(host, {
+        sessionKey: host.sessionKey,
+        runId: String(findChatSendPayload(host).idempotencyKey),
+        state: "error",
+        errorMessage: "Provider rejected audio",
+      });
+    }
+    expect(host.chatMessage).toBe("Keep these words");
+    expect(host.chatError).toContain("again as text");
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    await handleSendChat(host);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
+  },
+);
 
 describe("attachment frame admission", () => {
   const sizeLimitError =

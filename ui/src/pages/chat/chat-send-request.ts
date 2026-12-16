@@ -16,6 +16,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
+import type { DictationAudio } from "./chat-dictation.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
@@ -28,6 +29,7 @@ export async function requestChatSend(
   state: ChatHost,
   params: {
     message: string;
+    dictationAudio?: DictationAudio;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -44,7 +46,7 @@ export async function requestChatSend(
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
-  if (params.attachments?.length) {
+  if (params.attachments?.length || params.dictationAudio) {
     assertUploadsEnabled(state.uploadConfig);
   }
   const sessionKey = params.sessionKey ?? state.sessionKey;
@@ -107,6 +109,7 @@ export async function requestChatSend(
         ...(sessionId ? { sessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
+        ...(params.dictationAudio ? { dictationAudio: params.dictationAudio } : {}),
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),

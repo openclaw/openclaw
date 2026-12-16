@@ -235,7 +235,7 @@ function resolveCompletionsPolicy(endpoint: { provider?: string; baseUrl?: strin
 
 export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
-  return (model, context, options) => {
+  const stream: StreamFn = (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
     if (
       model.reasoning &&
@@ -268,6 +268,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       "managed",
     );
   };
+  return Object.assign(stream, { audioInputApi: "openai-completions" as const });
 }
 
 function withoutToolFields(payload: unknown) {

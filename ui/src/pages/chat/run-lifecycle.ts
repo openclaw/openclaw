@@ -28,6 +28,7 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
+import { settleDictationTurn } from "./chat-dictation.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -536,6 +537,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     clearRunIndicators(host, runId);
   }
   if (options.outcome && runId) {
+    settleDictationTurn(host, runId, options.outcome === "interrupted");
     retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {

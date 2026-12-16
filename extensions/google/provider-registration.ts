@@ -188,7 +188,9 @@ export function buildGoogleProvider(): ProviderPlugin {
         return async (...args) => (await loadVertexStream())(...args);
       }
       if (model.api === "google-generative-ai") {
-        return async (...args) => (await loadGenerativeAiStream())(...args);
+        const stream: Awaited<ReturnType<typeof loadGenerativeAiStream>> = async (...args) =>
+          (await loadGenerativeAiStream())(...args);
+        return Object.assign(stream, { audioInputApi: "google-generative-ai" as const });
       }
       if (model.api === "google-interactions") {
         return async (...args) => (await loadInteractionsStream())(...args);

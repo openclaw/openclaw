@@ -416,7 +416,21 @@ const ChatWorkContextSchema = closedObject({
   ),
 });
 
+export const ChatDictationSupportParamsSchema = closedObject({
+  sessionKey: ChatSendSessionKeyString,
+  agentId: Type.Optional(NonEmptyString),
+  thinking: Type.Optional(Type.String()),
+});
+
 export const ChatSendParamsSchema = closedObject({
+  dictationAudio: Type.Optional(
+    closedObject({
+      wavBase64: Type.String({
+        minLength: 64,
+        maxLength: 4 * Math.ceil((44 + 30 * 48_000 * 2) / 3),
+      }),
+    }),
+  ),
   sessionKey: ChatSendSessionKeyString,
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
