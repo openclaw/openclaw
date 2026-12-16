@@ -278,7 +278,10 @@ export function projectSessionMetaPatch(params: {
               (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
       };
     }
-    if (title.matchExisting && title.route !== sessionThreadTitleRoute({ delivery: params.existing?.delivery })) {
+    if (
+      title.matchExisting &&
+      title.route !== sessionThreadTitleRoute({ delivery: params.existing?.delivery })
+    ) {
       return metadataPatch;
     }
   }

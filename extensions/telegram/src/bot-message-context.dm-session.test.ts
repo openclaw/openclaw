@@ -459,10 +459,13 @@ describe("Telegram recorded session destinations", () => {
       context: { accountId: "work" },
       origin: { accountId: "work" },
     });
-    await receive(bot, serviceMessage({
-      message_thread_id: 77,
-      forum_topic_edited: { name: "Personal" },
-    }));
+    await receive(
+      bot,
+      serviceMessage({
+        message_thread_id: 77,
+        forum_topic_edited: { name: "Personal" },
+      }),
+    );
     const updated = entry(privateTopicKey);
     expect(updated?.topicName).toBe("Personal");
     expect(updated?.delivery).toEqual(moved?.delivery);
