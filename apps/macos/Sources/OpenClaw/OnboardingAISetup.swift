@@ -114,7 +114,7 @@ final class OnboardingAISetupModel {
         self.resumeSetup(intent: self.automaticSetupIntent)
     }
 
-    func retryFromScratch() {
+    func retryFromScratch(onDiscovered: (@MainActor () -> Void)? = nil) {
         // The configured-Gateway preflight has its own read-only retry. Never
         // turn an unavailable agents.list response into setup mutation.
         guard self.configuredGatewayBlocker == nil else { return }
@@ -137,7 +137,7 @@ final class OnboardingAISetupModel {
             return
         }
         self.resetForGatewayChange()
-        scheduleDetection()
+        self.scheduleDetection(onDiscovered: onDiscovered)
     }
 
     func waitForPendingActivationDeadline() {
@@ -579,7 +579,8 @@ extension OnboardingAISetupModel {
     private func scheduleDetection(
         intent: SetupIntent = .startSetup,
         preparedChoiceID: String? = nil,
-        preparedProviderLabel: String? = nil)
+        preparedProviderLabel: String? = nil,
+        onDiscovered: (@MainActor () -> Void)? = nil)
     {
         self.started = true
         self.phase = .detecting
@@ -592,7 +593,8 @@ extension OnboardingAISetupModel {
                 context: context,
                 intent: intent,
                 preparedChoiceID: preparedChoiceID,
-                preparedProviderLabel: preparedProviderLabel)
+                preparedProviderLabel: preparedProviderLabel,
+                onDiscovered: onDiscovered)
         }
     }
 
@@ -600,7 +602,8 @@ extension OnboardingAISetupModel {
         context: AttemptContext,
         intent: SetupIntent,
         preparedChoiceID: String? = nil,
-        preparedProviderLabel: String? = nil) async
+        preparedProviderLabel: String? = nil,
+        onDiscovered: (@MainActor () -> Void)? = nil) async
     {
         // Gateway awaits can yield to a route reset or cancellation. Revalidate
         // before every activation side effect so stale attempts cannot hand off.
@@ -688,6 +691,7 @@ extension OnboardingAISetupModel {
             }
             // Detection is presentation-only. Existing credentials and native
             // subscriptions are never tested or selected until the user clicks one.
+            onDiscovered?()
         } catch {
             guard self.detectionID == detection else { return }
             if self.discovering, self.hasSetupAttemptInFlight || !self.isCurrentAttempt(context) {

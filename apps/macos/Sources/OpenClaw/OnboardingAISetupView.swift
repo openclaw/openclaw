@@ -615,7 +615,8 @@ struct OnboardingAISetupView: View {
     @ViewBuilder
     private func downloadSection(_ installs: [OnboardingAISetupModel.RecommendedInstall]) -> some View {
         let links = installs.compactMap(OnboardingAppDownload.init)
-        if !links.isEmpty {
+        // Manifest options can arrive before the Gateway knows which apps are already running.
+        if !self.model.discovering, self.model.detectError == nil, !links.isEmpty {
             Divider().padding(.top, 4)
             Text("Download apps")
                 .font(.callout.weight(.semibold))
@@ -647,11 +648,17 @@ struct OnboardingAISetupView: View {
     }
 
     private var refreshAppsButton: some View {
-        Button("Refresh apps") { self.model.retryFromScratch() }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(self.model.isBusy || self.model.discovering)
-            .padding(.top, 4)
+        Button("Refresh apps") {
+            let revealLlama = self.openRow?.id == .localModel && !self.picker.hasDirectLlama
+            self.model.retryFromScratch {
+                guard revealLlama, self.openRow?.id == .localModel, self.picker.hasDirectLlama else { return }
+                self.openRow = nil
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(self.model.isBusy || self.model.discovering)
+        .padding(.top, 4)
     }
 
     private func moreProviders(_ picker: OnboardingAIPicker) -> some View {

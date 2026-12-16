@@ -93,6 +93,7 @@ struct OnboardingAIPickerTests {
             candidates: candidates, authOptions: options, manualProviders: [], prepareOptions: [],
             recommendedInstalls: installs)
 
+        #expect(picker.hasDirectLlama)
         #expect(picker.rows.map(\.id) == [.found("provider-auto:llama-app"), .localModel])
         #expect(picker.rows.first?.action == .candidate("provider-auto:llama-app"))
         #expect(picker.rows.first?.detected == true)
@@ -247,6 +248,7 @@ struct OnboardingAIPickerTests {
             prepareOptions: options, recommendedInstalls: fresh.localInstalls)
         #expect(picker.rows.map(\.id) == [.localModel])
         #expect(picker.rows.first?.detected == false)
+        #expect(!picker.hasDirectLlama)
         #expect(picker.detectedPrepareOptions.map(\.id) == ["llama-app", "ollama", "lmstudio"])
         #expect(picker.unavailableWithoutSetup.isEmpty)
         #expect(picker.hasLocalSetup)

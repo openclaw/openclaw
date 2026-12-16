@@ -865,7 +865,8 @@ private func pressOnboardingEntryButton(_ title: String, in root: NSView) async 
         guard visited.insert(ObjectIdentifier(element)).inserted else { return }
         let text = [element.accessibilityLabel?(), AppKitTestSupport.accessibilityTitle(of: element)]
             .compactMap(\.self)
-        if element.accessibilityRole?() == .button,
+        let role = element.accessibilityRole?()
+        if role == .button || role == .link,
            element.isAccessibilityEnabled?() == true,
            // Choice rows can combine their title and subtitle into one label.
            element.accessibilityIdentifier?() == title ||
@@ -1025,6 +1026,30 @@ struct OnboardingAISetupTests {
         await gateway.shutdown()
     }
 
+    private func withMountedPicker(
+        _ model: OnboardingAISetupModel,
+        width: Int,
+        inspect: (NSView) async throws -> Void) async rethrows
+    {
+        _ = AppKitTestSupport.application
+        let hosting = NSHostingView(rootView: OnboardingAISetupView(
+            model: model, returnToGatewayAuthentication: {}, retryConfiguredGatewayProbe: { _ in }
+        ))
+        hosting.frame = NSRect(x: 0, y: 0, width: CGFloat(width), height: width == 360 ? 240 : 540)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        window.orderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try await inspect(hosting)
+    }
+
     @Test(arguments: [360, 520])
     func `provider disclosure exposes setup downloads and refresh at both widths`(_ width: Int) async throws {
         try await TestIsolation.withIsolatedState {
@@ -1043,32 +1068,117 @@ struct OnboardingAISetupTests {
             let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
             let model = makeAISetupModel(gateway: gateway, defaults: defaults)
             await model.detectConnections()
-            _ = AppKitTestSupport.application
-            let hosting = NSHostingView(rootView: OnboardingAISetupView(
-                model: model, returnToGatewayAuthentication: {}, retryConfiguredGatewayProbe: { _ in }
-            ))
-            hosting.frame = NSRect(x: 0, y: 0, width: CGFloat(width), height: width == 360 ? 240 : 540)
-            let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = hosting
-            defer {
-                window.orderOut(nil)
-                window.contentView = nil
-                window.close()
+            try await self.withMountedPicker(model, width: width) { hosting in
+                try await pressOnboardingEntryButton("More providers", in: hosting)
+                try await TestWait.state("provider setup and external download are separate") {
+                    let surface = try await inspectAISetupAccessibility(hosting)
+                    return surface.labels.contains("Setup") && surface.labels.contains("Download apps") &&
+                        surface.actions["Download Codex"] == true && surface.actions["Refresh apps"] == true
+                }
+                try await pressOnboardingEntryButton("Fewer providers", in: hosting)
+                try await TestWait.state("provider choices collapsed") {
+                    let surface = try await inspectAISetupAccessibility(hosting)
+                    return surface.actions["More providers"] == true && !surface.labels.contains("Download apps")
+                }
             }
-            window.orderFront(nil)
-            hosting.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            try await pressOnboardingEntryButton("More providers", in: hosting)
-            try await TestWait.state("provider setup and external download are separate") {
-                let surface = try await inspectAISetupAccessibility(hosting)
-                return surface.labels.contains("Setup") && surface.labels.contains("Download apps") &&
-                    surface.actions["Download Codex"] == true && surface.actions["Refresh apps"] == true
-            }
-            try await pressOnboardingEntryButton("Fewer providers", in: hosting)
-            try await TestWait.state("provider choices collapsed") {
-                let surface = try await inspectAISetupAccessibility(hosting)
-                return surface.actions["More providers"] == true && !surface.labels.contains("Download apps")
+            await gateway.shutdown()
+        }
+    }
+
+    @Test(arguments: ["newly-ready", "already-ready", "still-idle", "background", "changed-selection"])
+    func `only an explicit local refresh reveals newly ready Llama`(_ scenario: String) async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLocalRefreshTests"))
+            let recorder = AISetupRequestRecorder()
+            let detections = AISetupSocketGeneration()
+            let discovery = AISetupRequestGate()
+            let session = makeAISetupRequestSession(
+                recorder: recorder,
+                handler: { task, request in
+                    let partial = request.method == "openclaw.setup.options"
+                    guard partial || request.method == "openclaw.setup.detect" else { return }
+                    let refresh = !partial && detections.claim() > 0
+                    if refresh { await discovery.wait() }
+                    let ready = scenario == "already-ready" || (refresh && scenario != "still-idle")
+                    let llama = """
+                    {"kind":"provider-auto:llama-app","label":"Llama","detail":"Ready model",
+                      "modelRef":"llama-app/ggml-org/gemma-4-E4B-it-GGUF:Q8_0"}
+                    """
+                    let ollama = #"{"kind":"ollama-auto","label":"Ollama","detail":"Local","modelRef":"ollama/test"}"#
+                    let idle = #"{"id":"llama-app","label":"Llama","detail":"running","reason":"No eligible model"}"#
+                    let candidates = partial ? "" : (ready ? "\(llama),\(ollama)" : ollama)
+                    task.emitReceiveSuccess(.data(Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "candidates":[\(candidates)],"unavailableCandidates":[\(partial || ready ? "" : idle)],
+                      "manualProviders":[{"id":"key","label":"API key"}],
+                      "prepareOptions":[{"id":"llama-app","label":"Llama","website":"https://llama.app/",
+                        "actionLabel":"Connect Llama"}],"setupComplete":false}}
+                    """.utf8)))
+                },
+                receiveHook: { task, index in
+                    if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                    return .data(GatewayWebSocketTestSupport.connectOkData(
+                        id: task.snapshotConnectRequestID() ?? "connect",
+                        methods: ["openclaw.setup.options", "openclaw.setup.prepare.start"]
+                    ))
+                }
+            )
+            let url = try #require(URL(string: "ws://example.invalid"))
+            let gateway = makeAISetupGateway(url: url, session: session)
+            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+            await model.detectConnections()
+            do {
+                try await self.withMountedPicker(model, width: 520) { hosting in
+                    try await pressOnboardingEntryButton("onboarding-ai-row-local-model", in: hosting)
+                    try await TestWait.state("local choices open") {
+                        try await inspectAISetupAccessibility(hosting).actions["Refresh apps"] == true
+                    }
+                    if scenario == "background" {
+                        model.retryFromScratch()
+                    } else {
+                        try await pressOnboardingEntryButton("Refresh apps", in: hosting)
+                    }
+                    try await TestWait.state("manifest options before discovery") {
+                        let surface = try await inspectAISetupAccessibility(hosting)
+                        return model.discovering && surface.labels.contains { $0.contains("Connect Llama") }
+                    }
+                    let partial = try await inspectAISetupAccessibility(hosting)
+                    #expect(!partial.labels.contains("Download apps"))
+                    #expect(partial.actions["Download Llama"] == nil)
+                    if scenario == "changed-selection" {
+                        try await pressOnboardingEntryButton("Choose another AI", in: hosting)
+                        try await TestWait.state("returned to provider list") {
+                            try await inspectAISetupAccessibility(hosting).actions["More providers"] == true
+                        }
+                        try await pressOnboardingEntryButton("onboarding-ai-row-api-key", in: hosting)
+                        try await TestWait.state("selected API key during refresh") {
+                            let surface = try await inspectAISetupAccessibility(hosting)
+                            return surface.labels.contains { $0.contains("Paste a key from your provider") }
+                        }
+                    }
+                    await discovery.release()
+                    try await TestWait.state("full discovery respects the current choice") {
+                        guard !model.discovering, model.phase == .ready else { return false }
+                        let surface = try await inspectAISetupAccessibility(hosting)
+                        if scenario == "newly-ready" {
+                            return surface.actions["More providers"] == true &&
+                                surface.labels.contains { $0.contains("Ready model") }
+                        }
+                        if scenario == "changed-selection" {
+                            return surface.labels.contains { $0.contains("Paste a key from your provider") }
+                        }
+                        return surface.actions["Refresh apps"] == true && surface.actions["Download Llama"] == nil
+                    }
+                    #expect(model.selectedKind == nil)
+                    let methods = await recorder.snapshot().methods
+                    #expect(methods.filter { $0 == "openclaw.setup.detect" }.count == 2)
+                    #expect(!methods.contains("openclaw.setup.activate"))
+                }
+            } catch {
+                await discovery.release()
+                model.resetForGatewayChange()
+                await gateway.shutdown()
+                throw error
             }
             await gateway.shutdown()
         }

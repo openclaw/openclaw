@@ -33,6 +33,7 @@ struct OnboardingAIPicker {
 
     let rows: [Row]
     let localCandidates: [Model.Candidate]
+    let hasDirectLlama: Bool
     let detectedPrepareOptions: [Model.PrepareOption]
     let detectedAuthOptions: [Model.AuthOption]
     let unavailableWithoutSetup: [Model.UnavailableCandidate]
@@ -135,6 +136,7 @@ struct OnboardingAIPicker {
         }
         self.rows = found + rows
         self.localCandidates = local
+        self.hasDirectLlama = detectedLocal.contains { Self.modelProvider($0.modelRef) == "llama-app" }
         let prepare = Self.llamaFirst(prepareOptions) { $0.brandId ?? $0.id }
         let auth = Self.llamaFirst(localOptions) { $0.brandId ?? $0.id }
         self.detectedPrepareOptions = prepare.filter { idle.contains(($0.brandId ?? $0.id).lowercased()) }
