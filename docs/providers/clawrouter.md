@@ -337,8 +337,8 @@ input and settings. OpenClaw never continues automatically.
 ## Quotas and usage
 
 `/v1/usage` feeds OpenClaw's usage surfaces: request, token, and spend totals,
-plus a monthly budget window when the key has a limit. A failed quota lookup does
-not block model calls. The budget is policy-wide, so other clients on the same
+plus a monthly budget window when the key has a limit (unmetered keys show totals
+without a percentage). A failed quota lookup does not block model calls. The budget is policy-wide, so other clients on the same
 policy change the remaining percentage.
 
 ```bash

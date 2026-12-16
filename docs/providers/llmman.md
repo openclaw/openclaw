@@ -244,7 +244,9 @@ Which side serves a request:
 1. **`x-llmman-route: local` or `cloud`** header wins. Other values return `400`.
 2. **Size.** A body larger than the local budget goes hosted. The budget is 4
    bytes per token of `LLMMAN_CONTEXT_LENGTH` (`1048576` bytes when unset);
-   `LLMMAN_HYBRID_LOCAL_BYTES` sets it directly; `0` for either disables the size rule.
+   `LLMMAN_HYBRID_LOCAL_BYTES` sets it directly. `LLMMAN_HYBRID_LOCAL_BYTES=0`
+   disables the size rule, as does `LLMMAN_CONTEXT_LENGTH=0` unless a positive
+   `LLMMAN_HYBRID_LOCAL_BYTES` supplies a budget.
 3. **Otherwise, local.**
 
 If the local backend refuses a request as too large, llmman resends it to the

@@ -187,7 +187,8 @@ position on later requests.
 
 ## Thinking
 
-- Gemini 3 and 4 use `thinkingLevel`; Gemini 2.5 uses `thinkingBudget`.
+- Gemini 3 and 4 (including `gemini-*-latest` aliases) use `thinkingLevel`;
+  Gemini 2.5 uses `thinkingBudget`.
 - `/think adaptive` lets Google choose: Gemini 3 and 4 omit `thinkingLevel`;
   Gemini 2.5 sends `thinkingBudget: -1`.
 - Gemini 4 Argon supports `low`, `medium`, and `high`; `minimal` and `off` map
@@ -196,8 +197,10 @@ position on later requests.
   `thinkingLevel`; `off` keeps thinking disabled.
 - Gemini 2.5 Pro rejects `thinkingBudget: 0`. With an explicit `maxTokens` and
   thinking off, OpenClaw sends the minimum budget of 128.
-- With a fixed numeric thinking budget, OpenClaw adds the budget to `maxTokens`,
-  capped at the model's output limit, because Google counts thinking as output.
+- On GenerateContent and Vertex requests with a fixed numeric thinking budget,
+  OpenClaw adds the budget to `maxTokens`, capped at the model's output limit,
+  because Google counts thinking as output. Thinking levels, adaptive thinking,
+  and Interactions requests keep your `maxTokens` unchanged.
 
 See [Thinking](/tools/thinking).
 
@@ -361,7 +364,7 @@ See [Music generation](/tools/music-generation).
 | Behavior             | Gemini 3.8                                                       | Gemini 3.1 and 2.5 preview            |
 | -------------------- | ---------------------------------------------------------------- | ------------------------------------- |
 | `audioProfile`       | Style metadata, not spoken                                       | Prepended to the spoken text          |
-| `speakerName`        | Structured speaker label, not spoken                             | Not supported                         |
+| `speakerName`        | Structured speaker label, not spoken                             | Prepended to the prompt text          |
 | Audio tags           | Angle brackets, such as `<laugh>` or `<short pause>`             | Square brackets, such as `[whispers]` |
 | Two-speaker dialogue | `speakers` with exactly two `{ speaker, voice, style? }` entries | Not supported                         |
 
