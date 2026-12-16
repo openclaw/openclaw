@@ -193,7 +193,48 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
           "Reconcile with /continuations reconcile <id> [id...]; that cancels it without dispatch.",
         ]
       : []),
+    ...(await listPendingBlockedActionsLines(agentId)),
   ].join("\n");
+}
+
+async function listPendingBlockedActionsLines(agentId: string): Promise<string[]> {
+  try {
+    const [fs, { openOpenClawAgentDatabase }, { resolveOpenClawAgentSqlitePath }] =
+      await Promise.all([
+        import("node:fs"),
+        import("../../state/openclaw-agent-db.js"),
+        import("../../state/openclaw-agent-db.paths.js"),
+      ]);
+    const dbPath = resolveOpenClawAgentSqlitePath({ agentId, env: process.env });
+    if (!fs.existsSync(dbPath)) {
+      return [];
+    }
+    const db = openOpenClawAgentDatabase({ agentId, env: process.env })
+      .db as import("node:sqlite").DatabaseSync;
+    const rows = db
+      .prepare(
+        `SELECT pending_action_id, effect_kind, conflict_scope_key
+         FROM agent_pending_blocked_actions
+         WHERE pending_action_id NOT IN (
+           SELECT pending_action_id FROM agent_effect_operations WHERE pending_action_id IS NOT NULL
+         )
+         ORDER BY created_at ASC`,
+      )
+      .all() as Array<{
+      pending_action_id: string;
+      effect_kind: string;
+      conflict_scope_key: string;
+    }>;
+    if (rows.length === 0) {
+      return [];
+    }
+    return [
+      `Pending blocked actions (${rows.length}, payload omitted):`,
+      ...rows.map((r) => `• ${r.pending_action_id} · ${r.effect_kind} · ${r.conflict_scope_key}`),
+    ];
+  } catch {
+    return [];
+  }
 }
 
 async function reconcileNamedElections(

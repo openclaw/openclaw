@@ -222,4 +222,107 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
       }
     }
   });
+
+  it("W11_e2e_tool_wrapper_block_accept_reenter_replay_diff_restart", async () => {
+    const stateDir = makeTempDir("oc-t5-e2e-wrapper-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+
+    seedAdoption(db, "entry-e2e-old", "root-e2e", "T_E2E_OLD", now);
+    claimContinuationEffectOperation(db, {
+      opId: "op-e2e-old",
+      turnRunId: "T_E2E_OLD",
+      entryIds: ["entry-e2e-old"],
+      rootEntryIds: ["root-e2e"],
+      effectKind: "tool",
+      conflictScopeKey: "tool:deploy_release",
+      payloadDigestSha256: computeEffectPayloadDigest({ v: 0 }),
+      payloadJson: '{"v":0}',
+      now,
+    });
+    seedAdoption(db, "entry-e2e-new", "root-e2e", "T_E2E_NEW", now + 10);
+
+    const execSpy = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "deployed" }],
+    }));
+    const wrapped = wrapToolWithBeforeToolCallHook(
+      {
+        name: "deploy_release",
+        label: "deploy_release",
+        description: "Deploy release",
+        parameters: {},
+        execute: execSpy,
+      },
+      { agentId: "main", sessionKey: "agent:main:main", runId: "T_E2E_NEW" },
+    );
+
+    const runCtx = {
+      db,
+      turnRunId: "T_E2E_NEW",
+      entryIds: ["entry-e2e-new"],
+      rootEntryIds: ["root-e2e"],
+    };
+
+    // 1. Blocked on first attempt -> freezes immutable pending action in agent_pending_blocked_actions!
+    let blockedErr: unknown;
+    try {
+      await runWithContinuationTurnContext(runCtx, () =>
+        wrapped.execute("call-1", { release: "v1.0" }),
+      );
+    } catch (err) {
+      blockedErr = err;
+    }
+    expect(blockedErr).toBeInstanceOf(ContinuationEffectBlockedError);
+    const paId = (blockedErr as ContinuationEffectBlockedError).pendingActionId;
+    expect(paId).toBeTruthy();
+    expect(execSpy).toHaveBeenCalledTimes(0);
+
+    // 2. Owner runs accept-risk for exact pendingActionId
+    const { disposeContinuationOperation } =
+      await import("../state/continuation-owner-decisions.js");
+    disposeContinuationOperation(db, {
+      opId: "op-e2e-old",
+      decision: "accepted_risk",
+      forPendingActionId: paId!,
+      auth: { callerPrincipalId: "p-1" },
+      now: now + 20,
+    });
+
+    // 3. Identical re-emission in the SAME live runner -> admitted ONCE via reenterApprovedPendingAction!
+    await runWithContinuationTurnContext(runCtx, () =>
+      wrapped.execute("call-2", { release: "v1.0" }),
+    );
+    expect(execSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Replay of the SAME re-emission -> proposal-first lookup finds existing claim (0 extra calls)!
+    await expect(
+      runWithContinuationTurnContext(runCtx, () => wrapped.execute("call-3", { release: "v1.0" })),
+    ).rejects.toThrow(/pending_action_already_claimed/);
+    expect(execSpy).toHaveBeenCalledTimes(1);
+
+    // 5. Different write (different args) -> REFUSED (0 extra calls)!
+    await expect(
+      runWithContinuationTurnContext(runCtx, () => wrapped.execute("call-4", { release: "v2.0" })),
+    ).rejects.toThrow(/blocked_by_inherited_unknown/);
+    expect(execSpy).toHaveBeenCalledTimes(1);
+
+    // 6. Restarted runner (new turnRunId) CANNOT spend dead runner's approval (0 extra calls)!
+    seedAdoption(db, "entry-e2e-restart", "root-e2e", "T_E2E_RESTART", now + 30);
+    await expect(
+      runWithContinuationTurnContext(
+        {
+          db,
+          turnRunId: "T_E2E_RESTART",
+          entryIds: ["entry-e2e-restart"],
+          rootEntryIds: ["root-e2e"],
+          pendingActionId: paId!,
+        },
+        () => wrapped.execute("call-5", { release: "v1.0" }),
+      ),
+    ).rejects.toThrow(ContinuationEffectBlockedError);
+    expect(execSpy).toHaveBeenCalledTimes(1);
+  });
 });
