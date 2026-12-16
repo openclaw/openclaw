@@ -272,16 +272,16 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       if (!connection) {
         return undefined;
       }
+      const active = observation;
       if (disclose) {
         parentLimit = admittedParents.size + SIDEBAR_SESSION_PAGE_SIZE;
       }
       if (disclose && deferred.size) {
         lineageRevision += 1;
         entry.publish();
-        return false;
+      } else {
+        await sessions.refreshList({ ...scope, append: true });
       }
-      const active = observation;
-      await sessions.refreshList({ ...scope, append: true });
       if (
         owner.sidebarContinuation !== entry ||
         observation !== active ||

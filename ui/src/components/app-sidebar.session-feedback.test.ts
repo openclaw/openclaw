@@ -575,7 +575,11 @@ describe("sidebar session feedback", () => {
     harness.publishList({ result: initial });
     const direct = { key: "agent:main:direct", kind: "direct" as const };
     const paged = { ...child, spawnedBy: rows[0]!.spawnedBy };
-    list.mockResolvedValueOnce(initial).mockResolvedValue(page([direct, paged]));
+    const older = { ...direct, key: "agent:main:older" };
+    list
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(page([direct, paged], 202))
+      .mockResolvedValue(page([older]));
     vi.useFakeTimers();
     const step = SIDEBAR_SESSION_PAGE_SIZE;
     for (let i = 0; i < rows.length; i += step) {
@@ -584,6 +588,9 @@ describe("sidebar session feedback", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(describeWorker).toHaveBeenCalledTimes(Math.min(step, rows.length - i));
       expect(sidebar.findSidebarMenuSessionByKey(direct.key)).toBeDefined();
+      if (i === step) {
+        expect(sidebar.findSidebarMenuSessionByKey(older.key)).toBeDefined();
+      }
       expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(i + step < rows.length);
       if (i === 2 * step) {
         const key = paged.key;
@@ -597,7 +604,7 @@ describe("sidebar session feedback", () => {
       }
     }
     expect(children()).toContain(rows.at(-1)!.key);
-    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(3);
   });
 
   it("keeps an older chat visible through pages of scheduled jobs", async () => {
