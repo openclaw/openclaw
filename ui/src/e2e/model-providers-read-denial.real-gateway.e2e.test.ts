@@ -13,6 +13,13 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
+import {
+  armControlUiRendererReadinessNavigation,
+  CONTROL_UI_RENDERER_READY_BUDGET_MS,
+  installControlUiRendererReadinessProbe,
+  readControlUiRendererReadiness,
+  type ControlUiRendererReadinessSample,
+} from "../test-helpers/control-ui-renderer-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { deviceGatewayEnv } from "./device-gateway-env.test-support.ts";
 import { createGatewayProxy, gatewayProxyRoute } from "./gateway-proxy.test-support.ts";
@@ -34,6 +41,16 @@ const widths = [400, 820, 1280] as const;
 // chrome (settings sidebar / rail) that settles during app boot identically on main.
 const modelProvidersScope = "openclaw-model-providers-page";
 
+/** Fails with the measured boundaries when a readiness window never closed. */
+function requireRendererReadyMs(sample: ControlUiRendererReadinessSample, label: string): number {
+  if (sample.readyMs === null) {
+    throw new Error(
+      `${label}: renderer readiness window was not measured: ${JSON.stringify(sample)}`,
+    );
+  }
+  return sample.readyMs;
+}
+
 async function connectThroughProxy(page: Page, gatewayUrl: string) {
   const url = new URL("settings/model-providers", suite.server.baseUrl);
   url.hash = new URLSearchParams({ gatewayUrl }).toString();
@@ -51,6 +68,14 @@ type DenialMetrics = {
   navigationShift: number;
   loadReadyMs: number | null;
   navigationReadyMs: number | null;
+  // Renderer-only readiness (ui/AGENTS.md: Models must finish in < 200 ms): the load window runs
+  // from mount+connected to the settled notice visible for two animation frames, the navigation
+  // window from the click dispatch to the same end condition. Long-task totals are the renderer
+  // main-thread work inside each window.
+  loadRendererReadyMs: number | null;
+  navigationRendererReadyMs: number | null;
+  loadLongestTaskMs: number;
+  navigationLongestTaskMs: number;
 };
 
 suite.define(() => {
@@ -149,6 +174,11 @@ suite.define(() => {
             JSON.stringify({ dismissedAtMs: 1770000000000 }),
           );
         });
+        await installControlUiRendererReadinessProbe(page, {
+          scope: modelProvidersScope,
+          settledText: noticeText,
+          loadingSelector: ".settings-loading-skeleton",
+        });
         await connectThroughProxy(page, urls[0]!);
         expect(
           await evaluateControlUiContext(page, (app) =>
@@ -175,6 +205,11 @@ suite.define(() => {
           const loadReadyMs = Date.now() - loadStart;
           const loadShift = (await loadShifts.evaluate((probe) => probe.read())).value;
           await loadShifts.evaluate((probe) => probe.stop());
+          const loadReadiness = await readControlUiRendererReadiness(page, "load");
+          const loadRendererReadyMs = requireRendererReadyMs(
+            loadReadiness,
+            `Models load readiness at ${width}px`,
+          );
           // Navigation: entering Models from another settings route at this width keeps the panel
           // still while the denial data arrives. Programmatic clicks carry no user activation, so
           // the PerformanceObserver counts the transition's in-scope shifts.
@@ -184,13 +219,31 @@ suite.define(() => {
           const navigationStart = Date.now();
           await appearance.evaluate((element) => (element as HTMLElement).click());
           await page.waitForURL("**/settings/appearance");
+          // Arm once the Models page has left the DOM: the next click opens the measured window,
+          // so the Appearance click above cannot be mistaken for it.
+          await armControlUiRendererReadinessNavigation(page);
           await models.evaluate((element) => (element as HTMLElement).click());
           await notice.first().waitFor({ state: "visible", timeout: 30_000 });
           const navigationReadyMs = Date.now() - navigationStart;
+          const navigationReadiness = await readControlUiRendererReadiness(page, "navigation");
+          const navigationRendererReadyMs = requireRendererReadyMs(
+            navigationReadiness,
+            `Models navigation readiness at ${width}px`,
+          );
           const observed = await shifts.evaluate((probe) => probe.read());
           await shifts.evaluate((probe) => probe.stop());
           const navigationShift = observed.value;
-          metrics.push({ width, loadShift, navigationShift, loadReadyMs, navigationReadyMs });
+          metrics.push({
+            width,
+            loadShift,
+            navigationShift,
+            loadReadyMs,
+            navigationReadyMs,
+            loadRendererReadyMs,
+            navigationRendererReadyMs,
+            loadLongestTaskMs: loadReadiness.longestTaskMs,
+            navigationLongestTaskMs: navigationReadiness.longestTaskMs,
+          });
           await expect.poll(() => page.locator(".settings-loading-skeleton").count()).toBe(0);
           await expect
             .poll(() => page.getByRole("button", { name: "Retry", exact: true }).count())
@@ -200,6 +253,22 @@ suite.define(() => {
           // 400/820/1280 px. Scoped to the Models boundary the change owns.
           expect(loadShift, `layout shift on load at ${width}px`).toBeLessThan(0.01);
           expect(navigationShift, `layout shift on navigation at ${width}px`).toBeLessThan(0.01);
+          // ui/AGENTS.md: "Models and Usage must also finish in < 200 ms." Both windows exclude
+          // wire and resource I/O: the load window starts at the later of the page element
+          // mounting and the connection reporting its scopes, the navigation window starts at the
+          // click dispatch, and each ends when the settled notice has been visible for two
+          // animation frames (scripts/README.md route-ready end condition).
+          expect(
+            loadRendererReadyMs,
+            `renderer-only Models readiness on load at ${width}px`,
+          ).toBeLessThan(CONTROL_UI_RENDERER_READY_BUDGET_MS);
+          expect(
+            navigationRendererReadyMs,
+            `renderer-only Models readiness on navigation at ${width}px`,
+          ).toBeLessThan(CONTROL_UI_RENDERER_READY_BUDGET_MS);
+          // The settled end condition is two painted frames, never a single mutation.
+          expect(loadReadiness.framesAfterNotice).toBe(2);
+          expect(navigationReadiness.framesAfterNotice).toBe(2);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             const frame = await takeControlUiScreenshotFrame(page, list, [notice.first()], {
               animations: "disabled",
@@ -256,6 +325,10 @@ suite.define(() => {
           navigationShift: reconnectObserved.value,
           loadReadyMs: null,
           navigationReadyMs: reconnectReadyMs,
+          loadRendererReadyMs: null,
+          navigationRendererReadyMs: null,
+          loadLongestTaskMs: -1,
+          navigationLongestTaskMs: -1,
         });
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const panel = page.locator(".model-providers__provider-list");
