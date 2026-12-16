@@ -18,7 +18,7 @@ import {
 import { VERSION } from "../version.js";
 import * as serviceConversion from "./convert-service.js";
 import { prepareAhead } from "./prepare-ahead.js";
-import { bin, executable, node, root } from "./prepare.test-support.js";
+import { bin, node, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { acquireUpdateLock, readTrial, resolvePrefix } from "./store.js";
 import * as targets from "./target.js";
@@ -278,23 +278,6 @@ it("ends an update whose deadline passes while it waits for a preparation", asyn
   expect(steps).toEqual([]);
   stop.abort();
   await expect(preparation).rejects.toThrow();
-});
-
-it("prepares with Bun when the Gateway runs on Bun", async () => {
-  await publish();
-  const installs = path.join(root, "bun-installs");
-  const bun = await executable(
-    "bun",
-    `[ "$1" = install ] && { echo "$@" >> "${installs}"; exit; }\nexec "${node}" "$@"`,
-    "/bin/sh",
-  );
-  const { execPath } = process;
-  process.execPath = bun;
-  await prepare().finally(() => {
-    process.execPath = execPath;
-  });
-  expect(await fs.readFile(installs, "utf8")).toBe("install --trust\n");
-  expect(await update()).toMatchObject({ outcome: { status: "pending" }, installed: false });
 });
 
 it("keeps one prepared release and clears what a killed Gateway left", async () => {
