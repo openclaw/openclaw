@@ -256,6 +256,81 @@ export function collectRecoveryInventory(params: {
       params.env,
     );
   }
+  // A Doctor startup migration outside any update never gains a later completed update, so
+  // its originals would wait forever. A newer verified full image of the same, unchanged
+  // live database supersedes an older one; the newest one stays as the rollback point.
+  const newestStartupBackups = new Map<string, { completedAt: number; verify: () => boolean }>();
+  const startupBackupKey = (target: SessionSqliteMigrationTargetManifest) =>
+    target.databaseIdentity
+      ? `${target.sqlitePath}\0${target.databaseIdentity.dev}:${target.databaseIdentity.ino}`
+      : undefined;
+  const startupBackupCompletedAt = (ref: RecoveryArtifactReference) => {
+    const completedAt = Date.parse(ref.run.manifest.completedAt ?? "");
+    const live = statMigrationPath(ref.target.sqlitePath, { bigint: true });
+    return ref.trusted &&
+      ref.run.manifest.updateRunId === undefined &&
+      Number.isFinite(completedAt) &&
+      ref.target.validationBeforeArchive === "passed" &&
+      ref.target.issues.every((issue) => isSessionSqliteMigrationWarning(issue)) &&
+      ref.move.artifact?.classification === "repair-original" &&
+      ref.move.artifact.disposal.state === "retained" &&
+      live?.isFile() === true &&
+      String(live.dev) === ref.target.databaseIdentity?.dev &&
+      String(live.ino) === ref.target.databaseIdentity?.ino
+      ? completedAt
+      : undefined;
+  };
+  for (const [archivePath, refs] of references) {
+    const identity = refs[0]?.move.artifact?.identity;
+    const current = statMigrationPath(archivePath, { bigint: true });
+    if (
+      !identity ||
+      current?.isFile() !== true ||
+      current.nlink !== 1n ||
+      (["ino", "mtimeNs", "size"] as const).some(
+        (key) => String(current[key]) !== String(identity[key]),
+      )
+    ) {
+      continue;
+    }
+    for (const ref of refs) {
+      const key = startupBackupKey(ref.target);
+      const completedAt = startupBackupCompletedAt(ref);
+      // Only a full image can stand in for an older one; a scoped image holds some tables.
+      if (
+        key === undefined ||
+        completedAt === undefined ||
+        classifyDoctorMigrationBackupPath(ref.target.sqlitePath, archivePath) !== "full" ||
+        !sameMigrationArtifact(ref.move.artifact!.identity, identity)
+      ) {
+        continue;
+      }
+      if ((newestStartupBackups.get(key)?.completedAt ?? -Infinity) < completedAt) {
+        newestStartupBackups.set(key, {
+          completedAt,
+          // Releasing an older image re-proves the newer one's content first. Bounded
+          // status scans never hash a backup, so eligibility stays unproven there.
+          verify: () => {
+            if (params.scan) {
+              return false;
+            }
+            try {
+              return sameMigrationArtifact(readMigrationArtifactIdentity(archivePath), identity);
+            } catch {
+              return false;
+            }
+          },
+        });
+      }
+    }
+  }
+  const supersededByNewerStartupBackup = (refs: RecoveryArtifactReference[]) =>
+    refs.every((ref) => {
+      const key = startupBackupKey(ref.target);
+      const completedAt = startupBackupCompletedAt(ref);
+      const newest = key === undefined ? undefined : newestStartupBackups.get(key);
+      return completedAt !== undefined && newest !== undefined && newest.completedAt > completedAt;
+    }) && refs.every((ref) => newestStartupBackups.get(startupBackupKey(ref.target)!)!.verify());
   for (const [archivePath, refs] of references) {
     const evidence = resolveRecoveryArtifact(refs);
     const stat = refs.every((ref) => ref.trusted)
@@ -299,6 +374,13 @@ export function collectRecoveryInventory(params: {
     if (runOutcome?.outcome === "candidate") {
       item.reason = runOutcome.reason;
     }
+    const awaitsLaterUpdate =
+      !runOutcome &&
+      refs.some(
+        ({ target, run }) =>
+          target.databaseIdentity && !(supersededBefore > Date.parse(run.manifest.completedAt!)),
+      );
+    const superseded = awaitsLaterUpdate && supersededByNewerStartupBackup(refs);
     if (refs.some((ref) => !ref.trusted)) {
       classify("protected", "unsupported-target-ownership");
     } else if (refs.every((ref) => ref.move.artifact?.disposal.state === "disposed")) {
@@ -332,13 +414,7 @@ export function collectRecoveryInventory(params: {
         refs.find((ref) => ref.move.artifact?.classification === "protected")!.move.artifact!
           .reason,
       );
-    } else if (
-      !runOutcome &&
-      refs.some(
-        ({ target, run }) =>
-          target.databaseIdentity && !(supersededBefore > Date.parse(run.manifest.completedAt!)),
-      )
-    ) {
+    } else if (awaitsLaterUpdate && !superseded) {
       classify("protected", "awaiting-later-completed-update");
     } else if (refs.some(({ move }) => !move.artifact)) {
       classify("verification-required", "historical-manifest-without-import-proof");
@@ -378,6 +454,9 @@ export function collectRecoveryInventory(params: {
       classify("protected", "destination-replaced");
     } else if (refs.some(({ move }) => move.artifact?.disposal.state === "pending-disposal")) {
       item.reason = "resume-pending-disposal";
+    }
+    if (superseded && item.outcome === "candidate") {
+      item.reason = "superseded-by-newer-verified-backup";
     }
     artifacts.push(item);
   }
