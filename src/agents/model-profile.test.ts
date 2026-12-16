@@ -404,7 +404,7 @@ describe("OpenClaw model profiles", () => {
     },
   );
 
-  it("binds Qwen4 Max high only to its direct embedded canonical identity", () => {
+  it("keeps direct Qwen4 Max and Token Plan high on distinct embedded leaves", () => {
     const profileId = "openclaw/qwen-4-max";
     const context = {
       ...selectedContext,
@@ -429,10 +429,21 @@ describe("OpenClaw model profiles", () => {
       profileId: baseProfileId,
       inherited: true,
     });
+    const tokenPlan = resolveBuiltInModelProfile({
+      ...context,
+      providerId: "qwen-token-plan",
+    }).resolved;
+    expect(tokenPlan.profileId).toBe("openclaw/qwen-token-plan-qwen-4-max");
+    expect(tokenPlan.selection.source).toBe("model");
+    expect(tokenPlan.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+    expect(tokenPlan.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId: tokenPlan.profileId,
+      inherited: false,
+    });
     for (const other of [
       { ...context, canonicalModelId: "qwen4-max-preview" },
       { ...context, canonicalModelId: "QWEN4-MAX" },
-      { ...context, providerId: "qwen-token-plan" },
+      { ...context, providerId: "bailian-token-plan" },
       { ...context, providerId: "modelstudio" },
       { ...context, runtime: "codex" },
     ]) {

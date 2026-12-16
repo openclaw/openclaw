@@ -216,7 +216,12 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
     api && api !== "openai-completions" ? undefined : ctx.modelProfileDefaultThinkingLevel;
   const qwenProfile = resolveQwenThinkingProfile(modelId);
   if (qwenProfile) {
-    return modelId === "qwen3.8-flash" && requestedDefaultLevel !== undefined
+    const acceptsProfile =
+      modelId === "qwen3.8-flash" ||
+      (modelId === "qwen4-max" &&
+        ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
+        (api == null || api === "openai-completions"));
+    return acceptsProfile && requestedDefaultLevel !== undefined
       ? { ...qwenProfile, requestedDefaultLevel }
       : qwenProfile;
   }
