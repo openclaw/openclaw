@@ -27,7 +27,10 @@ describe("registerMessageThreadCommands", () => {
                 }
                 if (action === "thread-reply") {
                   if (args.target === "topic-chat:room-1:topic:77") {
-                    return { action: "send", args: {target: "room-1", message: args.message, media: args.media} };
+                    return {
+                      action: "send",
+                      args: { target: "room-1", message: args.message, media: args.media },
+                    };
                   }
                   return { action: "send", args };
                 }
@@ -123,7 +126,7 @@ describe("registerMessageThreadCommands", () => {
   it.each([
     { target: "room-1:topic:77", expected: "telegram" },
     { target: "topic-chat:room-1:topic:77", expected: "topic-chat" },
-    { target: "topic-chat:room-1:topic:77", expected: "topic-chat", channel:"topic-chat" },
+    { target: "topic-chat:room-1:topic:77", expected: "topic-chat", channel: "topic-chat" },
   ])(
     "selects the channel from a cold registry before adapting a reply to $target via $channel",
     async ({ target, expected, channel }) => {
@@ -151,7 +154,7 @@ describe("registerMessageThreadCommands", () => {
             "message",
             "thread",
             "reply",
-            ...(channel?["--channel",channel]:[]),
+            ...(channel ? ["--channel", channel] : []),
             "-t",
             target,
             "-m",
@@ -172,8 +175,8 @@ describe("registerMessageThreadCommands", () => {
           action: "send",
           channel: expected,
           accountId: "work",
-          json:true,
-          dryRun:true,
+          json: true,
+          dryRun: true,
           target: expected === "topic-chat" ? "room-1" : target,
           mediaUrls: ["./diagram.png"],
         });
