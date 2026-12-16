@@ -4604,6 +4604,7 @@ SH
   it("applies --beta to the git install ref when no explicit version is given", () => {
     const result = runInstallShell(`
       set -euo pipefail
+      unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT OPENCLAW_BETA
       source "${SCRIPT_PATH}"
       npm() {
         if [[ "$1" == "view" && "$2" == "openclaw" ]]; then
@@ -4666,6 +4667,7 @@ SH
   it("falls back to the latest release when the beta tag cannot be resolved", () => {
     const result = runInstallShell(`
       set -euo pipefail
+      unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT OPENCLAW_BETA
       source "${SCRIPT_PATH}"
       npm() {
         if [[ "$1" == "view" && "$2" == "openclaw" ]]; then
@@ -4687,11 +4689,18 @@ SH
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("beta-missing=v2026.5.12");
     expect(result.stderr).toContain("could not resolve the beta release tag");
+    // The resolver reports the selection, not the install target: a dirty
+    // existing checkout skips the update, so it must not claim the stable
+    // release is being installed.
+    expect(result.stderr).not.toContain("installs unreleased code");
   });
 
   it("falls back to main with a warning when beta and latest both fail on a cold host", () => {
     const result = runInstallShell(`
       set -euo pipefail
+      # Isolate from the developer shell: an exported OPENCLAW_VERSION marks the
+      # request explicit at source time, so the beta channel is never attempted.
+      unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT OPENCLAW_BETA
       source "${SCRIPT_PATH}"
       npm() { return 1; }
       USE_BETA=1
@@ -4702,14 +4711,16 @@ SH
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("cold-beta=main");
     expect(result.stderr).toContain("could not resolve the beta release tag");
-    expect(result.stderr).toContain("falling back to the main branch");
-    expect(result.stderr).toContain("installs unreleased code");
+    // The resolver reports the selection; the "unreleased" install target is
+    // reported by the installer only where it actually checks out main.
+    expect(result.stderr).toContain("selecting the main branch");
     expect(result.stderr).toContain("--version <release-tag>");
   });
 
   it("warns when the latest release tag cannot be resolved instead of silently choosing main", () => {
     const result = runInstallShell(`
       set -euo pipefail
+      unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT OPENCLAW_BETA
       source "${SCRIPT_PATH}"
       npm() { return 1; }
       OPENCLAW_VERSION=latest
@@ -4719,10 +4730,71 @@ SH
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("latest=main");
     expect(result.stderr).toContain("could not resolve the latest release tag");
-    // The warning must be actionable: say main is unreleased and how to stay on
-    // a release (install Node/npm and retry, or pass a known release tag).
-    expect(result.stderr).toContain("installs unreleased code");
+    // The warning must be actionable: name the selected branch and how to stay
+    // on a release (install Node/npm and retry, or pass a known release tag).
+    expect(result.stderr).toContain("selecting the main branch");
     expect(result.stderr).toContain("--version <release-tag>");
+  });
+
+  it("only names an unreleased main target when the requested release could not be resolved", () => {
+    const result = runInstallShell(`
+      set -euo pipefail
+      unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT OPENCLAW_BETA
+      source "${SCRIPT_PATH}"
+      printf 'fallback-latest=%s\\n' "$(git_ref_selects_unreleased_main main latest && echo yes || echo no)"
+      printf 'fallback-beta=%s\\n' "$(git_ref_selects_unreleased_main main beta && echo yes || echo no)"
+      # A user who explicitly asked for main is not installing a fallback.
+      printf 'explicit-main=%s\\n' "$(git_ref_selects_unreleased_main main main && echo yes || echo no)"
+      # A resolved release tag is never the unreleased branch.
+      printf 'release-tag=%s\\n' "$(git_ref_selects_unreleased_main v2026.5.12 latest && echo yes || echo no)"
+    `);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("fallback-latest=yes");
+    expect(result.stdout).toContain("fallback-beta=yes");
+    expect(result.stdout).toContain("explicit-main=no");
+    expect(result.stdout).toContain("release-tag=no");
+  });
+
+  it.each([
+    { name: "clean checkout installs the selected main and says so", kind: "", warning: true },
+    {
+      name: "dirty existing checkout skips the update and never claims unreleased code",
+      kind: "moving",
+      warning: false,
+    },
+  ])("installer entry: $name", ({ kind, warning }) => {
+    const result = runInstallShell(
+      `
+      set -euo pipefail
+      unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT OPENCLAW_BETA
+      source "${SCRIPT_PATH}"
+      mkdir -p "$HOME/repo/.git"
+      ui_info() { printf 'info:%s\\n' "$*"; }
+      ui_warn() { printf 'warn:%s\\n' "$*"; }
+      ui_error() { printf 'error:%s\\n' "$*"; }
+      check_git() { return 0; }
+      validate_git_checkout() { return 0; }
+      resolve_git_openclaw_ref() { printf 'main\\n'; }
+      classify_git_install_checkout() { GIT_REF_KIND="\${SCENARIO_KIND}"; }
+      # Abort immediately after the checkout decision so the fixture stays
+      # focused on whether the unreleased-main warning is emitted.
+      checkout_git_openclaw_ref() { return 1; }
+      ensure_node() { return 1; }
+      OPENCLAW_VERSION=latest
+      install_openclaw_from_git "$HOME/repo" || true
+    `,
+      { SCENARIO_KIND: kind },
+    );
+
+    expect(result.status).toBe(0);
+    if (warning) {
+      expect(result.stdout).toContain("main branch installs unreleased code");
+      expect(result.stdout).not.toContain("skipping git checkout/update");
+    } else {
+      expect(result.stdout).not.toContain("main branch installs unreleased code");
+      expect(result.stdout).toContain("skipping git checkout/update");
+    }
   });
 
   // Real selection→checkout chain through the shipped installer: the resolver
@@ -4799,7 +4871,7 @@ SH
             return 1
           }
           USE_BETA=1
-          unset OPENCLAW_VERSION
+          unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT
           expected_head="$beta_head"
           ;;
         cold-host)
@@ -4813,12 +4885,12 @@ SH
           export PATH="$coldbin"
           command -v npm >/dev/null && { echo "cold-host PATH unexpectedly has npm" >&2; exit 1; }
           USE_BETA=1
-          unset OPENCLAW_VERSION
+          unset OPENCLAW_VERSION OPENCLAW_VERSION_EXPLICIT
           expected_head="$main_head"
           ;;
         cold-host-default)
           # Same cold host, but the default channel (no --beta): the resolver
-          # must warn that the latest tag is unreachable and fall back to main,
+          # must warn that the latest tag is unreachable and select main,
           # not silently pick a branch. Guards the silent-main regression.
           coldbin="$tmp/cold-bin"
           mkdir -p "$coldbin"
@@ -4866,16 +4938,16 @@ SH
     expect(result.stdout).toContain(`kind=${expectKind} head=`);
     if (scenario === "cold-host") {
       // The resolver warning is captured to resolve.err and catted to stdout above.
-      expect(result.stdout).toContain("falling back to the main branch");
+      expect(result.stdout).toContain("selecting the main branch");
       expect(result.stdout).toContain("could not resolve the beta release tag");
     } else if (scenario === "cold-host-default") {
       // Default channel, no npm: warn about the latest tag (not the beta tag)
-      // and fall back to main instead of silently selecting a branch.
+      // and select main instead of silently picking a branch.
       expect(result.stdout).toContain("could not resolve the latest release tag");
-      expect(result.stdout).toContain("falling back to the main branch");
+      expect(result.stdout).toContain("selecting the main branch");
       expect(result.stdout).not.toContain("could not resolve the beta release tag");
     } else {
-      expect(result.stdout).not.toContain("falling back to the main branch");
+      expect(result.stdout).not.toContain("selecting the main branch");
     }
   });
 

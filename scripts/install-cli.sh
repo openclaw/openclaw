@@ -1265,6 +1265,9 @@ install_openclaw_from_git() {
     local git_ref
     git_ref="$(resolve_git_openclaw_ref "")"
     log "Using git ref: ${git_ref}"
+    if git_ref_selects_unreleased_main "$git_ref" "$OPENCLAW_VERSION"; then
+      log "Warning: the main branch installs unreleased code; the requested release tag could not be resolved."
+    fi
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start
     fi

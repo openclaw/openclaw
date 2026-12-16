@@ -358,7 +358,10 @@ resolve_git_openclaw_ref() {
                 # such git ref exists, so the install would fail outright.
                 resolved_version="$(installer_npm_view "openclaw" "dist-tags.latest" 2>/dev/null || true)"
                 if is_published_npm_version "$resolved_version"; then
-                    printf 'Warning: could not resolve the beta release tag; falling back to the latest stable release.\n' >&2
+                    # Report the selection, not the install target: a dirty
+                    # existing checkout skips the update, so "falling back"
+                    # would overpromise the stable release being installed.
+                    printf 'Warning: could not resolve the beta release tag; selecting the latest stable release.\n' >&2
                 fi
             fi
             if is_published_npm_version "$resolved_version"; then
@@ -368,11 +371,16 @@ resolve_git_openclaw_ref() {
                 return 1
             elif [[ -z "$requested" || "$requested" == "latest" || "$beta_channel" == "1" ]]; then
                 # npm is not installed yet (or the registry lookup failed): a
-                # git install has no release tag to pin. Surface that instead of
-                # silently checking out unreleased main, and tell the user how to
-                # get back onto a release (install Node/npm and retry, or pass a
-                # known release tag with --version).
-                printf 'Warning: could not resolve the %s release tag (npm registry lookup failed); falling back to the main branch, which installs unreleased code. To install a release instead, install Node.js/npm and retry, or rerun with --version <release-tag>.\n' "${requested:-latest}" >&2
+                # git install has no release tag to pin. Surface the failed
+                # lookup instead of silently checking out unreleased main, and
+                # tell the user how to get back onto a release (install
+                # Node/npm and retry, or pass a known release tag with
+                # --version). The resolver only reports which ref it selects;
+                # the installer states the resulting target (unreleased main)
+                # only where the checkout decision actually applies it, so a
+                # dirty existing checkout that skips the update is not
+                # misdescribed as installing unreleased code.
+                printf 'Warning: could not resolve the %s release tag (npm registry lookup failed); selecting the main branch. To install a release instead, install Node.js/npm and retry, or rerun with --version <release-tag>.\n' "${requested:-latest}" >&2
                 echo "main"
             else
                 echo "$requested"
@@ -587,6 +595,17 @@ classify_git_install_checkout() {
     else
         GIT_REF_KIND="immutable"
     fi
+}
+
+# True when a resolved git ref installs unreleased `main` because the requested
+# release could not be resolved, rather than because the user asked for `main`.
+# The resolver reports the failed lookup and selects `main`; only the caller
+# that actually applies that ref knows it will build unreleased code, so this
+# keeps the "unreleased" warning out of a dirty existing checkout that skips the
+# update.
+git_ref_selects_unreleased_main() {
+    local ref="$1" requested="${2:-latest}"
+    [[ "$ref" == "main" && "$requested" != "main" ]]
 }
 
 activate_git_checkout_cli() {

@@ -3226,6 +3226,9 @@ install_openclaw_from_git() {
     classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
     if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
+        if git_ref_selects_unreleased_main "$git_ref" "$OPENCLAW_VERSION"; then
+            ui_warn "The main branch installs unreleased code; the requested release tag could not be resolved."
+        fi
         checkout_git_openclaw_ref "$repo_dir" "$git_ref" "$service_node" "$launcher"
     elif [[ -n "$launcher" ]]; then
         ui_error "The checkout has local changes. Save them before reinstalling the running Gateway."
