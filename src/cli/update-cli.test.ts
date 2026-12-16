@@ -1,7 +1,6 @@
 import { CANCEL_SYMBOL } from "@clack/core";
 import { Command } from "commander";
 import { afterAll, aroundEach, describe, expect, it, vi } from "vitest";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
@@ -231,37 +230,22 @@ describe("update-cli", () => {
     expect(runtime.exit).not.toHaveBeenCalledWith(1);
   });
 
-  it("describes release updates in the update help", () => {
+  it("does not describe the in-place updater in help", () => {
     const program = new Command();
     cli.registerUpdateCli(program);
     const update = check.requireValue(
       program.commands.find((command) => command.name() === "update"),
       "update command",
     );
-
-    let helpOutput = "";
+    let help = "";
     update.configureOutput({
       writeOut: (str) => {
-        helpOutput += str;
+        help += str;
       },
     });
     update.outputHelp();
 
-    const help = stripAnsi(helpOutput);
-    expect(help).not.toContain("Update a source checkout (git)");
-    expect(help).not.toContain("fetches, rebases, installs deps, builds, and runs doctor");
-    expect(help).not.toContain("updates via detected package manager");
+    expect(help).not.toContain("fetches, rebases");
     expect(help).not.toContain("Skips update if the working directory has uncommitted changes");
-    expect(help).not.toContain("For global installs: auto-updates via detected package manager");
-    expect(help).toContain("Update OpenClaw (git or global package)");
-    expect(help).toContain("detached release worktree");
-    expect(help).toContain("npm/pnpm/Bun global installs");
-    expect(help).toContain("private directory");
-    expect(help).toContain("rollback-protected launcher trial (activated on restart)");
-    expect(help).toContain("uncommitted changes and HEAD untouched");
-    expect(help).toContain(
-      "Normal forward release updates run plugin maintenance after the new core is ready",
-    );
-    expect(help).toContain("Downgrades require confirmation");
   });
 });

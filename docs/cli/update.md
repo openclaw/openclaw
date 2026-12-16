@@ -13,15 +13,11 @@ title: "Update"
 
 Update OpenClaw and switch between stable/extended-stable/beta/dev channels.
 
-Git checkouts and release-updater **npm/pnpm/Bun global installs** use the same
-release updater: prepare beside the serving version, check with the new code,
-and stage a rollback-protected launcher trial for activation on restart (leaving
-it pending with `--no-restart` or when no managed Gateway is running). A candidate
-that cannot start rolls back automatically. Normal forward release updates run
-plugin maintenance after the new core is ready and the trial settles. The
-[update implementation contract](/install/updating#update-implementation-contract)
-explains when node-only package installs route to their package installer. See
-[Updating](/install/updating).
+Git checkouts and **npm/pnpm/Bun global installs** use the same release updater:
+prepare beside the serving version, check with the new code, then start a trial
+under a resident launcher. A candidate that cannot start rolls back
+automatically. On a normal update, plugin maintenance runs after the new Gateway
+is ready. See [Updating](/install/updating).
 
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
 in-place migration, with a recorded warning and without automatic data rollback.
@@ -270,13 +266,12 @@ default. Declining or cancelling preserves the failed update's nonzero exit
 status. JSON, non-interactive, `--yes`, and managed-service handoff invocations do
 not prompt after rollback.
 
-The core release-update run settles at core readiness, so the CLI return and
-core completion notice can arrive before asynchronous plugin maintenance
-finishes on normal forward updates. Plugin maintenance records its outcome on
-the run without sending a second completion notice; once recorded,
-`openclaw update status` shows the version serving, any failed plugin step, and
-its exact recovery command. Plugin failures do not change a successful core
-update into a failure or trigger rollback.
+The release-update run settles when the new core is ready. The CLI can return,
+and the completion notice can arrive, before plugin maintenance finishes.
+Plugin maintenance then records its result on the same run, without a second
+notice. `openclaw update status` shows the version serving, any failed plugin
+step, and its exact recovery command. Plugin failures do not change a successful
+core update into a failure or trigger rollback.
 
 When another process holds the state database writer, the update driver gives
 its worker-backed phase and progress writes up to two minutes to acquire the
@@ -1308,29 +1303,20 @@ freshness or dependencies. Those checks run when you apply the update; use
 ## `update plugins`
 
 Plugin maintenance for the release this command runs from: channel sync, plugin
-updates and repair, the same work `openclaw update` runs for plugin convergence.
-The release updater follows these timing and restart rules.
+updates and repair, the same work `openclaw update` does after a core update.
+For Git and global package installs, `openclaw update` runs it:
 
-- **Normal forward release updates** (Git and global package installs) run
-  asynchronously from the new release after the restarted Gateway reports core
-  readiness and the trial settles, attempting to hot-reload eligible changed
-  plugins (recording a plugin warning and recovery guidance if reload fails or a
-  restart is required).
-- **Schema-compatible release-updater downgrades** run from the prepared
-  candidate release before the restart and trial activation.
-- **Already-current release-updater runs** perform maintenance from the serving
-  release and request or schedule a Gateway restart when plugins changed or its
-  service points at another installation, unless `--no-restart` is set.
+- **Normal update:** from the new release, after the restarted Gateway is ready.
+  Changed plugins reload without another restart when possible.
+- **Downgrade:** from the prepared release, before the restart, when its
+  database schemas are compatible.
+- **Already current:** from the serving release. The Gateway restarts when
+  plugins changed, unless `--no-restart` is set.
 
-In-place package and legacy updates follow their own post-update convergence
-and restart rules. They can restart an already-current Gateway when its Node
-runtime or service root requires a refresh.
-
-Individual plugin failures are reported as warnings and never fail the core
-update. To retry the failed step, run the recovery command shown by
-`openclaw update status`, such as `openclaw plugins update` for install or update
-failures or `openclaw plugins reload` for hot-reload activation failures.
-You do not normally run `openclaw update plugins` yourself.
+A plugin problem is reported as a warning and never fails the update. Run the
+recovery command shown by `openclaw update status`, such as
+`openclaw plugins update` or `openclaw plugins reload`. You do not normally run
+this command yourself.
 
 | Flag                    | Default  | Description                                |
 | ----------------------- | -------- | ------------------------------------------ |

@@ -199,7 +199,7 @@ export function registerUpdateCli(program: Command) {
   update
     .addHelpText("after", () => {
       const examples = [
-        ["openclaw update", "Update OpenClaw (git or global package)"],
+        ["openclaw update", "Update OpenClaw on the current channel"],
         [
           "openclaw update --channel extended-stable",
           "Switch to the monthly supported npm channel",
@@ -219,8 +219,8 @@ export function registerUpdateCli(program: Command) {
       const fmtExamples = formatHelpExamples(examples, true);
       return `
 ${theme.heading("What this does:")}
-  - Git checkouts: builds and checks a detached release worktree beside the serving install, then prepares a rollback-protected launcher trial (activated on restart)
-  - npm/pnpm/Bun global installs: stages and checks the next release in a private directory on release-updater installs, then prepares a rollback-protected launcher trial (activated on restart)
+  - Git checkouts and npm/pnpm/Bun global installs: builds and checks the new release beside the current one
+  - Then restarts the Gateway into it (--no-restart waits for the next start); a release that cannot start rolls back
   - Adopted immutable installs: prepares sealed generations and activates only when adoption enables it
 
 ${theme.heading("Switch channels:")}
@@ -240,8 +240,8 @@ ${fmtExamples}
 
 ${theme.heading("Notes:")}
   - Switch channels with --channel stable|extended-stable|beta|dev
-  - Git updates leave your source checkout's uncommitted changes and HEAD untouched
-  - Normal forward release updates run plugin maintenance after the new core is ready; plugin issues warn without rolling back the core update
+  - Git updates leave your checkout's uncommitted changes and HEAD untouched
+  - Plugin problems are warnings and never roll back the core update
   - Downgrades require confirmation (can break configuration)
 
 ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/update")}`;
