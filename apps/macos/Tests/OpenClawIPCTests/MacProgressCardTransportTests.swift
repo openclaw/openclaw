@@ -1,21 +1,28 @@
 import ConcurrencyExtras
 import Foundation
 import OpenClawChatUI
+import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 
 private struct ProgressCardGatewayFixture {
+    struct Request: Sendable {
+        let method: String
+        let params: [String: AnyCodable]
+    }
+
     let server: NativeGatewayWebSocketFixture
-    private let requests: LockIsolated<[[String: Any]]>
+    private let requests: LockIsolated<[Request]>
 
     static func start() async throws -> ProgressCardGatewayFixture {
-        let requests = LockIsolated<[[String: Any]]>([])
+        let requests = LockIsolated<[Request]>([])
         let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
         server.acceptedOperatorScopes = []
         server.helloCapabilities = ["progress-card-agent-scope-v1"]
         server.requestHandler = { _, method, params in
             if method.hasPrefix("progressCard.") {
-                requests.withValue { $0.append(["method": method, "params": params]) }
+                let request = Request(method: method, params: params.mapValues(AnyCodable.init))
+                requests.withValue { $0.append(request) }
             }
             return method == "progressCard.refresh"
                 ? ["runId": "fixture-refresh", "status": "accepted", "revision": 3]
@@ -24,7 +31,7 @@ private struct ProgressCardGatewayFixture {
         return ProgressCardGatewayFixture(server: server, requests: requests)
     }
 
-    var cardRequests: [[String: Any]] {
+    var cardRequests: [Request] {
         self.requests.value
     }
 }
@@ -41,13 +48,17 @@ struct MacProgressCardTransportTests {
                 sessionKey: "global", agentID: "research", idempotencyKey: "refresh-1")
             #expect(receipt.runId == "fixture-refresh")
             #expect(receipt.revision == 3)
-            #expect(a.cardRequests.map { $0["method"] as? String } == ["progressCard.put", "progressCard.refresh"])
-            let clear = try #require(a.cardRequests.first?["params"] as? [String: Any])
-            #expect(NSDictionary(dictionary: clear).isEqual(to: [
-                "sessionKey": "global", "agentId": "research", "expectedRevision": 3,
-            ]))
-            #expect(a.cardRequests.last?["params"] as? [String: String] == [
-                "sessionKey": "global", "agentId": "research", "idempotencyKey": "refresh-1",
+            #expect(a.cardRequests.map(\.method) == ["progressCard.put", "progressCard.refresh"])
+            let clear = try #require(a.cardRequests.first).params
+            #expect(clear == [
+                "sessionKey": AnyCodable("global"),
+                "agentId": AnyCodable("research"),
+                "expectedRevision": AnyCodable(3),
+            ])
+            #expect(a.cardRequests.last?.params == [
+                "sessionKey": AnyCodable("global"),
+                "agentId": AnyCodable("research"),
+                "idempotencyKey": AnyCodable("refresh-1"),
             ])
             await connection.shutdown()
             try await TestWait.state("original loopback sockets closed") {
