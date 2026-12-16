@@ -438,6 +438,14 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
         return { text: "Done" };
       }
       issued.add(step);
+      if (step === "HISTORY") {
+        return {
+          tool: {
+            name: "sessions_history",
+            args: { sessionKey: results.get("CREATE")?.sessionKey },
+          },
+        };
+      }
       if (step === "EMPTY") {
         return { tool: { name: "sessions_create", args: {} } };
       }
@@ -513,6 +521,11 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   });
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
+  await start(sessionKey, `${marker}_HISTORY`);
+  const recalled = JSON.stringify(results.get("HISTORY")?.messages);
+  expect(recalled).toContain(`${marker}_CHECK`);
+  expect(recalled).not.toContain("sessions_send");
+  expect(recalled).not.toContain(orchestrator);
   await start(restricted, `${marker}_RESTRICTED`);
   await start(restricted, `${marker}_RELAY`);
   const busy = start(sessionKey, `${marker}_BUSY`);
