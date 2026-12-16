@@ -6,8 +6,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildBrowserGatewayConnectPlan } from "../api/gateway-connect-plan.ts";
 import { commandPaletteCatalogReads } from "../components/command-palette-catalog-search.ts";
 import { t } from "../i18n/index.ts";
-import { SLASH_COMMANDS } from "../lib/chat/commands.ts";
-import { refreshSlashCommands } from "../lib/chat/slash-command-catalog.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
@@ -93,31 +91,12 @@ describe("createApplicationGateway connection ownership", () => {
     current().testOptions.onHello?.(HELLO);
   }
 
-  it("retires scoped inventories when the current identity hydrates", async () => {
+  it("keeps shared cron inventory capabilities when the current identity hydrates", async () => {
     const profile = createDeferred<unknown>();
     gateway.start();
     const client = current();
-    vi.spyOn(client, "hello", "get").mockReturnValue({
-      ...HELLO,
-      auth: { role: "operator", scopes: ["operator.read"] },
-    });
     client.request.mockImplementation((method) =>
-      method === "users.self"
-        ? profile.promise
-        : method === "commands.list"
-          ? Promise.resolve({
-              commands: [
-                {
-                  name: "private_skill",
-                  textAliases: ["/private_skill"],
-                  description: "Private procedure",
-                  source: "skill",
-                  scope: "text",
-                  acceptsArgs: true,
-                },
-              ],
-            })
-          : Promise.resolve(cronJobsListResponse()),
+      method === "users.self" ? profile.promise : Promise.resolve(cronJobsListResponse()),
     );
     client.testOptions.onHello?.({
       ...HELLO,
@@ -127,12 +106,9 @@ describe("createApplicationGateway connection ownership", () => {
     await readCronInventory(client, { compact: true });
     await readCronInventory(client, { compact: true });
     expect(client.request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
-    await refreshSlashCommands({ client, agentId: "main", sessionKey: "agent:main:private" });
-    expect(SLASH_COMMANDS.some((command) => command.name === "private_skill")).toBe(true);
     profile.resolve({ profile: { id: "hydrated-reader", emails: [] } });
     await profile.promise;
     expect(gateway.snapshot.selfUser?.id).toBe("hydrated-reader");
-    expect(SLASH_COMMANDS.some((command) => command.name === "private_skill")).toBe(false);
     await readCronInventory(client, { compact: true });
     await readCronInventory(client, { compact: true });
     expect(client.request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(2);

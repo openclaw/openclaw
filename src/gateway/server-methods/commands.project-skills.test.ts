@@ -66,7 +66,7 @@ function skillCommands(result: { ok: boolean; payload?: unknown; error?: unknown
     .map((command) => ({ name: command.name, description: command.description }));
 }
 
-test("draft commands preview only the caller's enabled library defaults with project skills", async () => {
+test("draft catalogs keep enabled library defaults private through publication", async () => {
   await withSkillState(async (root) => {
     const workspace = path.join(root, "uninitialized-workspace");
     const project = await initializeRepository(root, "project");
@@ -89,6 +89,12 @@ test("draft commands preview only the caller's enabled library defaults with pro
       });
     const aliceSkill = await save(alice.id, "alice-guide");
     const bobSkill = await save(bob.id, "bob-guide");
+    const change = (action: "disable" | "enable" | "share" | "unshare") =>
+      mutateSkillLibrary(authority(alice.id), {
+        skillId: aliceSkill.entry.skillId,
+        expectedRevision: aliceSkill.entry.revision,
+        action,
+      });
     const names = async (profileId?: string, projectId?: string) =>
       skillCommands(
         await listCommands(cfg, { projectId }, CREATOR_SCOPES, undefined, profileId),
@@ -99,70 +105,27 @@ test("draft commands preview only the caller's enabled library defaults with pro
     expect((await names(alice.id, registered.id)).toSorted()).toEqual(
       [aliceSkill.entry.name, "project_fixture"].toSorted(),
     );
-    await mutateSkillLibrary(authority(alice.id), {
-      skillId: aliceSkill.entry.skillId,
-      expectedRevision: aliceSkill.entry.revision,
-      action: "disable",
-    });
+    await change("disable");
     expect(await names(alice.id)).toEqual([]);
-    await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-});
-
-test.each([false, true])(
-  "draft replies reject withdrawn library access (project: %s)",
-  async (projectPreview) => {
-    await withSkillState(async (root) => {
-      const cfg = agentConfig(path.join(root, "workspace"));
-      const alice = ensureProfileForEmail("alice@example.test");
-      const bob = ensureProfileForEmail("bob@example.test");
-      const authority = {
-        profileId: alice.id,
-        scopes: CREATOR_SCOPES,
-        getConfig: () => cfg,
-        assertCurrent: () => {},
-      };
-      const saved = await saveSkillLibrary(authority, {
-        slug: "shared-guide",
-        content:
-          "---\nname: shared-guide\ndescription: Shared procedure\n---\nHelp with planning.\n",
-        expectedRevision: null,
-      });
-      await mutateSkillLibrary(authority, {
-        skillId: saved.entry.skillId,
-        expectedRevision: saved.entry.revision,
-        action: "share",
-      });
-      const params = projectPreview
-        ? {
-            projectId: (
-              await registerProjectRegistry({ path: await initializeRepository(root, "project") })
-            ).id,
-          }
-        : {};
-      expect(
-        skillCommands(await listCommands(cfg, params, CREATOR_SCOPES, undefined, bob.id)),
-      ).toContainEqual({ name: saved.entry.name, description: "Shared procedure" });
+    await change("enable");
+    for (const projectId of [undefined, registered.id]) {
+      await change("share");
+      expect(await names(bob.id, projectId)).toContain(aliceSkill.entry.name);
       const build = commandsListResult.buildCommandsListResult;
       using _ = vi
         .spyOn(commandsListResult, "buildCommandsListResult")
         .mockImplementation(async (input) => {
           const result = await build(input);
-          await mutateSkillLibrary(authority, {
-            skillId: saved.entry.skillId,
-            expectedRevision: saved.entry.revision,
-            action: "unshare",
-          });
+          await change("unshare");
           return result;
         });
-      expect(await listCommands(cfg, params, CREATOR_SCOPES, undefined, bob.id)).toMatchObject({
-        ok: false,
-        payload: undefined,
-        error: { code: "UNAVAILABLE" },
-      });
-    });
-  },
-);
+      expect(
+        await listCommands(cfg, { projectId }, CREATOR_SCOPES, undefined, bob.id),
+      ).toMatchObject({ ok: false, payload: undefined, error: { code: "UNAVAILABLE" } });
+    }
+    await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
 
 test("New session command discovery previews admitted project skills under runtime rules", async () => {
   await withSkillState(async (root) => {

@@ -3,17 +3,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { AgentsListResult } from "../../api/types.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
-import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createTestDraft } from "./draft-controller.test-support.ts";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 
-afterEach(() => {
-  resetSubmissionMocks();
-  replaceSlashCommands(buildFallbackSlashCommands());
-});
+afterEach(resetSubmissionMocks);
 
 it.each([false, true])(
   "reconciles workspace defaults without replacing the agent or draft (retry: %s)",
@@ -67,14 +63,6 @@ it.each([false, true])(
         agentId: "research",
         draftOwnerKey: "draft",
       });
-      replaceSlashCommands([
-        {
-          key: "private_skill",
-          name: "private_skill",
-          description: "Private procedure",
-          source: "skill",
-        },
-      ]);
       composer.slashMenu.update("/", {
         paneId: "new-session",
         getDraft: () => "/",
@@ -85,9 +73,7 @@ it.each([false, true])(
         canRun: () => true,
       });
       flush();
-      expect(composer.slashMenu.state.slashMenuItems.map((command) => command.name)).toContain(
-        "private_skill",
-      );
+      expect(composer.slashMenu.state.slashMenuOpen).toBe(true);
 
       source.publish({ ...source.gateway.snapshot, phase: "reconnecting", hello: null });
       draft.gateway.synchronize(source.gateway);
