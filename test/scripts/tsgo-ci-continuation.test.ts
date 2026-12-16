@@ -60,7 +60,7 @@ process.exitCode = 2;
           [path.join(root, "scripts/run-tsgo-core-test-shards.mts"), ...args],
           env,
           undefined,
-          { cwd: root, signal, requireProcessTreeExit: true },
+          { cwd: root, signal, requireProcessTreeExit: process.platform !== "win32" },
         ),
       ),
     events: () => readJsonLines<string>(events),
@@ -113,9 +113,13 @@ export async function checkCoreTsgoGraphBoundary() { throw new Error("fixture bo
   error: "fixture boundary failure",
 };
 
-it.for(["diagnostic", "interrupt"])(
-  "stops after unjoined compiler cleanup following %s",
-  async (firstFailure, { signal }) => {
+it.for([
+  { first: "diagnostic", last: "cleanup", status: 1 },
+  { first: "interrupt", last: "cleanup", status: 1 },
+  { first: "diagnostic", last: "interrupt", status: 143 },
+])(
+  "preserves $last after a prior $first query failure",
+  async ({ first, last, status }, { signal }) => {
     const f = fixture();
     for (const source of [
       "scripts/check-tsgo-core-boundary.mts",
@@ -147,13 +151,18 @@ export async function runManagedCommand(command) {
   }
   if (command.args.includes("--listFilesOnly")) {
     if (queries++ === 0) {
-      ${firstFailure === "interrupt" ? 'command.onSignal("SIGTERM");' : ""}
-      return ${firstFailure === "interrupt" ? 143 : 2};
+      ${first === "interrupt" ? 'command.onSignal("SIGTERM");' : ""}
+      return ${first === "interrupt" ? 143 : 2};
     }
+    // The first query's pure Promise chain settles before the next event-loop turn.
     await new Promise(setImmediate);
-    throw Object.assign(new Error("fixture compiler tree not joined"), {
+    ${
+      last === "interrupt"
+        ? 'command.onSignal("SIGTERM"); return 143;'
+        : `throw Object.assign(new Error("fixture compiler tree not joined"), {
       code: "EPROCESSGROUP_CLEANUP_FAILED", processTreeState: "indeterminate",
-    });
+    });`
+    }
   }
   fs.writeFileSync("unexpected-type-build", "started");
   return 2;
@@ -161,9 +170,13 @@ export async function runManagedCommand(command) {
 `,
     );
     const result = await f.run(boundaryFailure.args, signal, env);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("EPROCESSGROUP_CLEANUP_FAILED");
-    expect(result.stderr).toContain("fixture compiler tree not joined");
+    expect(result.status).toBe(status);
+    if (last === "cleanup") {
+      expect(result.stderr).toContain("EPROCESSGROUP_CLEANUP_FAILED");
+      expect(result.stderr).toContain("fixture compiler tree not joined");
+    } else {
+      expect(result.stderr).toContain("interrupted by SIGTERM");
+    }
     expect(fs.existsSync(f.file("unexpected-type-build"))).toBe(false);
   },
 );
