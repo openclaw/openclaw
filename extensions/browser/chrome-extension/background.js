@@ -212,7 +212,9 @@ async function reconcileAccessMode(nextMode, { transitioning = false } = {}) {
     return mode;
   }
   const generations = [...attachments].filter(([, record]) => !record.retired);
-  await Promise.allSettled([...attachments.values()].map((record) => record.pending));
+  await Promise.allSettled(
+    [...attachments.values()].flatMap((record) => (record.pending ? [record.pending] : [])),
+  );
   if (mode === ACCESS_MODE_SELECTED) {
     const selectedIds = new Set(
       (
