@@ -4,7 +4,7 @@
 # Format: repo-relative path, tab, positive count. Pages under the cap are omitted.
 docs/auth-credential-semantics.md	65
 docs/automation/cron-jobs/delivery.md	66
-docs/automation/cron-jobs/managing-jobs.md	52
+docs/automation/cron-jobs/managing-jobs.md	51
 docs/automation/cron-jobs/payloads.md	81
 docs/automation/cron-jobs/schedules.md	61
 docs/channels/buzz.md	45
@@ -19,6 +19,17 @@ docs/channels/sms.md	37
 docs/channels/telegram/messaging.md	44
 docs/channels/whatsapp.md	61
 docs/channels/x.md	61
+docs/ci.md	112
+docs/ci/adaptive-testing.md	38
+docs/ci/capacity.md	156
+docs/ci/checkout.md	41
+docs/ci/local-proof.md	72
+docs/ci/pipeline.md	147
+docs/ci/routing-costs.md	63
+docs/ci/runners.md	133
+docs/ci/scheduled-workflows.md	99
+docs/ci/scope-and-routing/node-test-lanes.md	81
+docs/ci/scope-and-routing/selection.md	82
 docs/cli/acp.md	31
 docs/cli/agent.md	71
 docs/cli/agents.md	38
@@ -51,7 +62,7 @@ docs/cli/templates.md	60
 docs/cli/transcripts.md	42
 docs/cli/triage.md	33
 docs/cli/update.md	122
-docs/cli/update/how-updates-run.md	225
+docs/cli/update/how-updates-run.md	227
 docs/cli/update/repair-and-recovery.md	156
 docs/cli/update/status-and-history.md	59
 docs/concepts/agent-loop.md	60
@@ -89,7 +100,7 @@ docs/gateway/cloud-workers/native-inference.md	32
 docs/gateway/cloud-workers/session-lifecycle.md	100
 docs/gateway/cloud-workers/troubleshooting.md	58
 docs/gateway/cloud-workers/warm-images.md	47
-docs/gateway/config-agents/models.md	34
+docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
 docs/gateway/config-extensions.md	32
@@ -98,7 +109,7 @@ docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
 docs/gateway/configuration/hot-reload.md	51
 docs/gateway/diagnostics.md	110
-docs/gateway/doctor/config-migrations.md	143
+docs/gateway/doctor/config-migrations.md	144
 docs/gateway/doctor/gateway-and-services.md	48
 docs/gateway/doctor/state-and-sessions.md	69
 docs/gateway/health.md	61
@@ -228,10 +239,7 @@ docs/reference/database-schemas/agent-schema-history.md	75
 docs/reference/database-schemas/integrity-and-recovery.md	173
 docs/reference/database-schemas/layout.md	94
 docs/reference/database-schemas/state-schema-history.md	73
-docs/reference/database-schemas/storage-changes.md	336
 docs/reference/database-schemas/versioning.md	101
-docs/reference/database-schemas/worker-access-inventory.md	235
-docs/reference/database-schemas/worker-access.md	713
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
 docs/reference/prompt-caching.md	135
@@ -240,10 +248,6 @@ docs/reference/scripts/pr-preparation.md	45
 docs/reference/scripts/pr-tooling.md	83
 docs/reference/session-management-compaction/maintenance.md	41
 docs/reference/team-immutable-update-design.md	60
-docs/reference/test/local.md	43
-docs/reference/test/performance.md	69
-docs/reference/test/remote-proof.md	56
-docs/reference/test/runner-internals.md	33
 docs/reference/transcript-hygiene.md	35
 docs/specs/codex-supervision.md	55
 docs/start/multiplayer.md	77
@@ -256,7 +260,7 @@ docs/tools/chrome-extension.md	55
 docs/tools/code-mode/internals.md	33
 docs/tools/code-mode/output.md	31
 docs/tools/exec-approvals-advanced.md	40
-docs/tools/exec-approvals.md	68
+docs/tools/exec-approvals.md	69
 docs/tools/exec.md	104
 docs/tools/goal.md	42
 docs/tools/image-generation.md	43
@@ -265,7 +269,7 @@ docs/tools/progress-card.md	36
 docs/tools/show-widget.md	58
 docs/tools/skill-workshop.md	35
 docs/tools/skills.md	73
-docs/tools/slash-commands.md	66
+docs/tools/slash-commands.md	67
 docs/tools/subagents/announce.md	39
 docs/tools/subagents/operations.md	39
 docs/tools/subagents/tool-reference.md	76
@@ -286,6 +290,6 @@ docs/web/control-ui/settings.md	162
 docs/web/dashboard-architecture.md	59
 docs/web/dashboards.md	40
 docs/web/notifications.md	53
-docs/web/tui.md	35
+docs/web/tui.md	36
 docs/web/urls.md	65
 docs/web/webchat.md	47

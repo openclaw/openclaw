@@ -605,7 +605,6 @@
         {
           "group": "测试与 CI",
           "pages": [
-            "zh-CN/reference/test",
             "zh-CN/help/scripts"
           ]
         }

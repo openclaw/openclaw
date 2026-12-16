@@ -29,7 +29,7 @@ export type ChatDetailsPeopleProps = ChatDetailsPeopleFacts & {
   onClearToolGrants?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
 };
 
-export type ChatDetailsPeopleSummaryProps = ChatDetailsPeopleFacts & {
+type ChatDetailsPeopleSummaryProps = ChatDetailsPeopleFacts & {
   expanded: boolean;
 };
 
