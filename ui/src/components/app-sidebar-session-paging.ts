@@ -27,20 +27,11 @@ import { publishSidebarSessionList, type SidebarContinuation } from "./session-d
 import type { SessionDataOwner } from "./session-data.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
-export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
-  if (host.sessionData.sessionsLoading) {
-    return;
-  }
-  const sessions = host.sessionData.context.sessions;
-  const scope = sessions.captureConnectionScope();
-  if (!scope) {
-    return;
-  }
-  const query = () => JSON.stringify(host.sessionData.sessionListQuery(host.expandedAgentId()));
-  const initialQuery = query();
-  const mode = host.sidebarAgentsMode;
+export async function loadMoreSidebarSessions(
+  host: AppSidebarOwner,
+  isCurrent: () => boolean,
+): Promise<void> {
   const grouping = host.effectiveSessionsGrouping();
-  const showCron = host.sessionsShowCron;
   const initial = host.getSessionNavigationState();
   let rows = host.selectedAgentSessionRows(initial);
   const visibleTree = () => host.sessionProjection.visibleTree(rows, host);
@@ -51,15 +42,7 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
   const awaiting = new Map<string, number>();
   for (let first = true; ; first = false) {
     const more = await pageSidebarSessions(host.sessionData, first ? "append" : "scan");
-    if (
-      more === undefined ||
-      host.sessionData.context.sessions !== sessions ||
-      host.sidebarAgentsMode !== mode ||
-      host.effectiveSessionsGrouping() !== grouping ||
-      host.sessionsShowCron !== showCron ||
-      !sessions.isConnectionScopeCurrent(scope) ||
-      query() !== initialQuery
-    ) {
+    if (more === undefined || !isCurrent()) {
       return;
     }
     const navigation = host.getSessionNavigationState();

@@ -40,6 +40,7 @@ import {
   storeSidebarSessionOwnerFilter,
 } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
 import "./app-sidebar.tsx";
 import {
   setSessionsGrouping,
@@ -563,6 +564,19 @@ describe("sidebar session feedback", () => {
       children: () => sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key),
     };
   }
+
+  it("drops a click if grouping changes while the pager loads", async () => {
+    const { sidebar, list } = await mountPagedSidebar();
+    const peek = vi.spyOn(loadSidebarPagination, "peek").mockReturnValueOnce(undefined);
+    try {
+      const click = sidebar.loadMoreSidebarSessions();
+      setSessionsGrouping(sidebar.sessionOrganizer, "none");
+      await click;
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      peek.mockRestore();
+    }
+  });
 
   it("bounds worker reads per click and restores a paged child on Undo", async () => {
     const { sidebar, first, list, harness, children, describeWorker } = await mountPagedSidebar();

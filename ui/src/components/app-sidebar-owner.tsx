@@ -382,10 +382,26 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   async loadMoreSidebarSessions(): Promise<void> {
-    const agentId = this.expandedAgentId();
+    const sessions = this.context.sessions;
+    const scope = sessions.captureConnectionScope();
+    if (!scope || this.sessionData.sessionsLoading) {
+      return;
+    }
+    const selection = () =>
+      JSON.stringify([
+        this.sessionData.sessionListQuery(this.expandedAgentId()),
+        this.sidebarAgentsMode,
+        this.effectiveSessionsGrouping(),
+        this.sessionsShowCron,
+      ]);
+    const initial = selection();
+    const isCurrent = () =>
+      this.context.sessions === sessions &&
+      sessions.isConnectionScopeCurrent(scope) &&
+      selection() === initial;
     const paging = loadSidebarPagination.peek() ?? (await loadSidebarPagination());
-    if (agentId === this.expandedAgentId()) {
-      return paging.loadMoreSidebarSessions(this);
+    if (isCurrent() && !this.sessionData.sessionsLoading) {
+      return paging.loadMoreSidebarSessions(this, isCurrent);
     }
   }
 

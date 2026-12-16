@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, lazy, Show } from "solid-js";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
 import {
   presenceViewerActivity,
@@ -7,7 +8,6 @@ import {
   projectPresenceViewers,
 } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
@@ -27,75 +27,10 @@ import { renderSessionSection as SessionSection } from "./app-sidebar-session-se
 import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 
-function RosterLoadMore(props: {
-  host: SidebarSessionListHost;
-  hasMore: boolean;
-  loading: boolean;
-  focusList: () => void;
-}) {
-  const [button, setButton] = createSignal<HTMLButtonElement>();
-  const label = () =>
-    t(
-      props.loading
-        ? "common.loading"
-        : props.host.effectiveSessionsGrouping() === "none"
-          ? "chat.selectors.loadMoreSessions"
-          : "chat.selectors.loadMoreRosterSessions",
-    );
-  createIntersectionObserver(
-    () => {
-      const target = button();
-      return target ? [target] : [];
-    },
-    (entries) => {
-      const host = props.host;
-      if (
-        host.effectiveSessionsGrouping() === "none" &&
-        host.effectiveSessionSortMode() !== "people" &&
-        entries.some((entry) => entry.isIntersecting)
-      ) {
-        void host.loadMoreSidebarSessions();
-      }
-    },
-  );
-  return (
-    <Show when={props.hasMore}>
-      <div class="sidebar-session-pagination sidebar-session-pagination--roster">
-        <button
-          ref={setButton}
-          type="button"
-          class="sidebar-session-pagination__button"
-          aria-label={label()}
-          disabled={props.loading}
-          aria-busy={props.loading ? "true" : "false"}
-          onClick={(event) => {
-            const trigger = event.currentTarget;
-            const document = trigger.ownerDocument;
-            const hadFocus = document.activeElement === trigger;
-            const focusList = props.focusList;
-            void props.host.loadMoreSidebarSessions().then(() => {
-              if (!hadFocus) {
-                return;
-              }
-              document.defaultView?.requestAnimationFrame(() => {
-                if (document.activeElement === document.body) {
-                  if (trigger.isConnected) {
-                    trigger.focus({ preventScroll: true });
-                  } else {
-                    focusList();
-                  }
-                }
-              });
-            });
-          }}
-        >
-          {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
-          {label()}
-        </button>
-      </div>
-    </Show>
-  );
-}
+const RosterLoadMore = lazy(
+  () => retryControlUiImport(() => import("./app-sidebar-session-pagination.tsx")),
+  { export: "RosterLoadMore" },
+);
 
 function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) {
   const host = createMemo(() => params.host);
@@ -164,12 +99,13 @@ export function renderSessionList(params: {
     host,
     <div ref={(element) => (list = element)} class="sidebar-recent-sessions" tabindex={-1}>
       {renderSessionListBody(params)}
-      <RosterLoadMore
-        host={host()}
-        hasMore={params.nativeSessionsHaveMore}
-        loading={params.nativeSessionsLoading}
-        focusList={() => list.focus({ preventScroll: true })}
-      />
+      <Show when={params.nativeSessionsHaveMore}>
+        <RosterLoadMore
+          host={host()}
+          loading={params.nativeSessionsLoading}
+          focusList={() => list.focus({ preventScroll: true })}
+        />
+      </Show>
       {renderPersonalSessionEmpty(
         host(),
         params.empty && params.sections.every((section) => section.totalRowCount === 0),
