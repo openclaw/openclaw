@@ -463,6 +463,9 @@ export function createMcpAppView(
           if (activeResources !== createdResources || createdResources.disposed) {
             return;
           }
+          // The relay is closed and cannot answer teardownResource. Clear the
+          // handshake target before teardown synchronously fires the abort listener.
+          createdResources.bridge = null;
           void teardown().then(() => {
             if (disposed || activeResources) {
               return;
