@@ -330,7 +330,8 @@ async function planWorkflowAdmission(input) {
     RELEASE_PACKAGE_ACCEPTANCE_LANES,
   } = await import("./plan-release-workflow-matrix.mjs");
   const { releasePathChunkLanes } = await import("./lib/docker-e2e-scenarios.mts");
-  const { isUpdateFirstHopCompatLane } = await import("./lib/update-first-hop-lanes.mjs");
+  const { isUpdateFirstHopCompatLane, UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE } =
+    await import("./lib/update-first-hop-lanes.mjs");
   const { createPluginPrereleaseTestPlan } = await import("./lib/plugin-prerelease-test-plan.mts");
   const { parseUpgradeSurvivorScenarios } = await import("./lib/upgrade-survivor-policy.mjs");
   const baselineOptions = options.baselinesResolved
@@ -512,7 +513,14 @@ async function planWorkflowAdmission(input) {
     sourcePaths.add("package.json");
     sourcePaths.add("src/infra/fs-safe-defaults.ts");
   }
+  const firstHopSources =
+    input.workflow === "reusable" &&
+    possibleLanes.some(
+      (lane) =>
+        isUpdateFirstHopCompatLane(lane) && lane !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+    );
   if (possibleLanes.some(isUpdateFirstHopCompatLane)) {
+    sourcePaths.add("package.json");
     sourcePaths.add("scripts/lib/update-compat-inventory.json");
     sourcePaths.add("scripts/runtime-postbuild.mts");
   }
@@ -545,6 +553,7 @@ async function planWorkflowAdmission(input) {
       sourcePaths: [...sourcePaths].toSorted((left, right) =>
         left < right ? -1 : left > right ? 1 : 0,
       ),
+      firstHopSources,
       sourceHistory: fsSafeNative && allow,
       parserRequired: allow && consumers.has("agent-bundle-mcp-tools"),
       obligations,
@@ -630,8 +639,25 @@ async function preflightWorkflow(input) {
       { sourceRefs, digest: evaluation.digest },
     );
   });
+  let firstHopTarget;
+  if (plan.firstHopSources) {
+    const selected = verified.createFrozenTargetSource(input.selected.root, input.selected.sha);
+    const schemas = JSON.parse(required(selected, "package.json")).openclaw?.schemaVersions;
+    if (
+      ![schemas?.state, schemas?.agent].every((value) => Number.isSafeInteger(value) && value >= 0)
+    ) {
+      throw new Error("missing or invalid frozen first-hop target schemas");
+    }
+    firstHopTarget = { sha: input.selected.sha, state: schemas.state, agent: schemas.agent };
+    for (const identity of selected.blobIdentities()) {
+      if (!identityIndexes.selected.has(JSON.stringify(identity))) {
+        sources.selected.push(identity);
+      }
+    }
+  }
   const content = {
     version: 2,
+    firstHopTarget,
     repository: input.repository,
     selectedSha: input.selected.sha,
     toolingSha: input.tooling.sha,

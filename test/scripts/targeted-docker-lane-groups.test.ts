@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
 import { planTargetedDockerLaneGroups } from "../../scripts/plan-targeted-docker-lane-groups.mjs";
 
@@ -91,6 +92,8 @@ it.each([32, 48, 64])(
           ...process.env,
           LANES:
             "doctor-switch published-upgrade-survivor update-first-hop-compat-2026.9.2 update-first-hop-compat-2026.9.1 root-managed-vps-upgrade update-restart-auth plugins-offline plugin-update",
+          FIRST_HOP_TARGET: JSON.stringify({ sha: "a".repeat(40), state: 40, agent: 42 }),
+          SELECTED_SHA: "a".repeat(40),
           GROUP_SIZE: "1",
           MAX_PARALLEL: String(maxParallel),
           OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE: "all-scenarios",
@@ -214,4 +217,30 @@ it.each([
       expect(group.timeout_minutes).toBe(90);
     }
   }
+});
+
+it("plans only supported first-hop sources against the admitted target", () => {
+  const sha = "b".repeat(40);
+  const lanes = "doctor-switch update-first-hop-compat update-first-hop-compat-2026.12.1";
+  const run = (target: object | null) =>
+    spawnSync(process.execPath, ["scripts/plan-targeted-docker-lane-groups.mjs"], {
+      encoding: "utf8",
+      env: { LANES: lanes, SELECTED_SHA: sha, FIRST_HOP_TARGET: JSON.stringify(target) },
+    });
+  for (const target of [
+    null,
+    { sha, state: 40 },
+    { sha, state: 40, agent: -1 },
+    { sha: "c".repeat(40), state: 40, agent: 42 },
+  ]) {
+    expect(run(target).status).toBe(1);
+  }
+  const result = run({ sha, state: 40, agent: 42 });
+  expect(result.status, result.stderr).toBe(0);
+  const planned = (JSON.parse(result.stdout) as Group[]).map((group) => group.docker_lanes);
+  expect(planned).toContain("doctor-switch");
+  expect(planned).toContain("update-first-hop-compat-missing-load-path");
+  expect(planned).toContain("update-first-hop-compat-2026.11.33");
+  expect(planned).not.toContain("update-first-hop-compat-2026.12.1");
+  expect(result.stderr).toContain("unsupported");
 });

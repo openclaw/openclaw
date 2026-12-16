@@ -2487,22 +2487,33 @@ exec ${shellEscape(bash)} "$@"
             allow_frozen_target_scenario_omissions: true,
           },
           {
+            "package.json": JSON.stringify({
+              type: "module",
+              version: "2026.11.34",
+              openclaw: { schemaVersions: { state: 40, agent: 42 } },
+            }),
             [inventory]: JSON.stringify({ releases: [{ version: "2026.9.6" }] }),
             [postbuild]: readFileSync(postbuild, "utf8"),
           },
         );
-        f.selection();
+        expect(f.selection().sourcePaths).toContain("package.json");
         const oid = sparseSelectedFixture(f)(inventory);
 
         const unavailable = f.admit();
         expect(unavailable.status).not.toBe(0);
         expect(unavailable.stderr).toContain("unable to read selected source");
         expect(traceContractAcquisition(f).trim().split("\n")).toContain(oid);
+        writeFileSync(join(f.target, "package.json"), "{}");
         const admitted = f.admit();
         expect(admitted.status, admitted.stderr).toBe(0);
         const record = f.readJson();
         expect(record.evaluations[0].docker.lanes).toEqual([lane]);
         expect(record.sources.selected).toContainEqual({ path: inventory, oid });
+        expect(JSON.parse(readWorkflowOutputs(f.env.GITHUB_OUTPUT).first_hop_target!)).toEqual({
+          sha: f.sha,
+          state: 40,
+          agent: 42,
+        });
         return f;
       };
       if (guarded) {
@@ -10113,6 +10124,8 @@ describe("package artifact reuse", () => {
       "Build targeted Docker lane groups",
     );
     expect(groupPlanner.env).toMatchObject({
+      SELECTED_SHA: "${{ needs.validate_selected_ref.outputs.selected_sha }}",
+      FIRST_HOP_TARGET: "${{ needs.validate_selected_ref.outputs.first_hop_target }}",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:
         "${{ needs.validate_selected_ref.outputs.upgrade_baseline }}",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE:
