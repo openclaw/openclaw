@@ -129,36 +129,39 @@ it("discards the suggestion if a writer loses access during generation", () =>
     expect(suggest).toHaveBeenCalledOnce();
   }));
 
-it("keeps the first visible user request when the tail contains only assistant replies", () =>
-  withTitleTest(async (rpc) => {
-    await appendTranscriptMessages(scope, {
-      messages: Array.from({ length: 80 }, (_, index) => ({
-        eventId: `early-${index}`,
-        message: { role: "assistant", content: `First pass ${index}` },
-      })),
-    });
-    await appendTranscriptMessage(scope, {
-      message: { role: "user", content: "Preserve leading zeros in CSV account IDs" },
-    });
-    await appendTranscriptMessages(scope, {
-      messages: Array.from({ length: 501 }, (_, index) => ({
-        eventId: `reply-${index}`,
-        message: {
-          role: "assistant",
-          content: `<think>private</think><final>Update ${index}</final>`,
-        },
-      })),
-    });
-    expect(await rpc()).toMatchObject([true, suggestion]);
-    const messages = suggest.mock.calls[0]?.[0].messages;
-    expect(messages[0]).toEqual({ role: "user", text: "Plan a garden" });
-    expect(messages.filter((message: { role: string }) => message.role === "user")).toEqual([
-      { role: "user", text: "Plan a garden" },
-      { role: "user", text: "Preserve leading zeros in CSV account IDs" },
-    ]);
-    expect(messages.at(-1)).toEqual({ role: "assistant", text: "Update 500" });
-    expect(JSON.stringify(messages)).not.toContain("private");
-  }));
+it.each([80, 500])(
+  "keeps a user clarification after %i updates outside the recent page",
+  (updates) =>
+    withTitleTest(async (rpc) => {
+      await appendTranscriptMessages(scope, {
+        messages: Array.from({ length: updates }, (_, index) => ({
+          eventId: `early-${index}`,
+          message: { role: "assistant", content: `First pass ${index}` },
+        })),
+      });
+      await appendTranscriptMessage(scope, {
+        message: { role: "user", content: "Preserve leading zeros in CSV account IDs" },
+      });
+      await appendTranscriptMessages(scope, {
+        messages: Array.from({ length: 501 }, (_, index) => ({
+          eventId: `reply-${index}`,
+          message: {
+            role: "assistant",
+            content: `<think>private</think><final>Update ${index}</final>`,
+          },
+        })),
+      });
+      expect(await rpc()).toMatchObject([true, suggestion]);
+      const messages = suggest.mock.calls[0]?.[0].messages;
+      expect(messages[0]).toEqual({ role: "user", text: "Plan a garden" });
+      expect(messages.filter((message: { role: string }) => message.role === "user")).toEqual([
+        { role: "user", text: "Plan a garden" },
+        { role: "user", text: "Preserve leading zeros in CSV account IDs" },
+      ]);
+      expect(messages.at(-1)).toEqual({ role: "assistant", text: "Update 500" });
+      expect(JSON.stringify(messages)).not.toContain("private");
+    }),
+);
 it("explains how to name an empty chat without invoking the model", () =>
   withTitleTest(async (rpc) => {
     expect(await rpc()).toMatchObject([

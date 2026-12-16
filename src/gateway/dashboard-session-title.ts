@@ -290,11 +290,19 @@ function normalizeTitleResult(raw: string, onRefinement?: (needed: boolean) => v
     .trim()
     .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1")
     .trim();
-  if (!value.startsWith("{") && !value.startsWith("[")) {
+  const start = value.search(/\{\s*"/u);
+  if (start < 0) {
+    if (value.startsWith("{") || /^\[\s*(?:"|\{|\[|\])/u.test(value)) {
+      return null;
+    }
     return normalizeDashboardSessionTitle(value);
   }
+  const end = value.lastIndexOf("}");
+  if (end <= start || /^\[\s*$/u.test(value.slice(0, start))) {
+    return null;
+  }
   try {
-    const parsed: unknown = JSON.parse(value);
+    const parsed: unknown = JSON.parse(value.slice(start, end + 1));
     if (
       !parsed ||
       typeof parsed !== "object" ||

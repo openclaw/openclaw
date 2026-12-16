@@ -494,6 +494,13 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
   });
 
   const titleCases = [
+    [
+      "intro before structured result",
+      'Here is the title:\n{"title":"CSV import","needsRefinement":false}',
+      "CSV import",
+    ],
+    ["bracketed platform", "[Android] Login failure", "[Android] Login failure"],
+    ["unsupported response array", '[{"title":"CSV import"}]', null],
     ["malformed structured response", '{"title":"unfinished', null],
     ["no usable title", '{"needsRefinement":true}', null],
     ["missing optional flag", '{"title":"Invoice follow-up"}', "Invoice follow-up"],

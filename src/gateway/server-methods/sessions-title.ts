@@ -139,10 +139,9 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
           const recent = new Set(history.messages.map(readChatHistoryPaginationKey));
           const opening: TitleMessage[] = [];
           const firstRecent = readChatHistoryPaginationKey(history.messages[0]);
-          const scanLimit = Math.min(maxMessages, page.totalMessages);
           let scanned = 0;
-          while (scanned < scanLimit && opening.length < 2) {
-            const count = Math.min(64, scanLimit - scanned);
+          while (scanned < page.totalMessages && opening.length < 2) {
+            const count = Math.min(128, page.totalMessages - scanned);
             scanned += count;
             const chunk = await readPage(count, page.totalMessages - scanned);
             assertCurrent();
