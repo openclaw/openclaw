@@ -10,7 +10,7 @@ export type ToolInterruptionResult = {
   tools: InterruptibleToolCall[];
 };
 
-export const USER_TOOL_INTERRUPTION_MESSAGE = "Interrupted by the user to send a pending message.";
+export const USER_TOOL_INTERRUPTION_MESSAGE = "Interrupted by a new message.";
 
 export class ToolInterruptedByUser extends Error {
   constructor() {
@@ -19,7 +19,6 @@ export class ToolInterruptedByUser extends Error {
   }
 }
 
-/** Tracks only admitted call lifetimes; interruption never reaches a later call or the run. */
 export class ToolInterruptions {
   private readonly calls = new Set<InterruptibleToolCall & { controller?: AbortController }>();
   private readonly listeners = new Set<() => void>();
@@ -75,10 +74,7 @@ export class ToolInterruptions {
   }
 
   interrupt(): ToolInterruptionResult {
-    const { interruptible, blocked } = this.status();
-    if (blocked.length > 0) {
-      return { status: "blocked", tools: blocked };
-    }
+    const { interruptible } = this.status();
     for (const { controller } of this.calls) {
       controller?.abort(new ToolInterruptedByUser());
     }

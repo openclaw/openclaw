@@ -1,4 +1,3 @@
-// Verifies forwarded node exec approvals against stored operator decisions.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -6,6 +5,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ExecApprovalDecision, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import { NODE_SYSTEM_RUN_PTY_CAPABILITY } from "../infra/node-commands.js";
 import {
   buildSystemRunApprovalBinding,
   missingSystemRunApprovalBinding,
@@ -139,8 +139,6 @@ function canBridgeNoDeviceChatApprovalFromBackend(params: {
     matchesReplayBinding(request.turnSourceChannel, params.rawParams.turnSourceChannel, {
       lowercase: true,
     }) &&
-    // Webchat/control-ui have no recipient. Channel and session remain required;
-    // optional bindings constrain replay only when recorded on the approval.
     matchesReplayBinding(request.turnSourceTo, params.rawParams.turnSourceTo, { optional: true }) &&
     matchesReplayBinding(plan?.sessionKey ?? request.sessionKey, params.rawParams.sessionKey) &&
     matchesReplayBinding(plan?.agentId ?? request.agentId, params.rawParams.agentId, {
@@ -156,8 +154,6 @@ function canBridgeNoDeviceChatApprovalFromBackend(params: {
 }
 
 function pickSystemRunParams(raw: Record<string, unknown>): Record<string, unknown> {
-  // Defensive allowlist: only forward fields that the node-host `system.run` handler understands.
-  // This prevents future internal control fields from being smuggled through the gateway.
   const next: Record<string, unknown> = {};
   for (const key of [
     "command",
@@ -185,8 +181,6 @@ function resolveForwardedRawCommand(plan: SystemRunApprovalPlan): string {
   if (!preview) {
     return plan.commandText;
   }
-  // Legacy nodes need the shell payload for local allowlist parsing. Forward it
-  // only when it is an exact preview of the already-bound canonical argv.
   const resolved = resolveSystemRunCommandRequest({
     command: plan.argv,
     rawCommand: preview,
@@ -194,13 +188,9 @@ function resolveForwardedRawCommand(plan: SystemRunApprovalPlan): string {
   return resolved.ok && resolved.previewText === preview ? preview : plan.commandText;
 }
 
-/**
- * Gate `system.run` approval flags (`approved`, `approvalDecision`) behind a real
- * `exec.approval.*` record. This prevents users with only `operator.write` from
- * bypassing node-host approvals by injecting control fields into `node.invoke`.
- */
 export async function sanitizeSystemRunParamsForForwarding(opts: {
   nodeId?: string | null;
+  caps?: readonly string[];
   rawParams: unknown;
   client: ApprovalClient | null;
   execApprovalManager?: ApprovalLookup;
@@ -232,9 +222,10 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   }
   const wantsApprovalOverride = approved || requestedDecision !== null || approvalSource !== null;
 
-  // Always strip control fields from user input. If the override is allowed,
-  // we re-add trusted fields based on the gateway approval record.
   const next = pickSystemRunParams(p);
+  if (p.pty === true && opts.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY)) {
+    next.pty = true;
+  }
 
   if (!wantsApprovalOverride) {
     const cmdTextResolution = resolveSystemRunCommandRequest({
@@ -314,8 +305,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     );
   }
 
-  // Prefer binding by device identity (stable across reconnects / per-call clients like callGateway()).
-  // Fallback to connId only when device identity is not available.
   const snapshotDeviceId = snapshot.requestedByDeviceId ?? null;
   const clientDeviceId = opts.client?.connect?.device?.id ?? null;
   if (snapshotDeviceId) {
@@ -368,7 +357,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   }
 
   const approvalRequest = snapshot.request;
-  // Evaluates whether a node system.run request matches the stored approval binding.
   if (approvalRequest.host !== "node") {
     return toSystemRunApprovalMismatchError({
       runId,
@@ -410,7 +398,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     return systemRunApprovalRequired(runId);
   }
 
-  // Normal path: enforce the decision and provenance recorded by the Gateway.
   const approvalDecision = snapshot.decision;
   if (approvalDecision === "allow-once" || approvalDecision === "allow-always") {
     if (approvalSource !== null) {
@@ -438,8 +425,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
       return systemRunApprovalRequired(runId);
     }
     if (approvalDecision === "allow-once" && recordedResolutionSource === "auto-review") {
-      // Source is derived only from the consumed server-side record. Never
-      // forward caller-supplied explicit flags as auto-review authority.
       next.approvalSource = "auto-review";
     } else {
       next.approved = true;
@@ -452,8 +437,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     };
   }
 
-  // If the approval request timed out (decision=null), allow askFallback-driven
-  // "allow-once" ONLY for clients that are allowed to use exec approvals.
   if (
     timedOut &&
     approvalSource === "ask-fallback" &&

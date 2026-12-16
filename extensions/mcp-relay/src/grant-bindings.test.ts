@@ -89,14 +89,13 @@ it.each(["code", "approval", "legacy", "delegated-code", "delegated-approval"] a
     await reloaded.approveGrant(grantFixture({ grantId: "unrelated" }), () => {});
     const unrelated = await owner.resume("unrelated");
     assert(unrelated);
-    await reloaded.authorize("continuation", 101);
+    reloaded.authorize("continuation", 101);
     expect(recovered.signal.aborted).toBe(false);
     await reloaded.revoke("continuation");
     expect(recovered.signal.aborted).toBe(true);
     expect(unrelated.signal.aborted).toBe(false);
     expect(await owner.resume("continuation")).toBeUndefined();
     expect(recovered.assertCurrent).toThrow("revoked");
-    // A consent ID may be reused in the same millisecond; time is not issuance identity.
     await issue(reloaded, ["operator.read", "operator.write"]);
     const replacement = await owner.resume("continuation");
     expect(replacement?.recoveryId).not.toBe(issuedId);

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { setTimeout as tick } from "node:timers/promises";
 import type { FixtureReceiptChannel } from "../helpers/fixture-receipts.js";
 
-// Unlike isPidAlive, this includes zombies: these fixtures require OS reaping.
 export function isProcessPresent(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -30,7 +29,6 @@ export async function fixtureReadyBeforeSettlement(
   operation: PromiseLike<unknown>,
   recorded = () => fs.existsSync(file),
 ) {
-  // Publication precedes the receipt; completion and receipts use different pipes.
   const verify = (error: unknown) => {
     if (!recorded()) {
       throw error;

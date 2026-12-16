@@ -67,12 +67,10 @@ export default defineConfig({
       );
       let joined = false;
       try {
-        // Failed child claims stay private; only transformed code is shared across fresh forks.
         createVitestResourceOwner(root);
         const prepared = await prepareProject();
         const require = createRequire(import.meta.url);
         const vitestPackageDir = path.dirname(require.resolve("vitest/package.json"));
-        // Vite's native runner needs generated tests and their imports under the same root.
         const codeRoot = lifetime.createTempDir("gateway-fixture-code-", artifactsRoot);
         await fs.mkdir(path.join(root, "home"));
         await fs.mkdir(path.join(root, "tmp"));
@@ -129,7 +127,6 @@ export default defineConfig({
         if (joined) {
           await fs.rm(root, { recursive: true, force: true });
         } else {
-          // Missing join receipts retain shared code even after ordinary assertion/IO failures.
           void lifetime.verifyCleanup(async () => {
             throw new Error(`Unjoined native Gateway fixture still owns shared code: ${root}`);
           });

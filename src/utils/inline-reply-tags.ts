@@ -9,7 +9,6 @@ function isWhitespace(character: string): boolean {
   return /\s/u.test(character);
 }
 
-/** Reads increasing marker offsets without rescanning nested candidates' shared suffixes. */
 export function createInlineReplyTagReader(text: string): (
   start: number,
   allowLeadingMalformed?: boolean,
@@ -64,8 +63,6 @@ export function createInlineReplyTagReader(text: string): (
         if (valueStart < end && firstLineFeed(valueStart) >= contentEnd) {
           return { start, end: end + 2, id: text.slice(valueStart, contentEnd), complete: true };
         }
-        // The historical grammar requires one ID character. Blank IDs can use
-        // any whitespace except LF, even though sanitization later removes it.
         if (valueStart === end) {
           for (let cursor = headEnd; cursor < end; cursor += 1) {
             if (text.charAt(cursor) !== "\n") {
@@ -87,8 +84,6 @@ export function createInlineReplyTagReader(text: string): (
       if (end === text.length || text.charAt(end + 1) === "]") {
         return null;
       }
-      // Malformed leading IDs historically disallow CR as well as LF. This
-      // recovery is examined only at the one absolute leading marker.
       for (let cursor = valueStart; cursor < end; cursor += 1) {
         if (text.charAt(cursor) === "\r" || text.charAt(cursor) === "\n") {
           return null;

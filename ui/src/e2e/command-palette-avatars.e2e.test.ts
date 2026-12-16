@@ -81,7 +81,11 @@ suite.define(() => {
       const originalUrl = page.url();
       for (const [result, click, destination] of [
         [session, { button: "middle" }, "/chat/main/search-design"],
-        [message, { modifiers: ["ControlOrMeta"] }, "/chat/main/worker"],
+        [
+          message,
+          { modifiers: ["ControlOrMeta"] },
+          "/chat/main/worker?message=message-0&transcript=fixture-0#hit=entry",
+        ],
       ] satisfies [typeof session, Parameters<typeof session.click>[0], string][]) {
         expect(await result.getAttribute("href")).toBe(destination);
         const [tab] = await Promise.all([context.waitForEvent("page"), result.click(click)]);

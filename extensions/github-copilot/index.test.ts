@@ -561,7 +561,6 @@ describe("github-copilot plugin", () => {
         authProfileId: fallback ? undefined : "github-copilot:first",
         ...(fallback ? { authProfileMode: "api_key" as const } : {}),
       };
-      // Both scopes are prepared before either is read: last-write-wins leakage must fail.
       await provider.prepareDynamicModel(first);
       await provider.prepareDynamicModel(second);
       if (!fallback) {

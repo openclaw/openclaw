@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -153,6 +153,7 @@ it.each([false, true])("keeps custody across worker clock origins (legacy=%s)", 
 
 it("keeps the selected heartbeat generation alive through native retirement", async () => {
   const root = tempDirs.make("openclaw-owner-generation-");
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }));
   const lockPath = path.join(root, "root.lock");
   fs.writeFileSync(lockPath, "root-owner");
   const { workers, ready } = observeHeartbeatWorkers();
@@ -394,7 +395,6 @@ it.each([
 ] as const)(
   "preserves unmarked $clock custody with seed age $age",
   async ({ clock, age, renew }) => {
-    // Bun workers have independent hrtime origins, so unmarked monotonic custody is refused.
     const shouldRenew = renew && !(process.versions.bun && clock === "monotonic");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -458,7 +458,6 @@ it("keeps the failure deadline ahead of mtime expiry after a slow successful tou
       throw Object.assign(new Error("synthetic EIO after slow touch"), { code: "EIO" });
     }
     first = false;
-    // The syscall completes later, but the mtime remains the timestamp supplied at entry.
     vi.advanceTimersByTime(40_000);
     touch(lockPath, atime, mtime);
   });
@@ -594,12 +593,10 @@ it("renews retained custody during synchronous work and never touches a successo
       before: fs.statSync(lockPath, { bigint: true }),
     }));
     await gateway.release();
-    // Real synchronous blocking is the regression: a parent timer cannot run here.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_500);
     retained.assertCurrent();
     const namespace = readGatewayLockProcessNamespace();
     expect(namespace).not.toBeNull();
-    // Give the production classifier a two-second freshness window without changing its API.
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + GATEWAY_OWNER_HEARTBEAT_STALE_MS - 2_000);
     for (const file of files) {
       const after = fs.statSync(file.lockPath, { bigint: true });
@@ -609,7 +606,13 @@ it("renews retained custody during synchronous work and never touches a successo
       if (namespace && "pidNsInode" in namespace) {
         expect(
           classifyGatewayLockProcessNamespace(
-            { processNamespace: { ...namespace, pidNsInode: "foreign-observer" } },
+            {
+              processNamespace: {
+                ...namespace,
+                host: `${namespace.host}-peer`,
+                pidNsInode: "foreign-observer",
+              },
+            },
             file.lockPath,
           ),
         ).toBe("unknown");
@@ -729,6 +732,49 @@ it("keeps renewing the root when a projection disappears during its heartbeat", 
   ]);
 });
 
+it("reports queued root loss before worker exit rejects pending verification", async () => {
+  const { rootPath } = lockFixture("openclaw-owner-exit-loss-");
+  const worker = Object.assign(new EventEmitter(), {
+    ref: vi.fn(),
+    unref: vi.fn(),
+    postMessage: vi.fn(),
+    terminate: vi.fn(async () => 0),
+  });
+  vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementationOnce((_url, options) => {
+    if (!options) {
+      throw new Error("Expected heartbeat worker options");
+    }
+    const { events } = options.workerData as GatewayStateOwnerHeartbeatData;
+    events.postMessage({ type: "verified", id: 1, current: true }, []);
+    events.postMessage(
+      {
+        type: "lost",
+        lockPath: rootPath,
+        error: "owner lock was removed or replaced",
+      },
+      [],
+    );
+    events.close();
+    return worker as unknown as Worker;
+  });
+  const lost = vi.fn();
+  const heartbeat = startGatewayStateOwnerHeartbeat(
+    new Set([{ lockPath: rootPath, verifyStillHeld: () => true }]),
+    lost,
+  );
+  try {
+    const pending = heartbeat.verify([rootPath]);
+    worker.emit("exit", 0);
+    await expect(pending).rejects.toThrow("verification worker stopped");
+    expect(lost).toHaveBeenCalledWith(
+      new Error("owner lock was removed or replaced; restart the Gateway."),
+      rootPath,
+    );
+  } finally {
+    await heartbeat.stop();
+  }
+});
+
 it("stops a cold heartbeat before it can renew a lock", async () => {
   const { rootPath } = lockFixture("openclaw-owner-close-startup-");
   const stamp = new Date("2026-01-01T00:00:00Z");
@@ -749,7 +795,6 @@ it("stops a cold heartbeat before it can renew a lock", async () => {
   };
   try {
     expect(await Promise.all(ready)).toEqual([["loading"]]);
-    // Let the real worker run after stop wins, rather than relying on native termination timing.
     vi.spyOn(heartbeat.worker, "terminate").mockImplementationOnce(
       () =>
         new Promise<number>((resolve) => {
@@ -808,7 +853,6 @@ it("bounds an unresponsive heartbeat close and warns before forced termination",
     expect(await Promise.all(ready)).toEqual([[null]]);
     const closing = once(heartbeat.worker, "message");
     const stopped = heartbeat.stop();
-    // The worker actually closes its descriptors; only acknowledgment is withheld.
     expect(await closing).toEqual(["close withheld"]);
     await vi.advanceTimersByTimeAsync(RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS - 1);
     expect(heartbeat.worker.threadId).not.toBe(-1);

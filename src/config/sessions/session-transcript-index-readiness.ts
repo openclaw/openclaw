@@ -12,7 +12,6 @@ const readiness: SqliteDatabaseAdmissionKey<string> = {
   read: (value) => (typeof value === "string" ? value : undefined),
 };
 
-/** The physical owner retains readiness across idle writer retirement while readers remain. */
 export function isSessionTranscriptIndexReady(databasePath: string): boolean {
   const token = readSqliteDatabaseWriteTokenForPath(databasePath);
   return (
@@ -21,7 +20,6 @@ export function isSessionTranscriptIndexReady(databasePath: string): boolean {
   );
 }
 
-/** Publish only after the bounded traversal and its cleanup transaction have committed. */
 export function publishSessionTranscriptIndexReady(
   database: EngineConnection,
   databasePath: string,

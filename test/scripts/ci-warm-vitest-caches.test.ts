@@ -17,8 +17,6 @@ vi.mock(import("../../scripts/lib/ci-node-test-plan.mts"), async (importOriginal
     ...actual,
     createVitestCacheWarmGroups: vi.fn((profile: "full" | "hybrid-hosted" = "full") => {
       const hosted = actual.createVitestCacheWarmGroups("hybrid-hosted");
-      // Keep representative unit-fast and tooling files in the bounded seed.
-      // The planner suite owns the production inventory; this proves runtime coverage.
       const tooling = {
         ...hosted[0]!,
         configs: ["test/vitest/vitest.unit-fast.config.ts", "test/vitest/vitest.tooling.config.ts"],

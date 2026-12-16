@@ -12,7 +12,6 @@ export type RunSkillUsage = Readonly<{
 
 const skillUsageByRun = new Map<string, Map<string, RunSkillUsage>>();
 
-/** Records the skills the foreground run demonstrably invoked or read. */
 export function recordRunSkillUsage(params: RunSkillUsage & { runId?: string }): void {
   const runId = params.runId;
   if (!runId) {
@@ -30,7 +29,6 @@ export function recordRunSkillUsage(params: RunSkillUsage & { runId?: string }):
   pruneMapToMaxSize(skillUsageByRun, MAX_TRACKED_SKILL_USAGE_RUNS);
 }
 
-/** Transfers one completed run's usage receipt to its terminal side effects. */
 export function consumeRunSkillUsage(runId: string | undefined): RunSkillUsage[] {
   if (!runId) {
     return [];

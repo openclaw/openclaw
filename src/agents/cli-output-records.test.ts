@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CliOutput } from "./cli-output-contracts.js";
+import { normalizeClaudeObservedModel } from "./cli-output-records.js";
 import { parseCliOutput } from "./cli-output.js";
 import {
   createOpenAiCompatibleCliUsageCases,
@@ -12,7 +13,7 @@ type ParseCliOutputParams = Parameters<typeof parseCliOutput>[0];
 const OPENAI_COMPATIBLE_CLI_USAGE_CASES = [
   ...createOpenAiCompatibleCliUsageCases(),
   {
-    name: "all-zero token fields are treated as absent usage",
+    name: "all-zero context stays absent with measured zero settlement",
     raw: {
       input_tokens: 0,
       output_tokens: 0,
@@ -53,7 +54,7 @@ function jsonRecord(input: object, command = "claude", providerId = `${command}-
   );
 }
 
-const jsonAnswer = (text = "", sessionId?: string) => ({
+const jsonAnswer = (text: string, sessionId?: string) => ({
   text,
   sessionId,
   usage: undefined,
@@ -228,6 +229,7 @@ describe("parseCliJson", () => {
     expect(result).toEqual({
       text: "Claude says hi",
       sessionId: "session-789",
+      diagnosticUsage: { input: 9, output: 4, usageReport: { state: "available" } },
       usage: {
         input: 9,
         output: 4,
@@ -282,6 +284,13 @@ describe("parseCliJson", () => {
       text: "Gemini says hello",
       sessionId: "gemini-session",
       usage: { input: 5, output: 5, cacheRead: 8, total: 21 },
+      diagnosticUsage: {
+        input: 5,
+        output: 5,
+        cacheRead: 8,
+        total: 21,
+        usageReport: { state: "available" },
+      },
     });
   });
 
@@ -325,6 +334,10 @@ describe("parseCliJson", () => {
         text: "OpenAI-compatible response",
         sessionId: "openai-compatible-session",
         usage: normalized,
+        diagnosticUsage: {
+          ...(normalized ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }),
+          usageReport: { state: "available" },
+        },
       });
     },
   );
@@ -396,5 +409,18 @@ describe("parseCliOutput", () => {
       usage: undefined,
       errorText: "CLI stream-json output ended without a result event.",
     });
+  });
+});
+
+describe("normalizeClaudeObservedModel", () => {
+  it.each([
+    ["a named model", "claude-opus-5-5-20261101", "claude-opus-5-5-20261101"],
+    ["a padded model", "  claude-haiku-4-5-20251001\n", "claude-haiku-4-5-20251001"],
+    ["the synthetic meta marker", "<synthetic>", undefined],
+    ["a blank value", "   ", undefined],
+    ["a non-string value", 42, undefined],
+    ["a missing value", undefined, undefined],
+  ] as const)("returns %s unchanged as a serving model fact", (_name, raw, expected) => {
+    expect(normalizeClaudeObservedModel(raw)).toBe(expected);
   });
 });

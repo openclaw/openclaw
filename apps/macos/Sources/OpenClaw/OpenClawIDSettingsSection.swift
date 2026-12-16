@@ -129,9 +129,9 @@ final class OpenClawIDSettingsModel {
             guard let configuration = MacOpenClawIDConfiguration.current() else {
                 throw OpenClawIDDeviceRouteError.signInRequired
             }
-            let token = try await MacOpenClawIDSignIn(configuration: configuration).signIn()
+            let tokens = try await MacOpenClawIDSignIn(configuration: configuration).signIn()
             let session = try await OpenClawIDDiscoveryAccount(origin: configuration.discoveryOrigin)
-                .createSession(idToken: token)
+                .createSession(idToken: tokens.idToken, refreshToken: tokens.refreshToken)
             self.store.saveSession(session)
             MacOpenClawIDOperatorRoute.shared.stop()
             await GatewayEndpointStore.shared.refresh()
@@ -318,7 +318,9 @@ struct OpenClawIDSettingsSection: View {
                 Text("Your assistant can’t use this Mac’s commands, screen or camera.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    self.plain("To remove this Mac, open Your devices on another of your devices, or ask an owner.")
+                    self
+                        .plain(
+                            "To remove this Mac, open Signed-in devices on another of your devices, or ask an owner.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("Open Dashboard") { self.model.retryPrimarySelection() }.disabled(self.model.busy)

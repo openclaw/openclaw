@@ -219,14 +219,15 @@ describe("Browser toolbar", () => {
     const panel = await mountToolbar();
     const input = panel.querySelector<HTMLInputElement>(".bp-url")!;
     input.focus();
-    input.value = "javascript:alert(1)";
+    input.value = "fixture:unsupported";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await panel.updateComplete;
     const hint = panel.querySelector(".bp-toolbar-hint");
     expect(hint?.textContent).toBe(
-      "Only web addresses (http or https) or search text can be opened here.",
+      "Couldn’t open that address. Enter an HTTP or HTTPS address, or type a search.",
     );
+    expect(input.value).toBe("fixture:unsupported");
     expect(input.getAttribute("aria-describedby")).toBe(hint?.id);
     expect(document.activeElement).toBe(input);
 

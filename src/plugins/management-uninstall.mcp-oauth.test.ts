@@ -105,7 +105,6 @@ it.each([
       await uninstallManagedPlugin({ pluginId });
     }
 
-    // A reinstall resolves the same store key, so a retained row would reconnect silently.
     expect((await readMcpOAuthStore(operator.storeKey)).tokens).toBeUndefined();
     expect((await readMcpOAuthStore(requester.storeKey)).tokens).toBeUndefined();
     expect((await readMcpOAuthStore(unrelated.storeKey)).tokens).toEqual(signedIn.tokens);

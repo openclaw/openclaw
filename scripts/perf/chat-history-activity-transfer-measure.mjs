@@ -1,13 +1,3 @@
-/**
- * Measure history worker encoding, real reply transfer, and main-thread framing:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-history-activity-transfer-measure.mjs \
- *   --base-source <baseline-module.ts> [--iterations 1000] [--pairs 5] [--allocation]
- * Snapshot the baseline encoder with its relative imports resolved to that checkout.
- * Use current source as --base-source for A/A. Run timing and allocation separately.
- * Counterbalanced arms use identical 200/2000-message first/back-scroll pages.
- * This measures the response owner, not complete Gateway RPC latency or socket I/O.
- * CPU/GC/heap belong to the named thread; RSS includes both resident workers.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Session } from "node:inspector/promises";
@@ -18,6 +8,7 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 function fixture(count, offset) {
   const messages = Array.from({ length: count }, (_, index) => {
@@ -198,12 +189,7 @@ if (!isMainThread) {
             observer.observe({ entryTypes: ["gc"] });
             const inspector = values.allocation ? new Session() : undefined;
             if (inspector) {
-              inspector.connect();
-              await inspector.post("HeapProfiler.startSampling", {
-                samplingInterval: 32768,
-                includeObjectsCollectedByMajorGC: true,
-                includeObjectsCollectedByMinorGC: true,
-              });
+              await startCollectedHeapSampling(inspector, 32768);
             }
             await request(workers[arm], { measure: "start" });
             const cpuStart = process.threadCpuUsage();

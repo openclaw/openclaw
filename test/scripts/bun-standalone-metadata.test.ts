@@ -27,6 +27,7 @@ import {
   createRuntimeProcessEntrypoints,
   pluginRuntimeProcessManifest,
 } from "../../src/infra/runtime-process-manifest.ts";
+import { resolveRuntimeProcessEntrypointUrl } from "../../src/infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../src/infra/runtime-worker-url.ts";
 import { tryProcessCwd } from "../../src/infra/safe-cwd.js";
 import {
@@ -1259,7 +1260,6 @@ describe("standalone image metadata", () => {
         Ge: pathToFileURL,
         Je: stat,
       });
-      // Captured worker output retains the owner name and shortens imported filesystem helpers.
       const contents =
         shape !== "compiled"
           ? ownerSource(
@@ -1627,7 +1627,6 @@ function loadLegacySessionSurface(rootPath: string) {
     const filename = path.join(runtime, "dist/hooks-loader.js");
     const transformed = adapter.transform({
       filename,
-      // Literal dependencies are bundled normally; this extracted owner uses the fixture namespace.
       contents: ownerSource("src/hooks/loader.ts", "prepareInternalHooks").replace(
         'import("./workspace.js")',
         "Promise.resolve({ prepareWorkspaceHookEntries })",
@@ -1825,7 +1824,11 @@ function loadLegacySessionSurface(rootPath: string) {
       command: process.execPath,
       args: process.versions.bun
         ? ["--no-install", externalBridge]
-        : ["--import", import.meta.resolve("tsx"), externalBridge],
+        : [
+            "--import",
+            resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href,
+            externalBridge,
+          ],
     });
     const externalLauncher = path.join(external, "openclaw.mjs");
     fs.writeFileSync(externalLauncher, "external");

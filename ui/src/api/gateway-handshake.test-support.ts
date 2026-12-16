@@ -46,10 +46,14 @@ export function useHandshakeHarness(crypto: unknown = { randomUUID: () => "hands
 
 export async function startConnect(client: GatewayBrowserClient, nonce = "handshake-challenge") {
   client.start();
+  return await challengeConnect(client, nonce);
+}
+
+export async function challengeConnect(client: GatewayBrowserClient, nonce: string) {
   const ws = getLatestWebSocket();
   ws.emitOpen();
   ws.emitConnectChallenge({ nonce, ts: 1_800_000_000_000 });
-  await vi.advanceTimersByTimeAsync(0);
+  await client.connectSent;
   const connectFrame = JSON.parse(ws.sent.at(-1) ?? "{}") as {
     id: string;
     method: string;

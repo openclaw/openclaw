@@ -25,7 +25,6 @@ function WebsiteWidgetContent(props: WebsiteWidgetProps) {
         context?.gateway.connection.gatewayUrl ?? "",
         window.location.origin,
       );
-      // Cookies are scoped to hosts, so a different port does not isolate Gateway credentials.
       const sameHost =
         url.hostname === window.location.hostname ||
         url.hostname === new URL(gatewayOrigin).hostname;

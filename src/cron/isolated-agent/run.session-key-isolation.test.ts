@@ -15,11 +15,11 @@ function runJob(job: Record<string, unknown> = {}, overrides: Record<string, unk
   return runAgent(makeJobParams(job, overrides));
 }
 
-function makeJobParams(job: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
+function makeJobParams(job: Record<string, unknown>, overrides: Record<string, unknown>) {
   return makeIsolatedAgentParamsFixture({ ...overrides, job: makeIsolatedAgentJobFixture(job) });
 }
 
-function makeSession(entry: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) {
+function makeSession(entry: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
   return h.makeCronSession({ ...overrides, sessionEntry: h.makeCronSessionEntry(entry) });
 }
 
@@ -154,9 +154,6 @@ describe("runCronIsolatedAgentTurn isolated session identity", () => {
     "runs CLI cron with isolated identity (external hook=%s)",
     async (external) => {
       h.isCliProviderMock.mockReturnValue(true);
-      if (!external) {
-        h.getCliSessionBindingMock.mockReturnValue({ sessionId: "previous-cli-session" });
-      }
       const cronSession = makeSession(external ? {} : { sessionId: "isolated-cli-run-1" });
       if (!external) {
         h.resolveCronSessionMock.mockReturnValue(cronSession);

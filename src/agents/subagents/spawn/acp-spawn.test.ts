@@ -149,7 +149,6 @@ vi.mock("./acp-spawn-parent-stream.js", () => ({
 
 vi.mock("../registry/subagent-registry.js", () => ({
   countActiveRunsForSession: hoisted.countActiveRunsForSessionMock,
-  // ACP registration deliberately moved behind the shared spawn pipeline.
   registerSubagentRun: hoisted.registerSubagentRunMock,
 }));
 
@@ -223,7 +222,7 @@ function gatewayResponse(method?: string) {
 
 type BindingInput = Parameters<NonNullable<SessionBindingAdapter["bind"]>>[0];
 
-function bindingMetadata(input: BindingInput, agentId = "codex", webhookId?: string) {
+function bindingMetadata(input: BindingInput, agentId: string, webhookId?: string) {
   return {
     boundBy: typeof input.metadata?.boundBy === "string" ? input.metadata.boundBy : "system",
     agentId,
@@ -262,7 +261,7 @@ function configureAgents(entries: NonNullable<OpenClawConfig["agents"]>["entries
 function channelContext(
   agentChannel: string,
   agentTo: string,
-  overrides: Partial<SpawnContext> = {},
+  overrides: Partial<SpawnContext>,
 ): SpawnContext {
   return {
     agentSessionKey: "agent:main:main",
@@ -281,7 +280,7 @@ const requesterContext: SpawnContext = {
   agentThreadId: "1",
 };
 
-async function workspaceFixture(agent = "claude-code", exists = true) {
+async function workspaceFixture(agent: string, exists: boolean) {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-spawn-"));
   const mainWorkspace = path.join(workspaceRoot, "main");
   const targetWorkspace = path.join(workspaceRoot, "claude-code");

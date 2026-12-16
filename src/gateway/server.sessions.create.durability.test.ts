@@ -14,7 +14,7 @@ import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/sessi
 import * as sessionInputActors from "../config/sessions/session-input-actor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { recordSessionParticipantInWorker } from "../config/sessions/session-sharing-store.async.js";
-import { clearAgentRunContext } from "../infra/agent-run-registry.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { readLoggingConfig } from "../logging/config.js";
@@ -210,6 +210,25 @@ async function expectUncommittedInput(
   return scope;
 }
 
+test("queues a create message on an active key without replacing its writer", async () => {
+  const fixture = await inputFixture("agent:main:dashboard:active-create");
+  const runId = "original-writer";
+  try {
+    const { sessionId } = await fixture.create();
+    await accepted(fixture.send("First message", runId), { status: "started" });
+    expect(fixture.read().activeWriterRunId).toBe(runId);
+    registerAgentRunContext(runId, { ...fixture.target, sessionId, projectSessionActive: true });
+    await fixture.create({ message: "Follow up" }, true);
+    expect(fixture.read().activeWriterRunId).toBe(runId);
+    expect(await listSessionPendingInputs({ ...fixture.target, sessionId })).toMatchObject({
+      items: [{ state: "queued", message: { content: "Follow up" } }],
+    });
+  } finally {
+    await fixture.drain();
+    fixture.ws.close();
+  }
+});
+
 test("persists and dispatches concurrent Gateway inputs while participant writes queue", async () => {
   dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
   const { storePath } = await createSessionStoreDir();
@@ -245,7 +264,6 @@ test("persists and dispatches concurrent Gateway inputs while participant writes
         await recordParticipant(1);
         intervenedInputs.add(input.actor.target.sessionKey);
         const pending = accept(...command);
-        // This independent writer must wait behind the complete input admission.
         competingWrites.push(runOutsideStoreWriterContext(() => recordParticipant(2)));
         return pending;
       });
@@ -309,7 +327,6 @@ test.for([
     }),
   };
   if (fault === "idle-commit-refused") {
-    // Warm this independent database before the fault hook observes worker admissions.
     await replacePersistedPluginModelCatalogs({
       agentDir: catalogAgentDir,
       pluginCatalogWrites: {
@@ -322,15 +339,12 @@ test.for([
     const saveCatalog = await preparePluginModelCatalogSave(catalogAgentDir, process.env);
     turnBoundary.afterPrepare = async () => {
       turnBoundary.afterPrepare = undefined;
-      // Reproduce discovery settling inside the input-command interval, without timing sleeps.
       await saveCatalog([catalog]);
     };
   }
   const initial = captureInitial(key);
   const refuse = probe.admission(workerAdmission, (request, grant, callback) => {
     const facts = isRecord(request.facts) ? request.facts.publication : undefined;
-    // Model-catalog and other worker writes may settle while the input command waits.
-    // Refuse only this session actor, not every commit during that interval.
     const committingInput =
       turnBoundary.committing &&
       isRecord(facts) &&
@@ -384,7 +398,6 @@ test.for([
     });
     expect(described.ok, JSON.stringify(described)).toBe(true);
 
-    // Same source identity remains retryable: no ACK transferred custody before the failure.
     refuse.mockRestore();
     initial.restore();
     const runId = fault === "idle-commit-refused" ? fault : initial.runId;

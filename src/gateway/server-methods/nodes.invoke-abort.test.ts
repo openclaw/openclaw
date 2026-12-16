@@ -1,4 +1,3 @@
-/** Ensures caller cancellation composes with, but never replaces, node pairing ownership. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";

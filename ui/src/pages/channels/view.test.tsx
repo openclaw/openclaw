@@ -10,6 +10,7 @@ import { ChannelConfig, ChannelConfigActions } from "./view.config.tsx";
 import { renderChannelDetail } from "./view.detail.tsx";
 import { resolveChannelDisplayState } from "./view.shared.tsx";
 import {
+  channelSnapshot,
   renderChannelView,
   disposeChannelViews,
   createChannelsViewProps,
@@ -21,24 +22,18 @@ function createProps(snapshot: ChannelsProps["channels"]["channelsSnapshot"]): C
   return createChannelsViewProps(snapshot, emptyPairingSnapshot());
 }
 
-function channelSnapshot(
-  channels: ChannelsStatusSnapshot["channels"],
-  overrides: Partial<ChannelsStatusSnapshot> = {},
-): ChannelsStatusSnapshot {
-  return {
-    ts: 1,
-    channelOrder: Object.keys(channels),
-    channelLabels: Object.fromEntries(Object.keys(channels).map((id) => [id, id])),
-    channels,
-    channelAccounts: {},
-    channelDefaultAccountId: {},
-    ...overrides,
-  };
-}
-
 function renderHub(props: ChannelsProps) {
   const container = document.createElement("div");
   renderChannelView(ChannelsView, props, container);
+  return container;
+}
+
+function renderHubWithDetailNavigation(fixture: ChannelsProps) {
+  fixture.onShowDetail = (channel) => {
+    fixture.selectedChannel = channel;
+    renderChannelView(ChannelsView, fixture, container);
+  };
+  const container = renderHub(fixture);
   return container;
 }
 
@@ -100,18 +95,9 @@ describe("channel hub refresh actions", () => {
   });
 
   it("announces a channel status failure as an alert", () => {
-    const props = createProps({
-      ts: Date.now(),
-      channelOrder: [],
-      channelLabels: {},
-      channels: {},
-      channelAccounts: {},
-      channelDefaultAccountId: {},
-    });
+    const props = channelProps({});
     props.channels.channelsError = "Channel status unavailable";
-    const container = document.createElement("div");
-
-    renderChannelView(ChannelsView, props, container);
+    const container = renderHub(props);
 
     expect(
       Array.from(container.querySelectorAll('[role="alert"]'), (alert) => alert.textContent),
@@ -203,6 +189,16 @@ describe("channels plugin presentation metadata", () => {
 });
 
 describe("channels setup access", () => {
+  it("shows the empty state only after status confirms there are no configured channels", () => {
+    const props = createProps(null);
+    const container = renderHub(props);
+    expect(container.querySelector(".channels-empty")).toBeNull();
+
+    props.channels.channelsSnapshot = channelSnapshot({});
+    renderChannelView(ChannelsView, props, container);
+    expect(container.querySelector(".channels-empty")).not.toBeNull();
+  });
+
   it("keeps unconfigured recommended channels available after one channel is configured", () => {
     const props = channelProps(
       { slack: { configured: true } },
@@ -348,13 +344,7 @@ describe("channel status issues", () => {
       },
     ];
     const props = createProps(snapshot);
-    const container = document.createElement("div");
-    props.onShowDetail = (channel) => {
-      props.selectedChannel = channel;
-      renderChannelView(ChannelsView, props, container);
-    };
-
-    renderChannelView(ChannelsView, props, container);
+    const container = renderHubWithDetailNavigation(props);
 
     const discord = findChannelRow(container, "Discord");
     expect(text(discord, ".settings-status")).toBe("Needs attention");
@@ -382,6 +372,44 @@ describe("channel status issues", () => {
     expect(text(findChannelRow(container, "Discord"), ".settings-status")).toBe("Running");
     expect(container.querySelectorAll('.channels-detail [role="note"]')).toHaveLength(0);
     expect(container.textContent).not.toContain(snapshot.statusIssues[0]!.message);
+  });
+
+  it("names the affected account from the same channel and distinguishes matching names", () => {
+    const accounts = [
+      { accountId: "first", name: "Support" },
+      { accountId: "second", name: "Support" },
+      { accountId: "third", name: "Announcements" },
+      { accountId: "fourth", probe: { bot: { username: "news_bot" } } },
+      { accountId: "fifth" },
+    ];
+    const ids = ["second", "third", "fourth", "fifth", "absent"];
+    const snapshot = channelSnapshot(
+      { telegram: { configured: true } },
+      {
+        channelAccounts: {
+          discord: [{ accountId: "absent", name: "Other channel" }],
+          telegram: accounts,
+        },
+        statusIssues: ids.map((accountId) => ({
+          channel: "telegram",
+          accountId,
+          kind: "config",
+          message: "Check account settings.",
+        })),
+      },
+    );
+    const props = createProps(snapshot);
+    props.selectedChannel = "telegram";
+    const container = renderHub(props);
+    const labels = () => texts(container, ".channels-detail__issue strong");
+    expect(labels()).toEqual(["Support · second", "Announcements", "@news_bot", "fifth", "absent"]);
+
+    props.channels.channelsSnapshot = {
+      ...snapshot,
+      channelAccounts: { telegram: [accounts[1]!] },
+    };
+    renderChannelView(ChannelsView, props, container);
+    expect(labels()).toEqual(["third", "fourth", "fifth", "absent"]);
   });
 
   it("escapes and redacts plugin issue text in the row and recovery notice", () => {
@@ -529,10 +557,12 @@ describe("channel config access", () => {
       container,
     );
     const inputs = [...container.querySelectorAll<HTMLInputElement>("input")];
-    expect(inputs.length).toBeGreaterThan(1);
-    expect(inputs.every((input) => input.disabled === !canAdmin)).toBe(true);
+    expect(inputs.length > 1).toBe(canAdmin);
+    expect(inputs.every((input) => !input.disabled)).toBe(true);
     expect(
-      container.textContent?.includes("You can view channels, but only admins can change them."),
+      container.textContent?.includes(
+        "These settings require Gateway admin access. Ask an admin for help.",
+      ),
     ).toBe(!canAdmin);
     const save = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(save.disabled).toBe(!canAdmin);
@@ -542,10 +572,6 @@ describe("channel config access", () => {
     expect(discard.disabled).toBe(false);
     discard.click();
     expect(props.onConfigDiscard).toHaveBeenCalledExactlyOnceWith("whatsapp");
-    if (!canAdmin) {
-      inputs[0]!.click();
-      expect(props.onConfigPatch).not.toHaveBeenCalled();
-    }
   });
 });
 
@@ -636,7 +662,6 @@ describe("channel detail", () => {
       );
       expect(text(container, heading)).toContain(title);
       expect(text(container, ".channels-detail__status .settings-status")).toBe("Running");
-      // A fact with no value isn't shown, and a channel with none has no Details at all.
       expect(facts(container)).toEqual(extraFacts);
       expect(container.textContent).not.toContain("n/a");
       container.querySelector<HTMLButtonElement>(probeButton)!.click();
@@ -806,12 +831,7 @@ describe("channel detail", () => {
             channelLabels: { [channelId]: "Custom channel" },
           },
         );
-        const container = document.createElement("div");
-        props.onShowDetail = (selected) => {
-          props.selectedChannel = selected;
-          renderChannelView(ChannelsView, props, container);
-        };
-        renderChannelView(ChannelsView, props, container);
+        const container = renderHubWithDetailNavigation(props);
         const trigger = container.querySelector<HTMLButtonElement>(
           configured ? "button.channels-item" : ".channels-item__detail",
         );

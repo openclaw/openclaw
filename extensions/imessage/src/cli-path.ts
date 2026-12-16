@@ -21,7 +21,6 @@ export function resolveIMessageHomeDir(): string | undefined {
     return home;
   }
   try {
-    // On POSIX, os.homedir() echoes a defined blank HOME instead of querying the account.
     const systemHome = configuredHome === undefined ? os.homedir() : os.userInfo().homedir;
     return systemHome.trim() || undefined;
   } catch {
@@ -50,9 +49,7 @@ function resolveIMessageExecutable(cliPath: string): string | undefined {
     try {
       accessSync(candidate, constants.X_OK);
       return candidate;
-    } catch {
-      // Continue through PATH until an executable candidate is found.
-    }
+    } catch {}
   }
   return undefined;
 }
@@ -89,7 +86,6 @@ function isProvenLocalIMessageCliPath(params: { cliPath: string; remoteHost?: st
       local = false;
     }
   }
-  // CLI installation is process-stable channel metadata; avoid repeated file reads.
   localCliPathCache.set(cacheKey, local);
   return local;
 }
@@ -126,7 +122,6 @@ export function resolveIMessageChatDbLookupPath(params: {
   if (configured) {
     return expandIMessageUserPath(configured);
   }
-  // Receipt recovery is best effort and preserves the shipped wrapper heuristic.
   if (!isLikelyLocalIMessageCliPath(params.cliPath)) {
     return undefined;
   }
@@ -138,7 +133,6 @@ export function resolveLocalIMessageChatDbPath(params: {
   dbPath?: string;
   remoteHost?: string;
 }): string | undefined {
-  // Authorization may use chat.db only after positively attesting a local imsg executable.
   if (!isProvenLocalIMessageCliPath({ cliPath: params.cliPath, remoteHost: params.remoteHost })) {
     return undefined;
   }

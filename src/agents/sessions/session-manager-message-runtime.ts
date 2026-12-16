@@ -67,7 +67,6 @@ export function appendSessionTranscriptMessage(
 export function appendSessionTranscriptMessage(
   input: TranscriptAppendInput<TranscriptAppendMessage>,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>>;
-/** The existing session domain owns the transaction; only committed facts return to its caller. */
 export async function appendSessionTranscriptMessage(
   input: TranscriptAppendInput<TranscriptAppendMessage>,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>> {
@@ -162,6 +161,7 @@ async function appendOwnedActorTranscriptMessage(
       toolUsageRecorder,
       toolResult: false,
       message: prepared.persistedMessage,
+      preparedMessage: prepared.persistedMessage,
       assertCurrent,
       append: {
         kind: "message",
@@ -197,7 +197,6 @@ async function appendOwnedActorTranscriptMessage(
   }
 }
 
-/** Released unbound SDK calls retain their native metadata adapter. */
 async function appendUnboundSdkTranscriptMessage(
   input: TranscriptAppendInput<TranscriptAppendMessage> & { candidate: SessionStoreReadCandidate },
   prepared: PreparedTranscriptMessage,

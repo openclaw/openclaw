@@ -11,7 +11,6 @@ import { prepareWorkspaceBaseRefresh } from "./workspace-manifest-worker.js";
 import { localWorkspaceBaseRefreshRef } from "./workspace-result-inventory.js";
 import { workerWorkspaceResultStaging } from "./workspace-result-staging.js";
 
-/** Each stopped turn revokes the projection pass at its next durable effect. */
 export async function proveResumedBaseRefresh(params: {
   owner: LocalWorkspaceOwner;
   root: string;
@@ -52,7 +51,6 @@ export async function proveResumedBaseRefresh(params: {
   const stagedRef = localWorkspaceBaseRefreshRef(
     createHash("sha256").update(owner.worktree.id).digest("hex"),
   );
-  // Same staging as refresh_base: canonical accepts, then the projection pass is stopped.
   await expect(
     withLocalWorkspaceProjection(owner, async (state) => {
       const checkouts = await fs.mkdtemp(path.join(params.root, "refresh-"));
@@ -86,7 +84,6 @@ export async function proveResumedBaseRefresh(params: {
     pending_target: "projection",
   });
   expect(await readSource(projection)).toBe("refreshed\n");
-  // Acceptance retries must not journal files already applied by the interrupted turn.
   stopAt.stage = "projection-journal";
   await withLocalWorkspaceProjection(owner, (state) => state.reuse());
   expect(await readLocalWorkspaceProjection(owner.worktree.id)).toMatchObject({

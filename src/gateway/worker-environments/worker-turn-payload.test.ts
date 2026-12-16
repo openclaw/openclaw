@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES as MAX_BYTES,
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES as MAX_MESSAGES,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
+import {
+  createTestAdmittedRunContext,
+  createTestOperatorAuthority,
+} from "../../agents/admitted-run-context.test-support.js";
 import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -16,15 +20,38 @@ import {
   parseWorkerLaunchPlan,
   type WorkerLaunchPlan,
 } from "../../worker/launch-descriptor.js";
-import { parseNodeWorkerLaunchInput } from "../../worker/node-supervisor-protocol.js";
+import {
+  nodeWorkerPlanHash,
+  parseNodeWorkerLaunchInput,
+} from "../../worker/node-supervisor-protocol.js";
 import { createWorkerImageHistory } from "../../worker/replay-images.test-support.js";
 import { parseWorkerProcessRequest } from "../../worker/worker-process-protocol.js";
 import { measureNodeWorkerLaunchBytes } from "./node-launch-adapter.js";
 import {
   assertSupportedTurn,
   fitLaunchDescriptorWithRuntimeIdentity,
+  prepareWorkerExecutionAssignment,
   windowInitialMessages,
 } from "./worker-turn-payload.js";
+
+it("preserves the worker plan identity across the requester wire encoding", () => {
+  const plan = testWorkerDescriptor("/tmp/workspace", "prompt", "turn");
+  Object.assign(
+    plan.assignment,
+    prepareWorkerExecutionAssignment({
+      operator: createTestOperatorAuthority({ profileId: "person", scopes: ["operator.admin"] }),
+      protocolFeatures: [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+      supervisorSupportsRequesterProcessStop: true,
+      permissionMode: undefined,
+      workspaceDir: "/tmp/workspace",
+      session: { agentId: "main", sessionKey: "agent:main:proof", sessionId: "session" },
+    }),
+  );
+  const input = launchInput(plan);
+  expect(nodeWorkerPlanHash(parseNodeWorkerLaunchInput(JSON.stringify(input)))).toBe(
+    nodeWorkerPlanHash(input),
+  );
+});
 
 it("refuses participating input at direct worker execution preflight", () => {
   expect(() =>
@@ -55,9 +82,9 @@ const runtimeIdentityToken = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../agent-runtime-identity-token.js", () => ({
+vi.mock("../agent-runtime-identity-token.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-runtime-identity-token.js")>()),
   measureAgentRuntimeIdentityTokenBytes: runtimeIdentityToken.measure,
-  mintAgentRuntimeIdentityToken: runtimeIdentityToken.mint,
 }));
 
 const PROVIDER_REPLAY = {
@@ -144,6 +171,7 @@ function fit(messages: Messages, parsed = false) {
       return parsed ? parseWorkerLaunchPlan(plan) : plan;
     },
     measure: measureLaunch,
+    mintToken: runtimeIdentityToken.mint,
     messages,
     runtimeIdentity: {
       agentId: "main",
@@ -152,6 +180,30 @@ function fit(messages: Messages, parsed = false) {
     },
   });
 }
+
+it.each([
+  { history: "empty", passes: 1 },
+  { history: "oversized image", passes: 2 },
+])("prepares and sizes each candidate once for $history history", async ({ history, passes }) => {
+  const build = vi.fn((token: string, messages: Messages) =>
+    parseWorkerLaunchPlan(buildDescriptor(messages, token)),
+  );
+  const measure = vi.fn(measureLaunch);
+  const result = await fitLaunchDescriptorWithRuntimeIdentity({
+    build,
+    measure,
+    messages: history === "empty" ? [] : createWorkerImageHistory(),
+    mintToken: runtimeIdentityToken.mint,
+    runtimeIdentity: {
+      agentId: "main",
+      sessionKey: "worker:session",
+      operationalRunInstance: runInstance,
+    },
+  });
+  expect(result.kind).toBe("launch");
+  expect(build).toHaveBeenCalledTimes(passes);
+  expect(measure).toHaveBeenCalledTimes(passes);
+});
 
 function completeWindow(messages: AgentMessage[], promptMessages = 1) {
   const projected = windowInitialMessages(messages, promptMessages);
@@ -250,6 +302,42 @@ describe("windowInitialMessages", () => {
 });
 
 describe("fitLaunchDescriptor", () => {
+  it("returns the measured plan after pruning two processed images", async () => {
+    const messages = createWorkerImageHistory().slice(0, 7);
+    const latest = toolResultAt(messages, 6).content[1];
+    let builds = 0;
+    const measured: string[] = [];
+    const result = await fitLaunchDescriptorWithRuntimeIdentity({
+      messages,
+      build: (token, candidate) => {
+        const plan = buildDescriptor(candidate, token);
+        plan.assignment.turnId = `turn-${++builds}`;
+        return plan;
+      },
+      measure: ({ assignment }) => {
+        measured.push(assignment.turnId);
+        return measured.length < 3 ? MAX_BYTES + 1 : MAX_BYTES;
+      },
+      mintToken: runtimeIdentityToken.mint,
+      runtimeIdentity: {
+        agentId: "main",
+        sessionKey: "worker:session",
+        operationalRunInstance: runInstance,
+      },
+    });
+    assert(result.kind === "launch");
+    const { initialMessages, turnId } = result.plan.assignment;
+    expect(measured).toEqual(["turn-1", "turn-2", "turn-3"]);
+    expect(turnId).toBe(measured.at(-1));
+    for (const index of [2, 4]) {
+      expect(toolResultAt(initialMessages, index).content[1]).toEqual({
+        type: "text",
+        text: "[image data removed - already processed by model]",
+      });
+    }
+    expect(toolResultAt(initialMessages, 6).content[1]).toEqual(latest);
+  });
+
   it.each([0, 1])("fits the complete transport bound at cap %+i byte(s)", async (delta) => {
     const messages = replayPayload();
     const targetBytes = MAX_BYTES + delta;
@@ -355,5 +443,34 @@ describe("fitLaunchDescriptor", () => {
     ]);
     expect(plan.assignment.operationalRunInstance).toBe(runInstance);
     expect(runtimeIdentityToken.mint.mock.calls[0]?.[0].operationalRunInstance).toBe(runInstance);
+  });
+});
+
+it("omits only requester facts for an older supervisor or bundle", () => {
+  const common = {
+    operator: createTestOperatorAuthority({ profileId: "person", scopes: ["operator.admin"] }),
+    supervisorSupportsRequesterProcessStop: true,
+    permissionMode: "read-only" as const,
+    workspaceDir: "/tmp/workspace",
+    session: { agentId: "main", sessionKey: "agent:main:proof", sessionId: "session" },
+  };
+  const modern = prepareWorkerExecutionAssignment({
+    ...common,
+    protocolFeatures: [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+  });
+  const legacy = prepareWorkerExecutionAssignment({ ...common, protocolFeatures: [] });
+  const { requester, ...unchanged } = modern;
+  expect(requester?.profileId).toBe("person");
+  expect(legacy).toEqual(unchanged);
+  expect(
+    prepareWorkerExecutionAssignment({
+      ...common,
+      protocolFeatures: [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+      supervisorSupportsRequesterProcessStop: false,
+    }),
+  ).toEqual(unchanged);
+  expect(legacy).toMatchObject({
+    permissionMode: "read-only",
+    workerContainmentRoot: "/tmp/workspace",
   });
 });

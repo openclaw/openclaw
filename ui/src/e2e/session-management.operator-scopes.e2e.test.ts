@@ -92,8 +92,7 @@ suite.define(() => {
           await ownRow.click({ button: "right" });
           await rename.waitFor();
         };
-        const listRow = (label: string) =>
-          page.locator(".session-data-row").filter({ hasText: label });
+        const listRow = (label: string) => page.locator(".session-row").filter({ hasText: label });
         const showSessions = async (suffix = "") => {
           await page.evaluate((url) => {
             history.pushState(null, "", url);
@@ -105,12 +104,11 @@ suite.define(() => {
           expect(await control.getAttribute("disabled")).not.toBeNull();
           await control.click({ force: true });
         };
-        const showDetails = async (label: string) => {
-          await listRow(label).locator(".session-details-toggle").click();
-          await detailsLabel.waitFor();
+        const openRowMenu = async (label: string) => {
+          await ui.button(listRow(label), "Open session menu", false).click();
+          await rename.waitFor();
         };
         const closeMenu = async () => {
-          // Roster updates can move keyboard focus; an outside click dismisses the whole menu.
           await page.locator("#control-ui-main").click({ position: { x: 40, y: 20 } });
           await expect.poll(() => page.getByRole("menu").count()).toBe(0);
         };
@@ -144,7 +142,6 @@ suite.define(() => {
           await reopen();
           await support.openSessionMenuSubmenu(page, "Advanced");
           await support.openSessionMenuSubmenu(page, "Icon & color");
-          // Reopening reads the acknowledged session metadata, not picker-local state.
           await expect.poll(() => red.getAttribute("aria-pressed")).toBe("true");
           await expect.poll(() => rocket.getAttribute("aria-pressed")).toBe("true");
           await support.captureUiProof(suite, page, `${surface}-after.png`);
@@ -172,28 +169,24 @@ suite.define(() => {
         await navigate(shared.key);
 
         await showSessions();
-        const detailsLabel = page.locator(".session-details-row").getByRole("textbox", {
-          name: "Label",
-          exact: true,
-        });
-        await ui.button(listRow("Shared notes"), "Open session menu", false).click();
+        await openRowMenu("Shared notes");
+        expect(await rename.getAttribute("disabled")).not.toBeNull();
         await support.openSessionMenuSubmenu(page, "Advanced");
         await forceDisabled(ui.menuItem(menu, "Icon & color"));
         await closeMenu();
-        await showDetails("Shared notes");
-        expect(await detailsLabel.isDisabled()).toBe(true);
-        await showDetails("My workspace");
-
-        expect(await detailsLabel.isEditable()).toBe(canOrganize);
+        await openRowMenu("My workspace");
+        expect((await rename.getAttribute("disabled")) === null).toBe(canOrganize);
         if (!canOrganize) {
-          await ui.button(listRow("My workspace"), "Open session menu", false).click();
           await support.openSessionMenuSubmenu(page, "Advanced");
           await forceDisabled(ui.menuItem(menu, "Icon & color"));
-          await closeMenu();
         }
+        await closeMenu();
         if (canOrganize) {
-          await detailsLabel.fill("List workspace");
-          await detailsLabel.press("Tab");
+          await openRowMenu("My workspace");
+          await rename.click();
+          const dialog = page.getByRole("dialog", { name: "Rename session", exact: true });
+          await dialog.getByRole("textbox", { name: "Rename session" }).fill("List workspace");
+          await ui.button(dialog, "Save").click();
           await ui.sessionPatch(gateway, own.key, { label: "List workspace" });
           const openListMenu = () =>
             ui.button(listRow("List workspace"), "Open session menu", false).click();
@@ -307,7 +300,6 @@ suite.define(() => {
           await archivedRow.waitFor({ state: "detached" });
           await navigate(own.key);
           await ui.expectText(ownRow, "Organized workspace");
-          // The committed archive cleared the personal pin; Unarchive does not restore it.
           await ui.expectCount(
             page.locator(`[data-session-section="pinned"] [data-session-key="${own.key}"]`),
             0,
@@ -321,7 +313,6 @@ suite.define(() => {
           await page.keyboard.press("Escape");
           await ownRow.hover();
           const pin = ui.button(ownRow, "Pin session");
-          // Personal navigation remains available without shared-session mutation authority.
           expect(await pin.isDisabled()).toBe(false);
           await pin.click();
           await ui.button(ownRow, "Unpin session").waitFor();
@@ -350,9 +341,9 @@ suite.define(() => {
           "sessions.fork",
           "sessions.catalog.continue",
           "sessions.catalog.startTerminal",
+          "sessions.groups.create",
           "sessions.groups.put",
           "sessions.assignOwner",
-          // Narrow session scopes retain pins locally, without broader profile/config writes.
           "users.prefs.set",
           "config.patch",
           ...(!canOrganize ? ["chat.send"] : []),

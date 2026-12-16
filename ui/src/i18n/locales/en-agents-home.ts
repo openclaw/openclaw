@@ -9,7 +9,7 @@ const enAgentsHome = {
     viewSessions: "Sessions",
     deleteAgentConfirm: "Delete {agent}?",
     deleteAgentDetails:
-      "Its workspace, agent state, and chat history move to Trash. Its channel accounts remain configured.",
+      "This removes the agent’s chats. Its workspace moves to Trash unless another agent uses it. Channel accounts stay configured.",
     agentOptions: "Options for {agent}",
     working: "Working now",
   },

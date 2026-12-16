@@ -38,6 +38,13 @@ export const restartEnv = {
   OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
 };
 
+export const restartResumeEnv = {
+  ...restartEnv,
+  VITEST: undefined,
+  NODE_ENV: undefined,
+  OPENCLAW_NO_RESPAWN: "1",
+};
+
 export function connectRestartClient(
   instance: OpenClawTestInstance,
   options: Omit<GatewayClientOptions, "url" | "token" | "onConnectError"> = {},
@@ -267,10 +274,6 @@ export async function readRestartTrace(tracePath: string): Promise<string[]> {
   }
 }
 
-/**
- * Connect as a trusted-proxy person over a raw socket: the Gateway client refuses edge
- * identity headers on plain ws://, while restart fixtures serve loopback HTTP.
- */
 export async function connectProxiedRestartOperator(
   instance: OpenClawTestInstance,
   params: { user: string; origin: string; scopes: string[]; signal: AbortSignal },
@@ -311,7 +314,6 @@ export async function connectProxiedRestartOperator(
       pending.delete(frame.id);
     }
   });
-  // Startup-unavailable answers retry after their advertised delay; other errors fail.
   const call = async <T = unknown>(method: string, payload: unknown): Promise<T> => {
     for (;;) {
       params.signal.throwIfAborted();

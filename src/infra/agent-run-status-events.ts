@@ -1,7 +1,6 @@
 import type { ChatRunStartupPhase } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { emitAgentEvent } from "./agent-events.js";
 
-/** Emits one typed startup status for projection onto an active chat run. */
 export function emitAgentRunStatusEvent(params: {
   runId: string;
   phase: ChatRunStartupPhase;

@@ -19,12 +19,6 @@ function createPeer(
   return OpenAIQuicksilverAudioPeer.create({ iceServers: [], callbacks, ...options });
 }
 
-// Observe encrypted RTP on another event loop: a same-thread receiver would
-// hide the gap by processing its queued callbacks after the deliberate stall.
-// Use a loopback-only ICE-lite answerer. Adding a loopback candidate alongside
-// discovered addresses still lets full ICE nominate a LAN or STUN pair. The
-// media worker must negotiate real ICE/DTLS and RTP, but the test needs no LAN
-// path and the answerer does not gather public STUN candidates.
 const receiverSource = `const { parentPort, workerData } = require('node:worker_threads');
 (async () => {
   const { RTCPeerConnection, useOPUS } = await import(workerData.weriftUrl);
@@ -66,8 +60,6 @@ const receiverSource = `const { parentPort, workerData } = require('node:worker_
   parentPort.postMessage('ready');
 })().catch(error => { throw error; });`;
 
-// Inject a deterministic RTP gap inside the actual worker's event loop. Clearing
-// in the same turn avoids racing the 80 ms reorder timer on a loaded test host.
 const interruptionSource = `const { parentPort, workerData } = require('node:worker_threads');
 (async () => {
   if (workerData.tsxApiUrl) {
@@ -108,7 +100,6 @@ describe("GPT-Live audio thread", () => {
     const workerUrl = resolveRuntimeWorkerUrl(realtimeAudioTestEntrypoints.worker);
     const worker = new Worker(interruptionSource, {
       eval: true,
-      // Source fallback registers inside the worker; prepared children need no loader.
       execArgv: [],
       workerData: {
         iceServers: [],
@@ -162,8 +153,6 @@ describe("GPT-Live audio thread", () => {
     try {
       const worker = (peer as unknown as { worker: Worker }).worker;
       peer.clearOutputAudio();
-      // Emulate PCM already queued on the real Worker emitter when sideband clear
-      // ran first. A worker command alone cannot recall these posted messages.
       worker.emit("message", { type: "audio", audio: new Uint8Array([1, 2]), generation: 0 });
       expect(onAudio).not.toHaveBeenCalled();
       worker.emit("message", { type: "audio", audio: new Uint8Array([3, 4]), generation: 1 });
@@ -207,9 +196,6 @@ describe("GPT-Live audio thread", () => {
           weriftUrl,
         },
       });
-      // The receiver outlives each hang-up under test. On Linux, Bun reports the
-      // ICMP refusal of its next echo or RTCP send as a socket error that werift
-      // leaves uncaught, which fails the receiver thread. Only that is expected.
       let hungUp = false;
       const receiverErrors: unknown[] = [];
       receiver.on("error", (error) => {
@@ -254,7 +240,7 @@ describe("GPT-Live audio thread", () => {
           );
         }
         peer.sendAudio(tone);
-        tone.fill(0); // Capture may immediately recycle this caller-owned buffer.
+        tone.fill(0);
         const answer = once(receiver, "message");
         // oxlint-disable-next-line unicorn/require-post-message-target-origin
         receiver.postMessage({ type: "offer", sdp: await peer.createOffer() });
@@ -271,7 +257,6 @@ describe("GPT-Live audio thread", () => {
         const outputBefore = Atomics.load(counts, 1);
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
         const duringStall = Atomics.load(counts, 0) - before;
-        // 25 nominal 20ms packets; tolerate loaded CI, but not a stopped pump.
         expect(duringStall).toBeGreaterThanOrEqual(10);
         expect(errors).toEqual([]);
         if (direct) {
@@ -286,7 +271,6 @@ describe("GPT-Live audio thread", () => {
           expect(receiverErrors).toEqual([]);
           return;
         }
-        // The next PCM batch fails the sink, which hangs up the peer.
         hungUp = true;
         failAudioSink = true;
         await vi.waitFor(() => expect(errors).toEqual([sinkError]), {

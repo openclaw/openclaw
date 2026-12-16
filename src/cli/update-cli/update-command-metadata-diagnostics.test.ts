@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { git, gitIdentity } from "../../agents/worktrees/git-fixture.test-support.js";
 import * as packageMetadata from "../../infra/update-check-package-target.js";
 import * as updateCheck from "../../infra/update-check.js";
 import { prepareUpdateFailureReport } from "../../infra/update-failure-report-prepare.js";
@@ -13,9 +14,11 @@ import * as exec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import * as installationIdentity from "../../update/installation-identity.js";
 import { expectGitMetadataPreview } from "../update-cli-invocation.test-support.js";
 import * as shared from "./shared.js";
-import { installFreshUpdateFixture } from "./update-command-fresh.test-support.js";
+import { installFreshUpdateFixture, targetMetadata } from "./update-command-fresh.test-support.js";
+import * as gitTarget from "./update-command-git.js";
 import * as packageUpdate from "./update-command-package.js";
 import * as commandRun from "./update-command-run.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
@@ -44,6 +47,41 @@ const failureSteps = (fact: Record<string, unknown>) =>
     expect.objectContaining({ failureFacts: [expect.objectContaining(fact)] }),
   ]);
 
+it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ"])(
+  "refuses archive-shaped registry version %s before inspecting a local package",
+  async (version) => {
+    const metadata = { ...targetMetadata, version };
+    vi.mocked(updateCheck.resolveNpmChannelTag).mockResolvedValue({
+      tag: "latest",
+      version,
+      metadata,
+    });
+    vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockResolvedValue(metadata);
+    const opts = { dryRun: true, json: true };
+    const prepared = await commandRun.prepareUpdateCommand(opts);
+    if (!prepared) {
+      throw new Error("fixture preparation failed");
+    }
+    await expect(
+      resolveUpdateCommandTarget(
+        opts,
+        { triageTarget: { root: fixture.root, env: process.env } },
+        process.cwd(),
+        prepared,
+        { enter: vi.fn() },
+        5000,
+      ),
+    ).rejects.toMatchObject({
+      result: {
+        reason: "target-metadata-preflight",
+        steps: failureSteps({ code: "target-version-resolution" }),
+      },
+    });
+    expect(packageMetadata.fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+    expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   { manager: "pnpm", name: "default", requests: ["latest"] },
   { manager: "npm", name: "tag", tag: "preview", requests: ["preview"] },
@@ -64,6 +102,7 @@ it.each([
   { manager: "npm", name: "numeric", tag: "2026.9.4", requests: ["2026.9.4"] },
   { manager: "npm", name: "loose exact", tag: "=v2026.9.4", requests: ["2026.9.4"] },
   { manager: "pnpm", name: "tarball", tag: "./candidate.tgz", requests: [] },
+  { manager: "pnpm", name: "tarball", tag: "./candidate.tar", requests: [] },
   { manager: "pnpm", name: "moving override", requests: ["latest", "2026.9.4"] },
 ])("resolves $manager $name with paired metadata and bounded requests", async (entry) => {
   vi.mocked(shared.resolveTargetVersion).mockRestore();
@@ -98,7 +137,6 @@ it.each([
           ? tag
           : "2026.9.4";
     return {
-      // A mutable package override can move after target selection.
       version: override && requests.length > 1 ? "2026.9.6" : version,
       engines: { node: tag === "beta" ? ">=24.0.0" : ">=22.0.0" },
       openclaw: { schemaVersions: { state: tag === "beta" ? 18 : 17, agent: 19 } },
@@ -149,7 +187,7 @@ it.each([
     if (override) {
       expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
     } else if (entry.name === "tarball") {
-      expect(result).toMatchObject({ targetVersion: null, packageInstallSpec: "./candidate.tgz" });
+      expect(result).toMatchObject({ targetVersion: null, packageInstallSpec: entry.tag });
     } else {
       const beta = entry.name === "beta";
       const version = beta ? "2026.9.5-beta.1" : "2026.9.4";
@@ -325,4 +363,58 @@ it("previews unreadable Git target metadata with its reason and next step", asyn
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
   expect(packageMetadata.fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
   expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
+});
+
+it.each([
+  { currentVersion: "2026.10.1", targetVersion: "2026.9.3", downgradeRisk: true },
+  { noOwner: true, currentVersion: "2026.9.7", targetVersion: "2026.9.5", downgradeRisk: true },
+  { currentVersion: null, targetVersion: "2026.9.3", downgradeRisk: null },
+  { currentVersion: "2026.10.1", targetVersion: null, downgradeRisk: null },
+])(
+  "previews the pinned Git manifest against the serving version: $currentVersion → $targetVersion",
+  async ({ noOwner, ...expected }) => {
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
+    vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+    vi.spyOn(gitTarget, "inspectGitDryRunTargetSchemaVersions").mockResolvedValue({
+      version: expected.targetVersion ?? undefined,
+    });
+    vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue(
+      noOwner ? undefined : { root: fixture.root, version: expected.currentVersion },
+    );
+    await updateCommand({ dryRun: true, json: true, tag: "v2026.8.2" });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
+  },
+);
+
+it("previews a local SHA downgrade against the serving release on an untracked branch", async () => {
+  await git(fixture.root, "init", "-q", "-b", "operator");
+  await git(fixture.root, "add", "package.json");
+  await git(fixture.root, ...gitIdentity, "commit", "-qm", "older release");
+  const sha = await git(fixture.root, "rev-parse", "HEAD");
+  const manifest = path.join(fixture.root, "package.json");
+  fs.writeFileSync(manifest, JSON.stringify({ name: "openclaw", version: "2026.11.1" }));
+  await git(fixture.root, ...gitIdentity, "commit", "-qam", "newer checkout");
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+    root: fixture.root,
+    version: "2026.10.1",
+  });
+  await updateCommand({ dryRun: true, json: true, restart: false, sha });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    currentVersion: "2026.10.1",
+    targetVersion: "2026.9.3",
+    downgradeRisk: true,
+  });
+  const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
+  await git(fixture.root, ...gitIdentity, "tag", "-a", "older", "-m", "release", sha);
+  const tag = await git(fixture.root, "rev-parse", "refs/tags/older");
+  for (const object of [tree, tag]) {
+    await updateCommand({ dryRun: true, json: true, restart: false, sha: object });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+      targetVersion: null,
+      failures: [{ reason: "target-metadata-preflight" }],
+    });
+  }
 });

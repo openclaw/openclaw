@@ -1,4 +1,3 @@
-// Codex supervision compatibility tests lock writes to active-turn controls.
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   replaceRuntimeAuthProfileStoreSnapshots,

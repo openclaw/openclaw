@@ -5,11 +5,8 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { readSessionChangedEvent } from "./reconcile.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
+import { sessionsResult } from "./session-capability.test-support.ts";
+import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const cleanup: Array<() => void> = [];
 beforeEach(() => vi.useFakeTimers());
@@ -66,17 +63,15 @@ const reference = (row: GatewaySessionRow, snapshotAt: number) => ({
 
 function treeHarness(rows = [child, parent, grandparent]) {
   let response: Promise<SessionsListResult> | undefined;
-  const request = vi.fn(async (method: string) => {
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return response ?? sessionsResult(rows, 100);
-  });
-  const gateway = createGatewayHarness(createTestGatewayClient(request));
-  const sessions = createTestSessionCapability(gateway.gateway);
+  const { request, sessions, emitEvent } = sessionRpcHarness(
+    {
+      "sessions.list": () => response ?? sessionsResult(rows, 100),
+    },
+    createTestGatewayClient,
+  );
   cleanup.push(sessions.dispose);
   const emit = (payload: Record<string, unknown>, event = "sessions.changed") =>
-    gateway.emitEvent({ type: "event", event, payload });
+    emitEvent({ type: "event", event, payload });
   return {
     sessions,
     request,
@@ -127,7 +122,6 @@ describe("tree row snapshots", () => {
             "session.message",
           );
           if (snapshotAt === 102) {
-            // Page reads omit opt-in recaps and retain the wire's empty usage marker.
             const read = h.holdRead();
             const refresh = h.sessions.refreshList({
               agentId: "main",
@@ -146,7 +140,6 @@ describe("tree row snapshots", () => {
             h.request.mockClear();
           }
         }
-        // Snapshot clocks are sampling metadata, not a row-content difference.
         outcomes.push(
           h.sessions.state.result!.sessions.map(({ snapshotAt: _clock, ...row }) => row),
         );
@@ -348,19 +341,19 @@ describe("child roster refresh", () => {
     "refreshes a parent-scoped child query only for $name",
     async ({ payload = {}, historyRow, terminal, refresh = true, rows, incomplete }) => {
       let currentRows = [known];
-      const request = vi.fn(async (method: string, params?: unknown) => {
-        if (method !== "sessions.list") {
-          throw new Error(`Unexpected request: ${method}`);
-        }
-        const children = isRecord(params) && params.spawnedBy === parentKey;
-        return {
-          ...sessionsResult(children ? currentRows : [], 1),
-          hasMore: children && incomplete === true,
-          totalCount: children && incomplete ? 10_001 : children ? currentRows.length : 0,
-        };
-      });
-      const { gateway, emitEvent } = createGatewayHarness(createTestGatewayClient(request));
-      const sessions = createTestSessionCapability(gateway);
+      const { request, sessions, emitEvent } = sessionRpcHarness(
+        {
+          "sessions.list": (params) => {
+            const children = isRecord(params) && params.spawnedBy === parentKey;
+            return {
+              ...sessionsResult(children ? currentRows : [], 1),
+              hasMore: children && incomplete === true,
+              totalCount: children && incomplete ? 10_001 : children ? currentRows.length : 0,
+            };
+          },
+        },
+        createTestGatewayClient,
+      );
       cleanup.push(sessions.dispose);
       const query = {
         spawnedBy: parentKey,

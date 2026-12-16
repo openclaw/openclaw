@@ -633,7 +633,14 @@ internal fun buildChatInlineMarkdown(
 ): AnnotatedString {
   val document = parseChatMarkdown(text)
   val paragraph = document.firstChild as? Paragraph ?: return AnnotatedString("")
-  return buildInlineMarkdown(
+  return buildChatInlineMarkdown(paragraph, linkColor)
+}
+
+internal fun buildChatInlineMarkdown(
+  paragraph: Paragraph,
+  linkColor: Color = Color.Blue,
+): AnnotatedString =
+  buildInlineMarkdown(
     paragraph.firstChild,
     InlineStyles(
       inlineCodeBg = Color.Transparent,
@@ -642,7 +649,6 @@ internal fun buildChatInlineMarkdown(
       baseCallout = TextStyle.Default,
     ),
   )
-}
 
 internal fun parseChatMarkdown(text: String): Document = markdownParser.parse(text) as Document
 

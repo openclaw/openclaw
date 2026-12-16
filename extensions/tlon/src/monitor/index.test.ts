@@ -12,6 +12,7 @@ import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-tes
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TLON_PENDING_APPROVAL_LIMIT, type PendingApproval } from "../settings.js";
 import { useTlonMonitorFixture } from "./monitor.test-harness.js";
@@ -55,7 +56,6 @@ async function withMonitor(run: (runtime: RuntimeEnv) => Promise<void>) {
     abortSignal: controller.signal,
     runtime,
   });
-  // Observe startup failures while the subscription assertion is pending.
   void monitor.catch(() => {});
   try {
     await vi.waitFor(() => expect(sseClientMock.connect).toHaveBeenCalledOnce());
@@ -461,7 +461,6 @@ describe("monitorTlonProvider reply prefixes", () => {
     const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/channel-inbound")>(
       "openclaw/plugin-sdk/channel-inbound",
     );
-    // A timed-out import must not install fixtures into a later test.
     signal.throwIfAborted();
     const stateDir = tempDirs.make("tlon-prefix-");
     const controller = new AbortController();
@@ -488,7 +487,6 @@ describe("monitorTlonProvider reply prefixes", () => {
     inboundRuntimeMock.dispatch.mockImplementationOnce((params) =>
       actual.dispatchChannelInboundTurn({
         ...params,
-        // This test observes the native send boundary, not queue persistence.
         delivery: { ...params.delivery, durable: false },
         replyResolver: async (_ctx, options) => {
           options?.onModelSelected?.({
@@ -511,7 +509,6 @@ describe("monitorTlonProvider reply prefixes", () => {
         .map(([value]) => value)
         .find((value) => value.app === "chat");
       expect(subscription).toBeDefined();
-      // Hold automatic session maintenance queued so teardown must retire it.
       vi.useFakeTimers({ toFake: ["setImmediate", "clearImmediate"] });
       await subscription.event({
         whom: "~nec",
@@ -774,12 +771,16 @@ describe("monitorTlonProvider shutdown", () => {
     expect(outcome).toBe("settled");
   });
 
-  it("streams deeply nested poison and capped messages over real HTTP SSE through production handlers and recovers on the next messages", async () => {
+  it("streams deeply nested poison and capped messages over real HTTP SSE through production handlers and recovers on the next messages", async ({
+    signal,
+  }) => {
     const createdDir = await fs.mkdtemp(join(os.tmpdir(), "tlon-live-stream-"));
     const stateDir = await fs.realpath(createdDir);
     const controller = new AbortController();
+    const firstAck = Promise.withResolvers<number>();
     const ackedEventIds: number[] = [];
     const subscriptionsByApp = new Map<string, number>();
+    const pokeAcknowledgements = new Map<string, number>();
     let stream: ServerResponse | undefined;
     const streamOpened = Promise.withResolvers<ServerResponse>();
     const runtime = { error: vi.fn(), exit: vi.fn(), log: vi.fn() } satisfies RuntimeEnv;
@@ -814,11 +815,15 @@ describe("monitorTlonProvider shutdown", () => {
             "event-id"?: number;
           }>;
           for (const item of actions) {
+            if (item.action === "poke" && item.app !== "hood" && typeof item.id === "number") {
+              pokeAcknowledgements.set(pathname, item.id);
+            }
             if (item.action === "subscribe" && item.app && typeof item.id === "number") {
               subscriptionsByApp.set(item.app, item.id);
             }
             if (item.action === "ack" && typeof item["event-id"] === "number") {
               ackedEventIds.push(item["event-id"]);
+              firstAck.resolve(item["event-id"]);
             }
           }
           res.writeHead(204);
@@ -827,6 +832,17 @@ describe("monitorTlonProvider shutdown", () => {
         return;
       }
       if (req.method === "GET" && pathname.startsWith("/~/channel/")) {
+        if (pokeAcknowledgements.has(pathname)) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end(
+            `data: ${JSON.stringify({
+              id: pokeAcknowledgements.get(pathname),
+              response: "poke",
+              ok: "ok",
+            })}\n\n`,
+          );
+          return;
+        }
         res.writeHead(200, {
           "Cache-Control": "no-cache",
           "Content-Type": "text/event-stream",
@@ -914,16 +930,13 @@ describe("monitorTlonProvider shutdown", () => {
           : `[{"inline":[${nested}]}]`;
       };
 
-      // 1) Event 25: 100,000-level channel message (parses over SSE, overflows JSON.stringify in durable ingress).
       const unserializableGroupJson = `{"nest":"chat/~zod/general","response":{"post":{"id":"msg-poison-100k","r-post":{"set":{"essay":{"author":"~nec","content":${buildNestedInlineJson(100_000, "x")},"sent":1700000000001}}}}}}`;
       stream.write(`id: 25\ndata: {"id":${channelsSubId},"json":${unserializableGroupJson}}\n\n`);
-      await vi.waitFor(() => expect(ackedEventIds).toContain(25), { timeout: 2_000 });
+      expect(await withinTest(firstAck.promise, signal)).toBe(25);
 
-      // 2) Event 26: 2,000-level channel message mentioning ~zod (serializes durably, exercises bounded extractor in handleChannelsFirehose).
       const deepGroupJson = `{"nest":"chat/~zod/general","response":{"post":{"id":"msg-deep-group-2k","r-post":{"set":{"essay":{"author":"~nec","content":${buildNestedInlineJson(2_000, "deep", "~zod group after deep")},"sent":1700000000002}}}}}}`;
       stream.write(`id: 26\ndata: {"id":${channelsSubId},"json":${deepGroupJson}}\n\n`);
 
-      // 3) Event 27: ordinary group message after the deep messages.
       const normalGroupJson = JSON.stringify({
         nest: "chat/~zod/general",
         response: {
@@ -943,11 +956,9 @@ describe("monitorTlonProvider shutdown", () => {
       });
       stream.write(`id: 27\ndata: {"id":${channelsSubId},"json":${normalGroupJson}}\n\n`);
 
-      // 4) Event 46: 2,000-level DM followed by visible text (exercises bounded extractor in handleChatFirehose + triggers second SSE ack threshold).
       const deepDmJson = `{"whom":"~bus","id":"dm-deep-2k","response":{"add":{"essay":{"author":"~bus","content":${buildNestedInlineJson(2_000, "deep", "dm after deep")},"sent":1700000000004}}}}`;
       stream.write(`id: 46\ndata: {"id":${chatSubId},"json":${deepDmJson}}\n\n`);
 
-      // 5) Event 67: ordinary DM after the deep DM (triggers third SSE ack threshold).
       const normalDmJson = JSON.stringify({
         whom: "~bus",
         id: "dm-normal",

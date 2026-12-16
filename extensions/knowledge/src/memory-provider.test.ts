@@ -23,7 +23,12 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
     candidates: ["trigger", "project"],
     projectFilter: false,
   });
-  const result = await provider.search({ query: "Orchid" });
+  const literal = await provider.search({ query: "Orchid" });
+  const result = await provider.search({ query: "Orchid fertilizer" });
+  expect(literal.warning).not.toContain("retried");
+  expect(result.warning).toBe(
+    `${literal.warning} No record matched every search word; retried with any non-stopword.`,
+  );
   expect(result.hits.length).toBe(1);
   const hit = result.hits[0];
   expect(hit.reference).toStrictEqual({
@@ -44,6 +49,27 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
   await provider.close();
   await expect(provider.search({ query: "Orchid" })).rejects.toThrow(/closed/);
   expect((await f.service.record_detail({ id: saved.id }, f.tool)).record!.id).toBe(saved.id);
+});
+
+it("filters the shared search by score before paginating complete and partial matches", async () => {
+  const f = await memoryFixture(tempDirs);
+  const complete = await f.save("Operations note", "Orchid deploy region is Singapore.");
+  const plant = await f.save("Orchid", "A botanical guide.");
+  for (let i = 0; i < 4; i++) {
+    await f.save(`Log ${i}`, "The deploy region is Berlin.");
+  }
+  const { provider } = await f.open();
+  const query = "what is the Orchid deploy region?";
+  const { hits } = await provider.search({ query, maxResults: 2 });
+  const [answer, botanical] = hits;
+  expect([answer.reference.id, botanical.reference.id]).toEqual([complete.id, plant.id]);
+  expect(answer.score).toBeLessThan(botanical.score);
+  const minScore = (answer.score + botanical.score) / 2;
+  const page = await provider.search({ query, minScore, maxResults: 1 });
+  expect(page.hits).toHaveLength(1);
+  expect(page.hits[0].reference.id).toBe(plant.id);
+  expect(page.nextCursor).toBeUndefined();
+  await provider.close();
 });
 
 it("ungranted conversation audiences never acquire private scope", async () => {
@@ -112,8 +138,6 @@ it("host status receives health only and every other host purpose is denied", as
   }
 });
 
-// Storage runs in a worker, so these drive the provider over a stub storage client
-// (only the Stores members the provider uses): its own fencing must hold.
 async function stubProvider(
   call: (op: string) => unknown,
   authority: any,
@@ -133,7 +157,9 @@ async function stubProvider(
     policy: { operatorRead: false },
     incarnation: 0,
     assertLive(_epoch: number) {},
+    recallRead: async (_vaultId: string, op: string) => call(op),
     async ensure() {},
+    prepareStorageCode() {},
     async open(principal: any, _options: { provision: boolean }): Promise<unknown> {
       const access = { ...principal(), assertCurrent: () => principal() };
       return { kind: "ready", runtime, access };
@@ -279,7 +305,6 @@ it("cursor preserves query/scope/snapshot and revision fences reject stale reads
       },
     }),
   ).rejects.toThrow(/changed/);
-  // A reference minted by another store never resolves here.
   await expect(
     provider.get({
       reference: {
@@ -351,7 +376,6 @@ it("knowledge_recall sets and clears service approval with exact replay", async 
   expect(receipt.revision).toBe(before.revision + 1);
   expect(await f.service.recall(input, f.tool)).toStrictEqual(receipt);
   let current = await f.current(saved.id, { includeMetadata: true });
-  // Envelope keeps authored recall blocks unvalidated; this one is the service-issued approval.
   const recall = current.metadata!.recall as Recall;
   expect(recall.approved_by).toBe("owner-private");
   expect(Number.isFinite(Date.parse(recall.approved_at))).toBeTruthy();

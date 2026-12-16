@@ -294,15 +294,15 @@ test.each([
   }
 });
 
-test("Access-only requests require explicit grants despite wildcard model access", async () => {
+test("saved and requested Access require explicit grants despite wildcard model access", async () => {
   const { storePath } = await createSessionStoreDir();
   const cfg = await modelConfig(
-    { model: "openai/fixture", models: { "openai/fixture": {} } },
+    { model: "openai/fixture", models: { "openai/fixture": {}, "openai/target": {} } },
     {
       openai: {
         api: "openai-responses",
         baseUrl: "https://fixture.invalid/v1",
-        models: [makeModel("fixture")],
+        models: [makeModel("fixture"), makeModel("target")],
       },
     },
   );
@@ -325,9 +325,21 @@ test("Access-only requests require explicit grants despite wildcard model access
       [key]: sessions.sessionStoreEntry("access-role", { cyberAccessProgram: "daybreak_blue" }),
     },
   });
+  expect(await request("sessions.patch", { model: "openai/target" })).toMatchObject({
+    ok: false,
+    error: {
+      code: "FORBIDDEN",
+      message:
+        "Changing the model would keep this session’s Daybreak Blue access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you Daybreak Blue.",
+    },
+  });
   expect(await request("sessions.patch", { cyberAccessProgram: "daybreak_red" })).toMatchObject({
     ok: false,
-    error: { code: "FORBIDDEN" },
+    error: {
+      code: "FORBIDDEN",
+      message:
+        "Your role doesn’t allow Daybreak Red. Choose Standard, or ask an admin to grant you Daybreak Red.",
+    },
   });
   expect(
     loadSessionEntry({ agentId: "main", sessionKey: key, storePath })?.cyberAccessProgram,

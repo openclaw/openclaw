@@ -12,7 +12,7 @@ it.each(["heap", "external"] as const)(
       { receipt?: MessagePort; external?: boolean },
       {
         heap: number;
-        external: number;
+        arrayBuffers: number;
         threadId: number;
         checksum?: number;
         resourceLimits: { maxOldGenerationSizeMb?: number };
@@ -25,7 +25,6 @@ it.each(["heap", "external"] as const)(
     const warmPorts = new MessageChannel();
     const { port1, port2 } = new MessageChannel();
     try {
-      // A disposable payload guarantees collection before measuring the warm baseline.
       const warmed = once(warmPorts.port1, "message");
       const startup = await pool.run(
         { receipt: warmPorts.port2 },
@@ -39,7 +38,7 @@ it.each(["heap", "external"] as const)(
       );
       const [idle] = await collected;
       expect(allocated.checksum).toBe(74);
-      const counter = memoryKind === "heap" ? "heap" : "external";
+      const counter = memoryKind === "heap" ? "heap" : "arrayBuffers";
       const allocationBytes = memoryKind === "heap" ? 100 * 1024 * 1024 : 48 * 1024 * 1024;
       expect(allocated[counter]).toBeGreaterThan(warm[counter] + allocationBytes);
       expect(idle[counter]).toBeLessThan(warm[counter] + 32 * 1024 * 1024);

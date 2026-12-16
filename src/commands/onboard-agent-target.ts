@@ -1,4 +1,3 @@
-// Resolves one concrete agent owner for onboarding auth, model, workspace, and session effects.
 import { isDeepStrictEqual } from "node:util";
 import {
   listAgentEntries,
@@ -52,12 +51,10 @@ export function resolveOnboardingAgentTarget(config: OpenClawConfig, explicitAge
   };
 }
 
-/** Resolve the configured System Agent as the owner of onboarding effects. */
 export function resolveSystemAgentOnboardingTarget(config: OpenClawConfig): OnboardingAgentTarget {
   return resolveOnboardingAgentTarget(config, config.agents?.defaults?.systemAgent?.agentId);
 }
 
-/** Resolve onboarding setup to its existing or pending first-agent owner. */
 export function resolveOnboardingSetupTarget(
   config: OpenClawConfig,
   pendingAgent?: { name: string; workspaceDir: string },
@@ -125,8 +122,6 @@ export function applyOnboardingWorkspace(
   workspace: string,
 ): OpenClawConfig {
   const entry = resolveMutableAgentEntry(config, target.agentId);
-  // Explicit fleets own workspace at the selected entry even when it inherited
-  // the global default; legacy owners stay global until they author an override.
   if (entry?.workspace !== undefined || (config.agents?.ownership === "explicit" && entry)) {
     return replaceOnboardingAgentEntry(config, config, target, { ...entry, workspace });
   }
@@ -167,7 +162,6 @@ export function applyOnboardingPrimaryModel(
   });
 }
 
-/** Apply a utility selection to its existing agent/default owner without changing primary. */
 export function applyOnboardingUtilityModel(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
@@ -188,7 +182,6 @@ export function applyOnboardingUtilityModel(
   return replaceOnboardingAgentEntry(config, config, target, { ...entry, utilityModel });
 }
 
-/** Expose one agent's effective model settings through the defaults-based provider contract. */
 export function prepareAgentModelDefaults(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
@@ -206,7 +199,6 @@ export function prepareAgentModelDefaults(
   };
 }
 
-/** Apply a model-default mutation to one agent without flattening it globally. */
 export function applyAgentModelDefaults(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
@@ -219,7 +211,6 @@ export function applyAgentModelDefaults(
   );
 }
 
-/** Move a defaults-based model mutation onto one agent while preserving its other config changes. */
 export function projectAgentModelDefaults(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,

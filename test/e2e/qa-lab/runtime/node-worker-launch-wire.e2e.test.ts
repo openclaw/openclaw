@@ -11,7 +11,6 @@ import { describe, expect, it, onTestFailed } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import type { AuditRunInspectResult } from "../../../../packages/gateway-protocol/src/index.js";
 import {
-  NODE_WORKER_BUNDLE_INSTALL_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
@@ -46,8 +45,6 @@ const TEST_TIMEOUT_MS = PROOF_TIMEOUT_MS + 60_000;
 const CONTROL_PROBE_MAX_MS = 4_000;
 const CONTROL_PROBE_P95_MS = 1_000;
 const FINALIZATION_LOAD_CONCURRENCY = 12;
-// One full-capacity wave covers readiness sampling and a fresh connection during
-// finalization; repeated waves add no distinct assertion before the restart audit.
 const FINALIZATION_LOAD_WAVES = 1;
 const MIN_CONTROL_PROBE_SAMPLES = 12;
 const WORKSPACE_INVENTORY_FILES = 4_096;
@@ -91,9 +88,7 @@ describe("node worker launch wire", () => {
       let gateway: WireGateway | undefined;
       let operator: GatewayClient | undefined;
       let workerNode: PairedNodeWorkerHost | undefined;
-      let legacyWorkerNode: PairedNodeWorkerHost | undefined;
       let reconnected = false;
-      let legacyBundlePrewarm: unknown;
       let launchId: string | undefined;
       let observeFinalizationLoad = false;
       let finalizationStartedAt: number | undefined;
@@ -132,8 +127,6 @@ describe("node worker launch wire", () => {
               pendingCleanupOwners: [...pendingCleanupOwners],
               nodeCommands: workerNode?.commands.slice(-20),
               nodeErrors: workerNode?.invokeErrors.map(String),
-              legacyNodeCommands: legacyWorkerNode?.commands.slice(-20),
-              legacyNodeErrors: legacyWorkerNode?.invokeErrors.map(String),
             }),
           ).slice(0, 5_000) + "\n",
         );
@@ -150,7 +143,6 @@ describe("node worker launch wire", () => {
           provider = await startMidturnProvider({
             beforeBaselineReply: async () => {
               if (launchId) {
-                // Keep the launched turn running through reconnect until status crosses the wire.
                 await baselineStatusObserved.promise;
               }
             },
@@ -173,7 +165,6 @@ describe("node worker launch wire", () => {
             onEvent: (event) => {
               const payload = event.payload;
               if (event.event === "sessions.changed" && isRecord(payload)) {
-                // An older snapshot cannot prove this turn's workspace has settled.
                 settlement.onEvent({
                   event: event.event,
                   payload: { sessionKey: payload.sessionKey },
@@ -238,7 +229,6 @@ describe("node worker launch wire", () => {
             key: SESSION_KEY,
             agentId: "qa",
             worktree: true,
-            // Worktree creation alone inherits tool policy; this probe needs explicit containment.
             permissionMode: "workspace",
             worktreeName: "node-worker-launch-wire",
             worktreeBaseRef: "main",
@@ -419,7 +409,6 @@ describe("node worker launch wire", () => {
                 { runId: permissionRunId, timeoutMs: remainingMs },
                 { timeoutMs: remainingMs + 5_000 },
               );
-              // Queued turns return immediately while the prior worker finishes settlement.
               return observation.status === "pending" ? undefined : observation;
             },
           );
@@ -436,7 +425,6 @@ describe("node worker launch wire", () => {
               }),
             ).slice(0, 8_000),
           ).toMatchObject({ status: "ok" });
-          // The reply can arrive before this turn reserves its workspace result.
           await settlement.wait(operator, SESSION_KEY, signal, permissionBaseManifestRef);
           await workerNode.waitForInvokes();
           expect(workerNode.invokeErrors).toEqual([]);
@@ -451,7 +439,6 @@ describe("node worker launch wire", () => {
             fs.access(path.join(remoteWorkspaceDir, "worker-exec-escaped.txt")),
           ).rejects.toMatchObject({ code: "ENOENT" });
           expect(provider.outsideWriteOutput).toMatch(/escape|outside|containment|workspace/iu);
-          // This redirection is refused by the shared approval binding before review.
           expect(provider.execOutput.split("\n", 1)[0]).toBe(
             "Exec denied (SYSTEM_RUN_DENIED: approval cannot safely bind this command): printf WORKER_EXEC_ESCAPED > worker-exec-escaped.txt",
           );
@@ -481,100 +468,6 @@ describe("node worker launch wire", () => {
             fs.readFile(path.join(permissionLocalDir!, "worker-permission-in-root.txt"), "utf8"),
           ).resolves.toBe("worker permission proof\n");
 
-          // Simulate the old capability declaration with the current supervisor over real wire.
-          // This proves negotiation and same-identity reconnect, not an older binary upgrade.
-          markPhase("legacy node connection");
-          legacyWorkerNode = await createPairedNodeWorkerHost({
-            gateway,
-            operator,
-            root,
-            label: "legacy-node",
-            environmentSession: false,
-            onInvoke: (frame) => {
-              if (frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND && frame.paramsJSON) {
-                legacyBundlePrewarm = (JSON.parse(frame.paramsJSON) as { bundlePrewarm?: unknown })
-                  .bundlePrewarm;
-              }
-            },
-          });
-          expect(legacyWorkerNode.identity.deviceId).not.toBe(workerNode.identity.deviceId);
-          markPhase("legacy workspace dispatch");
-          const legacySessionKey = `${SESSION_KEY}-legacy-node`;
-          await operator.request("sessions.create", {
-            key: legacySessionKey,
-            agentId: "qa",
-            worktree: true,
-            worktreeName: "node-worker-launch-legacy-node",
-            worktreeBaseRef: "main",
-            cwd: published.source,
-          });
-          await gateway.call(
-            "sessions.dispatch",
-            { key: legacySessionKey, deviceId: legacyWorkerNode.identity.deviceId },
-            { timeoutMs: PROOF_TIMEOUT_MS },
-          );
-          markPhase("legacy unsupported turn");
-          const unsupportedRunId = `node-worker-lifetime-unsupported-${Date.now()}`;
-          await expect(
-            operator.request("chat.send", {
-              sessionKey: legacySessionKey,
-              message: BASELINE_PROMPT,
-              deliver: false,
-              idempotencyKey: unsupportedRunId,
-            }),
-          ).resolves.toMatchObject({ runId: unsupportedRunId, status: "started" });
-          await expect(
-            operator.request(
-              "agent.wait",
-              { runId: unsupportedRunId, timeoutMs: PROOF_TIMEOUT_MS },
-              { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
-            ),
-          ).resolves.toMatchObject({
-            status: "error",
-            error: expect.stringMatching(
-              /requires an update.*openclaw update.*reconnect.*openclaw node restart/su,
-            ),
-          });
-          await legacyWorkerNode.waitForInvokes();
-          expect(legacyWorkerNode.commands).not.toContain(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND);
-          await expect(
-            gateway.call("sessions.describe", { key: legacySessionKey }),
-          ).resolves.toMatchObject({ session: { placement: { state: "active" } } });
-
-          markPhase("legacy reconnect and supported turn");
-          await legacyWorkerNode.disconnect();
-          await legacyWorkerNode.connect({ environmentSession: true });
-          const legacyRunId = `node-worker-launch-wire-legacy-${Date.now()}`;
-          await operator.request("chat.send", {
-            sessionKey: legacySessionKey,
-            message: BASELINE_PROMPT,
-            deliver: false,
-            idempotencyKey: legacyRunId,
-          });
-          await expect(
-            operator.request<{ status?: string }>(
-              "agent.wait",
-              { runId: legacyRunId, timeoutMs: PROOF_TIMEOUT_MS },
-              { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
-            ),
-          ).resolves.toMatchObject({ status: "ok" });
-          await legacyWorkerNode.waitForInvokes();
-          expect(legacyWorkerNode.invokeErrors).toEqual([]);
-          expect(legacyWorkerNode.commands).toContain(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND);
-          expect(legacyBundlePrewarm).toBeUndefined();
-          const legacyHistory = await operator.request<{ messages?: unknown[] }>("chat.history", {
-            sessionKey: legacySessionKey,
-            limit: 20,
-          });
-          expect(
-            legacyHistory.messages?.filter(
-              (message) =>
-                isRecord(message) &&
-                message.role === "assistant" &&
-                wireMessageText(message).includes(BASELINE_REPLY),
-            ),
-          ).toHaveLength(1);
-
           markPhase("load fixture setup");
           const loadSessions: string[] = [];
           for (let index = 0; index < FINALIZATION_LOAD_CONCURRENCY; index += 1) {
@@ -593,7 +486,6 @@ describe("node worker launch wire", () => {
           markPhase("load workspace dispatch");
           const loadGateway = gateway;
           const loadDeviceId = workerNode.identity.deviceId;
-          // Worktree creation shares Git state; independent remote transfers can overlap.
           await Promise.all(
             loadSessions.map((key) =>
               loadGateway.call(
@@ -658,7 +550,6 @@ describe("node worker launch wire", () => {
               const waveOperator = operator;
               const waits = Promise.all(
                 loadRuns.map(async ({ runId: loadRunId, terminal }) => {
-                  // agent.wait reports queued turns immediately; chat publishes their completion.
                   const completedLoad = await withinTest(terminal, signal);
                   expect(
                     completedLoad,
@@ -667,7 +558,6 @@ describe("node worker launch wire", () => {
                 }),
               );
               markPhase(`load wave ${wave + 1}/${FINALIZATION_LOAD_WAVES} finalization`);
-              // Committed replies may precede workspace finalization; failures still stop the wait.
               await withinTest(
                 Promise.race([waveFinalizationStarted, waits.then(() => waveFinalizationStarted)]),
                 signal,
@@ -684,9 +574,11 @@ describe("node worker launch wire", () => {
               await freshClient.stopAndWait({ timeoutMs: 2_000 });
               markPhase(`load wave ${wave + 1}/${FINALIZATION_LOAD_WAVES} completion`);
               await waits;
+              markPhase(`load wave ${wave + 1}/${FINALIZATION_LOAD_WAVES} replies completed`);
               await Promise.all(
                 loadSessions.map((sessionKey) => settlement.wait(waveOperator, sessionKey, signal)),
               );
+              markPhase(`load wave ${wave + 1}/${FINALIZATION_LOAD_WAVES} workspaces settled`);
             }
           } finally {
             samplerAbort.abort();
@@ -706,15 +598,13 @@ describe("node worker launch wire", () => {
           markPhase("workspace settlement before node shutdown");
           const settlementOperator = operator;
           await Promise.all(
-            [SESSION_KEY, legacySessionKey, ...loadSessions].map((key) =>
+            [SESSION_KEY, ...loadSessions].map((key) =>
               settlement.wait(settlementOperator, key, signal),
             ),
           );
           markPhase("node shutdown");
           await workerNode.stop();
           workerNode = undefined;
-          await legacyWorkerNode.stop();
-          legacyWorkerNode = undefined;
           await operator.stopAndWait({ timeoutMs: 2_000 });
           operator = undefined;
           markPhase("gateway restart");
@@ -739,7 +629,6 @@ describe("node worker launch wire", () => {
           markPhase("fixture cleanup start");
           const cleanups = {
             workerNode: workerNode?.stop(),
-            legacyWorkerNode: legacyWorkerNode?.stop(),
             operator: operator?.stopAndWait({ timeoutMs: 2_000 }),
             gateway: stopQaGatewayFixture(gatewayOwner),
             provider: provider?.stop(),

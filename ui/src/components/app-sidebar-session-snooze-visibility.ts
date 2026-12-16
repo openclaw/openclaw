@@ -1,6 +1,6 @@
 import type { SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { projectSidebarArchiveVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
 import { excludeSessionCatalogRows } from "./app-sidebar-session-catalog-state.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
@@ -20,7 +20,6 @@ type SidebarSnoozeVisibilityHost = {
   expandedAgentId(): string;
 };
 
-// Shares root and adopted-catalog snooze visibility and deadline inputs with their existing owners.
 export function visibleSidebarSessionCatalogs(host: SidebarSnoozeVisibilityHost) {
   return host.sessionsStatusFilter === "archived" || host.sessionsStatusFilter === "snoozed"
     ? []
@@ -42,17 +41,11 @@ export function projectSidebarSnoozeCatalogs(
   ownerId: string | null,
 ) {
   const selectedAgentId = host.expandedAgentId();
-  const visibility = projectSidebarArchiveVisibility({
-    sessionData: host.sessionData,
-    sourceRows: host.sessionData.resultForAgent(selectedAgentId)?.sessions ?? [],
+  const visibility = projectSidebarAgentVisibility(
+    host,
     selectedAgentId,
-    statusFilter: host.sessionsStatusFilter,
-    showSystem: host.sessionsShowSystem,
-    now: Date.now(),
-    gatewayTimeForSavedPin: host.gatewayTimeForSavedPin,
-    deletionState: (key, agentId) => host.sessionDataContext?.sessions.deletionState(key, agentId),
-    archiveVisibility: (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
-  });
+    host.sessionData.resultForAgent(selectedAgentId)?.sessions ?? [],
+  );
   return projectSidebarSessionCatalogs(
     visibleSidebarSessionCatalogs(host),
     ownerId,

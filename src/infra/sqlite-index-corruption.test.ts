@@ -69,7 +69,6 @@ it.each(["bravo", "omega"])(
 
 it.each([
   ["backup", "", "backup full"],
-  // The missing key admits a duplicate that REINDEX must not discard.
   ["UNIQUE constraint", "INSERT INTO audit_events(event_id) VALUES ('alpha')", /UNIQUE/],
   [
     "foreign-key check",

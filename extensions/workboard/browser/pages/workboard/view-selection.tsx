@@ -3,7 +3,6 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 import { createMemo, Show } from "solid-js";
 import { Dialog, SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -33,7 +32,6 @@ import { DraftChoices } from "./view-draft-choices.tsx";
 import {
   canMutate,
   formatPriorityLabel,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -100,11 +98,15 @@ export function reconcileSelectionScope(workboard: WorkboardProps) {
     }
   }
 }
+function observeSelection(cards: readonly WorkboardCard[], cardIds: readonly string[]) {
+  const selected = new Set(cardIds);
+  return cards.filter((card) => selected.has(card.id));
+}
 async function applySelection(
   props: WorkboardProps,
   cardIds: string[],
   action: SelectionAction,
-  observedCards = getWorkboardState(props.host).cards.filter((card) => cardIds.includes(card.id)),
+  observedCards = observeSelection(getWorkboardState(props.host).cards, cardIds),
 ) {
   const state = getWorkboardState(props.host);
   if (
@@ -232,9 +234,7 @@ async function applySelection(
       })} ${state.error}`;
       if (state.bulkDialog) {
         state.bulkDialog.cardIds = cardIds.filter((id) => state.selectedCardIds.has(id));
-        state.bulkDialog.observedCards = state.cards.filter((card) =>
-          state.bulkDialog?.cardIds.includes(card.id),
-        );
+        state.bulkDialog.observedCards = observeSelection(state.cards, state.bulkDialog.cardIds);
       }
     } else {
       state.bulkDialog = null;
@@ -273,17 +273,18 @@ export function SelectionActions(input: {
   );
   const openDialog = (kind: "edit" | "delete") => {
     state().error = null;
-    const observedCards = state().cards.filter((card) => cardIds().includes(card.id));
+    const ids = cardIds();
+    const observedCards = observeSelection(state().cards, ids);
     state().bulkDialog =
       kind === "delete"
         ? {
             kind,
-            cardIds: cardIds(),
+            cardIds: ids,
             observedCards,
           }
         : {
             kind,
-            cardIds: cardIds(),
+            cardIds: ids,
             observedCards,
             priority: "",
             agentId: KEEP_AGENT,
@@ -650,10 +651,6 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
           </button>
         </openclaw-modal-actions>
       </form>
-      <WorkboardErrorToast
-        owner={state()}
-        error={workboardErrorMessage(state(), props.workboard.pageError)}
-      />
     </Dialog>
   );
 }

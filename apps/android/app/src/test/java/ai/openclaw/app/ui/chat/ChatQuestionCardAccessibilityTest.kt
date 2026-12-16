@@ -12,6 +12,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -23,7 +25,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,7 +42,8 @@ class ChatQuestionCardAccessibilityTest {
 
   @Test
   fun singleChoiceAnnouncesSelectionThroughChangesAndSubmission() {
-    var prompt by mutableStateOf(questionPrompt(multiSelect = false))
+    val message = "Confirm **dinner.pdf**.\n\n[Details](https://example.test) ![receipt](https://example.test/image)"
+    var prompt by mutableStateOf(questionPrompt(multiSelect = false, message = message))
     var submitted: Map<String, List<String>>? = null
     composeRule.setContent {
       ClawDesignTheme {
@@ -53,6 +58,12 @@ class ChatQuestionCardAccessibilityTest {
         )
       }
     }
+    val context = composeRule.onNodeWithText("Confirm dinner.pdf.\n\nDetails receipt").assertIsDisplayed().assertHasNoClickAction()
+    val rendered = context.fetchSemanticsNode().config[SemanticsProperties.Text].single()
+    assertTrue(rendered.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold && rendered.text.substring(it.start, it.end) == "dinner.pdf" })
+    assertTrue(rendered.getLinkAnnotations(0, rendered.length).isEmpty())
+    val field = composeRule.onNodeWithText("What would you like for dinner?")
+    assertTrue(context.fetchSemanticsNode().boundsInRoot.bottom <= field.fetchSemanticsNode().boundsInRoot.top)
     val pizza = composeRule.onNode(hasText("Pizza") and hasClickAction())
     val tacos = composeRule.onNode(hasText("Tacos") and hasClickAction())
     val radio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
@@ -86,7 +97,8 @@ class ChatQuestionCardAccessibilityTest {
 
   @Test
   fun multipleChoiceAnnouncesIndependentCheckedStatesThroughSubmission() {
-    var prompt by mutableStateOf(questionPrompt(multiSelect = true))
+    val questionText = "What would you like for dinner?"
+    var prompt by mutableStateOf(questionPrompt(multiSelect = true, message = questionText))
     var submitted: Map<String, List<String>>? = null
     composeRule.setContent {
       ClawDesignTheme {
@@ -101,6 +113,7 @@ class ChatQuestionCardAccessibilityTest {
         )
       }
     }
+    composeRule.onNodeWithText(questionText).assertIsDisplayed() // Exactly one copy when field and message match.
     val pizza = composeRule.onNode(hasText("Pizza") and hasClickAction())
     val tacos = composeRule.onNode(hasText("Tacos") and hasClickAction())
     val checkbox = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
@@ -133,7 +146,10 @@ class ChatQuestionCardAccessibilityTest {
     tacos.assertIsOn()
   }
 
-  private fun questionPrompt(multiSelect: Boolean): ChatQuestionPrompt {
+  private fun questionPrompt(
+    multiSelect: Boolean,
+    message: String,
+  ): ChatQuestionPrompt {
     val question =
       Question(
         questionId = "meal",
@@ -147,6 +163,7 @@ class ChatQuestionCardAccessibilityTest {
     val record =
       QuestionRecord(
         id = "dinner-question",
+        message = message,
         questions = listOf(question),
         agentId = "main",
         sessionKey = "agent:main:main",

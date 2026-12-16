@@ -193,9 +193,6 @@ export async function hasAvailableAuthForProvider(params: {
       provider,
       preferredProfile,
     }));
-  // An inline provider key inside its billing/auth cooldown is not available
-  // auth: the resolver refuses to hand it back, so reporting it as available
-  // would strand callers on a credential they cannot use.
   const inlineUnusableUntil = authConfig.resolveInlineProviderApiKeyCooldownUntil(store, provider);
   const inlineProviderApiKeyUsable =
     typeof inlineUnusableUntil !== "number" || inlineUnusableUntil <= Date.now();
@@ -297,7 +294,6 @@ export async function getApiKeyForModelCore(params: {
   lockedProfile?: boolean;
   forceRefresh?: boolean;
   signal?: AbortSignal;
-  /** Gates a new native refresh claim, not independently owned settlement. */
   assertRefreshAdmission?: () => void;
   validateOAuthCredential?: Parameters<
     typeof resolveApiKeyForProfile
@@ -397,8 +393,6 @@ export function applySecretRefHeaderSentinels<T extends Pick<Model, "provider" |
   ) {
     const token = normalizeOptionalSecretInput(runtimeAuth.token)?.trim();
     if (token) {
-      // Protect only the configured value. A later exchange may own a different
-      // credential in the same mode, including one that is already sentinelized.
       if (
         attachedRequest?.auth?.mode === "authorization-bearer" &&
         attachedRequest.auth.token === token
@@ -449,30 +443,25 @@ export function applySecretRefHeaderSentinels<T extends Pick<Model, "provider" |
     : protectedModel;
 }
 
-/** Uses the configured standard bearer header for SDKs with vendor-specific auth defaults. */
 export function applyAuthHeaderOverride<T extends Pick<Model, "provider" | "headers">>(
   model: T,
   auth: ResolvedProviderAuth | null | undefined,
   cfg: OpenClawConfig | undefined,
 ): T {
   const sentinelModel = applySecretRefHeaderSentinels(model, cfg);
-  if (!auth?.apiKey || isNonSecretApiKeyMarker(auth.apiKey)) {
+  if (!auth?.apiKey) {
     return sentinelModel;
   }
   const providerConfig = resolveMergedModelProviderConfig(cfg, sentinelModel.provider);
-  if (!providerConfig?.authHeader) {
+  if (!providerConfig?.authHeader || isNonSecretApiKeyMarker(auth.apiKey)) {
     return sentinelModel;
   }
-  // Explicit request auth already owns the credential-bearing headers. The
-  // provider's generic bearer preference must not replace that prepared choice.
   const request = getModelProviderRequestTransport(sentinelModel);
   const requestAuth = request?.auth;
   if (requestAuth && requestAuth.mode !== "provider-default") {
     return sentinelModel;
   }
 
-  // Strip any existing authorization header (case-insensitive) before
-  // injecting the canonical one so we don't produce a comma-joined value.
   const headers: ModelRequestHeaders = {};
   if (sentinelModel.headers) {
     for (const [key, value] of Object.entries(sentinelModel.headers)) {
@@ -483,7 +472,6 @@ export function applyAuthHeaderOverride<T extends Pick<Model, "provider" | "head
   }
   headers.Authorization = `Bearer ${auth.apiKey}`;
 
-  // Transport readers must not restore a pre-exchange bearer from request.headers.
   return attachModelProviderRequestTransport(
     { ...sentinelModel, headers },
     request ? { ...request, headers } : undefined,

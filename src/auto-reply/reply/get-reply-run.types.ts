@@ -1,5 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExplicitSkillSelection } from "../../skills/types.js";
@@ -18,7 +20,7 @@ import type { TypingController } from "./typing.js";
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
 
 export type RunPreparedReplyParams = {
-  ctx: MsgContext;
+  ctx: MsgContext & { ReplyDeliveryTo?: string };
   sessionCtx: TemplateContext;
   conversation: PreparedReplyConversation;
   cfg: OpenClawConfig;
@@ -30,6 +32,8 @@ export type RunPreparedReplyParams = {
   command: ReturnType<typeof buildCommandContext>;
   commandSource?: string;
   allowTextCommands: boolean;
+  unavailableMediaIndexes?: ReadonlySet<number>;
+  selectPreparedLinks?: (edited: string) => string;
   directives: InlineDirectives;
   defaultActivation: "always" | "mention";
   resolvedThinkLevel: ThinkLevel | undefined;
@@ -50,7 +54,8 @@ export type RunPreparedReplyParams = {
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   provider: string;
   model: string;
-  /** Turn-local account pin from the selected model reference. */
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  preparedThinkingCatalog?: ModelCatalogEntry[];
   configuredProfileId?: string;
   requestedRouteResolution?: RunPreparedReplyParams["modelState"]["requestedRouteResolution"];
   perMessageQueueMode?: InlineDirectives["queueMode"];
@@ -66,6 +71,7 @@ export type RunPreparedReplyParams = {
   sessionEntryHandle?: ReplySessionEntryHandle;
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
+  runtimePolicySessionKey?: string;
   sessionId?: string;
   storePath?: string;
   workspaceDir: string;

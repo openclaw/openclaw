@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { VECTOR_UNIT_NORM_META_KEY } from "./memory/manager-vector-unit-norm.js";
 
-/** The writer advances the revision once, inside the transaction that changes the index. */
 export function advanceMemoryIndexRevision(db: EngineConnection): void {
   executeSqliteQuerySync(
     db,
