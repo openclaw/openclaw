@@ -9,6 +9,7 @@ import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/h
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import { createReplayAnswerPredicate } from "../../agents/embedded-agent-runner/replay-history-sanitization.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
+import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import {
   handoffRecord,
   isLateMedia,
@@ -197,6 +198,7 @@ function reserveHandoffGoal(
       row.message.role === "assistant" &&
       !isTranscriptArtifactProvider(row.message.provider) &&
       (row.message.provider !== route.provider || row.message.model !== route.model) &&
+      !isSilentAssistantTranscriptMessage(row.message) &&
       answers(row.message)
     );
   });

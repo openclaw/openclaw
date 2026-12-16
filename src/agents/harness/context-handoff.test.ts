@@ -5,6 +5,7 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { projectSessionModelContext } from "../../config/sessions/session-model-context-read.js";
 import type { ContextEntry } from "../../config/sessions/session-model-context-window.js";
+import { normalizeAssistantReplayContent } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -234,6 +235,45 @@ function projectWindow(
     .filter(isIndexedSessionEntry)
     .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
 }
+
+it("keeps the last replay-visible exchange when a silent reply precedes the switch", () => {
+  const visible = exchange(A, 1, 20);
+  const history = [
+    userTurn("goal"),
+    Object.assign(userTurn("attached"), { __openclaw: { lateMedia: true } }),
+    reply(A, "older"),
+    ...visible,
+    Object.assign(userTurn("R".repeat(80000)), { idempotencyKey: "large" }),
+    reply(A, "NO_REPLY"),
+  ];
+  const view = (recorded: AgentMessage[]) => {
+    const messages = normalizeAssistantReplayContent(recorded);
+    return selectView({
+      messages,
+      recorded,
+      pendingStart: messages.length,
+      route: B,
+      maxBytes: 20000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "s", historyTool: false }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    });
+  };
+  const original = view(history)!;
+  const reloaded = projectWindow(
+    [
+      ...history,
+      Object.assign(userTurn("switch"), { idempotencyKey: "next" }),
+      withContextHandoff(reply(B, "answer"), original.record!),
+    ],
+    6,
+  );
+  expect(reloaded.slice(0, 2)).toEqual(visible);
+  const sent = view(reloaded)?.messages;
+  expect(JSON.stringify(sent?.[0])).toContain("[OpenClaw context handoff]");
+  expect(JSON.stringify(sent)).not.toContain("R".repeat(80000));
+});
 
 it("keeps the preceding exchange when a mixed fallback uses the last four slots", () => {
   const history = [
