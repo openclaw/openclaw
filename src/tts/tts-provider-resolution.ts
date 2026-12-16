@@ -219,7 +219,7 @@ export function mergeProviderConfigWithPersona(params: {
       ["model", "modelId"].some(
         (key) =>
           normalizeOptionalString(params.providerConfig[key]) !== undefined &&
-          normalizeOptionalString(personaProviderConfig[key]) !== undefined,
+          Object.hasOwn(personaProviderConfig, key),
       ),
   };
 }

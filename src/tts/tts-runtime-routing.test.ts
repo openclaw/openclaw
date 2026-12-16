@@ -345,8 +345,15 @@ describe("TTS runtime native voice-note routing", () => {
       personaModelKey: "model",
       expected: ["fallback"],
     },
+    {
+      model: "fallback",
+      pin: undefined,
+      personaModelKey: "modelId",
+      personaModel: "",
+      expected: ["", "fallback"],
+    },
   ])(
-    "preserves sources with model=$model, pin=$pin, override=$override, prepared=$prepareModel, personaKey=$personaModelKey and disableFallback=$disableFallback",
+    "preserves sources with model=$model, pin=$pin, override=$override, prepared=$prepareModel, personaKey=$personaModelKey, personaModel=$personaModel and disableFallback=$disableFallback",
     async ({
       model,
       pin,
@@ -354,6 +361,7 @@ describe("TTS runtime native voice-note routing", () => {
       prepareModel,
       configKey = "modelId",
       personaModelKey,
+      personaModel = "pinned",
       disableFallback,
       expected,
     }) => {
@@ -383,7 +391,9 @@ describe("TTS runtime native voice-note routing", () => {
       const cfg = mockConfig(pin ? { modelId: pin } : {});
       if (personaModelKey) {
         cfg.tts!.persona = "narrator";
-        cfg.tts!.personas = { narrator: { providers: { mock: { [personaModelKey]: "pinned" } } } };
+        cfg.tts!.personas = {
+          narrator: { providers: { mock: { [personaModelKey]: personaModel } } },
+        };
       }
       cfg.agents = { defaults: { voiceModel: { fallbacks: [`mock/${model}`] } } };
 
