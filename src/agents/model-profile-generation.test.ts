@@ -5,7 +5,10 @@ import {
   resolvePreparedExtraParams,
 } from "./embedded-agent-runner/extra-params.js";
 import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
-import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
+import {
+  hasBuiltInReasoningDefault,
+  resolveBuiltInModelProfile,
+} from "./model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./runtime-plan/build.js";
 
 let policy: ProviderModelProfilePolicy;
@@ -29,6 +32,14 @@ const handle = {
 };
 
 describe("profile generation defaults", () => {
+  it("checks automatic reasoning defaults against the selected runtime", () => {
+    expect(hasBuiltInReasoningDefault("meta", "muse")).toBe(true);
+    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(false);
+    expect(hasBuiltInReasoningDefault("unknown", "muse")).toBe(false);
+    expect(hasBuiltInReasoningDefault("google", "embedded")).toBe(true);
+    expect(hasBuiltInReasoningDefault("google", "google-gemini-cli")).toBe(false);
+  });
+
   it("gives later GPT generations the OpenAI defaults without the GPT-5 prompt", () => {
     const profile = resolveBuiltInModelProfile(
       { ...context, canonicalModelId: "gpt-6.2-sol" },
