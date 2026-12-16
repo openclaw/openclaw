@@ -4,9 +4,9 @@ import type { IncomingMessage } from "node:http";
 import { isAbsolute } from "node:path";
 import {
   gitCoauthorOrganizationPolicy,
-  normalizeGitCoauthorIdentity,
+  normalizeGitCoauthorEmail,
+  normalizeGitCoauthorName,
   OCE_GIT_COAUTHOR_POLICY,
-  type GitCoauthorIdentity,
 } from "../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
 import type { GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -63,9 +63,11 @@ export function disposeGatewayDelegationCredentials(): void {
   credentials.clear();
 }
 
+type VerifiedAccountProfile = Readonly<{ email: string; name?: string }>;
+
 export type GatewayDelegation = Readonly<{
   identity: DelegatedUserIdentity;
-  accountProfile?: Readonly<GitCoauthorIdentity>;
+  accountProfile?: VerifiedAccountProfile;
   scopes: readonly string[];
   credentialFile: string;
   isCurrent: () => boolean;
@@ -75,7 +77,7 @@ function verifyAccountProfile(
   assertion: string | string[] | undefined,
   subject: string,
   key: string,
-): GitCoauthorIdentity | undefined {
+): VerifiedAccountProfile | undefined {
   const envelope =
     typeof assertion === "string"
       ? /^v1\.([A-Za-z0-9_-]{1,1400})\.([0-9a-f]{64})$/u.exec(assertion)
@@ -95,9 +97,15 @@ function verifyAccountProfile(
     const decoded: unknown = JSON.parse(
       new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(payload, "base64url")),
     );
-    return Array.isArray(decoded) && decoded.length === 2
-      ? normalizeGitCoauthorIdentity({ name: decoded[0], email: decoded[1] })
-      : undefined;
+    if (!Array.isArray(decoded) || decoded.length !== 2) {
+      return undefined;
+    }
+    const email = normalizeGitCoauthorEmail(decoded[1]);
+    if (!email) {
+      return undefined;
+    }
+    const name = normalizeGitCoauthorName(decoded[0]);
+    return name && name.toLowerCase() !== email ? { name, email } : { email };
   } catch {
     return undefined;
   }

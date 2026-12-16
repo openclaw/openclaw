@@ -246,9 +246,9 @@ user and Agent revision. Users can sign in with their existing profiles even if 
 claim is missing or invalid. The verified full name becomes the default on new
 profiles and replaces generated names on existing profiles. Settings → Profile
 shows the address from the current sign-in as a read-only SSO email, separate
-from linked email identities. The first verified pair requires fresh consent before
-the Gateway adds it to commits. This choice is independent of what the user sees
-on their own profile.
+from linked email identities, even if the account has no usable name for Git
+credit. The first verified pair requires fresh consent before the Gateway adds it
+to commits. This choice is independent of what the user sees on their own profile.
 
 ```json5
 {

@@ -38,7 +38,7 @@ function resolveTrustedProxyGitCoauthor(
   if (params.authResult.delegation || policy === OCE_GIT_COAUTHOR_POLICY) {
     const identity =
       policy === OCE_GIT_COAUTHOR_POLICY ? params.authResult.delegation?.accountProfile : undefined;
-    return identity ? { ...identity, policy } : null;
+    return identity?.name ? { name: identity.name, email: identity.email, policy } : null;
   }
   const header = (name: string) => params.headers[name.toLowerCase()];
   if (mapping.emailVerifiedHeader && header(mapping.emailVerifiedHeader) !== "true") {

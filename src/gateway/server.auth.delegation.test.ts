@@ -250,7 +250,7 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(delegatedBootstrap).toMatchObject({ status: 200, cookies: [] });
         expect(JSON.parse(delegatedBootstrap.body).pluginFrameGrants).toEqual([]);
         const policy = "oce-git-coauthor:v1";
-        const connectWithAccount = (subject: string, name: string, email: string) => {
+        const connectWithAccount = (subject: string, name: string | null, email: string) => {
           const scope = "operator.sessions.write";
           const payload = Buffer.from(JSON.stringify([name, email])).toString("base64url");
           const signature = createHmac("sha256", Buffer.from(key, "hex"))
@@ -309,8 +309,31 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         const unverifiedProfile = await readSelfProfile(unverified.ws);
         expect(unverifiedProfile).toMatchObject({ id: profileId, displayName: "Preferred name" });
         expect(unverifiedProfile).not.toHaveProperty("ssoEmail");
+        const emailOnly = await connectWithAccount("e", null, "new@example.test");
+        const emailOnlyProfile = await readSelfProfile(emailOnly.ws);
+        expect(emailOnlyProfile).toMatchObject({
+          displayName: expect.stringMatching(/^OCE user /u),
+          ssoEmail: "new@example.test",
+          emails: [],
+          gitCoauthorAvailable: false,
+        });
+        const emailAsName = await connectWithAccount("e", "NEW@example.test", "new@example.test");
+        expect(await readSelfProfile(emailAsName.ws)).toMatchObject({
+          id: emailOnlyProfile.id,
+          displayName: emailOnlyProfile.displayName,
+          ssoEmail: "new@example.test",
+          gitCoauthorAvailable: false,
+        });
+        const emailOnlyPrefs = await rpcReq<{ entries: Record<string, unknown> }>(
+          emailAsName.ws,
+          "users.prefs.get",
+          { keys: ["git.coauthor.organization"] },
+        );
+        expect(emailOnlyPrefs.ok).toBe(true);
+        expect(emailOnlyPrefs.payload?.entries).toEqual({});
         const newUser = await connectWithAccount("e", "New Person", "new@example.test");
         expect(await readSelfProfile(newUser.ws)).toMatchObject({
+          id: emailOnlyProfile.id,
           displayName: "New Person",
           ssoEmail: "new@example.test",
           emails: [],
