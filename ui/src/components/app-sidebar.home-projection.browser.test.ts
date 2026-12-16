@@ -573,6 +573,48 @@ it.each([false, true])(
   },
 );
 
+it("reuses unchanged Involving me branches across pins and respects a cleared child list", async () => {
+  const roots = ["one", "two"].map((id) =>
+    pinRow(`agent:main:${id}`, { childSessions: [`agent:main:${id}-child`] }),
+  );
+  const children = roots.map((root) => pinRow(`${root.key}-child`, { spawnedBy: root.key }));
+  const unrelated = pinRow("agent:main:unrelated");
+  const { sidebar, sessions, result } = await mountRoster(undefined, [unrelated], undefined, roots);
+  const list = sessions.list.getMockImplementation()!;
+  sessions.list.mockImplementation((query) => {
+    if (!query?.involvingMe || !query.spawnedBy) {
+      return list(query);
+    }
+    const rows = children.filter((row) => row.spawnedBy === query.spawnedBy);
+    return Promise.resolve({ ...result, sessions: rows, count: rows.length });
+  });
+  sidebar.sidebarEntries = roots.map((row) => `session:${row.key}`);
+  await selectFilter(sidebar, "involving-me");
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const read = () => {
+    const rows = owner.reconciledSidebarZone().sessionRows;
+    return roots.map((root) => rows.get(root.key)?.childSessionKeys);
+  };
+  const expected = children.map((row) => [row.key]);
+  await vi.waitFor(() => expect(read()).toEqual(expected));
+  await settleRoster(sidebar);
+  const visibility = vi.fn(() => false);
+  Object.defineProperty(unrelated, "hiddenFromInvolvingMe", {
+    configurable: true,
+    get: visibility,
+  });
+  for (let i = 0; i < 5; i++) {
+    expect(read()).toEqual(expected);
+  }
+  expect(visibility).not.toHaveBeenCalled();
+  children.shift();
+  await sessions.sessions.refreshList({
+    ...childSessionListQuery(roots[0]!.key),
+    involvingMe: true,
+  });
+  await vi.waitFor(() => expect(read()).toEqual([[], expected[1]]));
+});
+
 it("keeps loaded off-window pinned children through filter changes and failed refreshes", async () => {
   const parent = "agent:main:saved-parent";
   const child = pinRow("agent:main:participated-child", {

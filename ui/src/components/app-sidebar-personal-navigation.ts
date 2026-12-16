@@ -152,6 +152,10 @@ export function createSidebarPinnedSessions(
     query: ReturnType<typeof childSessionListQuery> & { involvingMe: true };
   };
   const branches = new Map<string, Map<string, ChildRead>>();
+  const branchProjections = new WeakMap<
+    Map<string, ChildRead>,
+    SidebarProjectionMemo<{ children: GatewaySessionRow[]; memo: SidebarReferenceMemo }>
+  >();
   const seeds = new Map<string, () => SidebarRecentSession>();
   function retire(key: string, keepSeed = false) {
     const read = reads.get(key);
@@ -483,16 +487,23 @@ export function createSidebarPinnedSessions(
     rootKey: string,
     result: SessionsListResult | null,
     project: (
-      rows: readonly GatewaySessionRow[],
+      rows?: readonly GatewaySessionRow[],
+      memo?: SidebarReferenceMemo,
     ) => ReturnType<typeof projectSidebarSessionReference>,
     visibleTree: (session: SidebarRecentSession) => SidebarRecentSession[],
   ) {
     const sessions = synchronizeSource();
     const branch = branches.get(rootKey) ?? new Map<string, ChildRead>();
-    const children = [...branch.values()].flatMap((read) =>
-      read.observation ? (sessions?.listSnapshot(read.query).result?.sessions ?? []) : [],
+    const lists = [...branch.values()].map((read) =>
+      read.observation ? sessions?.listSnapshot(read.query).result?.sessions : undefined,
     );
-    const { session, getRow } = project(children);
+    const prepared = branchProjections.get(branch)?.read(
+      () => [projectionScope, ...lists],
+      () => ({ children: lists.flatMap((rows) => rows ?? []), memo: new SidebarProjectionMemo() }),
+    );
+    const { session, getRow } = prepared?.children.length
+      ? project(prepared.children, prepared.memo)
+      : project();
     const visible = new Set<string>();
     for (const row of visibleTree(session)) {
       const parent = getRow(row.key);
@@ -509,6 +520,9 @@ export function createSidebarPinnedSessions(
     }
     if (branch.size) {
       branches.set(rootKey, branch);
+      if (!prepared) {
+        branchProjections.set(branch, new SidebarProjectionMemo());
+      }
     } else {
       branches.delete(rootKey);
     }
@@ -555,14 +569,14 @@ function resolvePinnedSession(
       return navigationState.toSidebarSession(involvingMe ? { ...row, childSessions: [] } : row);
     }
     const result = scopedResultFor(agentId);
-    const reference = (involvedChildren?: readonly GatewaySessionRow[]) => {
+    const reference = (involvedChildren?: readonly GatewaySessionRow[], memo = referenceMemo) => {
       const projected = projectSidebarSessionReference({
         host,
         row,
         agentId,
         navigationState,
         resolveAttention: host.resolveSessionAttention,
-        referenceMemo,
+        referenceMemo: memo,
         involvingMe,
         result,
         involvedChildren,
