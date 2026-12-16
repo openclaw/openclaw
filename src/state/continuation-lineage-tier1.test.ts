@@ -15,6 +15,8 @@ import {
   recordInterruptedObligationWithDimensions,
 } from "./continuation-lineage-adoption.js";
 import { closeOpenClawAgentDatabasesForTest } from "./openclaw-agent-db-lifecycle.js";
+import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
+import { migrateOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
@@ -22,7 +24,6 @@ import {
   AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
-  STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -53,7 +54,7 @@ afterEach(() => {
 describe("Class A Tier 1: schema, migration, and adoption", () => {
   it("typoRejected", () => {
     const stateDir = makeTempDir("oc-tier1-typo-");
-    expect(OPENCLAW_STATE_SCHEMA_VERSION).toBe(STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION);
+    expect(OPENCLAW_STATE_SCHEMA_VERSION).toBe(43);
     expect(OPENCLAW_AGENT_SCHEMA_VERSION).toBe(AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION);
 
     const agentHandle = openOpenClawAgentDatabase({
@@ -162,7 +163,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
     }
   });
 
-  it("paired_upgrade_preserves_custody", () => {
+  it("paired_upgrade_preserves_custody", async () => {
     const stateDir = makeTempDir("oc-tier1-upgrade-");
     const stateDbPath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
     const agentDbPath = resolveOpenClawAgentSqlitePath({
@@ -218,12 +219,17 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
       agentPre.close();
     }
 
-    // Open through canonical owners -> upgrades state 42->43 and agent 49->50 atomically
-    const stateHandle = openOpenClawStateDatabase({
-      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+    // Open through canonical owners -> upgrades state 42->43 and agent 49->50 via doctor maintenance lease
+    const upgradeEnv = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const stateHandle = openOpenClawStateDatabase({ env: upgradeEnv });
+    await withAgentDatabaseMaintenanceLease({ env: upgradeEnv }, async (maintenance) => {
+      await migrateOpenClawAgentDatabaseForMaintenance(
+        { agentId: "main", pathname: agentDbPath, env: upgradeEnv },
+        maintenance,
+      );
     });
     const agentHandle = openOpenClawAgentDatabase({
-      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      env: upgradeEnv,
       agentId: "main",
     });
     try {
@@ -267,7 +273,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
 
   it("lease_takeover_single_adopter", async () => {
     const stateDir = makeTempDir("oc-tier1-lease-");
-    const stateHandle = openOpenClawStateDatabase({
+    openOpenClawStateDatabase({
       env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
     });
     const agentHandle = openOpenClawAgentDatabase({
@@ -372,8 +378,8 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
         ownerLineageId: "lin-1",
         recoveryPrincipalId: "principal-1",
         authorityEpoch: 1,
-        expectedSessionId: "sess-1",
-        expectedLifecycleRevision: "rev-1",
+        adoptedSessionId: "sess-1",
+        adoptedLifecycleRevision: "rev-1",
         expectedRecipientEpoch: "ep-1",
         payloadJson: '{"text":"stale"}',
         now: now + 7_000,
@@ -467,8 +473,8 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
         ownerLineageId: "lin-1",
         recoveryPrincipalId: "principal-1",
         authorityEpoch: 1,
-        expectedSessionId: "sess-1",
-        expectedLifecycleRevision: "rev-1",
+        adoptedSessionId: "sess-1",
+        adoptedLifecycleRevision: "rev-1",
         expectedRecipientEpoch: "ep-1",
         payloadJson: '{"text":"blocked-by-pending"}',
         now: now + 10,
@@ -526,8 +532,8 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
         ownerLineageId: "lin-1",
         recoveryPrincipalId: "principal-1",
         authorityEpoch: 1,
-        expectedSessionId: "sess-1",
-        expectedLifecycleRevision: "rev-1",
+        adoptedSessionId: "sess-1",
+        adoptedLifecycleRevision: "rev-1",
         expectedRecipientEpoch: "ep-1",
         payloadJson: '{"text":"allowed-after-abort"}',
         now: now + 40_010,

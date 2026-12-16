@@ -327,10 +327,11 @@ function recordWakeAdoptionReceipts(params: {
   }
   try {
     const db = openOpenClawAgentDatabase({ agentId: params.agentId, env: process.env })
+      // SAFETY: SQLite continuation custody operates only on SQLite database connections.
       .db as DatabaseSync;
     const stateDbPath = resolveOpenClawStateSqlitePath(process.env);
     const stateDb = fs.existsSync(stateDbPath)
-      ? (openOpenClawStateDatabase({ env: process.env }).db as DatabaseSync)
+      ? (openOpenClawStateDatabase({ env: process.env }).db as DatabaseSync) // SAFETY: SQLite continuation custody operates only on SQLite database connections.
       : undefined;
     const headRow = stateDb
       ? (stateDb
@@ -339,12 +340,14 @@ function recordWakeAdoptionReceipts(params: {
              FROM session_owner_heads
              WHERE agent_id = ? AND session_key = ?`,
           )
+          // SAFETY: SQLite prepared statement projection matches the declared column list.
           .get(params.agentId, params.sessionKey) as
           | { owner_lineage_id: string; authority_epoch: number }
           | undefined)
       : undefined;
     const nodeRow = db
       .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE session_key = ?`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(params.sessionKey) as { owner_lineage_id?: string | null } | undefined;
     const ownerLineageId =
       headRow?.owner_lineage_id ?? nodeRow?.owner_lineage_id ?? params.sessionId;
@@ -380,8 +383,8 @@ function recordWakeAdoptionReceipts(params: {
         ownerLineageId,
         recoveryPrincipalId: event.recipientAuthority?.recoveryPrincipalId ?? null,
         authorityEpoch,
-        expectedSessionId: params.sessionId,
-        expectedLifecycleRevision: params.lifecycleRevision ?? "v0",
+        adoptedSessionId: params.sessionId,
+        adoptedLifecycleRevision: params.lifecycleRevision ?? "v0",
         expectedRecipientEpoch: event.recipientAuthority?.epoch ?? null,
         payloadJson: JSON.stringify({ text: event.text }),
         now,

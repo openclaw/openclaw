@@ -120,18 +120,15 @@ export function replaceSessionOwnerInTransaction(
     if (tableExists(database.db, "session_transition_journal")) {
       const now = Date.now();
       const intentId = `handover:${crypto.randomUUID()}`;
-      const prevRev =
-        (previousRow &&
-          typeof scanJsonObjectFields(previousRow.entry_json, ["lifecycleRevision"]).first.get(
+      const scannedRev = previousRow
+        ? scanJsonObjectFields(previousRow.entry_json, ["lifecycleRevision"]).first.get(
             "lifecycleRevision",
-          ) === "string"
-          ? String(
-              scanJsonObjectFields(previousRow.entry_json, ["lifecycleRevision"]).first.get(
-                "lifecycleRevision",
-              ),
-            )
-          : "v0") || "v0";
-      beginSessionTransitionJournal(database.db, {
+          )
+        : undefined;
+      const prevRev = (typeof scannedRev === "string" && scannedRev) || "v0";
+      // SAFETY: SQLite session-owner store executes only on SQLite agent databases.
+      const sqliteDb = database.db as import("node:sqlite").DatabaseSync;
+      beginSessionTransitionJournal(sqliteDb, {
         intentId,
         agentId: database.agentId,
         sessionKey,
@@ -148,12 +145,11 @@ export function replaceSessionOwnerInTransaction(
       } catch {
         // Legacy pre-v50 agent DB without owner_lineage_id column.
       }
-      commitSessionTransitionJournal(database.db, {
+      commitSessionTransitionJournal(sqliteDb, {
         intentId,
         committedSessionId: updated.current_session_id,
         committedLifecycleRevision: prevRev,
         committedRecipientEpoch: newEpoch,
-        now,
       });
     }
   }

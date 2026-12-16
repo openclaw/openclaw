@@ -102,7 +102,7 @@ export type SessionEventTarget = {
   sessionKey?: string;
 };
 
-export type SessionEventAdoptedBinding = {
+type SessionEventAdoptedBinding = {
   runId?: string;
   sessionId?: string;
   lifecycleRevision?: string;

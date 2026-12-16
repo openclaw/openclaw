@@ -141,7 +141,7 @@ async function dispatchSubagentGateway(
     params.method === "agent"
       ? claimActiveContinuationEffect({
           effectKind: "child_spawn",
-          conflictScopeKey: `subagent:${String(params.params.sessionKey ?? "")}`,
+          conflictScopeKey: `subagent:${typeof params.params.sessionKey === "string" ? params.params.sessionKey : ""}`,
           payload: {
             method: params.method,
             sessionKey: params.params.sessionKey,

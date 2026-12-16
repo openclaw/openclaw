@@ -91,6 +91,9 @@ describe("Class A Tier 2: first claim and actual issue", () => {
       },
     );
     expect(first.admitted).toBe(true);
+    if (!first.admitted) {
+      throw new Error("expected first admitted");
+    }
     expect(first.invocationKey).toBe("turn-w5:1");
     expect(realToolExecutor).toHaveBeenCalledTimes(1);
 
@@ -113,8 +116,10 @@ describe("Class A Tier 2: first claim and actual issue", () => {
       },
     );
     expect(retry.admitted).toBe(false);
-    expect(retry.reason).toBe("invocation_already_claimed_unknown");
-    expect(retry.existingOpId).toBe(first.opId);
+    if (!retry.admitted) {
+      expect(retry.reason).toBe("invocation_already_claimed_unknown");
+      expect(retry.existingOpId).toBe(first.opId);
+    }
     expect(realToolExecutor).toHaveBeenCalledTimes(1);
 
     // Second distinct model response that ALSO emits provider call_1 gets a DISTINCT runner seq (turn-w5:2)!
@@ -135,7 +140,9 @@ describe("Class A Tier 2: first claim and actual issue", () => {
       },
     );
     expect(secondResponse.admitted).toBe(true);
-    expect(secondResponse.invocationKey).toBe("turn-w5:2");
+    if (secondResponse.admitted) {
+      expect(secondResponse.invocationKey).toBe("turn-w5:2");
+    }
     expect(realToolExecutor).toHaveBeenCalledTimes(2);
   });
 
@@ -282,8 +289,10 @@ describe("Class A Tier 2: first claim and actual issue", () => {
       },
     );
     expect(reworded.admitted).toBe(false);
-    expect(reworded.reason).toBe("blocked_by_inherited_unknown");
-    expect(reworded.pendingActionId).toBeTruthy();
+    if (!reworded.admitted) {
+      expect(reworded.reason).toBe("blocked_by_inherited_unknown");
+      expect(reworded.pendingActionId).toBeTruthy();
+    }
     expect(transportSpy).toHaveBeenCalledTimes(1);
 
     // 2. Differently named write tool on a DIFFERENT target -> ALSO REFUSED (0 real calls!)
@@ -304,7 +313,9 @@ describe("Class A Tier 2: first claim and actual issue", () => {
       },
     );
     expect(diffTarget.admitted).toBe(false);
-    expect(diffTarget.reason).toBe("blocked_by_inherited_unknown");
+    if (!diffTarget.admitted) {
+      expect(diffTarget.reason).toBe("blocked_by_inherited_unknown");
+    }
     expect(transportSpy).toHaveBeenCalledTimes(1);
 
     // 3. Old fenced T0 cannot admit any new op (0 calls!), but already-admitted op-post-2 CAN attach its late receipt!
@@ -325,7 +336,9 @@ describe("Class A Tier 2: first claim and actual issue", () => {
       },
     );
     expect(oldNewAttempt.admitted).toBe(false);
-    expect(oldNewAttempt.reason).toBe("turn_fenced");
+    if (!oldNewAttempt.admitted) {
+      expect(oldNewAttempt.reason).toBe("turn_fenced");
+    }
     expect(transportSpy).toHaveBeenCalledTimes(1);
 
     recordContinuationEffectOutcome(db, {

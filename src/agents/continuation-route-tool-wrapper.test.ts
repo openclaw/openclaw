@@ -88,6 +88,7 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
 
     const realExecuteSpy = vi.fn(async () => ({
       content: [{ type: "text" as const, text: "executed" }],
+      details: {},
     }));
     const rawTool: AnyAgentTool = {
       name: "unclassified_mutating_tool",
@@ -144,13 +145,14 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
         }
         return prep;
       },
-    ).catch((err) => err);
+    ).catch((err: unknown) => err);
     expect(prepared).toBeInstanceOf(ContinuationEffectBlockedError);
     expect(realExecuteSpy).toHaveBeenCalledTimes(0);
 
     // 3. Proven read-only tool (`read_file`) bypasses the ledger and executes normally (call count === 1)
     const readSpy = vi.fn(async () => ({
       content: [{ type: "text" as const, text: "contents" }],
+      details: {},
     }));
     const readTool = wrapToolWithBeforeToolCallHook(
       {
@@ -189,6 +191,7 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
 
       const realExecuteSpy = vi.fn(async () => ({
         content: [{ type: "text" as const, text: "should not run" }],
+        details: {},
       }));
       const wrapped = wrapToolWithBeforeToolCallHook(
         {
@@ -247,6 +250,7 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
 
     const execSpy = vi.fn(async () => ({
       content: [{ type: "text" as const, text: "deployed" }],
+      details: {},
     }));
     const wrapped = wrapToolWithBeforeToolCallHook(
       {
@@ -389,7 +393,9 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
     ).c;
     expect(opsAfterPreAbort).toBe(0);
     const invRow = db
-      .prepare(`SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_ITEM4'`)
+      .prepare(
+        `SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_ITEM4'`,
+      )
       .get() as { has_ended_unknown: number } | undefined;
     expect(invRow?.has_ended_unknown ?? 0).toBe(0);
   });
@@ -514,10 +520,14 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
     expect(res.barrierSet).toBe(true);
 
     const invT1 = db
-      .prepare(`SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T1_BAR'`)
+      .prepare(
+        `SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T1_BAR'`,
+      )
       .get() as { has_ended_unknown: number };
     const invT2 = db
-      .prepare(`SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T2_BAR'`)
+      .prepare(
+        `SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T2_BAR'`,
+      )
       .get() as { has_ended_unknown: number };
     expect(invT1.has_ended_unknown).toBe(1);
     expect(invT2.has_ended_unknown).toBe(0);

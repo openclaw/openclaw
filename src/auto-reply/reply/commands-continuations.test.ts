@@ -284,9 +284,7 @@ it("C13_item6_part5_adoptedWithoutReceipt_routes_through_canonical_claim_owner_a
   );
   expect(ackSpy).toHaveBeenCalledTimes(1);
   const op = db
-    .prepare(
-      `SELECT effect_outcome FROM agent_effect_operations WHERE turn_run_id = 'T_AWR_OK'`,
-    )
+    .prepare(`SELECT effect_outcome FROM agent_effect_operations WHERE turn_run_id = 'T_AWR_OK'`)
     .get() as { effect_outcome: string };
   expect(op.effect_outcome).toBe("confirmed_succeeded");
 });

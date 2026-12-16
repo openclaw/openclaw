@@ -4,6 +4,7 @@ import zlib from "node:zlib";
 import { upsertBoundDeliveryQueueEntryInDatabase } from "../infra/delivery-queue-sqlite-bound.js";
 import { prepareSessionDeliveryEnqueue } from "../infra/session-delivery-queue-storage.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { updateConfigMachineStateInDatabase } from "./config-machine-state-write.js";
 import { computeEffectPayloadDigest } from "./continuation-effect-ledger.js";
 import { recordInterruptedObligationWithDimensions } from "./continuation-lineage-adoption.js";
 
@@ -112,6 +113,7 @@ export function settleAdoptedContinuationTurnOnFinish(
          FROM agent_delivery_adoptions
          WHERE execution_turn_run_id = ?`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .all(params.turnRunId) as Array<{
       entry_id: string;
       root_entry_id: string;
@@ -193,7 +195,7 @@ export function settleAdoptedContinuationTurnOnFinish(
   });
 }
 
-export const TERMINAL_OR_DISPOSED_DISPATCH_STATES = new Set<string>([
+const TERMINAL_OR_DISPOSED_DISPATCH_STATES = new Set<string>([
   "sent_completed",
   "sent_failed",
   "released_to_owner",
@@ -219,34 +221,25 @@ export function allocateGatewayContinuationBootEpoch(
   now = Date.now(),
 ): number {
   const allocated = runSqliteImmediateTransactionSync(stateDb, () => {
-    const row = stateDb
-      .prepare(`SELECT value_json FROM config_machine_state WHERE state_key = ?`)
-      .get(BOOT_EPOCH_STATE_KEY) as { value_json: string } | undefined;
-    let current = 0;
-    if (row) {
-      try {
-        const parsed = JSON.parse(row.value_json) as { bootEpoch?: unknown };
-        if (typeof parsed.bootEpoch === "number" && Number.isInteger(parsed.bootEpoch)) {
-          current = parsed.bootEpoch;
-        }
-      } catch {
-        current = 0;
-      }
-    }
-    const next = current + 1;
-    stateDb
-      .prepare(
-        `INSERT INTO config_machine_state(state_key, value_json, updated_at_ms)
-         VALUES (?, ?, ?)
-         ON CONFLICT(state_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms`,
-      )
-      .run(BOOT_EPOCH_STATE_KEY, JSON.stringify({ bootEpoch: next }), now);
-    return next;
+    const updated = updateConfigMachineStateInDatabase<{ bootEpoch?: number }>(
+      stateDb,
+      BOOT_EPOCH_STATE_KEY,
+      (current) => {
+        const prev =
+          current && typeof current.bootEpoch === "number" && Number.isInteger(current.bootEpoch)
+            ? current.bootEpoch
+            : 0;
+        return { bootEpoch: prev + 1 };
+      },
+      now,
+    );
+    return updated.bootEpoch ?? 1;
   });
   activeGatewayContinuationBootEpoch = allocated;
   return allocated;
 }
 
+/** @internal Directly tested; production calls via settleAdoptedContinuationTurnOnFinish. */
 export function sealContinuationTurnInventory(
   db: DatabaseSync,
   params: {
@@ -258,9 +251,10 @@ export function sealContinuationTurnInventory(
 ): { expectedOpCount: number } {
   return runSqliteImmediateTransactionSync(db, () => {
     db.prepare(
-      `INSERT OR IGNORE INTO agent_turn_effect_inventory(
+      `INSERT INTO agent_turn_effect_inventory(
         turn_run_id, next_invocation_seq, has_ended_unknown, sealed, expected_op_count, updated_at
-      ) VALUES (?, 1, 0, 0, 0, ?)`,
+      ) VALUES (?, 1, 0, 0, 0, ?)
+      ON CONFLICT(turn_run_id) DO NOTHING`,
     ).run(params.turnRunId, params.now);
 
     if (params.silentMembers && params.silentMembers.length > 0) {
@@ -269,6 +263,7 @@ export function sealContinuationTurnInventory(
           .prepare(
             `SELECT next_invocation_seq FROM agent_turn_effect_inventory WHERE turn_run_id = ?`,
           )
+          // SAFETY: SQLite prepared statement projection matches the declared column list.
           .get(params.turnRunId) as { next_invocation_seq: number };
         const seq = inv.next_invocation_seq;
         db.prepare(
@@ -300,6 +295,7 @@ export function sealContinuationTurnInventory(
         .prepare(
           `SELECT COUNT(DISTINCT op_id) AS c FROM agent_effect_operations WHERE turn_run_id = ?`,
         )
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .get(params.turnRunId) as { c: number }
     ).c;
     const expected = params.expectedOpCount ?? distinctOps;
@@ -316,6 +312,7 @@ export function sealContinuationTurnInventory(
  * Single canonical two-level terminal-aware member settlement decision (reused identically
  * by both normal turn settlement and boot recovery).
  */
+/** @internal Directly tested; production calls via settleAdoptedContinuationTurnOnFinish and boot. */
 export function decideContinuationMemberTerminalState(
   db: DatabaseSync,
   params: {
@@ -332,6 +329,7 @@ export function decideContinuationMemberTerminalState(
     .prepare(
       `SELECT sealed, expected_op_count FROM agent_turn_effect_inventory WHERE turn_run_id = ?`,
     )
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
     .get(params.turnRunId) as { sealed: number; expected_op_count: number } | undefined;
   if (!inv || inv.sealed !== 1) {
     return "interrupted_open";
@@ -341,6 +339,7 @@ export function decideContinuationMemberTerminalState(
       .prepare(
         `SELECT COUNT(DISTINCT op_id) AS c FROM agent_effect_operations WHERE turn_run_id = ?`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(params.turnRunId) as { c: number }
   ).c;
   if (distinctOps !== inv.expected_op_count) {
@@ -354,6 +353,7 @@ export function decideContinuationMemberTerminalState(
          JOIN agent_effect_operation_entries e ON e.op_id = o.op_id
          WHERE o.turn_run_id = ? AND e.entry_id = ?`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .all(params.turnRunId, params.entryId) as Array<{ effect_outcome: string }>
   ).map((r) => r.effect_outcome);
 
@@ -385,6 +385,7 @@ export type AgentCustodyBootResult = {
 
 const MAX_TERMINAL_EVIDENCE_SCAN_ROWS = 512;
 
+/** @internal Directly tested; production calls via runAgentContinuationCustodyBoot. */
 export function readDurableRunTerminalEvidence(
   db: DatabaseSync,
   turnRunId: string,
@@ -396,6 +397,7 @@ export function readDurableRunTerminalEvidence(
        FROM agent_delivery_adoptions
        WHERE execution_turn_run_id = ?`,
     )
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
     .all(turnRunId) as Array<{
     adopted_session_id: string;
     dispatch_target_session_id: string;
@@ -427,6 +429,7 @@ export function readDurableRunTerminalEvidence(
     if (scannedRows > maxScanRows) {
       return { runTerminal: false, terminalError: false, scannedRows: maxScanRows, capHit: true };
     }
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
     const ev = row as {
       event_json: string | null;
       event_zstd: Uint8Array | null;
@@ -443,6 +446,7 @@ export function readDurableRunTerminalEvidence(
       continue;
     }
     try {
+      // SAFETY: JSON payload is written by the canonical SQLite owner and validated before use.
       const parsed = JSON.parse(raw) as {
         __openclaw?: { runId?: unknown; runTerminal?: unknown; terminalError?: unknown };
         message?: {
@@ -451,14 +455,13 @@ export function readDurableRunTerminalEvidence(
           __openclaw?: { runId?: unknown; runTerminal?: unknown; terminalError?: unknown };
         };
       };
-      const meta = parsed.message?.__openclaw ?? parsed.__openclaw;
-      if (meta?.runId === turnRunId && meta?.runTerminal === true) {
-        const terminalError = Boolean(
+      const meta = parsed.message?.["__openclaw"] ?? parsed["__openclaw"];
+      if (Object.is(meta?.runId, turnRunId) && meta?.runTerminal === true) {
+        const terminalError =
           meta.terminalError === true ||
           parsed.message?.stopReason === "error" ||
           (typeof parsed.message?.errorMessage === "string" &&
-            parsed.message.errorMessage.length > 0),
-        );
+            parsed.message.errorMessage.length > 0);
         return { runTerminal: true, terminalError, scannedRows, capHit: false };
       }
     } catch {
@@ -473,6 +476,7 @@ function extractStagedDeliveryText(payloadJson: string | undefined, fallback: st
     return fallback;
   }
   try {
+    // SAFETY: JSON payload is written by the canonical SQLite owner and validated before use.
     const parsed = JSON.parse(payloadJson) as { text?: unknown };
     if (typeof parsed.text === "string" && parsed.text.trim().length > 0) {
       return parsed.text;
@@ -496,6 +500,7 @@ export function enqueueReelectedReplacementDelivery(
        FROM agent_interrupted_obligations
        WHERE entry_id = ? AND disposition = 're_elected_new_entry'`,
     )
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
     .get(params.entryId) as
     | {
         entry_id: string;
@@ -512,12 +517,13 @@ export function enqueueReelectedReplacementDelivery(
   }
   const staged = agentDb
     .prepare(`SELECT payload_json FROM agent_staged_delivery_inputs WHERE entry_id = ?`)
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
     .get(params.entryId) as { payload_json: string } | undefined;
   const text = extractStagedDeliveryText(
     staged?.payload_json,
     `[continuation:re-elected] ${params.replacementEntryId}`,
   );
-  const { id, bound } = prepareSessionDeliveryEnqueue(
+  const { bound } = prepareSessionDeliveryEnqueue(
     {
       kind: "systemEvent",
       sessionKey: oblig.session_key,
@@ -530,6 +536,7 @@ export function enqueueReelectedReplacementDelivery(
   return runSqliteImmediateTransactionSync(stateDb, () =>
     upsertBoundDeliveryQueueEntryInDatabase(bound, {
       db: stateDb,
+      // SAFETY: State database handle satisfies the bound delivery-queue upsert context.
     } as Parameters<typeof upsertBoundDeliveryQueueEntryInDatabase>[1]),
   );
 }
@@ -546,6 +553,7 @@ export function reconcilePendingReelectedReplacements(
        WHERE disposition = 're_elected_new_entry'
          AND replacement_entry_id IS NOT NULL`,
     )
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
     .all() as Array<{ entry_id: string; replacement_entry_id: string }>;
   let enqueued = 0;
   for (const row of rows) {
@@ -581,6 +589,7 @@ export function enqueueTransferredNotSentEntries(
          FROM agent_delivery_adoptions
          WHERE entry_id = ? AND dispatch_state = 'not_sent'`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(item.entryId) as
       | {
           entry_id: string;
@@ -596,13 +605,14 @@ export function enqueueTransferredNotSentEntries(
     }
     const staged = agentDb
       .prepare(`SELECT payload_json FROM agent_staged_delivery_inputs WHERE entry_id = ?`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(item.entryId) as { payload_json: string } | undefined;
     const carryKey = `carry:${item.entryId}`;
     const text = extractStagedDeliveryText(
       staged?.payload_json,
       `[continuation:carry] ${item.entryId}`,
     );
-    const { id, bound } = prepareSessionDeliveryEnqueue(
+    const { bound } = prepareSessionDeliveryEnqueue(
       {
         kind: "systemEvent",
         sessionKey: adoption.session_key,
@@ -615,6 +625,7 @@ export function enqueueTransferredNotSentEntries(
     const inserted = runSqliteImmediateTransactionSync(stateDb, () =>
       upsertBoundDeliveryQueueEntryInDatabase(bound, {
         db: stateDb,
+        // SAFETY: State database handle satisfies the bound delivery-queue upsert context.
       } as Parameters<typeof upsertBoundDeliveryQueueEntryInDatabase>[1]),
     );
     if (inserted) {
@@ -655,6 +666,7 @@ export function runAgentContinuationCustodyBoot(
            FROM agent_delivery_adoptions
            WHERE execution_boot_epoch < ?`,
         )
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .all(params.currentBootEpoch) as Array<{ execution_turn_run_id: string }>
     ).map((r) => r.execution_turn_run_id);
 
@@ -667,6 +679,7 @@ export function runAgentContinuationCustodyBoot(
            FROM agent_delivery_adoptions
            WHERE execution_turn_run_id = ? AND execution_boot_epoch < ?`,
         )
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .all(oldExecTurnId, params.currentBootEpoch) as Array<{
         entry_id: string;
         source_record_id: string | null;

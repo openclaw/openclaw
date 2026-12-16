@@ -227,37 +227,38 @@ async function listPendingBlockedActionsLines(
       return [];
     }
     const db = openOpenClawAgentDatabase({ agentId, env: process.env })
+      // SAFETY: SQLite continuation custody operates only on SQLite database connections.
       .db as import("node:sqlite").DatabaseSync;
-    const rows = (
-      isOperatorAdmin
+    const rawRows = isOperatorAdmin
+      ? db
+          .prepare(
+            `SELECT p.pending_action_id, p.effect_kind, p.conflict_scope_key
+             FROM agent_pending_blocked_actions p
+             JOIN agent_delivery_adoptions a ON a.entry_id = p.entry_id
+             WHERE a.session_key = ?
+               AND p.pending_action_id NOT IN (
+                 SELECT pending_action_id FROM agent_effect_operations WHERE pending_action_id IS NOT NULL
+               )
+             ORDER BY p.created_at ASC`,
+          )
+          .all(sessionKey)
+      : callerPrincipalId
         ? db
             .prepare(
               `SELECT p.pending_action_id, p.effect_kind, p.conflict_scope_key
                FROM agent_pending_blocked_actions p
                JOIN agent_delivery_adoptions a ON a.entry_id = p.entry_id
                WHERE a.session_key = ?
+                 AND a.recovery_principal_id = ?
                  AND p.pending_action_id NOT IN (
                    SELECT pending_action_id FROM agent_effect_operations WHERE pending_action_id IS NOT NULL
                  )
                ORDER BY p.created_at ASC`,
             )
-            .all(sessionKey)
-        : callerPrincipalId
-          ? db
-              .prepare(
-                `SELECT p.pending_action_id, p.effect_kind, p.conflict_scope_key
-                 FROM agent_pending_blocked_actions p
-                 JOIN agent_delivery_adoptions a ON a.entry_id = p.entry_id
-                 WHERE a.session_key = ?
-                   AND a.recovery_principal_id = ?
-                   AND p.pending_action_id NOT IN (
-                     SELECT pending_action_id FROM agent_effect_operations WHERE pending_action_id IS NOT NULL
-                   )
-                 ORDER BY p.created_at ASC`,
-              )
-              .all(sessionKey, callerPrincipalId)
-          : []
-    ) as Array<{
+            .all(sessionKey, callerPrincipalId)
+        : [];
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
+    const rows = rawRows as Array<{
       pending_action_id: string;
       effect_kind: string;
       conflict_scope_key: string;
@@ -372,6 +373,7 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
         import("../../state/openclaw-state-db.js"),
       ]);
       const db = openOpenClawAgentDatabase({ agentId: params.agentId, env: process.env })
+        // SAFETY: SQLite continuation custody operates only on SQLite database connections.
         .db as import("node:sqlite").DatabaseSync;
       const now = Date.now();
       const result = reelectInterruptedObligation(db, {
@@ -387,6 +389,7 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
         result.replacementEntryId
       ) {
         const stateDb = openOpenClawStateDatabase({ env: process.env })
+          // SAFETY: SQLite continuation custody operates only on SQLite database connections.
           .db as import("node:sqlite").DatabaseSync;
         enqueueReelectedReplacementDelivery(db, stateDb, {
           entryId: recordIds[0]!,
@@ -416,6 +419,7 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
         import("../../state/openclaw-agent-db.js"),
       ]);
       const db = openOpenClawAgentDatabase({ agentId: params.agentId, env: process.env })
+        // SAFETY: SQLite continuation custody operates only on SQLite database connections.
         .db as import("node:sqlite").DatabaseSync;
       const result = disposeContinuationOperation(db, {
         opId,

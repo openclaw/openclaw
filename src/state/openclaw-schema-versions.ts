@@ -109,7 +109,7 @@ export function agentReaderFloor(
 // v5 records durable cloud-worker result refs on pending workspace fences.
 // v43 (continuation) adds same-owner lineage heads/members/intents/edges, adoption receipt
 // projection, convergent payload transfers, and obligation_state/owner_lineage_id columns.
-export const STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION = 43;
+const STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION = 43;
 export const OPENCLAW_STATE_SCHEMA_VERSION = STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION;
 
 export type OpenClawSchemaVersions = {

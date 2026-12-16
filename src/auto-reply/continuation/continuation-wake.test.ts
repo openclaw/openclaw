@@ -1018,12 +1018,12 @@ it("T2e_continuation_wake_commits_canonical_adoption_receipt_and_refuses_second_
       ownerLineageId: "lin-2",
       recoveryPrincipalId: null,
       authorityEpoch: 1,
-      expectedSessionId: (
+      adoptedSessionId: (
         db
           .prepare(`SELECT current_session_id FROM session_nodes WHERE session_key = ?`)
           .get(sessionKey) as { current_session_id: string }
       ).current_session_id,
-      expectedLifecycleRevision: "v0",
+      adoptedLifecycleRevision: "v0",
       expectedRecipientEpoch: null,
       payloadJson: '{"text":"dup"}',
       now: now + 5,
@@ -1046,7 +1046,6 @@ it("C13_item1_binds_receiving_run_id_real_boot_epoch_and_historical_principal_an
     const recipientAuthority = await captureSessionRecipientAuthority(scope);
 
     const row = await produceReturn(sessionKey, "receiving run proof", {
-      parentRunId: "producing-parent-run-1",
       recipientAuthorities: new Map([[sessionKey, recipientAuthority]]),
     });
     await withinTest(settleContinuationWakesForTest(), signal);
@@ -1086,7 +1085,6 @@ it("C13_item1_handover_A_to_B_deferred_wake_never_borrows_B_preserves_A_and_leav
     });
     const authorityA = await captureSessionRecipientAuthority(scope);
     const row = await produceReturn(sessionKey, "owner-A deferred wake", {
-      parentRunId: "parent-A",
       recipientAuthorities: new Map([[sessionKey, authorityA]]),
     });
 
@@ -1129,7 +1127,6 @@ it("C13_item1_legacy_f9fcd3a5_entry_without_recoveryPrincipalId_parses_and_stays
     const legacyAuthority = { state: "bound" as const, epoch: current.epoch };
 
     const row = await produceReturn(sessionKey, "legacy f9fcd3a5 wake", {
-      parentRunId: "legacy-parent",
       recipientAuthorities: new Map([[sessionKey, legacyAuthority]]),
     });
     await withinTest(settleContinuationWakesForTest(), signal);

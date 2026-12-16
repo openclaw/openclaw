@@ -150,6 +150,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
     expect(transportSpy).toHaveBeenCalledTimes(0);
 
     // Owner accepts risk for exact pendingActionId X
+    if (blocked.admitted) {
+      throw new Error("expected blocked");
+    }
     disposeContinuationOperation(db, {
       opId: "op6_old",
       decision: "accepted_risk",
@@ -230,6 +233,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 10,
     });
     expect(blocked.admitted).toBe(false);
+    if (blocked.admitted) {
+      throw new Error("expected blocked");
+    }
     const paId = blocked.pendingActionId!;
 
     // Grant for BOTH op6b_1 and op6b_2
@@ -254,7 +260,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 20,
     });
     expect(admitted.admitted).toBe(true);
-    if (!admitted.admitted) throw new Error("expected admitted");
+    if (!admitted.admitted) {
+      throw new Error("expected admitted");
+    }
 
     // Inverse receipt proves BOTH grants consumed atomically by admitted.opId!
     const consumedCount = (
@@ -317,6 +325,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 10,
     });
     expect(blockedX.admitted).toBe(false);
+    if (blockedX.admitted) {
+      throw new Error("expected blockedX");
+    }
     disposeContinuationOperation(db, {
       opId: "op6c_old",
       decision: "accepted_risk",
@@ -351,7 +362,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 25,
     });
     expect(changedBytes.admitted).toBe(false);
-    expect(changedBytes.reason).toBe("pending_action_digest_mismatch");
+    if (!changedBytes.admitted) {
+      expect(changedBytes.reason).toBe("pending_action_digest_mismatch");
+    }
   });
 
   it("abandon_before_consume", () => {
@@ -386,6 +399,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 10,
     });
     expect(blocked.admitted).toBe(false);
+    if (blocked.admitted) {
+      throw new Error("expected blocked");
+    }
     const paId = blocked.pendingActionId!;
 
     // Grant accept-risk -> then owner appends ABANDON BEFORE consume -> revokes grant & refuses admission!
@@ -443,6 +459,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       payloadJson: '{"x":2}',
       now: now + 10,
     });
+    if (blocked.admitted) {
+      throw new Error("expected blocked");
+    }
     const paId = blocked.pendingActionId!;
     disposeContinuationOperation(db, {
       opId: "op11_old",
@@ -472,7 +491,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 17,
     });
     expect(tampered.admitted).toBe(false);
-    expect(tampered.reason).toBe("pending_action_digest_mismatch");
+    if (!tampered.admitted) {
+      expect(tampered.reason).toBe("pending_action_digest_mismatch");
+    }
   });
 
   it("W11b_replay_after_success_or_prior_reconciliation", () => {
@@ -506,6 +527,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       payloadJson: '{"b":2}',
       now: now + 10,
     });
+    if (blocked.admitted) {
+      throw new Error("expected blocked");
+    }
     const paId = blocked.pendingActionId!;
     disposeContinuationOperation(db, {
       opId: "op11b_old",
@@ -522,7 +546,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 20,
     });
     expect(first.admitted).toBe(true);
-    if (!first.admitted) throw new Error("expected admitted");
+    if (!first.admitted) {
+      throw new Error("expected admitted");
+    }
 
     // Claim succeeds AND predecessor reconciles -> replay MUST find existing op without allocating new seq!
     recordContinuationEffectOutcome(db, {
@@ -557,9 +583,11 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
     ).next_invocation_seq;
 
     expect(replay.admitted).toBe(false);
-    expect(replay.reason).toBe("pending_action_already_claimed");
-    expect(replay.existingOpId).toBe(first.opId);
-    expect(replay.existingOutcome).toBe("confirmed_succeeded");
+    if (!replay.admitted) {
+      expect(replay.reason).toBe("pending_action_already_claimed");
+      expect(replay.existingOpId).toBe(first.opId);
+      expect(replay.existingOutcome).toBe("confirmed_succeeded");
+    }
     expect(seqAfter).toBe(seqBefore);
   });
 
@@ -594,6 +622,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       payloadJson: '{"c":2}',
       now: now + 10,
     });
+    if (blocked.admitted) {
+      throw new Error("expected blocked");
+    }
     const paId = blocked.pendingActionId!;
     disposeContinuationOperation(db, {
       opId: "op11c_old",
@@ -611,7 +642,9 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 20,
     });
     expect(directFirst.admitted).toBe(true);
-    if (!directFirst.admitted) throw new Error("expected admitted");
+    if (!directFirst.admitted) {
+      throw new Error("expected admitted");
+    }
 
     const ordinaryReplay = reenterApprovedPendingAction(db, {
       pendingActionId: paId,
@@ -620,8 +653,10 @@ describe("Class A Tier 5: owner decision and proposal replay", () => {
       now: now + 25,
     });
     expect(ordinaryReplay.admitted).toBe(false);
-    expect(ordinaryReplay.reason).toBe("pending_action_already_claimed");
-    expect(ordinaryReplay.existingOpId).toBe(directFirst.opId);
+    if (!ordinaryReplay.admitted) {
+      expect(ordinaryReplay.reason).toBe("pending_action_already_claimed");
+      expect(ordinaryReplay.existingOpId).toBe(directFirst.opId);
+    }
 
     const opCount = (
       db

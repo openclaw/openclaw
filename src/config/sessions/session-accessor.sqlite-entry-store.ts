@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   executeSqliteQuerySync,
@@ -10,7 +11,12 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import {
+  beginSessionTransitionJournal,
+  commitSessionTransitionJournal,
+} from "../../state/continuation-lineage-adoption.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import { commitSqliteSessionDeletion } from "./session-accessor.sqlite-deletion.js";
@@ -23,12 +29,6 @@ import {
   deleteSessionDeliveryArtifacts,
   deleteSessionNodeArtifacts,
 } from "./session-accessor.sqlite-node-artifacts.js";
-import crypto from "node:crypto";
-import {
-  beginSessionTransitionJournal,
-  commitSessionTransitionJournal,
-} from "../../state/continuation-lineage-adoption.js";
-import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { advanceSessionRecipientAuthorityInTransaction } from "./session-accessor.sqlite-recipient-authority.js";
 import { readSessionReferenceOwners } from "./session-accessor.sqlite-references.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
@@ -98,7 +98,9 @@ export function deleteSessionEntryRows(
   if (tableExists(database.db, "session_transition_journal")) {
     const resetNow = Date.now();
     const resetIntentId = `reset:${crypto.randomUUID()}`;
-    beginSessionTransitionJournal(database.db, {
+    // SAFETY: SQLite session-entry store executes only on SQLite agent databases.
+    const sqliteDb = database.db as import("node:sqlite").DatabaseSync;
+    beginSessionTransitionJournal(sqliteDb, {
       intentId: resetIntentId,
       agentId: database.agentId,
       sessionKey,
@@ -122,12 +124,11 @@ export function deleteSessionEntryRows(
         )
         .run(resetNow, sessionKey);
     }
-    commitSessionTransitionJournal(database.db, {
+    commitSessionTransitionJournal(sqliteDb, {
       intentId: resetIntentId,
       committedSessionId: options.validatedEntry?.sessionId ?? "",
       committedLifecycleRevision: options.validatedEntry?.lifecycleRevision ?? "v0",
       committedRecipientEpoch: nextResetEpoch,
-      now: resetNow,
     });
   }
   const survivingNodes = new Map(

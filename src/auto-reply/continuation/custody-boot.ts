@@ -175,6 +175,7 @@ function discoverAgentStoresForContinuationBoot(
   const stateDir = resolveStateDir(env);
   if (stateDb) {
     try {
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       const rows = stateDb.prepare(`SELECT agent_id, path FROM agent_databases`).all() as Array<{
         agent_id: string;
         path?: string | null;
@@ -201,6 +202,7 @@ function discoverAgentStoresForContinuationBoot(
   return [...byPath.values()].toSorted((a, b) => a.dbPath.localeCompare(b.dbPath));
 }
 
+/** @internal Directly tested; production calls via bootGatewayContinuationCustody. */
 export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = process.env): {
   bootEpoch: number | null;
   processedAgentIds: string[];
@@ -215,6 +217,7 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
           agentId: store.agentId,
           path: store.dbPath,
           env,
+          // SAFETY: SQLite continuation custody operates only on SQLite database connections.
         }).db as DatabaseSync;
         const hasAdoptions = agentDb
           .prepare(`SELECT 1 FROM agent_delivery_adoptions LIMIT 1`)
@@ -229,6 +232,7 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
       return { bootEpoch: null, processedAgentIds: [], processedStorePaths: [] };
     }
 
+    // SAFETY: SQLite continuation custody operates only on SQLite database connections.
     const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
     const currentBootEpoch = allocateGatewayContinuationBootEpoch(stateDb);
     const stores = discoverAgentStoresForContinuationBoot(env, stateDb);
@@ -237,6 +241,7 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
         agentId: store.agentId,
         path: store.dbPath,
         env,
+        // SAFETY: SQLite continuation custody operates only on SQLite database connections.
       }).db as DatabaseSync;
       const bootResult = runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
       enqueueTransferredNotSentEntries(agentDb, stateDb, bootResult.transferredEntries);

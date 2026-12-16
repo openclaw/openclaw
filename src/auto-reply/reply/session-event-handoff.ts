@@ -23,7 +23,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { runWithAdoptedContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
@@ -31,6 +30,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import { runWithAdoptedContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,

@@ -18,12 +18,12 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
+import { assertActiveContinuationTurnNotFenced } from "../../state/continuation-turn-context.js";
 import {
   extractLateSubagentBracketRunId,
   stageLateSubagentBracketRunIdsForAgentDb,
   withLateSubagentBracketStateFence,
 } from "../../state/late-subagent-bracket-fence.js";
-import { assertActiveContinuationTurnNotFenced } from "../../state/continuation-turn-context.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";

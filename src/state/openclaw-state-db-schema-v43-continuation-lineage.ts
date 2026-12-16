@@ -5,7 +5,7 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 const BEGIN_MARKER = "-- BEGIN CONTINUATION LINEAGE STATE\n";
 const END_MARKER = "-- END CONTINUATION LINEAGE STATE";
 
-export function extractStateContinuationLineageSchemaSql(
+function extractStateContinuationLineageSchemaSql(
   schema: string = OPENCLAW_STATE_SCHEMA_SQL,
 ): string {
   const start = schema.indexOf(BEGIN_MARKER);
@@ -16,7 +16,7 @@ export function extractStateContinuationLineageSchemaSql(
   return schema.slice(start + BEGIN_MARKER.length, end).trim();
 }
 
-export const STATE_CONTINUATION_LINEAGE_TABLES = [
+const STATE_CONTINUATION_LINEAGE_TABLES = [
   "session_owner_heads",
   "session_owner_lineage_members",
   "session_owner_transition_intents",

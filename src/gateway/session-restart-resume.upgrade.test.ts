@@ -72,6 +72,7 @@ it.for(["message", "interrupted", "shared-message"] as const)(
                 requester_store_path: storePath ?? null,
                 controller_store_path: null,
                 created_at: 105,
+                owner_lineage_id: null,
                 payload_json: JSON.stringify({
                   parentCompletion: {
                     runId: childRunId,

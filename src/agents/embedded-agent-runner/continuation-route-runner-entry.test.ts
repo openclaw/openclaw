@@ -18,6 +18,7 @@ import type { AnyAgentTool } from "../tools/common.js";
 const hoisted = vi.hoisted(() => ({
   realToolExecuteSpy: vi.fn(async () => ({
     content: [{ type: "text" as const, text: "executed-via-runner" }],
+    details: {},
   })),
   observedToolError: undefined as unknown,
   agentId: "main",
@@ -58,6 +59,7 @@ vi.mock("../session-placement-admission.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: stub cli-backend-dispatch to invoke the tool inside runEmbeddedAgent's real continuation context
 vi.mock("./cli-backend-dispatch.js", () => ({
   runEmbeddedAgentViaCliBackendIfEligible: vi.fn(async () => {
     // Runs INSIDE runEmbeddedAgent -> runWithAdoptedContinuationTurnContext -> runEmbeddedAgentForSession!

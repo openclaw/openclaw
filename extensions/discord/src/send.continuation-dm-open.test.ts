@@ -36,18 +36,14 @@ it("C13_item5_discord_components_dm_open_refuses_before_createUserDmChannel", as
 
   try {
     await expect(
-      sendDiscordComponentMessage(
-        "user:987654321",
-        { text: "component dm" } as never,
-        {
-          rest,
-          token: "test-token",
-          cfg: { channels: { discord: { token: "test-token" } } } as never,
-          onPlatformSendDispatch: () => {
-            throw blocked;
-          },
+      sendDiscordComponentMessage("user:987654321", { text: "component dm" } as never, {
+        rest,
+        token: "test-token",
+        cfg: { channels: { discord: { token: "test-token" } } } as never,
+        onPlatformSendDispatch: () => {
+          throw blocked;
         },
-      ),
+      }),
     ).rejects.toThrow(blocked);
 
     expect(createDmSpy).toHaveBeenCalledTimes(0);

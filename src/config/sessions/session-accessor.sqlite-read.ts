@@ -279,6 +279,7 @@ function readCurrentSessionOwnerLineageId(
   try {
     const row = database.db
       .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(sessionId) as { owner_lineage_id?: string | null } | undefined;
     return typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0
       ? row.owner_lineage_id
@@ -301,7 +302,10 @@ export function prepareTranscriptEventReadQuery(
     .where("session_id", "=", sessionId)
     .$if(currentOwnerLineageId !== null, (query) =>
       query.where((eb) =>
-        eb.or([eb("owner_lineage_id", "is", null), eb("owner_lineage_id", "=", currentOwnerLineageId)]),
+        eb.or([
+          eb("owner_lineage_id", "is", null),
+          eb("owner_lineage_id", "=", currentOwnerLineageId),
+        ]),
       ),
     )
     .$if(options.afterEventSeq !== undefined, (query) =>

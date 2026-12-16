@@ -627,7 +627,9 @@ describe("Class A Tier 4: settlement and boot", () => {
     ).dispatch_state;
     const noneState = (
       db
-        .prepare(`SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_term_none'`)
+        .prepare(
+          `SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_term_none'`,
+        )
         .get() as { dispatch_state: string }
     ).dispatch_state;
     expect(okState).toBe("sent_completed");
@@ -715,11 +717,8 @@ describe("Class A Tier 4: settlement and boot", () => {
   });
 
   it("C13_item3_persistent_startup_failure_gate_blocks_every_later_pass_phase_a_error_and_second_boot_epoch", async () => {
-    const {
-      beginContinuationBootFenceGate,
-      failContinuationBootFenceGate,
-      waitForContinuationBootFenceReady,
-    } = await import("../../state/continuation-settlement-boot.js");
+    const { failContinuationBootFenceGate } =
+      await import("../../state/continuation-settlement-boot.js");
     const { runContinuationCustodyBoot } = await import("./custody-boot.js");
 
     // 1. Failed startup fence MUST keep rejecting on Pass 1, Pass 2, and Pass 3 (never only the first!)
@@ -879,7 +878,9 @@ describe("Class A Tier 4: settlement and boot", () => {
     });
 
     const prRow = db
-      .prepare(`SELECT dispatch_state, execution_turn_run_id FROM agent_delivery_adoptions WHERE entry_id = 'e_promoted'`)
+      .prepare(
+        `SELECT dispatch_state, execution_turn_run_id FROM agent_delivery_adoptions WHERE entry_id = 'e_promoted'`,
+      )
       .get() as { dispatch_state: string; execution_turn_run_id: string };
     expect(prRow.dispatch_state).toBe("interrupted_open");
     expect(prRow.execution_turn_run_id).toBe("T_PR_0");
@@ -989,8 +990,8 @@ describe("Class A Tier 4: settlement and boot", () => {
       ownerLineageId: "lin-r1",
       recoveryPrincipalId: "owner-A",
       authorityEpoch: 1,
-      expectedSessionId: "s-reset-1",
-      expectedLifecycleRevision: "rev-1",
+      adoptedSessionId: "s-reset-1",
+      adoptedLifecycleRevision: "rev-1",
       expectedRecipientEpoch: "ep-r1",
       payloadJson: '{"text":"interposed"}',
       now,
@@ -998,14 +999,13 @@ describe("Class A Tier 4: settlement and boot", () => {
     expect(blocked).toEqual({ adopted: false, reason: "pending_transition" });
 
     // 2. Abort leaves no rotation; after abort, adoption succeeds cleanly on s-reset-1
-    expect(abortSessionTransitionJournal(db, "compact-1", now + 5)).toBe(true);
+    expect(abortSessionTransitionJournal(db, "compact-1")).toBe(true);
     expect(
       commitSessionTransitionJournal(db, {
         intentId: "compact-1",
         committedSessionId: "s-reset-2",
         committedLifecycleRevision: "rev-2",
         committedRecipientEpoch: "ep-r1",
-        now: now + 6,
       }),
     ).toBe(false);
 
@@ -1028,8 +1028,8 @@ describe("Class A Tier 4: settlement and boot", () => {
       ownerLineageId: "lin-r1",
       recoveryPrincipalId: "owner-A",
       authorityEpoch: 1,
-      expectedSessionId: "s-reset-1",
-      expectedLifecycleRevision: "rev-1",
+      adoptedSessionId: "s-reset-1",
+      adoptedLifecycleRevision: "rev-1",
       expectedRecipientEpoch: "ep-r1",
       payloadJson: '{"text":"staged before reset"}',
       now: now + 10,
@@ -1056,7 +1056,9 @@ describe("Class A Tier 4: settlement and boot", () => {
     expect(stagedCount).toBe(0);
     const adoptionState = (
       db
-        .prepare(`SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_after_abort'`)
+        .prepare(
+          `SELECT dispatch_state FROM agent_delivery_adoptions WHERE entry_id = 'e_after_abort'`,
+        )
         .get() as { dispatch_state: string }
     ).dispatch_state;
     expect(adoptionState).toBe("fenced_reset_rule_a");

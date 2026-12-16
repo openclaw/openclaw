@@ -297,8 +297,10 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
               agentId: "main",
               sessionKey: "agent:main:actor-test",
               sessionId: "sess-actor-1",
+              storePath: agentHandle.path,
               env,
             },
+            cwd: stateDir,
             message: {
               role: "assistant",
               content: [{ type: "text", text: "fenced unbound sdk write" }],
@@ -337,6 +339,7 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
           withOwnedSessionTranscriptWrites(
             {
               sessionTarget: actorTarget,
+              withTranscriptWrite: async (fn) => await fn(),
               sessionActor: {
                 actor: { assertCurrent: () => {} } as never,
                 database: { path: agentHandle.path, agentId: "main", env } as never,
@@ -345,6 +348,7 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
             () =>
               appendSessionTranscriptMessage({
                 target: actorTarget,
+                cwd: stateDir,
                 message: {
                   role: "assistant",
                   content: [{ type: "text", text: "fenced actor write" }],
@@ -506,7 +510,9 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
       { effect_outcome: "registered_unknown", in_flight_active: 0 },
     ]);
     const inv2 = db2
-      .prepare(`SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_Q2'`)
+      .prepare(
+        `SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_Q2'`,
+      )
       .get() as { has_ended_unknown: number };
     expect(inv2.has_ended_unknown).toBe(1);
   });
@@ -517,8 +523,7 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
     const { reelectInterruptedObligation } =
       await import("../../state/continuation-owner-decisions.js");
     const { openOpenClawStateDatabase } = await import("../../state/openclaw-state-db.js");
-    const { loadPendingSessionDeliveries } =
-      await import("../session-delivery-queue-storage.js");
+    const { loadPendingSessionDeliveries } = await import("../session-delivery-queue-storage.js");
     const { recoverPendingSessionDeliveries } =
       await import("../session-delivery-queue-recovery.js");
     const { captureSessionDeliveryQueueContext } =

@@ -83,6 +83,7 @@ export function claimContinuationEffectOperation(
         .prepare(
           `SELECT op_id, effect_outcome FROM agent_effect_operations WHERE pending_action_id = ?`,
         )
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .get(params.pendingActionId) as
         | { op_id: string; effect_outcome: ContinuationEffectOutcome }
         | undefined;
@@ -98,6 +99,7 @@ export function claimContinuationEffectOperation(
         .prepare(
           `SELECT payload_digest_sha256, private_payload_json FROM agent_pending_blocked_actions WHERE pending_action_id = ?`,
         )
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .get(params.pendingActionId) as
         | { payload_digest_sha256: string; private_payload_json: string }
         | undefined;
@@ -117,6 +119,7 @@ export function claimContinuationEffectOperation(
         .prepare(
           `SELECT op_id, effect_outcome FROM agent_effect_operations WHERE invocation_key = ?`,
         )
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .get(params.existingInvocationKey) as
         | { op_id: string; effect_outcome: ContinuationEffectOutcome }
         | undefined;
@@ -148,9 +151,10 @@ export function claimContinuationEffectOperation(
 
     // 4. Ensure inventory row exists WITHOUT resetting next_invocation_seq / has_ended_unknown / sealed (L674)
     db.prepare(
-      `INSERT OR IGNORE INTO agent_turn_effect_inventory(
+      `INSERT INTO agent_turn_effect_inventory(
         turn_run_id, next_invocation_seq, has_ended_unknown, sealed, expected_op_count, updated_at
-      ) VALUES (?, 1, 0, 0, 0, ?)`,
+      ) VALUES (?, 1, 0, 0, 0, ?)
+      ON CONFLICT(turn_run_id) DO NOTHING`,
     ).run(params.turnRunId, params.now);
 
     const inv = db
@@ -159,6 +163,7 @@ export function claimContinuationEffectOperation(
          FROM agent_turn_effect_inventory
          WHERE turn_run_id = ?`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(params.turnRunId) as {
       next_invocation_seq: number;
       has_ended_unknown: number;
@@ -206,6 +211,7 @@ export function claimContinuationEffectOperation(
            AND o.turn_run_id != ?
            AND o.effect_outcome = 'registered_unknown'`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .all(...params.rootEntryIds, params.turnRunId) as Array<{ op_id: string }>;
 
     const decisionsToConsume: string[] = [];
@@ -224,6 +230,7 @@ export function claimContinuationEffectOperation(
                ORDER BY created_at ASC
                LIMIT 1`,
             )
+            // SAFETY: SQLite prepared statement projection matches the declared column list.
             .get(unk.op_id, params.pendingActionId, params.payloadDigestSha256) as
             | { decision_id: string }
             | undefined)
@@ -231,10 +238,11 @@ export function claimContinuationEffectOperation(
       if (!grant) {
         const pendingActionId = params.pendingActionId ?? `pa-${crypto.randomUUID()}`;
         db.prepare(
-          `INSERT OR IGNORE INTO agent_pending_blocked_actions(
+          `INSERT INTO agent_pending_blocked_actions(
             pending_action_id, turn_run_id, entry_id, effect_kind, conflict_scope_key,
             payload_digest_sha256, affected_entries_json, private_payload_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(pending_action_id) DO NOTHING`,
         ).run(
           pendingActionId,
           params.turnRunId,
@@ -334,6 +342,7 @@ export function recordContinuationEffectOutcome(
   });
 }
 
+/** @internal Directly tested helper for continuation action contributors. */
 export function buildContinuationActionContributors(params: {
   contextKind: "shared_turn" | "isolated_subturn";
   adoptedTurnEntryIds: readonly string[];
@@ -381,6 +390,7 @@ export function recordContinuationEffectTimeoutBarrier(
   return runSqliteImmediateTransactionSync(db, () => {
     const opRow = db
       .prepare(`SELECT turn_run_id FROM agent_effect_operations WHERE op_id = ?`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(params.opId) as { turn_run_id: string } | undefined;
     if (!opRow) {
       return { barrierSet: false };
@@ -404,6 +414,7 @@ export function recordContinuationEffectTimeoutBarrier(
   });
 }
 
+/** @internal Directly tested wrapper around claim/complete/barrier. */
 export async function executeGuardedContinuationEffect<T>(
   db: DatabaseSync,
   params: {

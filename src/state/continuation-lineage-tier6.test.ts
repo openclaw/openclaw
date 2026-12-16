@@ -8,9 +8,11 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { deleteSessionEntryRows } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { replaceSessionOwnerInTransaction } from "../config/sessions/session-accessor.sqlite-owner.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { recoverPendingSessionDeliveries } from "../infra/session-delivery-queue-recovery.js";
+import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
 import {
   acquireAgentDeliveryLease,
   beginSessionTransitionJournal,
@@ -18,11 +20,6 @@ import {
   commitSessionTransitionJournal,
 } from "./continuation-lineage-adoption.js";
 import { enqueueTransferredNotSentEntries } from "./continuation-settlement-boot.js";
-import {
-  loadPendingSessionDeliveries,
-} from "../infra/session-delivery-queue-storage.js";
-import { recoverPendingSessionDeliveries } from "../infra/session-delivery-queue-recovery.js";
-import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import { closeOpenClawAgentDatabasesForTest } from "./openclaw-agent-db-lifecycle.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
@@ -33,6 +30,7 @@ import {
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
+import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 
 const tempDirs: string[] = [];
 
@@ -171,8 +169,8 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
       ownerLineageId: "lin-A",
       recoveryPrincipalId: "owner-A",
       authorityEpoch: 1,
-      expectedSessionId: "sess-A",
-      expectedLifecycleRevision: "rev-A",
+      adoptedSessionId: "sess-A",
+      adoptedLifecycleRevision: "rev-A",
       expectedRecipientEpoch: "ep-A",
       payloadJson: '{"secret":"owner-A private payload"}',
       now,
@@ -274,8 +272,12 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
     const preState = new DatabaseSync(statePath);
     const preAgent = new DatabaseSync(agentPath);
     try {
-      expect((preState.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(39);
-      expect((preAgent.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(42);
+      expect(
+        (preState.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+      ).toBe(39);
+      expect(
+        (preAgent.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+      ).toBe(42);
     } finally {
       preState.close();
       preAgent.close();
@@ -293,8 +295,12 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
       );
     });
     const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
-    expect((stateDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(43);
-    expect((agentDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(50);
+    expect(
+      (stateDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+    ).toBe(43);
+    expect(
+      (agentDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+    ).toBe(50);
 
     // 3. Verify v43 data backfill on real f9fcd3a5 rows
     const resetRec = stateDb
@@ -433,18 +439,15 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
     // Subsequent recreate + new ownerAssignment starts at afterDeleteEpoch (never reuses prior epochs)
     setRuntimeConfigSnapshot({});
     try {
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey, env },
-        {
-          sessionId: "sess-f9-recreated",
-          updatedAt: Date.now(),
-          owner: {
-            actor: { type: "human", id: "owner-C" },
-            assignedBy: { type: "system", id: "recreate" },
-            assignedAt: Date.now(),
-          },
-        } as never,
-      );
+      await upsertSessionEntryCore({ agentId: "main", sessionKey, env }, {
+        sessionId: "sess-f9-recreated",
+        updatedAt: Date.now(),
+        owner: {
+          actor: { type: "human", id: "owner-C" },
+          assignedBy: { type: "system", id: "recreate" },
+          assignedAt: Date.now(),
+        },
+      } as never);
     } finally {
       clearRuntimeConfigSnapshot();
     }
@@ -531,7 +534,16 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
              to_session_id, to_lifecycle_revision, owner_lineage_id, authority_epoch, kind, created_at
            ) VALUES (?, 'main', ?, ?, ?, ?, ?, ?, 1, 'compaction', ?)`,
         )
-        .run(`edge-hop-${hop + 1}`, sessionKey, fromSess, fromRev, toSess, toRev, lineageId, now + hop);
+        .run(
+          `edge-hop-${hop + 1}`,
+          sessionKey,
+          fromSess,
+          fromRev,
+          toSess,
+          toRev,
+          lineageId,
+          now + hop,
+        );
       stateDb
         .prepare(
           `UPDATE session_owner_heads
@@ -584,8 +596,8 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
       ownerLineageId: lineageId,
       recoveryPrincipalId: ownerPrincipal,
       authorityEpoch: 1,
-      expectedSessionId: "sess-hop-70",
-      expectedLifecycleRevision: "rev-70",
+      adoptedSessionId: "sess-hop-70",
+      adoptedLifecycleRevision: "rev-70",
       expectedRecipientEpoch: "ep-70hop",
       payloadJson: JSON.stringify({ text: "70-hop exact-once payload" }),
       now,
@@ -665,8 +677,8 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
         ownerLineageId: lineageId,
         recoveryPrincipalId: ownerPrincipal,
         authorityEpoch: 1,
-        expectedSessionId: "sess-hop-70",
-        expectedLifecycleRevision: "rev-70",
+        adoptedSessionId: "sess-hop-70",
+        adoptedLifecycleRevision: "rev-70",
         expectedRecipientEpoch: "ep-70hop",
         payloadJson: JSON.stringify({ branch }),
         now,
@@ -693,14 +705,16 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
         ownerLineageId: lineageId,
         recoveryPrincipalId: ownerPrincipal,
         authorityEpoch: 1,
-        expectedSessionId: "sess-hop-70",
-        expectedLifecycleRevision: "rev-70",
+        adoptedSessionId: "sess-hop-70",
+        adoptedLifecycleRevision: "rev-70",
         expectedRecipientEpoch: "ep-70hop",
         payloadJson: JSON.stringify({ branch }),
         now: now + 50,
       });
       expect(replay.adopted).toBe(false);
-      expect(replay.reason).toBe("already_adopted");
+      if (!replay.adopted) {
+        expect(replay.reason).toBe("already_adopted");
+      }
     }
   });
 });

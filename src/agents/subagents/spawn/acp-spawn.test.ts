@@ -1159,9 +1159,9 @@ describe("spawnAcpDirect", () => {
         )
         .all() as Array<{ effect_outcome: string; in_flight_active: number }>;
       expect(ops.length).toBeGreaterThanOrEqual(1);
-      expect(ops.every((o) => o.effect_outcome === "confirmed_succeeded" && o.in_flight_active === 0)).toBe(
-        true,
-      );
+      expect(
+        ops.every((o) => o.effect_outcome === "confirmed_succeeded" && o.in_flight_active === 0),
+      ).toBe(true);
 
       const settled = settleAdoptedContinuationTurnOnFinish(db, {
         turnRunId: "T_ACP_OK",

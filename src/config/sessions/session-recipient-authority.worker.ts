@@ -40,6 +40,7 @@ function readElectingRecoveryPrincipalInDatabase(
   try {
     const row = database.db
       .prepare(`SELECT owner_actor_id FROM session_nodes WHERE session_key = ?`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(sessionKey) as { owner_actor_id?: string | null } | undefined;
     const candidate =
       typeof row?.owner_actor_id === "string" && row.owner_actor_id.trim()

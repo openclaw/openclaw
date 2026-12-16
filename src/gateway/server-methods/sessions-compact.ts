@@ -1,13 +1,6 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import {
-  abortSessionTransitionJournal,
-  beginSessionTransitionJournal,
-  commitSessionTransitionJournal,
-} from "../../state/continuation-lineage-adoption.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -43,6 +36,13 @@ import {
   SessionMutationPreemptTimeoutError,
 } from "../../sessions/session-controller.lifecycle.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
+import {
+  abortSessionTransitionJournal,
+  beginSessionTransitionJournal,
+  commitSessionTransitionJournal,
+} from "../../state/continuation-lineage-adoption.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
@@ -371,6 +371,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             ? (openOpenClawAgentDatabase({
                 agentId: compactAgentId,
                 env: process.env,
+                // SAFETY: SQLite continuation custody operates only on SQLite database connections.
               }).db as DatabaseSync)
             : undefined;
           let transitionOpen = false;
@@ -406,10 +407,9 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 committedSessionId: nextSessionId ?? sessionId,
                 committedLifecycleRevision: nextLifecycleRevision ?? lifecycleRevision ?? "v0",
                 committedRecipientEpoch: null,
-                now: Date.now(),
               });
             } else {
-              abortSessionTransitionJournal(compactTransitionDb, operationId, Date.now());
+              abortSessionTransitionJournal(compactTransitionDb, operationId);
             }
           };
           const emitCompacted = (compacted: boolean) =>
@@ -420,259 +420,261 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               compacted,
             });
           try {
-          if (maxLines !== undefined) {
-            const trimResult = await trimSessionTranscriptForManualCompact(transcriptScope, {
-              maxLines,
-              authority: {
-                // Router authorization already includes the request's live authority.
-                source:
-                  options.sessionMutationAuthorization?.assertCurrent ??
-                  requestAuthority.assertCurrent,
-                assertHostCurrent: () => {
-                  signal?.throwIfAborted();
+            if (maxLines !== undefined) {
+              const trimResult = await trimSessionTranscriptForManualCompact(transcriptScope, {
+                maxLines,
+                authority: {
+                  // Router authorization already includes the request's live authority.
+                  source:
+                    options.sessionMutationAuthorization?.assertCurrent ??
+                    requestAuthority.assertCurrent,
+                  assertHostCurrent: () => {
+                    signal?.throwIfAborted();
+                  },
+                  expectedLifecycleRevision: lifecycleRevision,
+                  expectedSource: target.capturedReadSource,
                 },
-                expectedLifecycleRevision: lifecycleRevision,
-                expectedSource: target.capturedReadSource,
-              },
-            });
-            if (trimResult.compacted) {
-              await recordSessionCompacted({
-                sessionKey: target.canonicalKey,
-                operationId,
-                sessionId,
-                agentId: target.agentId ?? requestedAgentId,
               });
-            }
-            respond(
-              true,
-              {
-                ok: true,
-                key: target.canonicalKey,
-                compacted: trimResult.compacted,
-                ...("kept" in trimResult ? { kept: trimResult.kept } : { reason: "no transcript" }),
-              },
-              undefined,
-            );
-            if (trimResult.compacted) {
-              // Release staged post-compaction delegates only from the current row read after
-              // the trim. Without one, they stay staged: a row read before the lifecycle fence
-              // is not authority to release them.
-              const entryAfterTrim = await readSessionEntryReadOnlyInWorker(
-                { ...transcriptScope, readConsistency: "latest" },
-                assertRequestCurrent,
-              )
-                .then((latest) => {
-                  assertRequestCurrent();
-                  return latest &&
-                    latest.sessionId === sessionId &&
-                    latest.lifecycleRevision === lifecycleRevision &&
-                    !resolveSessionWorkStartError(target.canonicalKey, latest)
-                    ? latest
-                    : undefined;
-                })
-                .catch(() => undefined);
-              const targetAgentId = target.agentId ?? requestedAgentId;
-              if (entryAfterTrim) {
-                await releaseManualPostCompactionDelegatesIfNeeded({
-                  cfg,
-                  compactionCount: entryAfterTrim.compactionCount ?? 0,
-                  entry: entryAfterTrim,
-                  model: resolveSessionModelRef(cfg, entryAfterTrim, targetAgentId),
-                  sessionFile: formatSqliteSessionFileMarker({
-                    agentId: targetAgentId,
-                    sessionId: entryAfterTrim.sessionId ?? sessionId,
-                    storePath,
-                  }),
-                  sessionId: entryAfterTrim.sessionId ?? sessionId,
+              if (trimResult.compacted) {
+                await recordSessionCompacted({
                   sessionKey: target.canonicalKey,
-                  store: { [target.canonicalKey]: entryAfterTrim },
-                  storePath,
-                  targetAgentId,
-                  workspaceDir:
-                    normalizeOptionalString(entryAfterTrim.spawnedWorkspaceDir) ??
-                    resolveAgentWorkspaceDir(cfg, targetAgentId),
+                  operationId,
+                  sessionId,
+                  agentId: target.agentId ?? requestedAgentId,
                 });
               }
-              emitCompacted(true);
+              respond(
+                true,
+                {
+                  ok: true,
+                  key: target.canonicalKey,
+                  compacted: trimResult.compacted,
+                  ...("kept" in trimResult
+                    ? { kept: trimResult.kept }
+                    : { reason: "no transcript" }),
+                },
+                undefined,
+              );
+              if (trimResult.compacted) {
+                // Release staged post-compaction delegates only from the current row read after
+                // the trim. Without one, they stay staged: a row read before the lifecycle fence
+                // is not authority to release them.
+                const entryAfterTrim = await readSessionEntryReadOnlyInWorker(
+                  { ...transcriptScope, readConsistency: "latest" },
+                  assertRequestCurrent,
+                )
+                  .then((latest) => {
+                    assertRequestCurrent();
+                    return latest &&
+                      latest.sessionId === sessionId &&
+                      latest.lifecycleRevision === lifecycleRevision &&
+                      !resolveSessionWorkStartError(target.canonicalKey, latest)
+                      ? latest
+                      : undefined;
+                  })
+                  .catch(() => undefined);
+                const targetAgentId = target.agentId ?? requestedAgentId;
+                if (entryAfterTrim) {
+                  await releaseManualPostCompactionDelegatesIfNeeded({
+                    cfg,
+                    compactionCount: entryAfterTrim.compactionCount ?? 0,
+                    entry: entryAfterTrim,
+                    model: resolveSessionModelRef(cfg, entryAfterTrim, targetAgentId),
+                    sessionFile: formatSqliteSessionFileMarker({
+                      agentId: targetAgentId,
+                      sessionId: entryAfterTrim.sessionId ?? sessionId,
+                      storePath,
+                    }),
+                    sessionId: entryAfterTrim.sessionId ?? sessionId,
+                    sessionKey: target.canonicalKey,
+                    store: { [target.canonicalKey]: entryAfterTrim },
+                    storePath,
+                    targetAgentId,
+                    workspaceDir:
+                      normalizeOptionalString(entryAfterTrim.spawnedWorkspaceDir) ??
+                      resolveAgentWorkspaceDir(cfg, targetAgentId),
+                  });
+                }
+                emitCompacted(true);
+              }
+              return;
             }
-            return;
-          }
 
-          // The lifecycle owner spans preparation and execution.
-          const latestEntry = preparedEntry;
-          if (!latestEntry) {
-            respond(false, undefined, sessionChangedError());
-            return;
-          }
-          emitSessionOperation(context, {
-            operationId,
-            operation: "compact",
-            phase: "start",
-            sessionKey: target.canonicalKey,
-            agentId: target.agentId,
-          });
-          const emitCompactionEnd = (completed: boolean, reason?: string) =>
+            // The lifecycle owner spans preparation and execution.
+            const latestEntry = preparedEntry;
+            if (!latestEntry) {
+              respond(false, undefined, sessionChangedError());
+              return;
+            }
             emitSessionOperation(context, {
               operationId,
               operation: "compact",
-              phase: "end",
+              phase: "start",
               sessionKey: target.canonicalKey,
               agentId: target.agentId,
-              completed,
-              reason,
             });
-          let result: Awaited<ReturnType<typeof runGatewaySessionCompaction>>;
-          let persisted = false;
-          let boundaryTokensAfter: number | undefined;
-          // Continuation: the row the accounting fallback committed, when it ran.
-          let releaseSessionEntry: SessionEntry | undefined;
-          let expectedEntry: InternalSessionEntry = latestEntry;
-          const assertActive = () => {
-            assertRequestCurrent();
-            abortSignal?.throwIfAborted();
-          };
-          try {
-            result = await runGatewaySessionCompaction(
-              {
-                cfg,
-                entry: latestEntry,
-                abortSignal,
-                runId: operationId,
-                agentId: target.agentId,
-                sessionId,
+            const emitCompactionEnd = (completed: boolean, reason?: string) =>
+              emitSessionOperation(context, {
+                operationId,
+                operation: "compact",
+                phase: "end",
                 sessionKey: target.canonicalKey,
-                sessionStoreKey: compactPrimaryKey,
-                storePath,
-              },
-              {
-                assertActive,
-                preparedSession,
-                // Aliases can share a transcript but own different accounting rows.
-                withCompactionPersistenceAsync:
-                  preparedSession?.sessionTarget.sessionKey === compactPrimaryKey
-                    ? async (prepared) => {
-                        const committed = await persistCompactionBoundaryWithSessionEntryAsync(
-                          prepared.scope,
-                          {
-                            prepared,
-                            tokensAfter: prepared.event.tokensAfter,
-                            transcriptByteCompactionLatch: null,
-                          },
-                          assertActive,
-                        );
-                        expectedEntry = committed.entry;
-                        persisted = true;
-                        boundaryTokensAfter = prepared.event.tokensAfter;
-                        return committed;
-                      }
-                    : undefined,
-                sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
-                // The same owner chat runs record: Stop authorizes other devices against it.
-                requester: {
-                  connectionId: normalizeOptionalString(client?.connId),
-                  deviceId: normalizeOptionalString(client?.connect?.device?.id),
-                },
-                onCommitted: (accepted) => {
-                  expectedEntry = accepted.entry;
-                },
-              },
-            );
-            if (
-              result.ok &&
-              result.compacted &&
-              (!persisted || boundaryTokensAfter !== result.result?.tokensAfter)
-            ) {
-              const persistedEntry = await applySessionEntryOperation(
-                transcriptScope,
-                {
-                  kind: "compaction-accounting",
-                  expected: {
-                    sessionId: expectedEntry.sessionId,
-                    lifecycleRevision: expectedEntry.lifecycleRevision,
-                    activeWriterRunId: expectedEntry.activeWriterRunId,
-                  },
-                  accounting: {
-                    compactionKind: result.compactionKind,
-                    amount: persisted ? 0 : undefined,
-                    tokensAfter: result.result?.tokensAfter ?? (persisted ? null : undefined),
-                    transcriptByteCompactionLatch:
-                      result.compactionKind === "native-harness" ? undefined : null,
-                  },
-                },
-                { skipMaintenance: true, assertCommitAllowed: assertActive },
-              );
-              persisted =
-                persistedEntry !== null &&
-                persistedEntry.sessionId === expectedEntry.sessionId &&
-                persistedEntry.lifecycleRevision === expectedEntry.lifecycleRevision &&
-                persistedEntry.activeWriterRunId === expectedEntry.activeWriterRunId;
-              if (persisted && persistedEntry) {
-                releaseSessionEntry = persistedEntry;
-              }
-            }
-          } catch (err) {
-            emitCompactionEnd(false, formatErrorMessage(err));
-            throw err;
-          }
-          if (result.ok && result.compacted) {
-            if (!persisted) {
-              const reason = `Session ${key} changed before compaction completed. Retry.`;
-              emitCompactionEnd(false, reason);
-              respondError(respond, ErrorCodes.INVALID_REQUEST, reason, {
-                details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
+                agentId: target.agentId,
+                completed,
+                reason,
               });
-              return;
+            let result: Awaited<ReturnType<typeof runGatewaySessionCompaction>>;
+            let persisted = false;
+            let boundaryTokensAfter: number | undefined;
+            // Continuation: the row the accounting fallback committed, when it ran.
+            let releaseSessionEntry: SessionEntry | undefined;
+            let expectedEntry: InternalSessionEntry = latestEntry;
+            const assertActive = () => {
+              assertRequestCurrent();
+              abortSignal?.throwIfAborted();
+            };
+            try {
+              result = await runGatewaySessionCompaction(
+                {
+                  cfg,
+                  entry: latestEntry,
+                  abortSignal,
+                  runId: operationId,
+                  agentId: target.agentId,
+                  sessionId,
+                  sessionKey: target.canonicalKey,
+                  sessionStoreKey: compactPrimaryKey,
+                  storePath,
+                },
+                {
+                  assertActive,
+                  preparedSession,
+                  // Aliases can share a transcript but own different accounting rows.
+                  withCompactionPersistenceAsync:
+                    preparedSession?.sessionTarget.sessionKey === compactPrimaryKey
+                      ? async (prepared) => {
+                          const committed = await persistCompactionBoundaryWithSessionEntryAsync(
+                            prepared.scope,
+                            {
+                              prepared,
+                              tokensAfter: prepared.event.tokensAfter,
+                              transcriptByteCompactionLatch: null,
+                            },
+                            assertActive,
+                          );
+                          expectedEntry = committed.entry;
+                          persisted = true;
+                          boundaryTokensAfter = prepared.event.tokensAfter;
+                          return committed;
+                        }
+                      : undefined,
+                  sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
+                  // The same owner chat runs record: Stop authorizes other devices against it.
+                  requester: {
+                    connectionId: normalizeOptionalString(client?.connId),
+                    deviceId: normalizeOptionalString(client?.connect?.device?.id),
+                  },
+                  onCommitted: (accepted) => {
+                    expectedEntry = accepted.entry;
+                  },
+                },
+              );
+              if (
+                result.ok &&
+                result.compacted &&
+                (!persisted || boundaryTokensAfter !== result.result?.tokensAfter)
+              ) {
+                const persistedEntry = await applySessionEntryOperation(
+                  transcriptScope,
+                  {
+                    kind: "compaction-accounting",
+                    expected: {
+                      sessionId: expectedEntry.sessionId,
+                      lifecycleRevision: expectedEntry.lifecycleRevision,
+                      activeWriterRunId: expectedEntry.activeWriterRunId,
+                    },
+                    accounting: {
+                      compactionKind: result.compactionKind,
+                      amount: persisted ? 0 : undefined,
+                      tokensAfter: result.result?.tokensAfter ?? (persisted ? null : undefined),
+                      transcriptByteCompactionLatch:
+                        result.compactionKind === "native-harness" ? undefined : null,
+                    },
+                  },
+                  { skipMaintenance: true, assertCommitAllowed: assertActive },
+                );
+                persisted =
+                  persistedEntry !== null &&
+                  persistedEntry.sessionId === expectedEntry.sessionId &&
+                  persistedEntry.lifecycleRevision === expectedEntry.lifecycleRevision &&
+                  persistedEntry.activeWriterRunId === expectedEntry.activeWriterRunId;
+                if (persisted && persistedEntry) {
+                  releaseSessionEntry = persistedEntry;
+                }
+              }
+            } catch (err) {
+              emitCompactionEnd(false, formatErrorMessage(err));
+              throw err;
             }
-            // Release staged post-compaction delegates from the row this compaction committed.
-            const releaseEntry: SessionEntry = releaseSessionEntry ?? expectedEntry;
-            const targetAgentId = target.agentId ?? requestedAgentId;
-            await releaseManualPostCompactionDelegatesIfNeeded({
-              cfg,
-              compactionCount: releaseEntry.compactionCount ?? 0,
-              entry: releaseEntry,
-              model: resolveSessionModelRef(cfg, releaseEntry, targetAgentId),
-              sessionFile: formatSqliteSessionFileMarker({
-                agentId: targetAgentId,
+            if (result.ok && result.compacted) {
+              if (!persisted) {
+                const reason = `Session ${key} changed before compaction completed. Retry.`;
+                emitCompactionEnd(false, reason);
+                respondError(respond, ErrorCodes.INVALID_REQUEST, reason, {
+                  details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
+                });
+                return;
+              }
+              // Release staged post-compaction delegates from the row this compaction committed.
+              const releaseEntry: SessionEntry = releaseSessionEntry ?? expectedEntry;
+              const targetAgentId = target.agentId ?? requestedAgentId;
+              await releaseManualPostCompactionDelegatesIfNeeded({
+                cfg,
+                compactionCount: releaseEntry.compactionCount ?? 0,
+                entry: releaseEntry,
+                model: resolveSessionModelRef(cfg, releaseEntry, targetAgentId),
+                sessionFile: formatSqliteSessionFileMarker({
+                  agentId: targetAgentId,
+                  sessionId: releaseEntry.sessionId ?? result.result?.sessionId ?? sessionId,
+                  storePath,
+                }),
                 sessionId: releaseEntry.sessionId ?? result.result?.sessionId ?? sessionId,
+                sessionKey: target.canonicalKey,
+                store: { [target.canonicalKey]: releaseEntry },
                 storePath,
-              }),
-              sessionId: releaseEntry.sessionId ?? result.result?.sessionId ?? sessionId,
-              sessionKey: target.canonicalKey,
-              store: { [target.canonicalKey]: releaseEntry },
-              storePath,
-              targetAgentId,
-              workspaceDir:
-                normalizeOptionalString(releaseEntry.spawnedWorkspaceDir) ??
-                resolveAgentWorkspaceDir(cfg, targetAgentId),
-            });
-            await recordSessionCompacted({
-              sessionKey: target.canonicalKey,
-              operationId,
-              sessionId: expectedEntry.sessionId,
-              agentId: target.agentId ?? requestedAgentId,
-            });
-          }
+                targetAgentId,
+                workspaceDir:
+                  normalizeOptionalString(releaseEntry.spawnedWorkspaceDir) ??
+                  resolveAgentWorkspaceDir(cfg, targetAgentId),
+              });
+              await recordSessionCompacted({
+                sessionKey: target.canonicalKey,
+                operationId,
+                sessionId: expectedEntry.sessionId,
+                agentId: target.agentId ?? requestedAgentId,
+              });
+            }
 
-          emitCompactionEnd(result.ok && result.compacted, result.reason);
-          respond(
-            true,
-            {
-              ok: result.ok,
-              key: target.canonicalKey,
-              compacted: result.compacted,
-              reason: result.reason,
-              result: result.result,
-            },
-            undefined,
-          );
-          if (result.ok) {
-            emitCompacted(result.compacted);
-          }
-          finishTransitionJournal(
-            Boolean(result.ok && result.compacted),
-            expectedEntry.sessionId,
-            expectedEntry.lifecycleRevision,
-          );
+            emitCompactionEnd(result.ok && result.compacted, result.reason);
+            respond(
+              true,
+              {
+                ok: result.ok,
+                key: target.canonicalKey,
+                compacted: result.compacted,
+                reason: result.reason,
+                result: result.result,
+              },
+              undefined,
+            );
+            if (result.ok) {
+              emitCompacted(result.compacted);
+            }
+            finishTransitionJournal(
+              result.ok && result.compacted,
+              expectedEntry.sessionId,
+              expectedEntry.lifecycleRevision,
+            );
           } catch (compactErr) {
             finishTransitionJournal(false);
             throw compactErr;

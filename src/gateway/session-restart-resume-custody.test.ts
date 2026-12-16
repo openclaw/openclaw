@@ -155,6 +155,7 @@ it.each([
                 requester_store_path: target.storePath,
                 controller_store_path: null,
                 created_at: 1,
+                owner_lineage_id: null,
                 payload_json: JSON.stringify({ parentCompletion: storedChild }),
               },
             ],

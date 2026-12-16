@@ -33,6 +33,7 @@ export function acquireAgentDeliveryLease(
          FROM agent_delivery_leases
          WHERE entry_id = ?`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(params.entryId) as
       | { turn_run_id: string; fencing_generation: number; lease_expires_at: number }
       | undefined;
@@ -57,6 +58,7 @@ export function acquireAgentDeliveryLease(
     if (updated.changes === 1) {
       const next = db
         .prepare(`SELECT fencing_generation FROM agent_delivery_leases WHERE entry_id = ?`)
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .get(params.entryId) as { fencing_generation: number };
       return { acquired: true, fencingGeneration: next.fencing_generation };
     }
@@ -78,8 +80,8 @@ export type CommitDeliveryAdoptionParams = {
   ownerLineageId: string;
   recoveryPrincipalId: string | null;
   authorityEpoch: number;
-  expectedSessionId: string;
-  expectedLifecycleRevision: string;
+  adoptedSessionId: string;
+  adoptedLifecycleRevision: string;
   expectedRecipientEpoch: string | null;
   payloadJson: string;
   now: number;
@@ -124,33 +126,33 @@ export function commitDeliveryAdoptionInAgentDatabase(
 
     const node = db
       .prepare(
-        `SELECT current_session_id, entry_json
+        `SELECT entry_json
          FROM session_nodes
-         WHERE session_key = ?`,
+         WHERE session_key = ? AND current_session_id = ?`,
       )
-      .get(params.sessionKey) as { current_session_id: string; entry_json: string } | undefined;
-    if (!node || node.current_session_id !== params.expectedSessionId) {
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
+      .get(params.sessionKey, params.adoptedSessionId) as { entry_json: string } | undefined;
+    if (!node) {
       return { adopted: false, reason: "head_mismatch" };
     }
-    let parsedLifecycleRevision: string | undefined;
+    let recordedRev: string | undefined;
     try {
+      // SAFETY: JSON payload is written by the canonical SQLite owner and validated before use.
       const parsed = JSON.parse(node.entry_json) as { lifecycleRevision?: unknown };
       if (typeof parsed.lifecycleRevision === "string") {
-        parsedLifecycleRevision = parsed.lifecycleRevision;
+        recordedRev = parsed.lifecycleRevision;
       }
     } catch {
-      parsedLifecycleRevision = undefined;
+      recordedRev = undefined;
     }
-    if (
-      parsedLifecycleRevision !== undefined &&
-      parsedLifecycleRevision !== params.expectedLifecycleRevision
-    ) {
+    if (recordedRev !== undefined && !Object.is(recordedRev, params.adoptedLifecycleRevision)) {
       return { adopted: false, reason: "head_mismatch" };
     }
 
     if (params.expectedRecipientEpoch !== null) {
       const auth = db
         .prepare(`SELECT epoch FROM session_recipient_authority WHERE session_key = ?`)
+        // SAFETY: SQLite prepared statement projection matches the declared column list.
         .get(params.sessionKey) as { epoch: string } | undefined;
       if (!auth || auth.epoch !== params.expectedRecipientEpoch) {
         return { adopted: false, reason: "recipient_epoch_mismatch" };
@@ -203,11 +205,11 @@ export function commitDeliveryAdoptionInAgentDatabase(
       params.ownerLineageId,
       params.recoveryPrincipalId,
       params.authorityEpoch,
-      params.expectedSessionId,
-      params.expectedLifecycleRevision,
+      params.adoptedSessionId,
+      params.adoptedLifecycleRevision,
       params.expectedRecipientEpoch,
-      params.expectedSessionId,
-      params.expectedLifecycleRevision,
+      params.adoptedSessionId,
+      params.adoptedLifecycleRevision,
       params.expectedRecipientEpoch,
       params.now,
       params.now,
@@ -230,6 +232,7 @@ export function projectDeliveryAdoptionToStateDatabase(
        FROM agent_delivery_adoptions
        WHERE entry_id = ?`,
     )
+    // SAFETY: SQLite prepared statement projection matches the declared column list.
     .get(entryId) as
     | {
         entry_id: string;
@@ -249,10 +252,11 @@ export function projectDeliveryAdoptionToStateDatabase(
   runSqliteImmediateTransactionSync(stateDb, () => {
     stateDb
       .prepare(
-        `INSERT OR IGNORE INTO delivery_adoption_receipts(
+        `INSERT INTO delivery_adoption_receipts(
           entry_id, agent_id, session_key, owner_lineage_id, authority_epoch,
           adopted_session_id, adopted_lifecycle_revision, adopted_by_run_id, adopted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(entry_id) DO NOTHING`,
       )
       .run(
         row.entry_id,
@@ -300,6 +304,7 @@ export function recordInterruptedObligationWithDimensions(
     // Owner-decision precedence: NEVER overwrite a committed owner disposition on boot/recovery!
     const existing = db
       .prepare(`SELECT disposition FROM agent_interrupted_obligations WHERE entry_id = ?`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(params.entryId) as { disposition: string } | undefined;
     if (existing && existing.disposition !== "open_interrupted") {
       return;
@@ -311,12 +316,26 @@ export function recordInterruptedObligationWithDimensions(
     ).run(params.now, params.entryId);
 
     db.prepare(
-      `INSERT OR REPLACE INTO agent_interrupted_obligations(
+      `INSERT INTO agent_interrupted_obligations(
         entry_id, source_record_id, origin_summary_json, turn_run_id,
         agent_id, session_key, owner_lineage_id, recovery_principal_id,
         authority_epoch, last_proven_stage, known_effects_json, disposition,
         replacement_entry_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open_interrupted', NULL, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open_interrupted', NULL, ?, ?)
+      ON CONFLICT(entry_id) DO UPDATE SET
+        source_record_id = excluded.source_record_id,
+        origin_summary_json = excluded.origin_summary_json,
+        turn_run_id = excluded.turn_run_id,
+        agent_id = excluded.agent_id,
+        session_key = excluded.session_key,
+        owner_lineage_id = excluded.owner_lineage_id,
+        recovery_principal_id = excluded.recovery_principal_id,
+        authority_epoch = excluded.authority_epoch,
+        last_proven_stage = excluded.last_proven_stage,
+        known_effects_json = excluded.known_effects_json,
+        disposition = 'open_interrupted',
+        replacement_entry_id = NULL,
+        updated_at = excluded.updated_at`,
     ).run(
       params.entryId,
       params.sourceRecordId,
@@ -334,8 +353,9 @@ export function recordInterruptedObligationWithDimensions(
     );
 
     const insertDim = db.prepare(
-      `INSERT OR IGNORE INTO agent_interrupted_obligation_dimensions(entry_id, dimension)
-       VALUES (?, ?)`,
+      `INSERT INTO agent_interrupted_obligation_dimensions(entry_id, dimension)
+       VALUES (?, ?)
+       ON CONFLICT(entry_id, dimension) DO NOTHING`,
     );
     for (const dim of params.dimensions) {
       insertDim.run(params.entryId, dim);

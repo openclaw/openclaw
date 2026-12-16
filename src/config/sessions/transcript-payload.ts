@@ -14,10 +14,10 @@ import {
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
+import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
@@ -103,10 +103,7 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
   "created_at",
 ] as const;
 
-const TRANSCRIPT_INSERT_COLUMNS = [
-  ...TRANSCRIPT_PAYLOAD_COLUMNS,
-  "owner_lineage_id",
-] as const;
+const TRANSCRIPT_INSERT_COLUMNS = [...TRANSCRIPT_PAYLOAD_COLUMNS, "owner_lineage_id"] as const;
 
 function eventBelongsToContinuationTurnRun(
   eventJson: string,
@@ -117,6 +114,7 @@ function eventBelongsToContinuationTurnRun(
     return false;
   }
   try {
+    // SAFETY: JSON payload is written by the canonical SQLite owner and validated before use.
     const parsed = (parsedEvent ?? JSON.parse(eventJson)) as {
       runId?: unknown;
       __openclaw?: { runId?: unknown; inputRunId?: unknown };
@@ -125,13 +123,15 @@ function eventBelongsToContinuationTurnRun(
         __openclaw?: { runId?: unknown; inputRunId?: unknown };
       };
     };
+    const topMeta = parsed["__openclaw"];
+    const msgMeta = parsed.message?.["__openclaw"];
     return (
       parsed.runId === turnRunId ||
-      parsed.__openclaw?.runId === turnRunId ||
-      parsed.__openclaw?.inputRunId === turnRunId ||
+      topMeta?.runId === turnRunId ||
+      topMeta?.inputRunId === turnRunId ||
       parsed.message?.runId === turnRunId ||
-      parsed.message?.__openclaw?.runId === turnRunId ||
-      parsed.message?.__openclaw?.inputRunId === turnRunId
+      msgMeta?.runId === turnRunId ||
+      msgMeta?.inputRunId === turnRunId
     );
   } catch {
     return false;
@@ -149,6 +149,7 @@ function readActiveContinuationTurnLineageContext(
   try {
     const row = database
       .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(sessionId) as { owner_lineage_id?: string | null } | undefined;
     if (typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0) {
       return { turnRunId: activeCtx.turnRunId, ownerLineageId: row.owner_lineage_id };
@@ -315,11 +316,7 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
         .columns(insertColumns)
         .expression(
           kysely
-            .selectNoFrom(
-              insertColumns.map((column) =>
-                parameter((row) => row[column]).as(column),
-              ),
-            )
+            .selectNoFrom(insertColumns.map((column) => parameter((row) => row[column]).as(column)))
             .$if(checkEventId, (query) =>
               query.where((eb) =>
                 eb.not(

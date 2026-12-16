@@ -2,11 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withCurrentSessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-current.js";
 import type { SessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-types.js";
-import {
-  claimActiveContinuationEffect,
-  completeActiveContinuationEffect,
-  recordActiveContinuationTimeoutBarrier,
-} from "../../state/continuation-turn-context.js";
 import { toErrorObject } from "../../infra/errors.js";
 import {
   releaseSystemEventDeliveryAdoption,
@@ -14,6 +9,11 @@ import {
 } from "../../infra/system-event-delivery-claims.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries, type SystemEvent } from "../../infra/system-events.js";
+import {
+  claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../../state/continuation-turn-context.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import {
   type ContinuationReturnRefusalStage,

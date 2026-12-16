@@ -8,7 +8,7 @@ export { AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-ver
 const BEGIN_MARKER = "-- BEGIN CONTINUATION LINEAGE AGENT\n";
 const END_MARKER = "-- END CONTINUATION LINEAGE AGENT";
 
-export const AGENT_CONTINUATION_LINEAGE_TABLES = [
+const AGENT_CONTINUATION_LINEAGE_TABLES = [
   "session_transition_journal",
   "agent_delivery_leases",
   "agent_staged_delivery_inputs",
@@ -23,9 +23,7 @@ export const AGENT_CONTINUATION_LINEAGE_TABLES = [
   "agent_interrupted_obligation_dimensions",
 ] as const;
 
-export function agentContinuationLineageSchemaSql(
-  schema: string = OPENCLAW_AGENT_SCHEMA_SQL,
-): string {
+function agentContinuationLineageSchemaSql(schema: string = OPENCLAW_AGENT_SCHEMA_SQL): string {
   const start = schema.indexOf(BEGIN_MARKER);
   const end = schema.indexOf(END_MARKER, Math.max(start, 0));
   if (start < 0 || end < 0) {

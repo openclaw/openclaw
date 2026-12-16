@@ -266,7 +266,7 @@ function createPluginHandler(
           completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
           return result;
         },
-        (err) => {
+        (err: unknown) => {
           recordActiveContinuationTimeoutBarrier(continuationClaim);
           throw err;
         },

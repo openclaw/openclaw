@@ -32,10 +32,12 @@ export type ContinuationRouteHint = {
   env?: NodeJS.ProcessEnv;
 };
 
+/** @internal Directly tested error reason union for ContinuationEffectBlockedError. */
 export type ContinuationEffectBlockedReason =
   | Extract<ClaimContinuationEffectResult, { admitted: false }>["reason"]
   | "missing_continuation_context";
 
+/** @internal Directly tested error thrown by claimActiveContinuationEffect / assertActiveContinuationTurnNotFenced. */
 export class ContinuationEffectBlockedError extends Error {
   readonly reason: ContinuationEffectBlockedReason;
   readonly existingOpId?: string;
@@ -56,6 +58,7 @@ export class ContinuationEffectBlockedError extends Error {
 
 const continuationTurnContextStorage = new AsyncLocalStorage<ContinuationTurnExecutionContext>();
 
+/** @internal Directly tested; production calls via runWithAdoptedContinuationTurnContext. */
 export function runWithContinuationTurnContext<T>(
   ctx: ContinuationTurnExecutionContext,
   fn: () => T,
@@ -79,10 +82,11 @@ function tryOpenExistingAgentDb(
   if (!fs.existsSync(dbPath)) {
     return undefined;
   }
+  // SAFETY: SQLite continuation custody operates only on SQLite database connections.
   return openOpenClawAgentDatabase({ agentId, env: effectiveEnv }).db as DatabaseSync;
 }
 
-export function resolveAdoptedContinuationTurnContext(
+function resolveAdoptedContinuationTurnContext(
   hint: ContinuationRouteHint,
 ): ContinuationTurnExecutionContext | undefined {
   const db = tryOpenExistingAgentDb(hint.agentId, hint.env);
@@ -96,6 +100,7 @@ export function resolveAdoptedContinuationTurnContext(
          FROM agent_delivery_adoptions
          WHERE execution_turn_run_id = ?`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .all(hint.turnRunId) as Array<{ entry_id: string; root_entry_id: string }>;
     if (rows.length > 0) {
       const entryIds = rows.map((r) => r.entry_id);
@@ -226,6 +231,7 @@ export function claimActiveContinuationEffect(params: {
          ORDER BY created_at ASC
          LIMIT 1`,
       )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(ctx.turnRunId, params.effectKind, params.conflictScopeKey, payloadDigestSha256) as
       | { pending_action_id: string }
       | undefined;

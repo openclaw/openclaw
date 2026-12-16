@@ -219,7 +219,7 @@ describe("SQLite session owner assignment", () => {
   });
 
   it("rotates session_recipient_authority.epoch inside replaceSessionOwnerInTransaction whenever effective owner changes", async () => {
-    await withOpenClawTestState("openclaw-sqlite-owner-rotate-", async (state) => {
+    await withOpenClawTestState({ label: "openclaw-sqlite-owner-rotate-" }, async (state) => {
       setRuntimeConfigSnapshot({});
       const scope = { sessionKey: "agent:main:direct-replace-rotate", env: state.env };
       await upsertSessionEntryCore(scope, {
@@ -296,7 +296,7 @@ describe("SQLite session owner assignment", () => {
     const { loadTranscriptEventsFromDatabase } = await import("./session-accessor.sqlite-read.js");
     const { runWithContinuationTurnContext } =
       await import("../../state/continuation-turn-context.js");
-    await withOpenClawTestState("openclaw-item6-part4-lineage-", async (state) => {
+    await withOpenClawTestState({ label: "openclaw-item6-part4-lineage-" }, async (state) => {
       setRuntimeConfigSnapshot({});
       const scope = { sessionKey: "agent:main:handover-isolation", env: state.env };
       await upsertSessionEntryCore(scope, {
@@ -322,7 +322,7 @@ describe("SQLite session owner assignment", () => {
         (database) => {
           appendTranscriptEventsInTransaction(
             database,
-            { sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
+            { agentId: "main", sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
             [
               {
                 type: "message",
@@ -350,7 +350,7 @@ describe("SQLite session owner assignment", () => {
             (database) => {
               appendTranscriptEventsInTransaction(
                 database,
-                { sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
+                { agentId: "main", sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
                 [
                   {
                     type: "message",
@@ -400,12 +400,8 @@ describe("SQLite session owner assignment", () => {
       const midTurnRow = rowsUnderA.find((r) =>
         r.event_json?.includes("unrelated mid-turn inbound message"),
       );
-      const promotedRow = rowsUnderA.find((r) =>
-        r.event_json?.includes("msg-promoted-A"),
-      );
-      const replyRow = rowsUnderA.find((r) =>
-        r.event_json?.includes("msg-reply-quoting-A"),
-      );
+      const promotedRow = rowsUnderA.find((r) => r.event_json?.includes("msg-promoted-A"));
+      const replyRow = rowsUnderA.find((r) => r.event_json?.includes("msg-reply-quoting-A"));
       expect(ordinaryRow?.owner_lineage_id).toBeNull();
       expect(midTurnRow?.owner_lineage_id).toBeNull();
       expect(promotedRow?.owner_lineage_id).toBe(linA);
@@ -446,9 +442,9 @@ describe("SQLite session owner assignment", () => {
           JSON.stringify(ev).includes("owner-A promoted continuation payload"),
         ),
       ).toBe(false);
-      expect(
-        visibleToB.some((ev) => JSON.stringify(ev).includes("msg-reply-quoting-A")),
-      ).toBe(false);
+      expect(visibleToB.some((ev) => JSON.stringify(ev).includes("msg-reply-quoting-A"))).toBe(
+        false,
+      );
     });
   });
 });
