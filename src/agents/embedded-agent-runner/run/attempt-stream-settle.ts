@@ -15,11 +15,13 @@ import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
 import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
+import { resolveUltrafastFallback } from "../../model-fast-mode.js";
 import { configuredModelSupportsNativeVideo } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
@@ -421,6 +423,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
       "Daybreak access is unsupported by this provider. Select Standard or an OpenAI model.",
     );
   }
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
   const streamExtraParamsOverride = {
     ...attempt.streamParams,
     fastMode: attempt.fastMode,
@@ -452,7 +461,22 @@ export async function prepareEmbeddedAttemptTransport(input: {
       agentDir: input.agentDir,
       auth,
     });
-  const effectiveExtraParams = resolvedExtraParams;
+  const ultrafastFallback =
+    attempt.fastMode === "ultrafast"
+      ? resolveUltrafastFallback({
+          config: attempt.config,
+          model: policyModel,
+          runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
+          params: resolvedExtraParams,
+          authMode: selectedAuth?.selectedAuthMode,
+        })
+      : undefined;
+  if (ultrafastFallback) {
+    streamExtraParamsOverride.fastMode = ultrafastFallback === "fast";
+  }
+  const effectiveExtraParams = ultrafastFallback
+    ? { ...resolvedExtraParams, fastMode: ultrafastFallback === "fast" }
+    : resolvedExtraParams;
   const assertAccessCurrent = await prepareEmbeddedAccessProgramGuard(
     attempt,
     effectiveExtraParams,
@@ -629,13 +653,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
-  const policyModel = await applyAccountModelServiceTiers({
-    model: attempt.model,
-    runtime,
-    profileId,
-    credential,
-    route: attempt.runtimePlan?.auth.modelRoute,
-  });
   if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
     session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
       session.agent.streamFn,
@@ -723,5 +740,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    ultrafastFallback,
   };
 }
