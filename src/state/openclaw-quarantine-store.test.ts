@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as kyselySync from "../infra/kysely-sync.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import {
+  canReuseOpenClawAgentIntegrityVerification,
   clearOpenClawAgentIntegrityVerification,
   clearOpenClawDatabaseQuarantine,
   markOpenClawAgentIntegrityClean,
@@ -32,6 +33,58 @@ function createFixture() {
   record();
   return { env, pathname, record, storePath: resolveQuarantineStorePath(env) };
 }
+
+function simulateRemount(pathname: string, storePath: string) {
+  const stat = fs.statSync;
+  vi.spyOn(fs, "statSync").mockImplementation((...args) => {
+    const result = stat(...args);
+    if (result && (args[0] === pathname || args[0] === storePath) && "ctimeNs" in result) {
+      Object.defineProperty(result, "dev", { value: result.dev + 1n });
+    }
+    return result;
+  });
+}
+
+it("reuses a clean remounted pair once, then certifies the next close on its new device", () => {
+  const { env, pathname, storePath } = createFixture();
+  simulateRemount(pathname, storePath);
+  const { dev, ino } = fs.statSync(pathname, { bigint: true });
+  const read = (consume = false) => readOpenClawAgentIntegrityVerification(pathname, env, consume);
+  expect(canReuseOpenClawAgentIntegrityVerification(pathname, read(), true)).toBe(false);
+  expect(canReuseOpenClawAgentIntegrityVerification(pathname, read(), false)).toBe(true);
+  expect(canReuseOpenClawAgentIntegrityVerification(pathname, read(true), false)).toBe(true);
+  expect(canReuseOpenClawAgentIntegrityVerification(pathname, read(), false)).toBe(false);
+  expect(markOpenClawAgentIntegrityClean(pathname, env, `${dev}:${ino}`)).toBe("written");
+  expect(read()).toMatchObject({ clean_close: 1, dev: String(dev) });
+});
+
+it.each(["changed", "copy", "wal", "journal", "dirty", "legacy"] as const)(
+  "requires full verification after remount for a %s database or receipt",
+  (mode) => {
+    const { env, pathname, storePath } = createFixture();
+    if (mode === "dirty") {
+      readOpenClawAgentIntegrityVerification(pathname, env, true);
+    }
+    simulateRemount(pathname, storePath);
+    if (mode === "changed") {
+      fs.appendFileSync(pathname, "updated");
+    } else if (mode === "copy") {
+      fs.copyFileSync(storePath, storePath + ".copy");
+      fs.renameSync(storePath + ".copy", storePath);
+    } else if (mode === "wal" || mode === "journal") {
+      fs.writeFileSync(`${pathname}-${mode}`, "unmerged");
+    } else if (mode === "legacy") {
+      const db = nodeSqlite.openNodeSqliteDatabase(storePath);
+      try {
+        db.exec("UPDATE agent_integrity_verifications SET dev='0'");
+      } finally {
+        db.close();
+      }
+    }
+    const record = readOpenClawAgentIntegrityVerification(pathname, env, true);
+    expect(canReuseOpenClawAgentIntegrityVerification(pathname, record, false)).toBe(false);
+  },
+);
 
 function failReceiptWrite(
   storePath: string,

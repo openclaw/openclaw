@@ -84,8 +84,14 @@ export function readTranscriptContentRevisionSync(params: {
   sessionId: string;
   sessionKey?: string;
   storePath?: string;
-}): string {
-  const stats = readAccessorTranscriptStatsSync(params);
+}): string | undefined {
+  // Corpus inventory runs inside an admitted read-only worker. The ordinary sync accessor
+  // opens a separate, cached writer. That lease outlives the read scope and can prevent
+  // the last real writer from certifying a clean shutdown, forcing a full restart scan.
+  const [stats] = readTranscriptStatsBatchReadOnlySync([params]);
+  if (!stats) {
+    return undefined;
+  }
   return [
     "sqlite",
     stats.maxSeq,

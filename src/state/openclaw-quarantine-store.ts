@@ -1,5 +1,5 @@
 // Dedicated quarantine decisions stay available when primary databases fail.
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import fs, { existsSync, lstatSync, mkdirSync, realpathSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ExpressionBuilder } from "kysely";
@@ -55,6 +55,51 @@ export type OpenClawAgentIntegrityVerification = {
 };
 type IntegrityDatabase = { agent_integrity_verifications: OpenClawAgentIntegrityVerification };
 
+/**
+ * A local device number is assigned by the host, not the volume. Bind the clean
+ * file to a second, independently created file on the SAME volume: its receipt
+ * store. Never trust an inode alone across hosts. Ordinary copies (including
+ * copying both files with their mtimes preserved) have new birth times.
+ * Permissions may be refreshed at mount, so ctime is not a stable identifier.
+ */
+function cleanVolumeIdentity(
+  pathname: string,
+  current: BigIntStats,
+  storePath: string,
+): string | null {
+  try {
+    const store = fs.statSync(storePath, { bigint: true });
+    if (
+      store.dev !== current.dev ||
+      store.ino === current.ino ||
+      [current, store].some(
+        (file) => !file.isFile() || file.nlink !== 1n || file.ino === 0n || file.birthtimeNs <= 0n,
+      ) ||
+      (current.birthtimeNs % 1_000_000n === 0n && store.birthtimeNs % 1_000_000n === 0n)
+    ) {
+      return null;
+    }
+    for (const suffix of ["-wal", "-journal"]) {
+      const sidecar = lstatSync(pathname + suffix, { bigint: true, throwIfNoEntry: false });
+      if (sidecar && (!sidecar.isFile() || sidecar.size !== 0n)) {
+        return null;
+      }
+    }
+    return [
+      "volume-v1",
+      store.ino,
+      store.birthtimeNs,
+      current.ino,
+      current.birthtimeNs,
+      current.size,
+      current.mtimeNs,
+    ].join(":");
+  } catch {
+    // Missing file identity or uncertain recovery state must only cost a cold scan.
+    return null;
+  }
+}
+
 /** The lease owner consumes this receipt under the shared writer admission. */
 export function readOpenClawAgentIntegrityVerification(
   pathname: string,
@@ -70,13 +115,25 @@ export function readOpenClawAgentIntegrityVerification(
         .selectAll()
         .where("path", "=", resolveAgentIntegrityPath(pathname)),
     );
+    const current = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
+    const verifiedVolume =
+      row?.clean_close === 1 &&
+      row.app_version === VERSION &&
+      row.dev.startsWith("volume-v1:") &&
+      current !== undefined &&
+      row.ino === String(current.ino) &&
+      row.dev === cleanVolumeIdentity(row.path, current, resolveQuarantineStorePath(env));
     if (consume) {
-      const current = statSync(pathname, { bigint: true, throwIfNoEntry: false });
+      // Rebind only while consuming under the existing lease transaction. Startup
+      // inspection is read-only. The next last-writer close must match the new dev.
       executeSqliteQuerySync(
         database,
         query
           .updateTable("agent_integrity_verifications")
-          .set({ clean_close: 0 })
+          .set({
+            clean_close: 0,
+            ...(verifiedVolume ? { dev: String(current.dev) } : {}),
+          })
           .where((eb) =>
             eb.or([
               eb("path", "=", resolveAgentIntegrityPath(pathname)),
@@ -92,7 +149,7 @@ export function readOpenClawAgentIntegrityVerification(
           ),
       );
     }
-    return row;
+    return verifiedVolume ? { ...row, dev: String(current.dev) } : row;
   };
   if (consume) {
     // Failure cannot admit a writer while leaving an old clean receipt reusable.
@@ -132,7 +189,7 @@ export function canReuseOpenClawAgentIntegrityVerification(
   ) {
     return false;
   }
-  const current = statSync(pathname, { bigint: true, throwIfNoEntry: false });
+  const current = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
   return (
     current !== undefined &&
     record.dev === String(current.dev) &&
@@ -146,7 +203,7 @@ export function recordOpenClawAgentIntegrityVerification(
   env: NodeJS.ProcessEnv,
   identity: string,
 ): void {
-  const current = statSync(pathname, { bigint: true, throwIfNoEntry: false });
+  const current = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
   if (!current || identity !== `${current.dev}:${current.ino}`) {
     return;
   }
@@ -213,7 +270,7 @@ function invalidateAgentIntegrityVerification(
       .select(["dev", "ino"])
       .where("path", "=", resolveAgentIntegrityPath(pathname)),
   );
-  const current = statSync(pathname, { bigint: true, throwIfNoEntry: false });
+  const current = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
   if (runtimeProof === "revoke") {
     for (const file of [stored, current]) {
       if (file) {
@@ -249,7 +306,7 @@ export function markOpenClawAgentIntegrityClean(
   env: NodeJS.ProcessEnv,
   identity: string,
 ): "written" | "file-changed" | "verification-missing" {
-  const current = statSync(pathname, { bigint: true, throwIfNoEntry: false });
+  const current = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
   if (!current || identity !== `${current.dev}:${current.ino}`) {
     return "file-changed";
   }
@@ -259,7 +316,18 @@ export function markOpenClawAgentIntegrityClean(
       database,
       query
         .updateTable("agent_integrity_verifications")
-        .set({ clean_close: 1 })
+        .set({
+          clean_close: 1,
+          // Only a closed receipt can use a volume identity. Live handles and leases
+          // always use the kernel device. Old readers see a different device and
+          // take the full-check path; no schema migration or downgrade is needed.
+          dev:
+            cleanVolumeIdentity(
+              resolveAgentIntegrityPath(pathname),
+              current,
+              resolveQuarantineStorePath(env),
+            ) ?? String(current.dev),
+        })
         .where("path", "=", resolveAgentIntegrityPath(pathname))
         .where("dev", "=", String(current.dev))
         .where("ino", "=", String(current.ino))

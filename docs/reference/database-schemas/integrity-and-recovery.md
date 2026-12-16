@@ -96,6 +96,15 @@ exit, failed cleanup, or uncertain ownership invalidates the record. This uses
 the existing single shared-state lease owner; independent Gateways must not share
 mutable agent databases across state directories.
 
+Device numbers can change when a volume moves to another host. On a clean close,
+the receipt can also bind the database and its receipt store to their inodes and
+high-resolution creation times on the same volume. Reuse across device numbers
+requires that pair, unchanged database size and modification time, and no pending
+WAL or rollback journal. A missing or ambiguous match still requires the full
+checks. A clean receipt uses this volume identity in its existing device field
+when available. Live leases still use the local device number. An older release
+sees an unfamiliar device and runs the checks without any database migration.
+
 Within a live lifecycle, an admitted owner can still lend its revocable,
 file-bound runtime proof to another handle when no foreign or unknown process
 holds a writer lease. This includes reopening after the last local lease closes.
