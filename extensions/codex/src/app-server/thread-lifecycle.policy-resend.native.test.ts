@@ -87,7 +87,9 @@ async function createPolicyResendHarness(context: TestContext, authored = false)
     });
   });
   const instructionFile = path.join(native.cwd, "model-instructions.md");
-  if (authored) await fs.writeFile(instructionFile, fileInstructions);
+  if (authored) {
+    await fs.writeFile(instructionFile, fileInstructions);
+  }
   const provider = "policy-resend-proof";
   await fs.writeFile(
     path.join(native.codexHome, "config.toml"),
@@ -250,24 +252,30 @@ it.for([false, true])(
     const gpt = "openclaw/gpt-5";
     const base = "openclaw/base";
     const profiles = [gpt, gpt, base, base, gpt] as const;
-    const baseItems: string[] = [];
     const handoffs: number[] = [];
-    const tools: string[] = [];
     for (const [i, profileId] of profiles.entries()) {
-      // Keep the trigger and model fixed. With a native file the policy is stored in
-      // history, so inspect its latest replacement rather than earlier persona text.
       const input = await runCold("cron", { profileId, compactFirst: !authored && i === 3 });
-      const developer = developerTexts(input);
-      const active = developer.filter((text) => text.includes("## Codex Runtime")).at(-1);
+      const active = developerTexts(input).findLast((text) => text.includes("## Codex Runtime"));
       expect(active).toBeDefined();
       expect(active!.includes("<persona_latch>")).toBe(profileId === gpt);
       handoffs.push(countPolicyHandoffs(input));
-      const body = captures.at(-1)!;
+    }
+    expect(new Set(threadIds).size).toBe(1);
+    expect(threadIds[0]).toBeTruthy();
+    expect(captures).toHaveLength(authored ? 5 : 6);
+    expect(handoffs).toEqual(authored ? [0, 0, 1, 1, 2] : [0, 0, 0, 0, 0]);
+
+    const prefixes: string[] = [];
+    const toolSets: string[] = [];
+    const marker = authored ? fileInstructions : "## Codex Runtime";
+    for (const [index, body] of captures.entries()) {
       expect(body.model).toBe("gpt-5.6-luna");
-      // Responses Lite puts tools in the request prefix. Include its content-derived
-      // ID in the comparison so a cold resume cannot silently change the tool item.
+      expect(body.prompt_cache_key).toBe(threadIds[0]);
       expect(body).not.toHaveProperty("tools");
-      const toolItem = Array.isArray(input) ? input[0] : undefined;
+      // Responses Lite keeps the tool and base items stable within a history
+      // window. Compaction creates fresh items with the same tool definitions.
+      const input = Array.isArray(body.input) ? body.input : [];
+      const [toolItem, baseItem] = input;
       if (
         !isJsonObject(toolItem) ||
         toolItem.type !== "additional_tools" ||
@@ -276,31 +284,27 @@ it.for([false, true])(
         throw new Error("Missing native tool prefix");
       }
       expect(toolItem.tools.length).toBeGreaterThan(0);
-      tools.push(JSON.stringify(toolItem));
-      const marker = authored ? fileInstructions : "## Codex Runtime";
-      const items = Array.isArray(input)
-        ? input.filter(
-            (item) =>
-              isJsonObject(item) &&
-              item.role === "developer" &&
-              JSON.stringify(item.content ?? []).includes(marker),
-          )
-        : [];
-      expect(items).toHaveLength(1);
-      baseItems.push(JSON.stringify(items[0]));
+      expect(baseItem).toMatchObject({ role: "developer" });
+      expect(JSON.stringify(baseItem)).toContain(marker);
+      toolSets.push(JSON.stringify(toolItem.tools));
+      prefixes.push(JSON.stringify([toolItem, baseItem]));
+
+      // Without a file, a profile switch appends a native replacement. The
+      // compaction request retains that history until the next request.
+      const items = developerTexts(input).filter((text) => text.includes(marker));
+      const replacement = !authored && (index === 2 || index === 3 || index === 5);
+      expect(items).toHaveLength(replacement ? 2 : 1);
+      if (replacement) {
+        expect(items[1]).toContain("<model_instructions>");
+        expect(items[1]!.includes("<persona_latch>")).toBe(index === 5);
+      }
     }
-    expect(new Set(threadIds).size).toBe(1);
-    expect(threadIds[0]).toBeTruthy();
-    expect(captures).toHaveLength(authored ? 5 : 6);
-    expect(captures.map((body) => body.prompt_cache_key)).toEqual(captures.map(() => threadIds[0]));
-    expect(handoffs).toEqual(authored ? [0, 0, 1, 1, 2] : [0, 0, 0, 0, 0]);
-    expect(new Set(tools).size).toBe(1);
-    expect(baseItems[0]).toBe(baseItems[1]);
-    expect(baseItems[2]).toBe(baseItems[3]);
-    expect(baseItems[0]).toBe(baseItems[4]);
-    expect(baseItems[0] === baseItems[2]).toBe(authored);
+    expect(new Set(toolSets).size).toBe(1);
+    expect(new Set(prefixes.slice(0, authored ? 5 : 4)).size).toBe(1);
     if (!authored) {
-      expect(JSON.stringify(captures[3]!.input)).not.toContain("<persona_latch>");
+      expect(prefixes[4]).toBe(prefixes[5]);
+      expect(prefixes[4]).not.toBe(prefixes[0]);
+      expect(JSON.stringify(captures[4]!.input)).not.toContain("<persona_latch>");
     }
   },
 );
