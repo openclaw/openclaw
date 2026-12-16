@@ -42,6 +42,7 @@ import {
   resolveFailureAlert,
 } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
+import { cronPatchTouchesDeliveryResolution } from "../../cron/service/jobs-validation.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
   isCronOperatorSourceParent,
@@ -171,17 +172,19 @@ export async function assertValidCronUpdatePatch(params: {
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
-  const retargetAccounts = await prepareCronAccountRetargeting(
-    {
-      deps: {
-        ...alertDeps.deps,
-        resolveOriginDeliveryContext: (origin) =>
-          resolveCronStoredDeliveryContext({ cfg: params.cfg, ...origin }),
+  if (cronPatchTouchesDeliveryResolution(params.patch)) {
+    const retargetAccounts = await prepareCronAccountRetargeting(
+      {
+        deps: {
+          ...alertDeps.deps,
+          resolveOriginDeliveryContext: (origin) =>
+            resolveCronStoredDeliveryContext({ cfg: params.cfg, ...origin }),
+        },
       },
-    },
-    params.currentJob,
-  );
-  retargetAccounts(params.currentJob, nextJob, params.patch);
+      params.currentJob,
+    );
+    retargetAccounts(params.currentJob, nextJob, params.patch);
+  }
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||

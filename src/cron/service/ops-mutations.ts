@@ -305,7 +305,8 @@ async function updateLoadedJob(params: {
   await ensureLoadedForOperation(state);
   const job = findJobOrThrow(state, id);
   const now = state.deps.nowMs();
-  const configuredChannels = cronPatchTouchesDeliveryResolution(patch)
+  const retargetRequested = cronPatchTouchesDeliveryResolution(patch);
+  const configuredChannels = retargetRequested
     ? await resolveConfiguredChannelsForValidation(state)
     : undefined;
   await precondition?.(structuredClone(job), now);
@@ -339,14 +340,16 @@ async function updateLoadedJob(params: {
     nowMs: now,
     scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
   };
-  const retargetAccounts = await prepareCronAccountRetargeting(state, job);
+  const retargetAccounts = retargetRequested
+    ? await prepareCronAccountRetargeting(state, job)
+    : undefined;
   const plan = await prepareCronJobMutation(
     state,
     source,
     mutation,
     mutationSnapshot,
     (previousJob, nextJob) => {
-      mutation.patch = retargetAccounts(previousJob, nextJob, mutation.patch);
+      mutation.patch = retargetAccounts?.(previousJob, nextJob, mutation.patch) ?? mutation.patch;
     },
   );
   const nextJob = plan.job;

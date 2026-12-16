@@ -322,7 +322,7 @@ export async function prepareCronAccountRetargeting(
         continue;
       }
       const route = resolveFailureAlert(state, candidate);
-      if (route?.mode !== "announce" || route.channel !== "last") {
+      if (route?.mode !== "announce") {
         continue;
       }
       const agentId = resolveCronJobEffectiveAgentId(
