@@ -446,8 +446,9 @@ verifier.
 After a watcher fails, cleanup removes its runner. A selective Watch retry fails
 promptly on a hosted runner instead of queuing against that deleted allocation.
 Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
-recover earlier allocations before creating a replacement, then rerun the dependent
-Watch and cleanup jobs. Recovery uses the same authenticated receipts as the nightly
+recover earlier allocations before creating a replacement. GitHub reruns its
+Watch, startup watchdog, and cleanup dependents in the same attempt; do not rerun
+Watch separately afterward. Recovery uses the same authenticated receipts as the nightly
 runner, including original job logs after full reruns remove artifacts. Missing or
 invalid allocation evidence still requires manual reconciliation.
 

@@ -309,9 +309,9 @@ jobs:
           WATCHER_LABEL: ${{ needs.provision.outputs.label }}
         with:
           script: |
-            try {
-              const deadline = Date.now() + 5 * 60_000;
-              while (Date.now() < deadline) {
+            const deadline = Date.now() + 5 * 60_000;
+            while (Date.now() < deadline) {
+              try {
                 const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
                   ...context.repo, run_id: context.runId,
                   attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100,
@@ -327,10 +327,10 @@ jobs:
                   if (job.status === "completed" || (job.status === "in_progress" &&
                       job.runner_id > 0 && job.runner_name === process.env.WATCHER_LABEL)) return;
                 }
-                await new Promise((resolve) => setTimeout(resolve, 5_000));
+              } catch (error) {
+                core.warning(`Could not verify Boat watcher startup: ${error.message}`);
               }
-            } catch (error) {
-              core.warning(`Could not verify Boat watcher startup: ${error.message}`);
+              await new Promise((resolve) => setTimeout(resolve, 5_000));
             }
             await github.rest.actions.cancelWorkflowRun({
               ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
@@ -352,18 +352,22 @@ jobs:
       contents: read
     steps:
       - name: Checkout Boat runner tooling
+        if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Setup Node environment
+        if: always()
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
           install-bun: "false"
       - name: Setup Boat
+        if: always()
         uses: ./.github/actions/setup-boat
       - name: Setup Crabbox
+        if: always()
         run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
       - name: Remove Boat watcher
         if: always()

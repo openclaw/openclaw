@@ -125,7 +125,9 @@ it("passes matching role and same-run receipts to the existing lifecycle owner",
     runner: "${{ needs.provision.outputs.runner }}",
     "runner-attempt": "${{ needs.provision.outputs.attempt }}",
   });
-  expect(teardown.if).toBe("always()");
+  for (const step of cleanup.steps) {
+    expect(step.if).toBe("always()");
+  }
 });
 
 it("stops Watch on cancellation while cleanup waits for termination", () => {
@@ -142,6 +144,7 @@ it("stops Watch on cancellation while cleanup waits for termination", () => {
 
 it.each([
   "running",
+  "transient",
   "completed",
   "offline",
   "missing",
@@ -158,9 +161,13 @@ it.each([
     head_sha: scenario === "foreign" ? "other-source" : "source",
     labels: ["owned-label"],
     status:
-      scenario === "completed" ? "completed" : scenario === "running" ? "in_progress" : "queued",
-    runner_id: scenario === "running" ? 7 : 0,
-    runner_name: scenario === "running" ? "owned-label" : "",
+      scenario === "completed"
+        ? "completed"
+        : ["running", "transient"].includes(scenario)
+          ? "in_progress"
+          : "queued",
+    runner_id: ["running", "transient"].includes(scenario) ? 7 : 0,
+    runner_name: ["running", "transient"].includes(scenario) ? "owned-label" : "",
   };
   const step = workflow.requiredWorkflowStep(startup.steps, "Bound the Boat watcher queue");
   const listJobs = Symbol("listJobsForWorkflowRunAttempt");
@@ -183,7 +190,7 @@ it.each([
           request: { timeout: 10_000 },
         });
         reads++;
-        if (scenario === "unreadable") {
+        if (scenario === "unreadable" || (scenario === "transient" && reads === 1)) {
           throw new Error("GitHub unavailable");
         }
         // The matching job can follow a full first page of unrelated jobs.
@@ -205,9 +212,9 @@ it.each([
       },
     },
   });
-  const accepted = scenario === "running" || scenario === "completed";
+  const accepted = ["running", "transient", "completed"].includes(scenario);
   expect(cancelled).toBe(!accepted);
   expect(failures).toHaveLength(accepted ? 0 : 1);
-  expect(now).toBe(scenario === "offline" || scenario === "missing" ? 300_000 : 0);
+  expect(now).toBe(scenario === "transient" ? 5_000 : accepted ? 0 : 300_000);
   expect(reads).toBeGreaterThan(0);
 });
