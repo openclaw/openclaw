@@ -271,7 +271,10 @@ export function removeSessionImports(
       const line = lines[i]!;
       if (removed) {
         if (preserve?.(line, item.source)) {
-          keepUntil = spans.citations.get(i)?.end ?? spans.ranges.get(i)?.end ?? i + 1;
+          keepUntil = Math.max(
+            keepUntil,
+            spans.citations.get(i)?.end ?? spans.ranges.get(i)?.end ?? i + 1,
+          );
         } else if (i >= keepUntil || line.includes(IMPORT_PREFIX)) {
           keepUntil = i;
           continue;
