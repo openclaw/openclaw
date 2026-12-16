@@ -135,6 +135,16 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     covered: [{ ...legacy, through: legacy.updatedAt }],
   });
   await expect(
+    f.service.finish_conversation(
+      { ...input, sessionKey: legacy.sessionKey, through: legacy.updatedAt },
+      f.owner,
+    ),
+  ).rejects.toThrow("No published receipt");
+  expect(await f.service.plan_conversations({ sources: [legacy] }, f.owner)).toEqual({
+    pending: [],
+    covered: [{ ...legacy, through: legacy.updatedAt }],
+  });
+  await expect(
     f
       .stopAt("attachment-after-chunk")
       .finishConversation(input, accessFor(f.owner, true), updatedAt),

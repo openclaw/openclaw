@@ -283,6 +283,9 @@ export class StorageConversations extends StorageIngestion {
     ) {
       return published;
     }
+    if (!published && cursor?.through === input.through) {
+      throw new Error("No published receipt is available for this covered window.");
+    }
     if (cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
