@@ -225,6 +225,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "AMAZON_BEDROCK_ERGO",
+    "extensions/amazon-bedrock/model-profiles/ergo.yml",
+    {
+      provider: "amazon-bedrock",
+      classId: "openclaw:amazon-bedrock-ergo",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "AMAZON_BEDROCK_CLAUDE",
     "extensions/amazon-bedrock/model-profiles/claude.yml",
     {
