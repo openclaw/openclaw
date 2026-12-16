@@ -8,6 +8,7 @@ import { createGatewayWsClient } from "/source/scripts/lib/gateway-ws-client.ts"
 const mono = () => Number(process.hrtime.bigint() / 1000n),
   origin = mono(),
   MARKER = "ARM_CA4_EXPECTED_REPLY";
+const PRECHAT_REPORT = fs.existsSync("/proof/prechat-report.json");
 const HEADLESS = false,
   DELAY_PICKER = false,
   MODEL_ID = "gpt-5.4-mini",
@@ -74,6 +75,7 @@ const env = {
   OPENCLAW_NO_RESPAWN: "1",
   npm_config_update_notifier: "false",
 };
+if (PRECHAT_REPORT) env.NODE_OPTIONS = "--report-exclude-env --report-exclude-network";
 let mock, gateway, client;
 let gatewayExit = null,
   mockExit = null;
@@ -302,75 +304,108 @@ try {
     caps: [],
     auth: { token: "public-isolated-fixture-token" },
   });
-  const sessionKey = "agent:main:arm-ca4-first-chat",
-    runId = randomUUID();
-  step("chat");
-  const accepted = await call("chat.send", {
-    sessionKey,
-    message: "Reply with exactly " + MARKER + " and no other text.",
-    idempotencyKey: runId,
-  });
-  state.ack = accepted?.runId === runId && ["started", "accepted", "ok"].includes(accepted?.status);
-  requireTrue(state.ack, "chat-ack");
-  state.ackMonoUs = mono();
-  step("wait");
-  const waited = await call("agent.wait", { runId, timeoutMs: 90000 }, 95000);
-  state.waitStatus = ["ok", "error", "timeout"].indexOf(waited?.status) + 1;
-  requireTrue(waited?.status === "ok" && waited?.runId === runId, "agent-wait");
-  step("history");
-  const history = await call("chat.history", { sessionKey, limit: 10 });
-  state.reply =
-    history?.messages?.some(
-      (m) =>
-        m.role === "assistant" &&
-        (m.content === MARKER ||
-          (Array.isArray(m.content) &&
-            m.content.some((b) => b.type === "text" && b.text === MARKER))),
-    ) === true;
-  requireTrue(state.reply, "reply-marker");
-  state.persistedReplyMonoUs = mono();
-  if (!HEADLESS) {
-    step("ui");
-    const html = await fetch("http://127.0.0.1:18789/", { signal: AbortSignal.timeout(10000) });
-    const body = await html.text();
-    state.ui = html.status === 200 && body.includes("<html");
-    requireTrue(state.ui, "ui-index");
-  } else state.ui = null;
-  if (DELAY_PICKER) {
-    step("pre-picker-soak");
+  if (PRECHAT_REPORT) {
+    const birth = (pid) =>
+      Number(fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1).split(" ")[19]);
+    step("prechat-report");
+    fs.writeFileSync(
+      "/out/prechat-ready.tmp",
+      JSON.stringify({
+        schema: 1,
+        controller: [process.pid, birth(process.pid)],
+        gateway: [gateway.pid, birth(gateway.pid)],
+        monoUs: mono(),
+      }),
+      { mode: 0o600, flag: "wx" },
+    );
+    fs.renameSync("/out/prechat-ready.tmp", "/out/prechat-ready.json");
+    const deadline = Date.now() + 15000;
+    while (!fs.existsSync("/out/prechat-done.json")) {
+      requireTrue(!gatewayExit && Date.now() < deadline, "prechat-report-timeout");
+      await sleep(50);
+    }
+    const done = JSON.parse(fs.readFileSync("/out/prechat-done.json", "utf8"));
+    requireTrue(
+      done.schema === 1 &&
+        done.gateway[0] === gateway.pid &&
+        done.gateway[1] === birth(gateway.pid),
+      "prechat-report-binding",
+    );
+    state.prechatReportComplete = true;
+    step("prechat-report-complete");
+  } else {
+    const sessionKey = "agent:main:arm-ca4-first-chat",
+      runId = randomUUID();
+    step("chat");
+    const accepted = await call("chat.send", {
+      sessionKey,
+      message: "Reply with exactly " + MARKER + " and no other text.",
+      idempotencyKey: runId,
+    });
+    state.ack =
+      accepted?.runId === runId && ["started", "accepted", "ok"].includes(accepted?.status);
+    requireTrue(state.ack, "chat-ack");
+    state.ackMonoUs = mono();
+    step("wait");
+    const waited = await call("agent.wait", { runId, timeoutMs: 90000 }, 95000);
+    state.waitStatus = ["ok", "error", "timeout"].indexOf(waited?.status) + 1;
+    requireTrue(waited?.status === "ok" && waited?.runId === runId, "agent-wait");
+    step("history");
+    const history = await call("chat.history", { sessionKey, limit: 10 });
+    state.reply =
+      history?.messages?.some(
+        (m) =>
+          m.role === "assistant" &&
+          (m.content === MARKER ||
+            (Array.isArray(m.content) &&
+              m.content.some((b) => b.type === "text" && b.text === MARKER))),
+      ) === true;
+    requireTrue(state.reply, "reply-marker");
+    state.persistedReplyMonoUs = mono();
+    if (!HEADLESS) {
+      step("ui");
+      const html = await fetch("http://127.0.0.1:18789/", { signal: AbortSignal.timeout(10000) });
+      const body = await html.text();
+      state.ui = html.status === 200 && body.includes("<html");
+      requireTrue(state.ui, "ui-index");
+    } else state.ui = null;
+    if (DELAY_PICKER) {
+      step("pre-picker-soak");
+      for (let i = 0; i < 12; i++) {
+        await sleep(5000);
+        const r = await getJson("http://127.0.0.1:18789/readyz");
+        requireTrue(r.status === 200 && r.data.ready === true, "pre-picker-soak-ready");
+        state.prePickerSoakReady++;
+      }
+      state.prePickerSoak = true;
+      step("pre-picker-soak-complete");
+    }
+    step("picker");
+    state.pickerSent = true;
+    state.pickerSentMonoUs = mono();
+    const models = await call(
+      "models.list",
+      { view: "configured", agentId: "main", sessionKey, refresh: false },
+      60000,
+    );
+    state.pickerReturnedMonoUs = mono();
+    state.picker =
+      models?.models?.some((m) => m.provider === "openai" && m.id === MODEL_ID) === true;
+    state.modelCount = Array.isArray(models?.models) ? models.models.length : null;
+    requireTrue(state.picker, "configured-picker");
+    step("soak");
+    let health = 0;
     for (let i = 0; i < 12; i++) {
       await sleep(5000);
       const r = await getJson("http://127.0.0.1:18789/readyz");
-      requireTrue(r.status === 200 && r.data.ready === true, "pre-picker-soak-ready");
-      state.prePickerSoakReady++;
+      requireTrue(r.status === 200 && r.data.ready === true, "soak-ready");
+      health++;
+      state.soakReady = health;
     }
-    state.prePickerSoak = true;
-    step("pre-picker-soak-complete");
-  }
-  step("picker");
-  state.pickerSent = true;
-  state.pickerSentMonoUs = mono();
-  const models = await call(
-    "models.list",
-    { view: "configured", agentId: "main", sessionKey, refresh: false },
-    60000,
-  );
-  state.pickerReturnedMonoUs = mono();
-  state.picker = models?.models?.some((m) => m.provider === "openai" && m.id === MODEL_ID) === true;
-  state.modelCount = Array.isArray(models?.models) ? models.models.length : null;
-  requireTrue(state.picker, "configured-picker");
-  step("soak");
-  let health = 0;
-  for (let i = 0; i < 12; i++) {
-    await sleep(5000);
-    const r = await getJson("http://127.0.0.1:18789/readyz");
-    requireTrue(r.status === 200 && r.data.ready === true, "soak-ready");
-    health++;
+    state.soak = true;
     state.soakReady = health;
+    step("complete");
   }
-  state.soak = true;
-  state.soakReady = health;
-  step("complete");
 } catch (e) {
   state.failedStage = state.stage;
   state.failureClass = e?.name === "Error" ? 1 : e?.name === "TimeoutError" ? 2 : 0;

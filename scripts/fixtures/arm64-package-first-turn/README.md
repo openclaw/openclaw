@@ -1,5 +1,47 @@
 # ARM64 installed-package first turn
 
+This branch runs one **pre-chat native-report diagnostic** from the signed
+`de785f3ebe29c800061fbbd5d81575eb1aa6f41d` fixture and its unchanged package
+artifact `17019052586`. The workflow passes `--prechat-report`; without that
+argument, the original first-chat, picker and soak route below remains available.
+This diagnostic stops after readiness, the normal authenticated control
+connection and one report. It never calls `chat.send` and is not an acceptance run.
+
+The host binds the admitted Gateway's host PID, namespace PID and birth tick,
+service cgroup, singleton affinity and unique listening socket. It opens a pidfd,
+rechecks that binding, and sends **SIGWINCH once through the pidfd**. SIGUSR2 is
+the product restart signal and is not used. Stdin is closed; there is no TTY.
+The fixed native report flags are applied only to the Gateway launch. The exact
+`NODE_OPTIONS=--report-exclude-env --report-exclude-network` setting propagates
+exclusions to workers that reset `execArgv`; no product module is preloaded.
+
+A harmless three-isolate signal probe runs on the exact installed Node 24.22.1
+before Gateway launch, including an `execArgv: []` worker and nested `SHARE_ENV`
+worker. Linux must exercise pidfd signaling. Node's `--report-compact` compacts the
+outer report, but its native `GetNodeReport` hardcodes pretty formatting for nested
+workers. Both forms remain inside the same 8 MiB read limit and 10-second capture
+deadline. See [Node's report implementation](https://github.com/nodejs/node/blob/v24.22.1/src/node_report.cc).
+
+Raw reports are written with umask 077 into a fresh UID-1000-owned 0700 directory
+outside `.artifacts`. They are never logged or uploaded. The recursive projection
+allows only numeric heap fields, numeric Node thread/parent IDs and fixed worker
+role enums (unknown = 0); it rejects environment or network-interface sections at
+every depth. Raw data is unlinked after container quiescence and again by the
+outer cleanup owner on failure. Uploads name only the two sanitized result files.
+Ordinary SIGTERM enters that bounded cleanup; SIGKILL or runner loss cannot
+guarantee deletion, but neither adds the private directory to an upload path.
+Missing, malformed, oversized, late or wrongly bound reports fail the diagnostic;
+OOM stops the fixture without sending chat.
+
+`javascriptHeap.totalCommittedMemory` is V8's `total_physical_size`, collected for
+the main isolate and every nested worker returned in this process's report. It
+does not cover separate Node processes. Node thread IDs are not native OS TIDs.
+The receipt records Gateway `Pss_Anon` (KiB) immediately before the signal and
+after parsing, plus cgroup counters, so report-induced allocation remains visible.
+The sum of isolate physical heaps and process PSS are different accounting views;
+their difference is not an attribution of the remainder to a specific allocator.
+Workers may appear or exit during capture; this is not a simultaneous heap census.
+
 One credential-free synthetic check for [#192547](https://github.com/openclaw/openclaw/issues/192547).
 The branch-only `arm64-package-first-turn` performance mode schedules one standard
 GitHub-hosted ARM64 job. It consumes the exact existing CI package recorded in
@@ -69,9 +111,9 @@ ws 8.23.0. No bundled dependency source is committed.
 This run qualifies the exact merged package source
 `4910d1510d1a4c15e14460db1062933ba435b2ba` after
 [#224975](https://github.com/openclaw/openclaw/pull/224975). All four required
-fix commits are recorded in `candidate.json`. The original-order fixture remains
-unchanged from signed `8169859dc6d500c3a05ca4c8c7ef92c851f16205`; only package
-bindings and branch admission change. Intervening changes beyond the earlier
+fix commits are recorded in `candidate.json`. The default original-order fixture
+derives from signed `8169859dc6d500c3a05ca4c8c7ef92c851f16205`; the optional
+diagnostic takes the separate pre-chat path above. Intervening changes beyond the earlier
 `ffcdbb337befb7e64fef3fa23a34d81d2e8ab47d` package prevent this single run from
 isolating any individual fix's performance effect.
 

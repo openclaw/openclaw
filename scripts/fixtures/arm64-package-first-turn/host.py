@@ -5,6 +5,9 @@ CALIBRATE=False
 ARM=sys.argv[3]
 CPU=int(sys.argv[4])
 assert ARM=='default-ui'
+DIAGNOSTIC=sys.argv[5:]==['--prechat-report']
+assert len(sys.argv)==(6 if DIAGNOSTIC else 5)
+from prechat_report import Capture, identity, private_json, zero_oom
 import pathlib,subprocess,json,os,time,hashlib,stat,signal
 R=pathlib.Path(ROOT);O=json.loads((R/'owner.json').read_text());assert O['owner']==OWNER
 assert os.geteuid()==0 and os.sched_getaffinity(0)=={CPU}
@@ -18,6 +21,10 @@ for n,h in json.loads((R/'fixture-manifest.json').read_text()).items():assert ha
 name='arm-strict-'+OWNER[:8]+'-'+R.name
 assert subprocess.run(['docker','container','inspect',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
 args=['docker','create','--pull=never','--name',name,'--label','openclaw.arm-cost='+OWNER,'--network=none','--cpuset-cpus='+str(CPU),'--log-driver=none','--ulimit','core=0:0','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges','--cpus=1','--memory=1g','--memory-swap=1g','--pids-limit=512','--cgroupns=private','--user=1000:1000','--tmpfs','/tmp:rw,nosuid,nodev,size=1g,mode=1777','--mount','type=bind,src='+str(P)+',dst=/proof,readonly','--mount','type=bind,src='+str(OUT)+',dst=/out','--env','HOME=/tmp','--env','TMPDIR=/tmp',B['image'],'python3','/proof/controller-wait.py']
+if DIAGNOSTIC:
+ private=R.parent/'native-report'
+ assert private.is_dir() and not private.is_symlink() and stat.S_IMODE(private.stat().st_mode)==0o700 and private.stat().st_uid==1000
+ args[args.index(B['image']):args.index(B['image'])]=['--mount','type=bind,src='+str(private)+',dst=/reports']
 if ARM=='delayed-picker':args.append('--delay-picker')
 overlay=json.loads((P/'phase-overlay.json').read_text());assert overlay==[]
 cid=subprocess.check_output(args,text=True).strip();assert len(cid)==64
@@ -112,6 +119,7 @@ def resourceBroker(p):
  return None
 smapsLast=-1;smapsRows=[];brokerResourceRows=[]
 startEpoch=time.time();started=time.monotonic();frames=[];stage='setup';released=False;listenerPid=None;admission=None;runFailure=None;harnessStop=None
+capture=None
 (OUT/'cgroups-ready').write_text('1')
 try:
  while time.monotonic()-started<300:
@@ -127,6 +135,7 @@ try:
    (SVC/'cgroup.procs').write_text(str(launch));assert launch in ids(SVC)
    assert os.sched_getaffinity(launch)=={CPU}
    admission={'outer':{'memoryMax':num(CG/'memory.max'),'swapMax':num(CG/'memory.swap.max'),'cpuMax':(CG/'cpu.max').read_text().strip()},'service':{'memoryMax':num(SVC/'memory.max'),'swapMax':num(SVC/'memory.swap.max'),'cpuMax':(SVC/'cpu.max').read_text().strip()},'isolation':{'networkMode':c['HostConfig']['NetworkMode'],'capDrop':c['HostConfig']['CapDrop'],'readOnly':c['HostConfig']['ReadonlyRootfs']},'kernel':{'namespace':c['HostConfig']['CgroupnsMode'],'samplerAffinity':sorted(os.sched_getaffinity(0)),'serviceCpuset':(SVC/'cpuset.cpus.effective').read_text().strip() if (SVC/'cpuset.cpus.effective').exists() else None,'serviceOomGroup':num(SVC/'memory.oom.group')},'nodeHeapFlags':['--max-old-space-size=256','--max-semi-space-size=4'],'observerPreloads':0,'compiledPhaseProbes':False,'launcherNamespacePid':ns,'launcherHostBirth':int(pathlib.Path('/proc',str(launch),'stat').read_text().rsplit(')',1)[1].split()[19])}
+   if DIAGNOSTIC:capture=Capture(private,SVC,identity(launch),identity(pid),CPU)
    (OUT/'admission.json').write_text(json.dumps(admission));(OUT/'release').write_text('1');released=True
   try:
    controllerState=json.loads((OUT/'state.json').read_text());stage=controllerState['stage'];ack=controllerState.get('ackMonoUs')
@@ -149,6 +158,16 @@ try:
   reason='oom' if any(observed[g][e].get(k,0)>0 for g in ('outer','service') for e in ('events','eventsLocal') for k in ('oom','oom_kill','oom_group_kill')) else 'outer-peak-cap' if observed['outer']['peak']>928*1024**2 else None
   if reason:
    harnessStop={'reason':reason,'monoMs':observed['monoMs'],'observedStage':stage};runFailure=reason;break
+  if DIAGNOSTIC and capture and (OUT/'prechat-ready.json').exists():
+   if capture.result['status']=='pending':
+    checkpoint=private_json(OUT/'prechat-ready.json',1024,1000)
+    capture.begin(checkpoint,{'outer':grp(CG),'service':grp(SVC)})
+   if capture.result['status']=='waiting' and capture.poll({'outer':grp(CG),'service':grp(SVC)}):
+    capture.result['afterGroups']={'outer':grp(CG),'service':grp(SVC)}
+    assert zero_oom(capture.result['afterGroups'])
+    done=OUT/'prechat-done.json'
+    (OUT/'prechat-done.tmp').write_text(json.dumps({'schema':1,'gateway':capture.gateway[1:]}))
+    (OUT/'prechat-done.tmp').replace(done)
   if (OUT/'result.json').exists():break
   time.sleep(.25)
  else:runFailure='fixture-timeout'
@@ -168,6 +187,13 @@ except subprocess.TimeoutExpired:
  c2=json.loads(subprocess.check_output(['docker','container','inspect',cid]))[0];assert c2['Image']==B['image'] and c2['Config']['Labels']['openclaw.arm-cost']==OWNER
  subprocess.run(['docker','stop','--time','5',cid],check=True,stdout=subprocess.DEVNULL);dockerExit=int(subprocess.check_output(['docker','wait',cid],text=True).strip())
 c2=json.loads(subprocess.check_output(['docker','container','inspect',cid]))[0]
+assert c2['State']['Running'] is False
+prechatResult=None
+if DIAGNOSTIC:
+ if capture:prechatResult=capture.finish(runFailure)
+ else:
+  (private/'gateway.json').unlink(missing_ok=True)
+  prechatResult={'status':'not-started','rawRemoved':True,'rawExported':False}
 phaseData=(OUT/'phases.jsonl').read_bytes() if (OUT/'phases.jsonl').exists() else b''
 assert len(phaseData)<200000
 phaseRows=[];phaseInvalid=0
@@ -201,6 +227,7 @@ if f.exists():
  mockIngress=json.loads(raw);assert isinstance(mockIngress,list) and len(mockIngress)==4 and all(type(x)is int and 0<=x<2**53 for x in mockIngress) and mockIngress[0]==1
 manifest=json.loads((P/'manifest.json').read_text())
 receipt={'arm':ARM,'source':O['source'],'image':B['image'],'scope':'Installed npm package; synthetic Responses model with static custom-URL catalog; default UI, normal plugin discovery and original configured-picker ordering; no product hooks or overlays','boundaryRows':boundaryRows,'boundaryInvalid':boundaryInvalid,'boundaryBytes':boundaryBytes,'boundaryFiles':len(boundaryFiles),'boundaryManifest':json.loads((P/'phase-manifest.json').read_text()),'overlay':overlay,'mockIngress':mockIngress,'samplingMs':250,'firstCommandObservations':list(firstCommandObservations.values()),'commandObservationColumns':['hostPid','namespacePid','startTick','monoMs','commandEnum','sqliteSessionFlag'],'commandObservationScope':'first positive sampled argv classification per host PID and birth; absent classification is unknown; no operation attribution','manifest':manifest,'pluginStartupRows':pluginRows,'pluginStartupInvalid':pluginInvalid,'startupPhaseRows':phaseRows,'startupPhaseInvalid':phaseInvalid,'hostOriginMonoUs':round(started*1000000),'admission':admission,'controllerResult':result,'frames':frames,'final':final,'dockerExit':dockerExit,'dockerOOMKilled':c2['State']['OOMKilled'],'hostFailure':runFailure,'harnessStop':harnessStop,'listenerPid':listenerPid,'elapsedSeconds':time.monotonic()-started}
+if DIAGNOSTIC:receipt['prechatReport']=prechatResult
 receipt['kernelEvidence']={'status':'not-requested'}
 if any(snapshot[g][e].get(k,0)>0 for snapshot in [*frames,*([final] if final else [])] for g in ('outer','service') for e in ('events','eventsLocal') for k in ('oom','oom_kill','oom_group_kill')):
  try:

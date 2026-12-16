@@ -13,11 +13,13 @@ import threading
 import uuid
 
 from evaluate import evaluate
+from prechat_report import evaluate_prechat, terminate_into_cleanup
 
 SOURCE = Path(__file__).resolve().parent
 REPOSITORY = SOURCE.parents[2]
-assert len(sys.argv) == 3
-artifact, output = map(Path, sys.argv[1:])
+DIAGNOSTIC = sys.argv[3:] == ["--prechat-report"]
+assert len(sys.argv) == (4 if DIAGNOSTIC else 3)
+artifact, output = map(Path, sys.argv[1:3])
 assert artifact.is_absolute() and artifact.is_file()
 assert output.is_absolute() and not output.exists()
 output.mkdir(mode=0o755)
@@ -89,6 +91,9 @@ def run_child(args, seconds, cpu=None):
     return child.returncode
 
 
+if DIAGNOSTIC:
+    signal.signal(signal.SIGTERM, terminate_into_cleanup)
+
 try:
     assert platform.system() == 'Linux' and platform.machine() in ('aarch64', 'arm64')
     assert os.geteuid() == 0 and Path('/sys/fs/cgroup/cgroup.controllers').is_file()
@@ -98,7 +103,8 @@ try:
     assert shutil.disk_usage(output).free > 8 * 2**30
     memory = dict(line.split(':', 1) for line in Path('/proc/meminfo').read_text().splitlines())
     assert int(memory['MemAvailable'].split()[0]) * 1024 > 2 * 2**30
-    work = Path(tempfile.mkdtemp(prefix='arm64-package-first-turn-', dir=output.parent))
+    work = Path(tempfile.mkdtemp(prefix='arm64-package-first-turn-',
+                                 dir=REPOSITORY if DIAGNOSTIC else output.parent))
     config = work / 'docker-config'
     config.mkdir(mode=0o700)
     environment = {'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'DOCKER_CONFIG': str(config)}
@@ -126,29 +132,43 @@ try:
     packet.chmod(0o777)
     (packet / 'proof').mkdir(mode=0o777)
     (packet / 'proof').chmod(0o777)
+    if DIAGNOSTIC:
+        private = work / 'native-report'
+        private.mkdir(mode=0o700)
+        os.chown(private, 1000, 1000)
     phase = 'fixture-build'
     name = 'arm64-package-prepare-' + owner
     containers.append(name)
-    invoke(['docker', 'run', '--rm', '--pull=never', '--name', name, '--label', 'openclaw.arm-cost=' + owner,
+    prepare_args = ['docker', 'run', '--rm', '--pull=never', '--name', name, '--label', 'openclaw.arm-cost=' + owner,
             '--network=none', '--read-only', '--no-healthcheck', '--cap-drop=ALL', '--security-opt=no-new-privileges',
             '--cpus=1', '--cpuset-cpus=' + str(cpu), '--memory=1g', '--memory-swap=1g', '--pids-limit=128',
             '--user=1000:1000', '--tmpfs', '/tmp:rw,nosuid,nodev,size=1g,mode=1777',
             '--mount', 'type=bind,src=' + str(REPOSITORY) + ',dst=/source,readonly',
             '--mount', 'type=bind,src=' + str(packet) + ',dst=/out', image_id,
-            'node', '/source/scripts/fixtures/arm64-package-first-turn/prepare.mjs', '/out'], 120)
+            'node', '/source/scripts/fixtures/arm64-package-first-turn/prepare.mjs', '/out']
+    if DIAGNOSTIC:
+        probe_name = 'arm64-report-probe-' + owner
+        containers.append(probe_name)
+        probe_args = prepare_args[:prepare_args.index(image_id) + 1]
+        probe_args[probe_args.index(name)] = probe_name
+        probe_args += ['python3', '-B', '/source/scripts/fixtures/arm64-package-first-turn/report_probe.py', 'node', '/tmp']
+        report['nativeReportProbe'] = json.loads(invoke(probe_args, 30).stdout)
+        assert report['nativeReportProbe']['pidfd'] is True
+        prepare_args.append('--prechat-report')
+    invoke(prepare_args, 120)
     report['preparation'] = json.loads((packet / 'preparation.json').read_text())
     (packet / 'owner.json').write_text(json.dumps({'owner': owner, 'source': expected['commit']}))
     (packet / 'runtime-build.json').write_text(json.dumps({'tag': tag, 'image': image_id}))
     containers.append('arm-strict-' + owner[:8] + '-' + packet.name)
     phase = 'measurement'
-    host_exit = run_child(['python3', '-B', str(SOURCE / 'host.py'), str(packet), owner, 'default-ui', str(cpu)], 360, cpu)
+    host_exit = run_child(['python3', '-B', str(SOURCE / 'host.py'), str(packet), owner, 'default-ui', str(cpu)] + (['--prechat-report'] if DIAGNOSTIC else []), 360, cpu)
     result_path = packet / 'arm-picker-default-ui-result.json'
     assert result_path.stat().st_size < 16 * 2**20
     receipt = json.loads(result_path.read_text())
-    report['evaluation'] = evaluate(receipt)
+    report['evaluation'] = evaluate_prechat(receipt) if DIAGNOSTIC else evaluate(receipt)
     report['hostExit'] = host_exit
     report['receipt'] = receipt
-    status = 0 if host_exit == 0 and report['evaluation']['syntheticPass'] else 1
+    status = 0 if host_exit == 0 and report['evaluation']['diagnosticPass' if DIAGNOSTIC else 'syntheticPass'] else 1
     phase = 'complete'
 except BaseException as error:
     report['errorClass'] = type(error).__name__
@@ -178,6 +198,16 @@ finally:
                 invoke(['docker', 'image', 'rm', tag], 30)
             except BaseException:
                 cleanup = False
+    # Delete the raw-only path even when native container cleanup fails. A writer
+    # that still holds the unlinked inode cannot expose it through the artifact path.
+    if DIAGNOSTIC and work is not None:
+        raw = work / 'native-report' / 'gateway.json'
+        try:
+            raw.unlink(missing_ok=True)
+            report['rawReportRemoved'] = not raw.exists()
+        except OSError:
+            report['rawReportRemoved'] = False
+            cleanup = False
     if work is not None and cleanup:
         shutil.rmtree(work)
     report['phase'] = phase

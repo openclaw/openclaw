@@ -2301,8 +2301,8 @@ jobs:
       target_sha: ${{ needs.resolve_target.outputs.tested_sha }}
 
   arm64_package_first_turn:
-    name: Synthetic installed-package first turn (ARM64)
-    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/arm64-package-four-fixes-20261216' && github.run_attempt == 1 && inputs.mode == 'arm64-package-first-turn' && inputs.target_ref == github.sha && inputs.live_openai_candidate != true && inputs.publish_reports != true }}
+    name: Synthetic pre-chat native report (ARM64)
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/arm64-prechat-report-20261217' && github.run_attempt == 1 && inputs.mode == 'arm64-package-first-turn' && inputs.target_ref == github.sha && inputs.live_openai_candidate != true && inputs.publish_reports != true }}
     permissions:
       contents: read
       actions: read
@@ -2335,16 +2335,17 @@ jobs:
           repository: openclaw/openclaw
           merge-multiple: true
           path: .artifacts/arm64-package-input
-      - name: Measure one synthetic cold turn
+      - name: Capture one synthetic pre-chat report
         shell: bash
         run: |
           set -euo pipefail
           python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/evaluate_test.py"
           python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/observer_test.py"
+          python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/prechat_report_test.py" "$RUNNER_TEMP"
           sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/run.py" \
             "$GITHUB_WORKSPACE/.artifacts/arm64-package-input/openclaw-current.tgz" \
-            "$GITHUB_WORKSPACE/.artifacts/arm64-package-first-turn"
+            "$GITHUB_WORKSPACE/.artifacts/arm64-package-first-turn" --prechat-report
       - name: Retain sanitized measurement
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

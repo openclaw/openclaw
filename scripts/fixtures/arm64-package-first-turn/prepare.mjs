@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../../..");
 const output = process.argv[2];
+const diagnostic = process.argv[3] === "--prechat-report";
+assert(process.argv.length === (diagnostic ? 4 : 3));
 assert.equal(output, "/out");
 const candidate = JSON.parse(fs.readFileSync(path.join(here, "candidate.json"), "utf8"));
 const packageRoot = "/opt/consumer/lib/node_modules/openclaw";
@@ -101,6 +103,7 @@ for (const [name, value] of Object.entries({
   "phase-overlay.json": [],
 }))
   fs.writeFileSync(path.join(proof, name), JSON.stringify(value) + "\n");
+if (diagnostic) fs.writeFileSync(path.join(proof, "prechat-report.json"), '{"schema":1}\n');
 const manifest = Object.fromEntries(
   fs
     .readdirSync(proof)
