@@ -408,3 +408,12 @@ export function resolveOpenAICompletionsCompat(
       defaults.requiresNonEmptyUserOrAssistantMessage,
   };
 }
+
+export function clearOpenAICompletionsToolFields(payload: Record<string, unknown>): void {
+  delete payload.tools;
+  delete payload.tool_choice;
+  delete payload.parallel_tool_calls;
+  delete payload.tool_stream;
+  delete payload.functions;
+  delete payload.function_call;
+}
