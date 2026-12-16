@@ -14,6 +14,7 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../../../../src/state/openclaw-agent-db.js";
+import { readOpenClawAgentIntegrityVerification } from "../../../../src/state/openclaw-quarantine-store.js";
 import { tableExists } from "../../../../src/state/openclaw-state-db-schema-helpers.js";
 import { withOpenClawTestState } from "../../../../src/test-utils/openclaw-test-state.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -38,6 +39,27 @@ function pauseDirectoryDiscovery(sessionsDir: string) {
 }
 
 describe("listSessionTranscriptCorpusEntriesForAgent", () => {
+  it("reads content revisions without consuming a clean receipt in the inventory worker", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:inventory", storePath },
+        { sessionId: "inventory", updatedAt: 1 },
+      );
+      const { path: pathname } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+      await closeOpenClawAgentDatabasesAsync(state.stateDir);
+      const receipt = () => readOpenClawAgentIntegrityVerification(pathname, state.env);
+      const before = receipt();
+      expect(before?.clean_close).toBe(1);
+      // Do not turn off revisions here. The summary read alone never took a writer lease.
+      const entries = await listSessionTranscriptCorpusEntriesForAgent("main", { readOnly: true });
+      expect(entries.find((entry) => entry.sessionId === "inventory")?.contentRevision).toMatch(
+        /^sqlite:/,
+      );
+      expect(receipt()).toEqual(before);
+    });
+  });
+
   it.each([
     { includeContentRevision: true, archiveTablePresent: true, readOnly: false },
     { includeContentRevision: false, archiveTablePresent: true, readOnly: false },

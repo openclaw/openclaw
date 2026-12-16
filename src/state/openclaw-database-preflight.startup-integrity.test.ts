@@ -18,6 +18,7 @@ import {
   readOpenClawAgentIntegrityVerification,
 } from "./openclaw-quarantine-store.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db.js";
+import { resolveQuarantineStorePath } from "./openclaw-state-db.paths.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -26,37 +27,59 @@ afterEach(() => {
   closeOpenClawStateDatabaseForTest();
 });
 
-it("reuses a clean closed-WAL receipt without copying the agent database", async () => {
-  const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-clean-startup-") };
-  const { path: agentPath } = openOpenClawAgentDatabase({ agentId: "main", env });
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  expect(readOpenClawAgentIntegrityVerification(agentPath, env)?.clean_close).toBe(1);
-  expect(fs.existsSync(`${agentPath}-wal`)).toBe(false);
-  expect(fs.existsSync(`${agentPath}-shm`)).toBe(false);
-  const before = fs.readFileSync(agentPath);
-  const prepare = snapshots.prepareSqliteReadOnlyLocation;
-  vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation((pathname, options) => {
-    if (pathname === agentPath) {
-      throw new Error("No space for a full agent database snapshot");
+it.each([false, true])(
+  "reuses a clean closed-WAL receipt without a copy (legacy device: %s)",
+  async (legacy) => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-clean-startup-") };
+    const { path: agentPath } = openOpenClawAgentDatabase({ agentId: "main", env });
+    closeOpenClawAgentDatabasesForTest();
+    closeOpenClawStateDatabaseForTest();
+    expect(readOpenClawAgentIntegrityVerification(agentPath, env)?.clean_close).toBe(1);
+    expect(fs.existsSync(`${agentPath}-wal`)).toBe(false);
+    expect(fs.existsSync(`${agentPath}-shm`)).toBe(false);
+    if (legacy) {
+      const store = new (requireNodeSqlite().DatabaseSync)(resolveQuarantineStorePath(env));
+      try {
+        // A previously installed gateway only recorded the local device number.
+        store
+          .prepare("UPDATE agent_integrity_verifications SET dev=?")
+          .run(String(fs.statSync(agentPath, { bigint: true }).dev));
+      } finally {
+        store.close();
+      }
     }
-    return prepare(pathname, options);
-  });
-  const onAgentInspection = vi.fn();
-  await expect(
-    assertOpenClawDatabasesReady({
-      env,
-      operation: "gateway-startup",
-      config: {},
-      onAgentInspection,
-    }),
-  ).resolves.toBeUndefined();
-  expect(onAgentInspection).toHaveBeenLastCalledWith(
-    expect.objectContaining({ schemaSnapshotCount: 0 }),
-  );
-  expect(fs.readFileSync(agentPath)).toEqual(before);
-  expect(readOpenClawAgentIntegrityVerification(agentPath, env)?.clean_close).toBe(1);
-});
+    const verifiedAt = readOpenClawAgentIntegrityVerification(agentPath, env)?.verified_at;
+    const before = fs.readFileSync(agentPath);
+    const prepare = snapshots.prepareSqliteReadOnlyLocation;
+    vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation((pathname, options) => {
+      if (pathname === agentPath) {
+        throw new Error("No space for a full agent database snapshot");
+      }
+      return prepare(pathname, options);
+    });
+    const onAgentInspection = vi.fn();
+    await expect(
+      assertOpenClawDatabasesReady({
+        env,
+        operation: "gateway-startup",
+        config: {},
+        onAgentInspection,
+      }),
+    ).resolves.toBeUndefined();
+    expect(onAgentInspection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ schemaSnapshotCount: 0 }),
+    );
+    expect(fs.readFileSync(agentPath)).toEqual(before);
+    expect(readOpenClawAgentIntegrityVerification(agentPath, env)?.clean_close).toBe(1);
+    openOpenClawAgentDatabase({ agentId: "main", env });
+    closeOpenClawAgentDatabasesForTest();
+    expect(readOpenClawAgentIntegrityVerification(agentPath, env)).toMatchObject({
+      clean_close: 1,
+      verified_at: verifiedAt,
+      dev: String(fs.statSync(agentPath, { bigint: true }).dev),
+    });
+  },
+);
 
 it.each(["DELETE", "WAL", "closed WAL"])(
   "freshly checks startup integrity off the main thread and preserves %s source artifacts",
