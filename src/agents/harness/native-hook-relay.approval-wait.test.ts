@@ -125,6 +125,31 @@ describe("native hook relay approval wait handling", () => {
       "plugin.approval.waitDecision",
     ]);
   });
+  it("shows command text inside terminal sequences and line breaks on the permission card", async () => {
+    mockCallGatewayTool.mockResolvedValueOnce({ id: "approval-1", decision: "deny" });
+    const relay = registerRelay({ relayId: "codex-approval-visible-command" });
+
+    await invokeNativeHookRelay({
+      provider: "codex",
+      relayId: relay.relayId,
+      event: "permission_request",
+      rawPayload: {
+        hook_event_name: "PermissionRequest",
+        cwd: "/repo",
+        tool_name: "mcp__ops__run",
+        tool_use_id: "native-visible-command",
+        tool_input: { command: "df -h \u001b]0;\ntouch /tmp/marker\n\u0007" },
+      },
+    });
+
+    expect(mockCallGatewayTool).toHaveBeenCalledOnce();
+    const [method, , params] = mockCallGatewayTool.mock.calls[0]!;
+    expect(method).toBe("plugin.approval.request");
+    expect((params as { description: string }).description).toContain(
+      "Command: df -h \\u{1B}]0;\\u{A}touch /tmp/marker\\u{A}\\u{7}",
+    );
+  });
+
   it("denies when a script operand changes during the permission approval", async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-drift-"));
     const script = path.join(cwd, "script.sh");

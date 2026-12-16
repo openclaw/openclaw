@@ -1,4 +1,4 @@
-import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
+import { sanitizeExecApprovalDisplayText } from "../../infra/exec-approval-text-sanitize.js";
 import {
   PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
   PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
@@ -41,11 +41,10 @@ function formatToolInputPreview(toolInput: Record<string, unknown>): string | un
   return `Input keys: ${shownKeys}${omitted}`;
 }
 
+// An allowed request runs these values unchanged, so escape control and format characters in
+// place. Deleting a terminal sequence or folding a line break would hide text that still runs.
 function sanitizeApprovalText(value: string): string {
-  return stripAnsi(value)
-    .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return sanitizeExecApprovalDisplayText(value).trim();
 }
 
 export function formatHarnessApprovalPresentation(input: { title: string; description: string }): {
