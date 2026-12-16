@@ -1,4 +1,4 @@
-import { constants, existsSync } from "node:fs";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,6 +81,7 @@ type InstallationObserver = {
   onReplacement: (fact: GatewayInstallationReplacement) => void;
   replacement?: GatewayInstallationReplacement;
   check?: Promise<boolean>;
+  settle?: Promise<void>;
   readiness?: PreparedReadinessChecker;
   legacyTrial?: LegacyTrial;
   legacyTrialChecked?: boolean;
@@ -283,11 +284,42 @@ async function isPackageLifecyclePending(root: string): Promise<boolean> {
   return false;
 }
 
-function isPackageLifecyclePendingSync(root: string | null): boolean {
-  if (!root) {
+async function readInstalledIdentity(root: string): Promise<InstallationIdentity | undefined> {
+  const metadata = asNullableRecord(
+    await readInstallationMetadata(path.join(root, "dist", "build-info.json")),
+  );
+  const version = normalizeNullableString(metadata?.version);
+  const buildId = normalizeNullableString(metadata?.buildId);
+  if (!version || version.length > 96 || !buildId || buildId.length > 96) {
+    return undefined;
+  }
+  return { version, buildId };
+}
+
+async function isInstallationManifestPresent(root: string): Promise<boolean> {
+  try {
+    await fs.access(path.join(root, "package.json"));
+    return true;
+  } catch {
     return false;
   }
-  return PACKAGE_LIFECYCLE_MARKERS.some((marker) => existsSync(path.join(root, marker)));
+}
+
+function settleMissingChunkReplacement(observer: InstallationObserver): void {
+  const root = observer.installationRoot ?? observer.root;
+  if (!root || observer.replacement || observer.settle) {
+    return;
+  }
+  observer.settle = (async () => {
+    if (!(await isInstallationManifestPresent(root)) || (await isPackageLifecyclePending(root))) {
+      return;
+    }
+    recordReplacement(observer, await readInstalledIdentity(root));
+  })()
+    .catch(() => {})
+    .finally(() => {
+      observer.settle = undefined;
+    });
 }
 
 export async function checkGatewayInstallationReplacement(): Promise<boolean> {
@@ -308,21 +340,19 @@ export async function checkGatewayInstallationReplacement(): Promise<boolean> {
   if (observer.check) {
     return observer.check;
   }
-  observer.check = readInstallationMetadata(path.join(root, "dist", "build-info.json"))
-    .then(async (value) => {
-      const metadata = asNullableRecord(value);
-      const version = normalizeNullableString(metadata?.version);
-      const buildId = normalizeNullableString(metadata?.buildId);
-      if (!version || version.length > 96 || !buildId || buildId.length > 96) {
+  observer.check = readInstalledIdentity(root)
+    .then(async (onDisk) => {
+      if (!onDisk) {
         return false;
       }
-      const replaced = version !== observer.running.version || buildId !== observer.running.buildId;
+      const replaced =
+        onDisk.version !== observer.running.version || onDisk.buildId !== observer.running.buildId;
       if (
         replaced &&
         !(await isPackageLifecyclePending(root)) &&
         !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey)))
       ) {
-        recordReplacement(observer, { version, buildId });
+        recordReplacement(observer, onDisk);
       }
       return replaced;
     })
@@ -373,8 +403,8 @@ export function classifyGatewayStaleInstall(error: unknown): {
   if (!missingRuntime) {
     return null;
   }
-  if (observer && !isPackageLifecyclePendingSync(observer.installationRoot ?? observer.root)) {
-    recordReplacement(observer);
+  if (observer) {
+    settleMissingChunkReplacement(observer);
   }
   const restartCommand = formatCliCommand("openclaw gateway restart");
   return {

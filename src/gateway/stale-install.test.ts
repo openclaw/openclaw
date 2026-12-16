@@ -51,6 +51,15 @@ async function writeIdentity(version = "2026.9.5", buildId = "build-after"): Pro
   );
 }
 
+const settleObservation = () =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 50);
+  });
+
+async function writeManifest(): Promise<void> {
+  await fs.writeFile(path.join(fixture.root, "package.json"), JSON.stringify({ name: "openclaw" }));
+}
+
 function registerReplacement() {
   const handoff = vi.fn();
   dispose = owner.registerGatewayInstallationReplacementHandler(handoff);
@@ -456,34 +465,83 @@ describe("running installation replacement", () => {
     const handoff = registerReplacement();
     const marker = path.join(fixture.root, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH);
     await fs.writeFile(marker, "");
+    await writeManifest();
+    await writeIdentity();
     const missing = missingChunk("dist/runtime.js");
     expect(owner.classifyGatewayStaleInstall(missing)?.error.details).toMatchObject({
       code: "STALE_INSTALL",
     });
+    await settleObservation();
     expectPending(handoff);
     await fs.rm(marker);
     expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
-    expect(handoff).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+    expect(owner.getGatewayInstallationReplacement()).toMatchObject({
+      onDisk: { version: "2026.9.5", buildId: "build-after" },
+    });
   });
 
-  it("reports missing runtime chunks without taking over a held suspension", () => {
+  it("answers a missing chunk without restarting while the replaced package has no manifest yet", async () => {
+    const handoff = registerReplacement();
+    const missing = missingChunk("dist/runtime.js");
+    expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
+    await settleObservation();
+    expectPending(handoff);
+    await writeManifest();
+    expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
+    await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  });
+
+  it("does not read the installation filesystem synchronously for a missing chunk", async () => {
+    const handoff = registerReplacement();
+    await writeManifest();
+    const counts: Record<string, number> = {};
+    const restore: Array<() => void> = [];
+    try {
+      for (const key of Object.keys(syncFs).filter(
+        (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
+      )) {
+        const descriptor = Object.getOwnPropertyDescriptor(syncFs, key)!;
+        Object.defineProperty(syncFs, key, {
+          ...descriptor,
+          value: new Proxy(descriptor.value, {
+            apply(fn, receiver, args) {
+              counts[key] = (counts[key] ?? 0) + 1;
+              return Reflect.apply(fn, receiver, args);
+            },
+          }),
+        });
+        restore.push(() => Object.defineProperty(syncFs, key, descriptor));
+      }
+      expect(owner.classifyGatewayStaleInstall(missingChunk("dist/runtime.js"))).not.toBeNull();
+    } finally {
+      restore.toReversed().forEach((undo) => undo());
+    }
+    expect(counts).toEqual({});
+    await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  });
+
+  it("reports missing runtime chunks without taking over a held suspension", async () => {
     const restart = registerReplacement();
+    await writeManifest();
     const suspension = tryBeginGatewaySuspendAdmission(vi.fn());
     expect(suspension?.drain()).toBe(true);
     const missing = missingChunk("dist/runtime.js");
     expect(owner.classifyGatewayStaleInstall(missing)?.error.details).toMatchObject({
       code: "STALE_INSTALL",
     });
+    await settleObservation();
     expectPending(restart);
     expect(suspension?.release()).toBe(true);
     expect(owner.classifyGatewayStaleInstall(missing)).not.toBeNull();
-    expect(restart).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
   });
 
   it.each(["ENOENT", "ERR_MODULE_NOT_FOUND"])(
     "uses the same handoff for a missing own chunk (%s), excluding dependencies and data",
-    (code) => {
+    async (code) => {
       const handoff = registerReplacement();
+      await writeManifest();
       const missing = (relative: string) => missingChunk(relative, code);
       expect(owner.classifyGatewayStaleInstall(missing("dist/data.json"))).toBeNull();
       expect(owner.classifyGatewayStaleInstall(missing("node_modules/other/index.js"))).toBeNull();
@@ -494,7 +552,7 @@ describe("running installation replacement", () => {
         ),
       ).not.toBeNull();
       owner.classifyGatewayStaleInstall(missing("dist/cron-old.js"));
-      expect(handoff).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
     },
   );
 });
