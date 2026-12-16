@@ -9,7 +9,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { ShortTermRecallStore } from "../../extensions/memory-core/src/short-term-promotion-types.js";
 import { createPluginManifestRecordFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
@@ -185,8 +185,7 @@ await nextTurn();
 observer.disconnect();
 let allocatedBytes: number | undefined;
 if (values.mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(
