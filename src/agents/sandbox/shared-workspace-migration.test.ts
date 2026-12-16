@@ -1276,57 +1276,6 @@ it.each([
   },
 );
 
-it.each([
-  { gatewayWritable: false, runtimeWritable: false, bind: undefined, retained: true },
-  { gatewayWritable: false, runtimeWritable: true, bind: undefined, retained: false },
-  { gatewayWritable: true, runtimeWritable: true, bind: "ro", retained: false },
-  { gatewayWritable: false, runtimeWritable: true, bind: "rw", retained: true },
-] as const)("enforces translated subtree permissions (%j)", async (permissions) => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  const layout = resolveSandboxWorkspaceLayoutPaths({
-    cfg: resolveSandboxConfigForAgent(config, "private"),
-    rawSessionKey: "agent:private:main",
-    agentId: "private",
-    workspaceDir: agentWorkspace,
-  });
-  const subtree = path.join(layout.workspaceDir, "project");
-  await fs.mkdir(subtree, { recursive: true });
-  const translated = path.posix.join(
-    "/daemon-data",
-    path.relative(state.root, layout.workspaceDir).split(path.sep).join("/"),
-  );
-  await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: layout.workspaceDir });
-  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
-    {
-      type: "bind",
-      source: "/daemon-project",
-      destination: subtree,
-      writable: permissions.gatewayWritable,
-    },
-  ]);
-  if (permissions.bind) {
-    config.agents!.defaults!.sandbox!.docker = {
-      binds: [`/daemon-project:/workspace/project:${permissions.bind}`],
-    };
-  }
-  mounts = [
-    { Type: "bind", Source: translated, Destination: "/workspace", RW: true },
-    {
-      Type: "bind",
-      Source: "/daemon-project",
-      Destination: "/workspace/project",
-      RW: permissions.runtimeWritable,
-    },
-  ];
-  expect((await prepare())?.workspaceDir).toBe(layout.workspaceDir);
-  expect(legacyExists).toBe(permissions.retained);
-  expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(
-    permissions.retained ? 0 : 1,
-  );
-});
-
 it("reopens its own legacy workspace with protected skills and unrelated support mounts", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();

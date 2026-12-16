@@ -345,12 +345,10 @@ export async function assertLegacySharedWorkspaceRetired(
         }
       }
       const runtimeSource = (source: string) => getSandboxHostPathPolicyKey(source);
-      const verifiedRuntimeSource = (
-        source: string,
-      ): { source: string; writable: boolean } | undefined => {
+      const verifiedRuntimeSource = (source: string): string | undefined => {
         const sourceKey = runtimeSource(source);
         if (!namespace) {
-          return { source: sourceKey, writable: true };
+          return sourceKey;
         }
         for (const mount of namespace
           .filter(
@@ -366,7 +364,7 @@ export async function assertLegacySharedWorkspaceRetired(
           }
           const canonicalPath = resolveSandboxHostPathViaExistingAncestor(gatewayPath);
           if (daemonSource(canonicalPath) === sourceKey) {
-            return { source: sourceKey, writable: gatewayMount(canonicalPath)?.writable === true };
+            return sourceKey;
           }
         }
         return undefined;
@@ -537,15 +535,7 @@ export async function assertLegacySharedWorkspaceRetired(
           if (
             ownsRequestedWorkspace &&
             verifiedSource !== undefined &&
-            sources.some((candidate) => isPathInside(candidate, verifiedSource.source)) &&
-            (!mount.writable ||
-              (verifiedSource.writable &&
-                params.cfg.workspaceAccess !== "ro" &&
-                !intentionalSources.some(
-                  (intentional) =>
-                    intentional.destination === path.posix.normalize(mount.destination) &&
-                    intentional.readOnly,
-                )))
+            sources.some((candidate) => isPathInside(candidate, verifiedSource))
           ) {
             return false;
           }
@@ -559,7 +549,7 @@ export async function assertLegacySharedWorkspaceRetired(
           ) {
             return false;
           }
-          const comparisonSource = verifiedSource?.source ?? sourceKey;
+          const comparisonSource = verifiedSource ?? sourceKey;
           const mountOverlaps = sources.some(
             (candidate) =>
               isPathInside(comparisonSource, candidate) ||

@@ -435,6 +435,29 @@ it("distinguishes a mount-table timeout from an unrelated command abort", async 
 });
 
 describe("retained mount identity", () => {
+  it("checks the full read-only projection despite writable Gateway aliases", async () => {
+    fs.mkdirSync(path.join(root, "empty/project/subdir"), { recursive: true });
+    fs.mkdirSync(path.join(root, "writable-alias"));
+    const namespace = await resolveDockerSourceNamespace(engine);
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      ...namespace!,
+      namespaceBind("/host/state/empty/project", path.join(root, "empty/project"), false),
+      namespaceBind("/host/state/empty/project/subdir", path.join(root, "writable-alias")),
+    ]);
+    const primary = bind("/host/state/empty", "/workspace");
+    const overlay = bind("/host/state/empty/project", "/workspace/project", false);
+    const writable = bind("/host/state/empty/project/subdir", "/workspace/project/subdir");
+    const plan = await prepareEmpty();
+    await expectMounts(plan, [primary, overlay]);
+    await expectMounts(plan, [primary], null, false);
+    await expectMounts(plan, [primary, { ...overlay, RW: true }], null, false);
+    await expectMounts(plan, [primary, overlay, writable], null, false);
+    const explicit = await prepareEmpty({
+      binds: ["/host/state/empty/project/subdir:/workspace/project/subdir:rw"],
+    });
+    await expectMounts(explicit, [primary, overlay, writable]);
+  });
+
   it.runIf(process.platform !== "win32").each(["/host/a\\b", "/host/a/b"])(
     "compares literal POSIX source bytes for retained %s",
     async (source) => {
