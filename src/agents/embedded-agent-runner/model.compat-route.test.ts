@@ -750,28 +750,28 @@ describe("model route compatibility", () => {
     const endpoint = "https://example.openai.azure.com/openai/v1";
     let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
     for (const baseUrl of [undefined, endpoint, undefined]) {
-      const providerConfig = baseUrl ? { baseUrl, models: [] } : undefined;
-      const cfg: OpenClawConfig = providerConfig
-        ? { models: { providers: { [alias]: providerConfig } } }
+      const aliasConfig = baseUrl ? { baseUrl, models: [] } : undefined;
+      const cfg: OpenClawConfig = aliasConfig
+        ? { models: { providers: { [alias]: aliasConfig } } }
         : {};
       const manifestAlias = resolveManifestModelCatalogProviderAliasMetadata({
         provider: alias,
         modelId,
         cfg,
       });
-      const { provider } = manifestAlias;
+      const providerId = manifestAlias.provider;
       const discoveredModel = createBundledStaticCatalogModelResolver({
         cfg,
         includeRuntimeDiscovery: true,
-      })({ provider, modelId });
+      })({ provider: providerId, modelId });
       assert(discoveredModel);
       const row = applyConfiguredProviderOverrides({
-        provider,
+        provider: providerId,
         modelId,
         discoveredModel,
         manifestAlias,
         cfg,
-        providerConfig,
+        providerConfig: aliasConfig,
       });
       assert(row);
       expect(row).toMatchObject({
@@ -781,13 +781,13 @@ describe("model route compatibility", () => {
         baseUrl: baseUrl ?? "https://api.openai.com/v1",
       });
       const selected = prepareCandidateModelProfile({
-        provider,
+        provider: providerId,
         modelId,
         wireModelId: row.id,
         selectedModel: row,
         modelParams: row.params,
         runtime: "openclaw",
-        policy: resolveProviderModelProfilePolicy({ provider }),
+        policy: resolveProviderModelProfilePolicy({ provider: providerId }),
         previous,
       });
       expect(selected).not.toBe(previous);
@@ -808,13 +808,16 @@ describe("model route compatibility", () => {
       api: "openai-responses",
       baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/openai",
     } as const;
-    const catalogModel = makeProviderModelFixture({
-      provider: providerId,
-      id,
-      ...route,
-      reasoning: true,
-      thinkingLevelMap: { high: "medium" },
-    });
+    const catalogModel = {
+      ...makeProviderModelFixture({
+        provider: providerId,
+        id,
+        ...route,
+        reasoning: true,
+        thinkingLevelMap: { high: "medium" },
+      }),
+      contextWindow: 16_000,
+    };
     const metadataSnapshot = createPluginMetadataSnapshotFixture();
 
     for (const [baseUrl, mapped, effort] of [
