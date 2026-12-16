@@ -51,6 +51,11 @@ const talk = [
   "extensions/studio/model-profiles/talk.yml",
   { provider: "speaker", task: "realtime", classId: "openclaw:talk", mode: "conversation" },
 ] as const satisfies ProfileSource;
+const delegation = [
+  talk[0],
+  talk[1],
+  { ...talk[2], mode: "delegation" },
+] as const satisfies ProfileSource;
 const duplex = [
   talk[0],
   talk[1],
@@ -185,7 +190,13 @@ function generateAudio(
 }
 
 function generateStream(
-  source: typeof talk | typeof stt | typeof inputOnly | typeof batch | typeof commit,
+  source:
+    | typeof talk
+    | typeof delegation
+    | typeof stt
+    | typeof inputOnly
+    | typeof batch
+    | typeof commit,
   settings: Record<string, unknown>,
   options: {
     parent?: Record<string, unknown>;
@@ -567,6 +578,29 @@ it("emits only the selected conversation fields for the manifest voice alias", a
 } as const;`);
 });
 
+it("projects only a leaf-owned delegation voice", async () => {
+  const settings = { mode: "delegation", voice: "juniper" };
+  const outputs = await generateStream(delegation, settings);
+  expect(projectedDefaults(outputs, delegation)).toEqual({ voice: "juniper" });
+  await expect(generateStream(delegation, { mode: "delegation" })).rejects.toThrow(
+    "Missing or invalid delegation voice",
+  );
+  for (const fields of [
+    { mode: "conversation" },
+    { turnDetection },
+    { inputTranscriptionModel: "transcribe-test" },
+  ]) {
+    await expect(generateStream(delegation, { ...settings, ...fields })).rejects.toThrow(
+      "Unsupported audio defaults",
+    );
+  }
+  for (const leaf of [{ mode: settings.mode }, { voice: settings.voice }]) {
+    await expect(generateStream(delegation, leaf, { parent: settings })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
+});
+
 it.each([
   [24000, 24000],
   [8000, 48000],
@@ -640,16 +674,18 @@ it.each([{ turnDetection: null }, { turnDetection: { mode: "none" } }])(
   },
 );
 
-it.each([{ audio: "unknown" }, { inputTranscriptionModel: true }, { interruptResponse: true }])(
-  "rejects unsupported duplex association fields: %j",
-  async (fields) => {
-    const association = { ...duplex[2] };
-    Object.assign(association, fields);
-    await expect(
-      generateStream(duplex, duplexAudio, { inventory: [[duplex[0], duplex[1], association]] }),
-    ).rejects.toThrow("Unsupported realtime audio association");
-  },
-);
+it.each([
+  { audio: "unknown" },
+  { inputTranscriptionModel: true },
+  { createResponse: true },
+  { interruptResponse: true },
+])("rejects unsupported duplex association fields: %j", async (fields) => {
+  const association = { ...duplex[2] };
+  Object.assign(association, fields);
+  await expect(
+    generateStream(duplex, duplexAudio, { inventory: [[duplex[0], duplex[1], association]] }),
+  ).rejects.toThrow("Unsupported realtime audio association");
+});
 
 it("emits endpointing alone for a streaming recognizer that owns its input format", async () => {
   const outputs = await generateStream(stt, endpointing);
@@ -908,6 +944,7 @@ it("validates language and provider formats alongside bounded speech speed", asy
 
 it.each([
   [{ inputTranscriptionModel: true }, { inputTranscriptionModel: "transcribe-test" }],
+  [{ createResponse: true }, { turnDetection: { ...turnDetection, createResponse: false } }],
   [{ interruptResponse: true }, { turnDetection: { ...turnDetection, interruptResponse: false } }],
 ] as const)("requires the conversation leaf to own %j", async (options, field) => {
   const source = [talk[0], talk[1], { ...talk[2], ...options }] as const;

@@ -9,6 +9,7 @@ import type * as ServiceReconciliation from "../daemon/service-reconciliation.js
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import type * as Service from "../daemon/service.js";
 import { resolveGatewayService } from "../daemon/service.js";
+import * as serviceFiles from "../daemon/systemd-service-files.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
 const mocks = vi.hoisted(() => ({
@@ -110,11 +111,16 @@ it("leaves the package entrypoints alone when the named user service starts its 
   await fs.mkdir(path.dirname(unit), { recursive: true });
   await fs.mkdir(root, { recursive: true });
   await fs.writeFile(unit, `[Service]\nExecStart=/runtime/node ${launcher} gateway\n`);
-  mocks.readCommand.mockResolvedValue({
+  const installed = {
     programArguments: ["/runtime/node", launcher, "gateway"],
     sourcePath: unit,
     environment: env,
+  };
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "command",
+    command: installed,
   });
+  mocks.readCommand.mockResolvedValue(installed);
   await attachLauncher({ runningRoot: root, prefix, env, convertService: false });
   await expect(fs.stat(path.join(root, ".openclaw-launcher"))).rejects.toMatchObject({
     code: "ENOENT",

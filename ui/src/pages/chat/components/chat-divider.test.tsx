@@ -29,6 +29,30 @@ it("keeps row-specific provider presentation after the lazy notice icon resolves
   expect(initials()).toEqual(["A", "B"]);
 });
 
+it("shows a handoff's prompt sizes on the line with one plain accessible label", () => {
+  const view = mountSolid(() => (
+    <ChatNotice
+      item={{
+        kind: "notice",
+        key: "handoff",
+        timestamp: 1,
+        text: "",
+        label: "Context handoff workstation/first → workstation/second",
+        modelChange: { from: "workstation/first", to: "workstation/second" },
+        handoffMetric: "256.8k → 23.3k tokens",
+      }}
+    />
+  ));
+  const rule = view.container.querySelector<HTMLElement>(".chat-divider__rule")!;
+  expect(rule.querySelector(".chat-divider__metric")?.textContent).toBe("256.8k → 23.3k tokens");
+  expect(rule.closest("openclaw-tooltip")).toBeNull();
+  expect(rule.hasAttribute("title")).toBe(false);
+  expect(rule.hasAttribute("aria-describedby")).toBe(false);
+  expect(rule.getAttribute("aria-label")).toBe(
+    "Context handoff workstation/first → workstation/second, 256.8k → 23.3k tokens",
+  );
+});
+
 it.each(["queued", "cancelled", "history"] as const)(
   "keeps restart recovery out of %s notices",
   (stage) => {

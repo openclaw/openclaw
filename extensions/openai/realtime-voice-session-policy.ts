@@ -359,6 +359,10 @@ export function normalizeOpenAIRealtimeTools(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+export function resolveOpenAIRealtimeAutoResponse(autoRespondToAudio?: boolean) {
+  return autoRespondToAudio ?? OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.createResponse;
+}
+
 export function resolveOpenAIRealtimeInputInterruption(
   params: {
     autoRespondToAudio?: boolean;
@@ -387,7 +391,8 @@ export function buildOpenAIRealtimeTurnDetectionConfig(params: {
     threshold: params.vadThreshold ?? defaults.threshold,
     prefix_padding_ms: params.prefixPaddingMs ?? defaults.prefixPaddingMs,
     silence_duration_ms: params.silenceDurationMs ?? defaults.silenceDurationMs,
-    create_response: params.createResponse ?? params.autoRespondToAudio ?? true,
+    create_response:
+      params.createResponse ?? resolveOpenAIRealtimeAutoResponse(params.autoRespondToAudio),
     ...(params.includeInterruptResponse
       ? {
           interrupt_response: resolveOpenAIRealtimeInputInterruption(params),

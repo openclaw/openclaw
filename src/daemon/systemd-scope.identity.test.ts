@@ -4,6 +4,7 @@ import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import * as sqlite from "../infra/sqlite-worker-identity.js";
+import * as native from "./exec-file.js";
 import {
   ServiceOwnershipRefusalError,
   SystemdServiceAccountRefusalError,
@@ -12,7 +13,7 @@ import {
 import { withGatewayServiceUpdateAuthority } from "./service-update-authority.js";
 import * as manager from "./systemd-command-query.js";
 import * as systemdExec from "./systemd-exec.js";
-import { nativeExit } from "./systemd-exec.test-support.js";
+import { createSystemdExecFixture, nativeExit } from "./systemd-exec.test-support.js";
 import * as loadedRuntime from "./systemd-loaded-runtime.js";
 import {
   assertNoSystemGatewayOwnership,
@@ -41,6 +42,7 @@ vi.mock("./systemd-service-files.js", async (importOriginal) => {
         : original.readSystemdServiceExecStart(...args),
   };
 });
+const { readSystemdServiceExecStart } = serviceFiles;
 const HOME = "/tmp/openclaw-test-home";
 const systemPath = (name: string) => `/etc/systemd/system/${name}.service`;
 const userPath = (name: string) => `${HOME}/.config/systemd/user/${name}.service`;
@@ -66,6 +68,17 @@ function marker(name: string) {
 }
 
 beforeEach(() => {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
+  vi.spyOn(native, "execFileUtf8").mockImplementation(
+    createSystemdExecFixture(
+      async () => {
+        throw new Error("Unexpected native command during identity discovery");
+      },
+      { useScenarioResponse: false },
+    ),
+  );
   readCommand.refusal = undefined;
   files = [];
   findServices.mockReset().mockResolvedValue([]);
@@ -163,6 +176,12 @@ const selectionCases: SelectionCase[] = [
     ["work", nodeName, nodeName, scope, true, "node"],
   ]),
 ];
+function mockGatewayUnitFile(kind = "gateway") {
+  vi.spyOn(fs, "readFile").mockResolvedValue(
+    `[Service]\nExecStart=/usr/bin/openclaw gateway\nEnvironment=OPENCLAW_SERVICE_KIND=${kind}\n`,
+  );
+}
+
 it.each(selectionCases)(
   "selects only the owned identity: profile=%s override=%s name=%s source=%s found=%s kind=%s",
   async (profile, override, name, source, found, kind) => {
@@ -176,10 +195,8 @@ it.each(selectionCases)(
     if (source === "marker") {
       marker(name);
     }
-    if (kind) {
-      vi.spyOn(fs, "readFile").mockResolvedValue(
-        `[Service]\nEnvironment=OPENCLAW_SERVICE_KIND=${kind}\n`,
-      );
+    if (source !== "aliases") {
+      mockGatewayUnitFile(kind);
     }
     const selected = {
       scope,
@@ -191,6 +208,7 @@ it.each(selectionCases)(
 );
 
 it("keeps a canonical user service independent of an inactive legacy system service", async () => {
+  mockGatewayUnitFile();
   files = [userPath("openclaw-gateway-work"), systemPath("openclaw-work")];
   vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockResolvedValue({
     programArguments: ["/usr/bin/node", import.meta.filename, "gateway"],
@@ -356,6 +374,7 @@ it("keeps the selected user unit but checks its current system name before write
   check.mockResolvedValueOnce();
   systemctl.mockResolvedValueOnce(nativeExit("", "permission denied", 1));
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow("same database");
+  mockGatewayUnitFile();
   for (const selector of [undefined, legacy]) {
     await expect(
       findSystemdGatewayInstallation({ ...env, OPENCLAW_SYSTEMD_UNIT: selector }, ownership),
