@@ -31,6 +31,58 @@ import {
 const fixture = usePreparedModelRuntimeHarness({ label: "catalog-projection-generation" });
 const { mocks } = fixture;
 
+it.each(["merge", "replace"] as const)(
+  "uses the captured registry once during static startup in %s mode",
+  async (mode) => {
+    const config = configuredProvider("custom", {
+      api: "openai-completions",
+      baseUrl: "https://fixture.invalid/v1",
+      models: [configuredModel("legacy", "Configured")],
+    });
+    config.models!.mode = mode;
+    mocks.configuredAgentIds = ["default"];
+    const ambient = createEmptyPluginRegistry();
+    const readers: unknown[] = [];
+    mocks.modelRegistry.getAll.mockImplementation(() => {
+      readers.push(getPluginRuntimeGenerationRegistry());
+      return ["canonical", "captured"].map((id) => ({ id, name: id, provider: "custom" }));
+    });
+    const policy = vi
+      .spyOn(providerPolicy, "resolveDirectBundledProviderPolicySurface")
+      .mockImplementation((provider) =>
+        provider === "custom" && getPluginRuntimeGenerationRegistry() !== ambient
+          ? {
+              normalizeModelCatalogId: ({ modelId }) =>
+                modelId === "legacy" ? "canonical" : modelId,
+            }
+          : null,
+      );
+    try {
+      await withPluginRuntimeGenerationScope(
+        { metadataSnapshot: createPluginMetadataSnapshotFixture(), pluginRegistry: ambient },
+        () =>
+          refreshPreparedModelRuntimeSnapshots(config, {
+            gatewayLifecycle: true,
+            catalogMode: "static",
+          }),
+      );
+    } finally {
+      policy.mockRestore();
+    }
+    const owner = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
+    expect(readers).toHaveLength(mode === "merge" ? 1 : 0);
+    if (mode === "merge") {
+      expect(readers[0]).toBe(owner.pluginRegistry);
+      expect(readers[0]).not.toBe(ambient);
+    }
+    for (const rows of [owner.modelCatalog.entries, owner.modelCatalog.routeVariants]) {
+      expect(rows.filter(({ id }) => id === "legacy" || id === "canonical")).toHaveLength(1);
+      expect(rows.some(({ name }) => name === "Configured")).toBe(true);
+      expect(rows.some(({ id }) => id === "captured")).toBe(mode === "merge");
+    }
+  },
+);
+
 it("retains the prepared plugin generation during deferred catalog normalization", async () => {
   const config = {};
   mocks.configuredAgentIds = ["default"];
