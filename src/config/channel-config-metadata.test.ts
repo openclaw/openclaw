@@ -36,13 +36,22 @@ describe("collectPluginSchemaMetadataCore", () => {
   it.each([false, true])("keeps argv contracts on the selected owner (reverse=%s)", (reverse) => {
     const registry = manifestRegistry(
       { id: "runner", origin: "bundled", configContracts: { argvPaths: ["old.args"] } },
-      { id: "runner", origin: "config", configContracts: { argvPaths: ["workers.*.args"] } },
+      {
+        id: "runner",
+        origin: "config",
+        configContracts: {
+          argvPaths: [{ path: "workers.*.args", normalization: "trim-drop-empty" }],
+        },
+      },
     );
     if (reverse) {
       registry.plugins.reverse();
     }
     expect(collectPluginSchemaMetadataCore(registry)).toMatchObject([
-      { id: "runner", configArgvPaths: ["workers.*.args"] },
+      {
+        id: "runner",
+        configArgvPaths: [{ path: "workers.*.args", normalization: "trim-drop-empty" }],
+      },
     ]);
   });
 

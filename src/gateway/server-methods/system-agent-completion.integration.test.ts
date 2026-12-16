@@ -560,7 +560,7 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
           expect(
             metadataSnapshot.manifestRegistry.plugins.find((plugin) => plugin.id === "codex")
               ?.configContracts?.argvPaths,
-          ).toContain("appServer.args");
+          ).toContainEqual({ path: "appServer.args", normalization: "trim-drop-empty" });
         }
         await metadata.run(async () => {
           const snapshot = await readConfigFileSnapshot();

@@ -278,8 +278,12 @@ export type PluginManifestSecretInputContracts = {
   paths: PluginManifestSecretInputPath[];
 };
 
+export type PluginManifestConfigArgvPath =
+  | string
+  | { path: string; normalization: "trim-drop-empty" };
+
 export type PluginManifestConfigContracts = {
-  argvPaths?: string[];
+  argvPaths?: PluginManifestConfigArgvPath[];
   compatibilityMigrationPaths?: string[];
   compatibilityRuntimePaths?: string[];
   dangerousFlags?: PluginManifestDangerousConfigFlag[];

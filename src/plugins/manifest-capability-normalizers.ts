@@ -25,6 +25,7 @@ import type {
   PluginManifestCapabilityProviderMetadata,
   PluginManifestCapabilityProviderModeConfigSignal,
   PluginManifestCatalog,
+  PluginManifestConfigArgvPath,
   PluginManifestConfigContracts,
   PluginManifestConfigLiteral,
   PluginManifestContracts,
@@ -481,13 +482,25 @@ export function normalizeManifestConfigContracts(
   if (!isRecord(value)) {
     return undefined;
   }
-  const argvPaths = normalizeUniqueTrimmedStringList(value.argvPaths).filter((path) => {
+  const argvPaths: PluginManifestConfigArgvPath[] = [];
+  const seenArgvPaths = new Set<string>();
+  for (const entry of Array.isArray(value.argvPaths) ? value.argvPaths : []) {
+    const record = isRecord(entry) ? entry : undefined;
+    const path = normalizeOptionalString(typeof entry === "string" ? entry : record?.path);
+    if (!path || (typeof entry !== "string" && record?.normalization !== "trim-drop-empty")) {
+      continue;
+    }
     const parts = path.split(".");
-    return (
-      parts.at(-1) === "args" &&
-      parts.every((part) => part.length > 0 && part.trim() === part && !isBlockedObjectKey(part))
-    );
-  });
+    if (
+      parts.at(-1) !== "args" ||
+      parts.some((part) => !part || part.trim() !== part || isBlockedObjectKey(part)) ||
+      seenArgvPaths.has(path)
+    ) {
+      continue;
+    }
+    seenArgvPaths.add(path);
+    argvPaths.push(typeof entry === "string" ? path : { path, normalization: "trim-drop-empty" });
+  }
   const compatibilityMigrationPaths = normalizeTrimmedStringList(value.compatibilityMigrationPaths);
   const compatibilityRuntimePaths = normalizeTrimmedStringList(value.compatibilityRuntimePaths);
   const rawSecretInputs = isRecord(value.secretInputs) ? value.secretInputs : undefined;

@@ -67,7 +67,10 @@ type SystemAgentConfigRedactionMetadata = {
   uiHints: ConfigUiHints;
   sensitiveHintPaths: readonly (readonly string[])[];
   wildcardHintPaths: readonly (readonly string[])[];
-  argvPaths: readonly (readonly string[])[];
+  argvPaths: readonly {
+    path: readonly string[];
+    normalization?: "trim-drop-empty";
+  }[];
   isSecretTargetPath: (path: readonly ConcreteConfigPathSegment[]) => boolean;
   resolvePluginId: (id: string) => string;
   pluginIds: ReadonlySet<string>;
@@ -75,14 +78,16 @@ type SystemAgentConfigRedactionMetadata = {
 };
 
 const SENSITIVE_CONFIG_CONTAINER_KEYS = new Set(["env", "headers"]);
-const CORE_ARGV_PATHS = [
-  ["mcp", "servers", "*", "args"],
-  ["nodeHost", "mcp", "servers", "*", "args"],
-  ["security", "installPolicy", "exec", "args"],
-  ["models", "providers", "*", "localService", "args"],
-  ["tools", "media", "models", "*", "args"],
-  ["tools", "links", "models", "*", "args"],
-] as const;
+const CORE_ARGV_PATHS = (
+  [
+    ["mcp", "servers", "*", "args"],
+    ["nodeHost", "mcp", "servers", "*", "args"],
+    ["security", "installPolicy", "exec", "args"],
+    ["models", "providers", "*", "localService", "args"],
+    ["tools", "media", "models", "*", "args"],
+    ["tools", "links", "models", "*", "args"],
+  ] as const
+).map((path) => ({ path }));
 function collectUiHintPaths(
   uiHints: ConfigUiHints,
   accept: (hint: ConfigUiHint, parts: readonly string[]) => boolean,
@@ -155,9 +160,12 @@ function resolveMetadataConfigRedaction(
     argvPaths: [
       ...CORE_ARGV_PATHS,
       ...plugins.flatMap((plugin) =>
-        (plugin.configArgvPaths ?? []).map((path) =>
-          ["plugins", "entries", plugin.id.trim(), "config"].concat(path.split(".")),
-        ),
+        (plugin.configArgvPaths ?? []).map((entry) => ({
+          path: ["plugins", "entries", plugin.id.trim(), "config"].concat(
+            (typeof entry === "string" ? entry : entry.path).split("."),
+          ),
+          normalization: typeof entry === "string" ? undefined : entry.normalization,
+        })),
       ),
     ],
     isSecretTargetPath: createConfigSecretTargetPathMatcher({
@@ -340,7 +348,7 @@ function contextualArgsConfigPathKind(
   metadata: SystemAgentConfigRedactionMetadata,
 ): "array" | "entry" | undefined {
   const path = resolveConfigMetadataPath(authoredPath, metadata);
-  for (const pattern of metadata.argvPaths) {
+  for (const { path: pattern } of metadata.argvPaths) {
     if (matchesHintPath(pattern, path.slice(0, pattern.length))) {
       return path.length === pattern.length ? "array" : "entry";
     }
@@ -375,18 +383,25 @@ function configArgvTemplateFlagKind(arg: string): "inline" | "separate" | undefi
   return literal.includes("=") ? "inline" : "separate";
 }
 
-function redactConfigArgv(argv: readonly string[]): string[] {
+function redactConfigArgv(
+  argv: readonly string[],
+  path: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): string[] {
+  const trimDropEmpty = metadata.argvPaths.some(
+    (entry) => entry.normalization === "trim-drop-empty" && matchesHintPath(entry.path, path),
+  );
   const redacted = redactSensitiveArgv(argv, "<redacted>");
   const redactNextValue = (index: number) => {
     for (let next = index + 1; next < argv.length; next += 1) {
       redacted[next] = "<redacted>";
-      if (argv[next]?.trim()) {
+      if (!trimDropEmpty || argv[next]?.trim()) {
         break;
       }
     }
   };
   for (const [index, arg] of argv.entries()) {
-    const normalized = arg.trim();
+    const normalized = trimDropEmpty ? arg.trim() : arg;
     if (isSensitiveArgvFlag(normalized)) {
       if (normalized.includes("=")) {
         if (redacted[index] !== "<redacted>") {
@@ -436,7 +451,7 @@ function hasSensitiveConfigValue(
     if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
       return true;
     }
-    if (redactConfigArgv(value).some((entry, index) => entry !== value[index])) {
+    if (redactConfigArgv(value, path, metadata).some((entry, index) => entry !== value[index])) {
       return true;
     }
   }
@@ -647,7 +662,7 @@ export function describeSystemAgentConfigApproval(
       if (classifyConfigPath(parts, metadata) === "url") {
         return "<redacted>";
       }
-      return redactConfigArgv(value).map((entry, index) => {
+      return redactConfigArgv(value, parts, metadata).map((entry, index) => {
         const original = value[index];
         const references =
           original !== undefined && original !== entry

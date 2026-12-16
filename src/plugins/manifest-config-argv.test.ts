@@ -19,6 +19,11 @@ it("loads only well-formed plugin-relative argv contracts", () => {
           "appServer.args",
           "workers.*.args",
           "args",
+          { path: " normalized.args ", normalization: "trim-drop-empty" },
+          { path: "normalized.args", normalization: "trim-drop-empty" },
+          { path: "missing.args" },
+          { path: "unknown.args", normalization: "unknown" },
+          { path: "invalid.command", normalization: "trim-drop-empty" },
           "workers..args",
           "workers. args",
           "workers.*.command",
@@ -32,14 +37,24 @@ it("loads only well-formed plugin-relative argv contracts", () => {
   expect(loadPluginManifest(root)).toMatchObject({
     ok: true,
     manifest: {
-      configContracts: { argvPaths: ["workers.*.args", "appServer.args", "args"] },
+      configContracts: {
+        argvPaths: [
+          "workers.*.args",
+          "appServer.args",
+          "args",
+          { path: "normalized.args", normalization: "trim-drop-empty" },
+        ],
+      },
     },
   });
 });
 
 it.each([
   ["acpx", ["mcpServers.*.args", "agents.*.args"]],
-  ["codex", ["appServer.args", "supervision.endpoints.*.args"]],
+  [
+    "codex",
+    [{ path: "appServer.args", normalization: "trim-drop-empty" }, "supervision.endpoints.*.args"],
+  ],
 ] as const)("loads bundled %s executable contracts", (id, argvPaths) => {
   expect(loadPluginManifest(path.resolve("extensions", id), false)).toMatchObject({
     ok: true,

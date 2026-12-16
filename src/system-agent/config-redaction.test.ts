@@ -77,6 +77,23 @@ describe("configuration approval evidence", () => {
     },
   );
 
+  it.each([
+    "mcp.servers.docs",
+    "nodeHost.mcp.servers.docs",
+    "security.installPolicy.exec",
+    "models.providers.local.localService",
+    "tools.media.models[0]",
+    "tools.links.models[0]",
+  ])("keeps literal flags after an empty credential argument visible at %s", (path) => {
+    const args = ["--token", "", "  ", "--allow-writes"];
+    expect(configSet(path, { command: "/usr/bin/true", args })).toEqual({
+      description: `set config ${path} to ${JSON.stringify({
+        command: "/usr/bin/true",
+        args: ["--token", "<redacted>", "  ", "--allow-writes"],
+      })}`,
+    });
+  });
+
   it.each(["mcp", "nodeHost.mcp"])(
     "declines partial %s argv without bound credential context",
     (root) => {
@@ -215,7 +232,9 @@ describe("configuration approval evidence", () => {
           id: "argv.proof",
           origin: "config",
           configSchema,
-          configContracts: { argvPaths: ["workers.*.args"] },
+          configContracts: {
+            argvPaths: [{ path: "workers.*.args", normalization: "trim-drop-empty" }],
+          },
         },
       ],
     });
@@ -233,6 +252,9 @@ describe("configuration approval evidence", () => {
         const path = 'plugins.entries["argv.proof"].config.workers["with.dots"].args';
         expect(configSet(path, executable.args)).toEqual({
           description: `set config ${path} to ["--token","<redacted>","visible-argument"]\nCurrent command: "/usr/bin/true"`,
+        });
+        expect(configSet(path, ["--token", "", "synthetic-normalized-secret", "visible"])).toEqual({
+          description: `set config ${path} to ["--token","<redacted>","<redacted>","visible"]\nCurrent command: "/usr/bin/true"`,
         });
         const ordinary = 'plugins.entries["argv.proof"].config.ordinary';
         expect(configSet(ordinary, executable)).toEqual({
@@ -346,6 +368,24 @@ describe("configuration approval evidence", () => {
         });
       }
     }));
+
+  it.each([
+    ["acpx", "mcpServers.docs"],
+    ["acpx", "agents.custom"],
+    ["codex", "supervision.endpoints.review"],
+  ])("preserves literal empty arguments for %s %s", (id, relativePath) =>
+    pluginMetadata!.run(() => {
+      const path = `plugins.entries.${id}.config.${relativePath}`;
+      expect(
+        configSet(path, {
+          command: "/usr/bin/true",
+          args: ["--token", "", "--allow-writes"],
+        }),
+      ).toEqual({
+        description: `set config ${path} to {"command":"/usr/bin/true","args":["--token","<redacted>","--allow-writes"]}`,
+      });
+    }),
+  );
 
   it.each(["--token", "  --token  ", "${SYNTHETIC_FLAG:---token}"])(
     "redacts Codex values after blank arguments for %s",

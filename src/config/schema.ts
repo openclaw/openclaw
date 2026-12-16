@@ -1,5 +1,6 @@
 import type {
   PluginConfigUiHint,
+  PluginManifestConfigArgvPath,
   PluginManifestProviderRequest,
 } from "../plugins/manifest-types.js";
 import { escapeRegExp } from "../shared/regexp.js";
@@ -60,7 +61,7 @@ export type PluginUiMetadata = {
   id: string;
   name?: string;
   description?: string;
-  configArgvPaths?: readonly string[];
+  configArgvPaths?: readonly PluginManifestConfigArgvPath[];
   configSecretInputPaths?: readonly string[];
   configGroups?: ConfigUiHint["groups"];
   configUiHints?: Record<string, PluginConfigUiHint>;
