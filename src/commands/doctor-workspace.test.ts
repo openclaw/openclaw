@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createDoctorPrompter, type DoctorPrompter } from "./doctor-prompter.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
@@ -13,6 +14,7 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 import {
   collectWorkspaceBackupTip,
   maybeRepairWorkspaceMemoryHealth,
+  MEMORY_SYSTEM_PROMPT,
   noteWorkspaceMemoryHealth,
   shouldSuggestMemorySystem,
 } from "./doctor-workspace.js";
@@ -366,25 +368,38 @@ describe("root memory repair", () => {
     },
   );
 
-  it("skips the memory-system suggestion when an alternate memory plugin slot is active", async () => {
-    const { collectWorkspaceSuggestionNotes } = await import("./doctor-workspace-suggestions.js");
-    const collect = async (cfg?: Record<string, unknown>) => {
-      const notes: string[] = [];
-      for await (const note of collectWorkspaceSuggestionNotes(tmpDir, { cfg: cfg as never })) {
-        notes.push(note);
-      }
-      return notes;
-    };
-
-    const withoutPlugin = await collect({});
-    expect(withoutPlugin.some((n) => n.includes("Memory system not found"))).toBe(true);
-
-    const withPlugin = await collect({
-      plugins: {
-        slots: { memory: "basic-memory" },
-        entries: { "basic-memory": { enabled: true } },
+  it.each([
+    [
+      "an alternate memory plugin",
+      {
+        plugins: {
+          slots: { memory: "basic-memory" },
+          entries: { "basic-memory": { enabled: true } },
+        },
       },
-    });
-    expect(withPlugin.some((n) => n.includes("Memory system not found"))).toBe(false);
+      false,
+    ],
+    ["memory plugins turned off", { plugins: { slots: { memory: "none" } } }, false],
+    ["memory search turned off", { memory: { search: { enabled: false } } }, false],
+    [
+      "memory search turned off for this agent",
+      { agents: { entries: { helper: { memory: { search: { enabled: false } } } } } },
+      false,
+    ],
+    [
+      "memory search turned off for another agent",
+      { agents: { entries: { other: { memory: { search: { enabled: false } } } } } },
+      true,
+    ],
+  ])("suggests the memory system with %s", async (_label, cfg, expected) => {
+    const { collectWorkspaceSuggestionNotes } = await import("./doctor-workspace-suggestions.js");
+    const notes: string[] = [];
+    for await (const suggestion of collectWorkspaceSuggestionNotes(tmpDir, {
+      cfg: cfg as OpenClawConfig,
+      agentId: "helper",
+    })) {
+      notes.push(suggestion);
+    }
+    expect(notes.includes(MEMORY_SYSTEM_PROMPT)).toBe(expected);
   });
 });

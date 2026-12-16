@@ -11,7 +11,7 @@ import {
   hasAuthProfileStoreSourceForProvider,
   isConfiguredAwsSdkAuthProfileForProvider,
 } from "../agents/auth-profiles.js";
-import { resolveMemorySearchConfig } from "../agents/memory-search.js";
+import { isMemorySearchEnabled, resolveMemorySearchConfig } from "../agents/memory-search.js";
 import {
   resolveApiKeyForProviderCore,
   resolveEnvApiKey,
@@ -102,7 +102,7 @@ function isOpenAICompatibleMemoryProvider(providerId: string, cfg: OpenClawConfi
   return !api && Boolean(normalizeOptionalString(providerConfig.baseUrl));
 }
 
-export function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
+function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
   const plugins = normalizePluginsConfig(cfg.plugins);
   const memorySlot = plugins.slots.memory;
   if (
@@ -119,6 +119,18 @@ export function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean
     return false;
   }
   return entry.enabled === true || entry.config !== undefined;
+}
+
+// The workspace memory-system suggestion applies only while the default memory plugin is the
+// active memory and this agent's memory search is on.
+export function usesWorkspaceMemorySystem(cfg: OpenClawConfig, agentId: string): boolean {
+  if (normalizePluginsConfig(cfg.plugins).slots.memory === null) {
+    return false;
+  }
+  if (hasActiveAlternateMemoryPluginSlot(cfg)) {
+    return false;
+  }
+  return isMemorySearchEnabled(cfg, agentId);
 }
 
 function resolveActiveMemoryConversationRecallSupport(
