@@ -689,13 +689,17 @@ describe("Codex app-server approval bridge", () => {
   });
 
   it("names the command directory only when it differs from the turn directory", async () => {
+    params = createParams({ prepareMutableFileApproval: noMutableFile });
     mockApprovalDecision("plugin:approval-turn-cwd", "allow-once");
     await approve({ command: "rm -rf build", cwd: "/workspace" });
     mockApprovalDecision("plugin:approval-other-cwd", "allow-once");
     await approve({ command: "rm -rf build", cwd: "/srv/billing" });
+    mockApprovalDecision("plugin:approval-spaced-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing  old\u202e\u001b[2K" });
     expect(requestApproval.mock.calls.map(([request]) => request.description)).toEqual([
       "Command: rm -rf build",
       "CWD: /srv/billing\nCommand: rm -rf build",
+      "CWD: /srv/billing  old\\u{202e}\\u{1b}[2K\nCommand: rm -rf build",
     ]);
   });
 
