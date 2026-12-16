@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -94,8 +94,7 @@ const cpu = process.cpuUsage(cpuStart);
 const memoryEnd = process.memoryUsage();
 let sampledAllocationBytes: number | undefined;
 if (values.allocations) {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  sampledAllocationBytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
+  sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

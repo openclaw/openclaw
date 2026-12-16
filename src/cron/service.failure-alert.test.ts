@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../agents/failover/user-copy.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import {
   alertCallArg,
   createTelegramDelivery,
@@ -751,6 +752,43 @@ describe("CronService failure alerts", () => {
         runResult: { status: "ok", delivered: false, deliveryError: "primary rejected" },
       },
     ));
+
+  it.each([
+    [
+      "stored",
+      "I did not search your sessions. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
+    ],
+    ["current", operatorRefusalText("creator-read-shared-audience", "search your sessions")],
+  ])(
+    "shows refusal guidance without classifying a %s refusal as a provider failure",
+    (_form, error) =>
+      withAlerts(async ({ cron, addJob, sendCronFailureAlert, runCronFailureRepair, runJob }) => {
+        const job = await addJob("Private report", {
+          delivery: { mode: "none" },
+          failureAlert: telegramRoute,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "timeout" },
+        });
+        const state = cron.getJob(job.id)?.state;
+        expect(state).toMatchObject({ lastRunStatus: "error", lastError: error });
+        expect(state?.lastErrorReason).toBeUndefined();
+        const alert = expectAlertFields(sendCronFailureAlert, {
+          ...telegramRoute,
+          mode: "announce",
+        });
+        expect(alert.text).toBe(
+          [
+            'Automation "Private report" failed',
+            "Cause: creator-read-shared-audience",
+            "Other people can read this conversation, and your other sessions may be private to you. Ask again in a Draft session, which only you can read.",
+          ].join("\n"),
+        );
+        expect(runCronFailureRepair).not.toHaveBeenCalled();
+      }),
+  );
 
   it("gives the owner a Models settings step for a sign-in failure without a chat action", () =>
     withAlerts(async ({ addJob, enqueueSessionEvent, runCronFailureRepair, runJob }) => {

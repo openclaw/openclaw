@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { mergeSlackSendResults } from "../../extensions/slack/src/send-results.js";
 import { buildTelegramThreadReplyParams } from "../../extensions/telegram/src/reply-parameters.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 const iterations = Number(process.argv[3] ?? 3000);
@@ -61,9 +60,7 @@ for (const workload of workloads) {
   let allocatedBytes: number | undefined;
   if (mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   assert.equal(digest(), outputSha256);

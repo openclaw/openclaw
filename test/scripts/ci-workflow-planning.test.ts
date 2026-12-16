@@ -30,6 +30,7 @@ import { routeBoatNodeTestJobs } from "../../scripts/lib/ci-node-test-capacity.m
 import {
   decodeNodeTestGroups,
   encodeNodeTestGroups,
+  nodeTestVolumeEnvironment,
 } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { listNodeTestConfigFiles } from "../../scripts/lib/ci-node-test-inventory.mts";
 import {
@@ -577,6 +578,7 @@ function renderCiGateEnvironment(
     reuse_browser_extension_build: "false",
     reuse_control_ui_i18n_setup: "false",
     shared_sdk_declarations: "false",
+    share_docker_package: "false",
     compatibility_target: "false",
     release_scope: "full",
     ...context.preflightOutputs,
@@ -2802,9 +2804,9 @@ describe("ci workflow guards", () => {
       ) as Array<{
         vitest_max_workers: number;
       }>;
-      expect(controlRows).toHaveLength(release ? 12 : 9);
+      expect(controlRows).toHaveLength(release ? 12 : 10);
       expect(controlRows.reduce((total, row) => total + row.vitest_max_workers, 0)).toBe(
-        release ? 24 : 36,
+        release ? 24 : 40,
       );
       for (const family of [
         "run_build_artifacts",
@@ -2873,6 +2875,7 @@ describe("ci workflow guards", () => {
         repository: "openclaw/openclaw",
         runAttempt: 1,
         preflightOutputs: manifest.outputs,
+        steps: { shared_package: { outputs: {} } },
       };
       for (const job of ["checks-node-compat"]) {
         const expression = workflow.jobs[job].if;
@@ -6792,6 +6795,48 @@ describe("ci workflow guards", () => {
       }
     },
   );
+
+  it.each([
+    ["1", 1, true],
+    ["1", 2, false],
+    ["", 1, false],
+  ] as const)(
+    "admits SDK transfers only from attempt %s into attempt %s",
+    (attempt, current, expected) => {
+      const action = readWorkflow(".github/actions/sdk-declarations/action.yml");
+      for (const name of [
+        "Download current-run SDK declarations",
+        "Admit current-run SDK declarations",
+      ]) {
+        const step = requiredWorkflowStep(action.runs.steps, name);
+        expect(
+          evaluateWorkflowCondition(step.if, {
+            repository: "openclaw/openclaw",
+            eventName: "workflow_dispatch",
+            runAttempt: current,
+            inputs: { mode: "restore-run", "artifact-attempt": attempt },
+            steps: { identity: { outputs: { enabled: "true" } } },
+          }),
+          name,
+        ).toBe(expected);
+      }
+    },
+  );
+
+  it("binds both SDK lint consumers to the producer's run attempt", () => {
+    const workflow = readCiWorkflow();
+    expect(workflow.jobs["check-extension-package-boundary"].outputs.artifact_attempt).toBe(
+      "${{ github.run_attempt }}",
+    );
+    for (const job of ["check-lint-hosted-core-shard", "check-lint-hosted-extension-shard"]) {
+      const restore = workflow.jobs[job].steps.find(
+        (step: WorkflowStep) => step.with?.mode === "restore-run",
+      );
+      expect(restore.with["artifact-attempt"]).toBe(
+        "${{ needs.check-extension-package-boundary.outputs.artifact_attempt }}",
+      );
+    }
+  });
 
   it("moves the existing boundary row into the SDK producer without widening the PR job graph", () => {
     const common = {
@@ -13202,12 +13247,31 @@ describe("ci workflow guards", () => {
   it("keeps the volume-enabled PR manifest within bounds and aligned through warm runtime admission", async () => {
     const databaseConfig = "test/vitest/vitest.gateway-database-workers.config.ts";
     const targets = listNodeTestConfigFiles(databaseConfig)!;
-    const fullInventory = {
-      count: targets.length,
-      digest: createHash("sha256")
-        .update(JSON.stringify([...new Set(targets)].toSorted()))
-        .digest("hex"),
-    };
+    const fullPlan = volumeFullPlan(targets, "blacksmith", true);
+    const profileFiles = new Map<string, Set<string>>();
+    for (const job of fullPlan) {
+      for (const group of job.groups) {
+        if (!group.configs.includes(databaseConfig)) {
+          continue;
+        }
+        const environment = {
+          OPENCLAW_E2E_USE_PREBUILT_DIST: job.pretestBuildMode === "private-qa" ? "1" : "",
+          ...job.env,
+          ...group.env,
+        };
+        const profile = nodeTestVolumeEnvironment(environment, Object.keys(environment)).semantic;
+        const files = profileFiles.get(profile) ?? new Set<string>();
+        for (const file of group.includePatterns ?? targets) {
+          if (targets.includes(file)) {
+            files.add(file);
+          }
+        }
+        profileFiles.set(profile, files);
+      }
+    }
+    expect(
+      [...new Set([...profileFiles.values()].flatMap((files) => Array.from(files)))].toSorted(),
+    ).toEqual([...targets].toSorted());
     const planner = pathToFileURL(path.resolve("scripts/lib/ci-changed-node-test-plan.mts")).href;
     const sourceRoot = process.cwd();
     const normalEnv = {
@@ -13220,7 +13284,7 @@ describe("ci workflow guards", () => {
       OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: "[]",
     };
     const manifest = runBundledManifest({
-      nodeTestShards: volumeFullPlan(targets, "blacksmith", true),
+      nodeTestShards: fullPlan,
       historicalCompatibility: false,
       eventName: "pull_request",
       changedPaths: targets,
@@ -13282,8 +13346,28 @@ describe("ci workflow guards", () => {
           continue;
         }
         for (const entry of plan.plan.volume?.entries ?? []) {
+          expect(entry.config).toBe(databaseConfig);
           expect(entry.runtime).toBe("node");
-          expect(entry.full).toMatchObject(fullInventory);
+          const environment = {
+            OPENCLAW_E2E_USE_PREBUILT_DIST: row.pretest_build_mode === "private-qa" ? "1" : "",
+            ...row.env,
+            ...plan.plan.env,
+          };
+          const profile = nodeTestVolumeEnvironment(environment, Object.keys(environment)).semantic;
+          const files = profileFiles.get(profile);
+          const selectedFiles = (plan.plan.includePatterns ?? targets).filter((file) =>
+            targets.includes(file),
+          );
+          if (files && selectedFiles.every((file) => files.has(file))) {
+            expect(entry.full).toMatchObject({
+              count: files.size,
+              digest: createHash("sha256")
+                .update(JSON.stringify([...files].toSorted()))
+                .digest("hex"),
+            });
+          } else {
+            expect(entry.full).toBeNull();
+          }
           if (entry.full) {
             const key = JSON.stringify([entry.config, entry.runtime, entry.profile]);
             denominators.set(key, [...(denominators.get(key) ?? []), entry.full.id]);
@@ -13355,6 +13439,7 @@ describe("ci workflow guards", () => {
             env: {
               ...process.env,
               ...normalEnv,
+              OPENCLAW_E2E_USE_PREBUILT_DIST: row.pretest_build_mode === "private-qa" ? "1" : "",
               RUNNER_ENVIRONMENT: "self-hosted",
               FROZEN_TARGET: "false",
               NODE_OPTIONS: "--max-old-space-size=8192",
@@ -13571,8 +13656,10 @@ describe("ci workflow guards", () => {
     ]);
   });
 
-  it("provisions ripgrep for a selected owner without provisioning unrelated rows", () => {
-    const contract = "src/agents/filesystem-tools-output-contract.test.ts";
+  it.each([
+    "src/agents/filesystem-tools-output-contract.test.ts",
+    "test/scripts/pr-orphan-refs.test.ts",
+  ])("provisions ripgrep for %s without provisioning unrelated rows", (contract) => {
     const unrelated = "src/agents/run-wait.test.ts";
     const selections = [{ targets: [contract] }, { includePatterns: [unrelated] }];
     const result = runBundledManifest({
@@ -13667,7 +13754,7 @@ describe("ci workflow guards", () => {
     const workflow = readCiWorkflow();
     const gate = workflow.jobs["ci-gate"];
     const requiredJobs = ["preflight", "security-fast"];
-    const transitiveJobs = new Set(["qa-smoke-runtime"]);
+    const transitiveJobs = new Set(["qa-smoke-runtime", "node-worker-seed"]);
     const selectedJobs = [
       "check-plan",
       "build-artifacts",
@@ -13685,6 +13772,7 @@ describe("ci workflow guards", () => {
       "checks-fast-channel-contracts-shard",
       "checks-node-compat",
       "checks-node-core-test-nondist-shard",
+      "checks-node-core-test-shared-shard",
       "check-shard",
       "check-lint-hosted-core-shard",
       "check-lint-hosted-extension-shard",
@@ -13704,6 +13792,7 @@ describe("ci workflow guards", () => {
       "android-screenshots",
       "android-access-native",
       "docker-seed-e2e",
+      "docker-seed-e2e-shared",
       "published-driver-update",
       "postgres-conformance",
       "schema-reader-floor",
@@ -14238,6 +14327,7 @@ describe("ci workflow guards", () => {
           "ios-screenshot-capture",
           "ios-screenshot-evidence",
           "android-screenshots",
+          "docker-seed-e2e-shared",
         ].includes(job)
           ? false
           : selected;
@@ -14484,6 +14574,10 @@ describe("shared test-source check execution", () => {
       ],
       graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
     },
+    {
+      changedPaths: ["scripts/lib/ci-test-native-bun-qualification.json"],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
   ])("selects compiler consumers for $changedPaths", ({ changedPaths, graphs }) => {
     const manifest = runManifest(changedPaths, graphs);
     expect(manifest.status, manifest.output).toBe(0);
@@ -14503,6 +14597,10 @@ describe("shared test-source check execution", () => {
     const guardTasks = (candidates: { task: string }[]) =>
       candidates.filter(({ task }) => !["prod-types", "test-types", "lint"].includes(task));
     expect(guardTasks(rows)).toEqual(guardTasks(input.checkMatrix.include));
+    if (changedPaths.includes("scripts/lib/ci-test-native-bun-qualification.json")) {
+      expect(readJsonOutput(manifest.checkPlanOutputs, "core_type_matrix").include).toEqual([]);
+      expect(rows.some(({ task }: { task: string }) => task === "prod-types")).toBe(false);
+    }
     expect(manifest.outputs.run_baseline_ratchets).toBe("true");
     expect(manifest.outputs.run_pr_madge_import_cycles).toBe("true");
     expect(manifest.outputs.run_pr_kysely_guardrails).toBe("true");
@@ -14525,6 +14623,8 @@ describe("shared test-source check execution", () => {
     ["src/shared.test-support.d.ts"],
     ["src/shared.test-support.ts", "tsconfig.json"],
     ["scripts/lib/planner.d.mts"],
+    ["scripts/lib/unowned.json"],
+    ["scripts/lib/ci-test-native-bun-qualification.json", "tsconfig.json"],
     ["scripts/lib/planner.mts", "tsconfig.json"],
     ["scripts/lib/planner.mjs"],
     ["scripts/lib/planner.mts"],
@@ -14554,12 +14654,11 @@ describe("shared test-source check execution", () => {
     ).toBe(true);
   });
 
-  it("preserves full checks when full extension lint is forced", () => {
-    const manifest = runManifest(
-      ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
-      undefined,
-      true,
-    );
+  it.each([
+    ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
+    ["scripts/lib/ci-test-native-bun-qualification.json"],
+  ])("preserves full checks when full extension lint is forced for %j", (...changedPaths) => {
+    const manifest = runManifest(changedPaths, undefined, true);
     expect(manifest.status, manifest.output).toBe(0);
     const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
     expect(input.preserveFullChecks).toBe(true);
@@ -14755,4 +14854,23 @@ it.each([
     scopeEnv: { OPENCLAW_CI_RUN_SKILLS_PYTHON: "true" },
   });
   expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(expected);
+});
+
+it.skipIf(process.platform === "win32").each([
+  { shared: false, result: "success", exit: 0 },
+  { shared: false, result: "failure", exit: 1 },
+  { shared: false, result: "skipped", exit: 1 },
+  { shared: true, result: "success", exit: 0 },
+  { shared: true, result: "failure", exit: 1 },
+  { shared: true, result: "skipped", exit: 1 },
+])("requires the selected Docker lane: %j", ({ shared, result, exit }) => {
+  const results = renderCiGateEnvironment(
+    { preflightOutputs: { share_docker_package: String(shared) } },
+    {
+      "docker-seed-e2e": shared ? "skipped" : result,
+      "docker-seed-e2e-shared": shared ? result : "skipped",
+    },
+  );
+  const outcome = runCiGateFixture(results);
+  expect(outcome.status, `${outcome.stdout}\n${outcome.stderr}`).toBe(exit);
 });

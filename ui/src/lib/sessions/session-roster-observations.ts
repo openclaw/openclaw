@@ -5,6 +5,7 @@ import { projectSessionResultRows, reconcileRosterPresentationMetadata } from ".
 import { createSessionDescribeReads } from "./session-describe.ts";
 import {
   areUiSessionKeysEquivalent,
+  normalizeDefaultMainSessionAliasForUi,
   normalizeAgentId,
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
@@ -295,7 +296,11 @@ export function createSessionRosterObservations(
         observeReadRow(row, issuedRevision, agentId);
       }
     }
-    const offered = [...indexRows(rows, agentId).values()];
+    const offered = registeredRows.size
+      ? Map.groupBy(indexRows(rows, agentId).values(), (row) =>
+          normalizeDefaultMainSessionAliasForUi(row.key),
+        )
+      : undefined;
     const keys = new Set(rows.map((row) => normalizeSessionKeyForUiComparison(row.key)));
     const qualified = [...keys].every((key) => key.startsWith("agent:"));
     return stageManagedResults(
@@ -315,7 +320,9 @@ export function createSessionRosterObservations(
         return merge(current, managed ? rows : [], entry.snapshot.agentId, agentId);
       },
       (entry) => {
-        const matching = offered.find((row) => matchesTarget(row, entry.target));
+        const matching = offered
+          ?.get(normalizeDefaultMainSessionAliasForUi(entry.target.key))
+          ?.find((row) => matchesTarget(row, entry.target));
         return {
           row: matching
             ? entry.row && entry.row.sessionId === matching.sessionId
@@ -512,7 +519,6 @@ export function createSessionRosterObservations(
     accept(
       result: SessionsListResult | null,
       previous: ReturnType<typeof host.readState>,
-      primary: SessionsListResult | null,
       agentId?: string | null,
     ) {
       const presented = reconcileRosterPresentationMetadata(
@@ -520,15 +526,10 @@ export function createSessionRosterObservations(
         previous.resultCached ? null : previous.result,
       );
       observations.inherit(presented, result, agentId);
-      const previousRows = previous.result?.sessions ?? [];
-      let accepted = merge(
+      return projectSessionResultRows(
         presented,
-        previous.resultCached ? previousRows.filter(provenance.hasObservation) : previousRows,
-        agentId,
-        previous.agentId,
+        observations.projectRows(presented?.sessions ?? []),
       );
-      accepted = merge(accepted, primary?.sessions ?? [], agentId, host.readState().agentId);
-      return projectSessionResultRows(accepted, observations.projectRows(accepted?.sessions ?? []));
     },
     inherit(
       result: SessionsListResult | null,

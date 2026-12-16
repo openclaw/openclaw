@@ -127,7 +127,7 @@ function createGuardedStopFixture() {
     });
     return { ...scope, runId, start };
   };
-  return { cfg, context, parent, other, otherRun, seed, send, child };
+  return { context, parent, other, otherRun, seed, send, child };
 }
 
 function appendStopCanary(

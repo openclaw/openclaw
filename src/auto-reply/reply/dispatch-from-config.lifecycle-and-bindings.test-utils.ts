@@ -116,9 +116,9 @@ beforeAll(dispatchHarness.globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(dispatchHarness.describe0BeforeEach0);
+  beforeEach(setNoAbort);
 
   it("does not broadcast inbound claims without a core-owned plugin binding", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
       ((hookName?: string) =>
         hookName === "inbound_claim" || hookName === "message_received") as () => boolean,
@@ -177,7 +177,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("emits internal message:received hook when a session key is available", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -223,7 +222,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("skips internal message:received hook when session key is unavailable", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -241,7 +239,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("falls back to CommandTargetSessionKey for internal hook when SessionKey is empty", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -281,8 +278,6 @@ describe("dispatchReplyFromConfig", () => {
     ],
   ] as const) {
     it(name, async () => {
-      setNoAbort();
-      mocks.routeReply.mockClear();
       installThreadingTestPlugin({ id: "telegram" });
       const cfg = emptyConfig;
       const dispatcher = createDispatcher();
@@ -314,7 +309,6 @@ describe("dispatchReplyFromConfig", () => {
   }
 
   it("audits completed inbound message processing", async () => {
-    setNoAbort();
     const dispatcher = createDispatcher();
     vi.mocked(dispatcher.getQueuedCounts).mockReturnValue({ tool: 1, block: 0, final: 1 });
     const ctx = buildTestCtx({
@@ -363,7 +357,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("uses finalized reply-dispatch counts for the inbound terminal", async () => {
-    setNoAbort();
     hookMocks.runner.runReplyDispatch.mockImplementationOnce(async (_event, contextUnknown) => {
       const context = contextUnknown as {
         recordProcessed: (outcome: "completed", options: { reason: string }) => void;
@@ -397,8 +390,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("correlates inbound processing with the generated agent run", async () => {
-    setNoAbort();
-
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({ Provider: "slack", Surface: "slack" }),
       cfg: emptyConfig,
@@ -415,7 +406,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("audits registry-load failures without exposing the setup error", async () => {
-    setNoAbort();
     runtimePluginMocks.loadAgentRuntimePluginRegistryHandle.mockImplementationOnce(() => {
       throw new Error("setup failed");
     });
@@ -445,7 +435,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("skips inbound audit attribution work when no listener is registered", async () => {
-    setNoAbort();
     messageAuditMocks.enabled = false;
 
     await dispatchReplyFromConfig({
@@ -459,7 +448,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not let an audit emission failure reject successful dispatch", async () => {
-    setNoAbort();
     messageAuditMocks.emitTrustedMessageAuditEvent.mockImplementationOnce(() => {
       throw new Error("audit unavailable");
     });
@@ -475,7 +463,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not include message content or session identifiers in inbound audit events", async () => {
-    setNoAbort();
     const privateBody = "private inbound body 7ca58b";
     const privateSessionKey = "agent:private:slack:direct:C999";
     const privateSenderName = "Private Sender Name 7ca58b";
@@ -521,7 +508,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("records the routing channel id ahead of surface and provider", async () => {
-    setNoAbort();
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({
         OriginatingChannel: "clickclack",
@@ -543,7 +529,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("emits diagnostics when enabled", async () => {
-    setNoAbort();
     const cfg = { diagnostics: { enabled: true } } as OpenClawConfig;
     const dispatcher = createDispatcher();
     const ctx = createDiagnosticSlackContext();
@@ -580,7 +565,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("carries the session store UUID on interactive diagnostic events", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "test-uuid-1234",
     };
@@ -607,7 +591,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not stamp a command target's UUID under the source session key", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "target-session-uuid-9999",
     };
@@ -635,7 +618,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("marks diagnostic progress for real reply events but not reply start callbacks", async () => {
-    setNoAbort();
     const cfg = { diagnostics: { enabled: true } } as OpenClawConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -670,7 +652,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards non-answer progress callbacks when source replies are suppressed", async () => {
-    setNoAbort();
     const cfg = {
       diagnostics: { enabled: true },
       agents: {
@@ -726,7 +707,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("resolves one matching inbound claim pair for a plugin-owned binding", async () => {
-    setNoAbort();
     let resolveCalls = 0;
     setActivePluginRegistry(
       createTestRegistry([
@@ -816,7 +796,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("preserves explicit inbound claim rejection for a plugin-owned binding", async () => {
-    setNoAbort();
     const resolveInboundConversation = vi.fn(() => null);
     setActivePluginRegistry(
       createTestRegistry([
@@ -876,7 +855,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("looks up plugin bindings with the canonical conversation target", async () => {
-    setNoAbort();
     mockPluginBindingClaim(undefined, { pluginId: "codex", receiveMessages: false });
     const binding = createPluginBindingRecord({
       bindingId: "binding-slack-user",
@@ -928,7 +906,6 @@ describe("dispatchReplyFromConfig", () => {
   it.for(["fresh owner", "source-owned preparation"] as const)(
     "retains cancelled plugin media staging until cleanup settles with %s",
     async (ownership, { signal }) => {
-      setNoAbort();
       mockPluginBindingClaim(
         {
           status: "handled",
@@ -1334,7 +1311,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("completes an owned reply operation interrupted during a plugin fallback notice", async () => {
-    setNoAbort();
     mockPluginBindingClaim(
       {
         status: "missing_plugin",
@@ -1431,7 +1407,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("stages remote iMessage media before plugin-bound inbound claim metadata reaches Codex", async () => {
-    setNoAbort();
     const order: string[] = [];
     const rawPath = "/Users/demo/Library/Messages/Attachments/ab/cd/photo.jpg";
     const stagedPath =
@@ -1508,7 +1483,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("leaves ordinary non-plugin remote iMessage media for get-reply staging", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
       ((hookName?: string) => hookName === "reply_dispatch") as () => boolean,
     );
@@ -1538,7 +1512,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not cache-stage remote iMessage media for message_received-only hooks", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
       ((hookName?: string) => hookName === "message_received") as () => boolean,
     );
@@ -1621,7 +1594,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("routes Discord thread plugin-owned bindings by raw thread id", async () => {
-    setNoAbort();
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -1720,7 +1692,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not run plugin-owned binding delivery when the caller already aborted", async () => {
-    setNoAbort();
     mockPluginBindingClaim({
       status: "handled",
       result: { handled: true, reply: { text: "should not send" } },
@@ -1759,7 +1730,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("lets authorized gateway-style plugin commands escape plugin-owned bindings", async () => {
-    setNoAbort();
     expect(
       registerPluginCommand(
         "codex",
@@ -1816,7 +1786,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps authorized unknown slash text in a plugin-owned binding routed to the bound plugin", async () => {
-    setNoAbort();
     mockPluginBindingClaim();
     mockPluginBoundDiscordBinding({
       bindingId: "binding-command-unknown-slash",

@@ -289,7 +289,10 @@ export function registerMaintenanceCommands(
               generateGatewayToken: Boolean(opts.generateGatewayToken),
               allowExec: Boolean(opts.allowExec),
               deep: Boolean(opts.deep),
-              ...(opts.fullIntegrityCheck ? { fullIntegrityCheck: true } : {}),
+              // An update's post-install Doctor child is automatic: it never scans live state.
+              ...(process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim()
+                ? {}
+                : { integrityCheck: opts.fullIntegrityCheck ? "full" : "quick" }),
               postUpgrade: Boolean(opts.postUpgrade),
               ...(stateSqlite ? { stateSqlite } : {}),
               ...(sessionSqlite ? { sessionSqlite } : {}),
