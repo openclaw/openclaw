@@ -4,6 +4,7 @@ import { prepareCandidateModelProfile } from "../../../agents/model-profile-sele
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../../cron/scheduled-occurrence.test-support.js";
 import {
+  resolveFollowupSessionTarget,
   submitSessionControllerInput,
   retireSessionControllerInput,
   reserveSessionControllerSource,
@@ -95,9 +96,70 @@ function populateRepresentations(
   return runs;
 }
 
-function refresh(params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "key">) {
-  refreshQueuedFollowupSession({ key: QUEUE_KEY, ...params });
+function refresh(params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "target">) {
+  refreshQueuedFollowupSession({
+    target: resolveFollowupSessionTarget(QUEUE_KEY, makeRun()),
+    ...params,
+  });
 }
+
+it.each(["store", "agent"] as const)(
+  "limits profile and session changes to the queue with the requested %s",
+  (difference) => {
+    const provider = "fixture";
+    const model = "old";
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      runtime: "openclaw",
+    });
+    const owner = captureSessionTarget({
+      agentId: "main",
+      sessionKey: QUEUE_KEY,
+      storeScope: "/synthetic/queue-state/owner/sessions.sqlite",
+    });
+    const other = captureSessionTarget({
+      sessionKey: QUEUE_KEY,
+      agentId: difference === "agent" ? "other" : owner.agentId,
+      storeScope:
+        difference === "store" ? "/synthetic/queue-state/other/sessions.sqlite" : owner.storeScope,
+    });
+    const populate = (target: typeof owner) =>
+      populateRepresentations(getFollowupQueue(QUEUE_KEY, { mode: "followup" }, target), {
+        provider,
+        model,
+        preparedModelProfile,
+        agentId: expectDefined(target.agentId, "fixture agent"),
+        config: { session: { store: target.storeScope } },
+      });
+    const foreignRuns = populate(other);
+    const update = () =>
+      refreshQueuedFollowupSession({
+        target: owner,
+        previousSessionId: "session-1",
+        nextSessionId: "session-2",
+        nextModel: "new",
+      });
+    const assertUnchanged = () => {
+      for (const run of foreignRuns) {
+        expect(run.sessionId).toBe("session-1");
+        expect(run.model).toBe(model);
+        expect(run.preparedModelProfile).toBe(preparedModelProfile);
+      }
+    };
+    update();
+    assertUnchanged();
+    const selectedRuns = populate(owner);
+    update();
+    assertUnchanged();
+    for (const run of selectedRuns) {
+      expect(run.sessionId).toBe("session-2");
+      expect(run.model).toBe("new");
+      expect(run.preparedModelProfile).toBeUndefined();
+    }
+  },
+);
 
 it.each(["session", "thinking", "model", "runtime"] as const)(
   "retains only matching prepared profile facts after a queued %s change",
