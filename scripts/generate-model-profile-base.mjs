@@ -508,6 +508,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
   ],
   [
+    "TENCENT_TOKENHUB_HY4",
+    "extensions/tencent/model-profiles/tokenhub-hy4.yml",
+    { provider: "tencent-tokenhub", model: ["hy4", "hy4-flash"], scope: "catalog" },
+  ],
+  [
     "DEEPSEEK_FLASH",
     "extensions/deepseek/model-profiles/flash.yml",
     { provider: "deepseek", model: "deepseek-flash", scope: "catalog" },
