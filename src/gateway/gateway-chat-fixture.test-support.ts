@@ -92,6 +92,12 @@ export function createChatFixture(
       }
       return gateway.client;
     },
+    get connection() {
+      if (!gateway) {
+        throw new Error("chat fixture has not started");
+      }
+      return { url: `ws://127.0.0.1:${gateway.port}`, token: startup.token };
+    },
     async start() {
       resetGatewayTestState();
       options.reset?.();
@@ -123,7 +129,7 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart() {
+    async restart(channels?: OpenClawConfig["channels"]) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }
@@ -134,6 +140,9 @@ export function createChatFixture(
         import("../cli/gateway-cli/run-loop-startup.js"),
       ]);
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
+      if (channels) {
+        startup.cfg = { ...startup.cfg, channels };
+      }
       await launch();
     },
     async close() {

@@ -7,8 +7,23 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { generateStoredDeviceIdentity } from "../infra/device-identity-store.js";
+import { publicKeyRawBase64UrlFromPem } from "../infra/device-identity.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { captureNodePairingGeneration } from "../infra/device-pairing-node-state.js";
+import { approveNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
+import { requestDevicePairing } from "../infra/device-pairing.js";
+import { deleteTestEnvValue } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
+import {
+  CHANNEL_BINDING_IDS,
+  clearInstanceBindingProbeCoordinators,
+  installInstanceBindingProbeCoordinator,
+  writeChannelBindingProbePlugin,
+} from "./server-plugins.lifecycle.test-fixtures.js";
+import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 it(
@@ -108,6 +123,112 @@ it(
         () => {
           subagentRuns.delete(oldRun);
         },
+      );
+    }),
+);
+
+it(
+  "keeps WebChat history and the same paired node across channel selection restarts",
+  { timeout: 120_000 },
+  async () =>
+    withOpenClawTestState(kernelGatewayTestStateOptions("channel-restart"), async (state) => {
+      const sessionKey = "agent:main:dashboard:channel-restart";
+      const channelId = CHANNEL_BINDING_IDS[0];
+      const pluginRoot = state.path("plugins");
+      const coordinator = installInstanceBindingProbeCoordinator({ channels: true });
+      coordinator.channelIds = [channelId];
+      const replies: string[] = [];
+      const fixture = createChatFixture("channel-restart", {
+        configure(cfg) {
+          deleteTestEnvValue("OPENCLAW_SKIP_CHANNELS");
+          deleteTestEnvValue("OPENCLAW_SKIP_PROVIDERS");
+          return {
+            ...cfg,
+            agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
+            plugins: {
+              allow: ["instance-binding-channels"],
+              entries: { "instance-binding-channels": { enabled: true } },
+              load: { paths: [pluginRoot] },
+              slots: { memory: "none" },
+            },
+            tools: { profile: "minimal" },
+          };
+        },
+        async respond() {
+          return replies.at(-1) ?? "Ready.";
+        },
+      });
+      await runQaGatewayFixture(
+        async () => {
+          await writeChannelBindingProbePlugin(pluginRoot, coordinator.channelName, [channelId]);
+          await fixture.start();
+          const identity = generateStoredDeviceIdentity();
+          const nodeId = identity.deviceId;
+          const device = await requestDevicePairing({
+            deviceId: nodeId,
+            publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+            role: "node",
+            scopes: [],
+            clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+            clientMode: GATEWAY_CLIENT_MODES.NODE,
+            platform: "linux",
+          });
+          await approveDevicePairing(device.request.requestId, { callerScopes: [] });
+          const pairing = await requestNodePairing({ nodeId, platform: "linux", commands: [] });
+          await approveNodePairing(pairing.request.requestId, {
+            callerScopes: ["operator.pairing"],
+          });
+          const generation = await captureNodePairingGeneration(nodeId);
+          expect(generation).not.toBeNull();
+
+          for (const [phase, enabled, stopped] of [
+            ["stock", undefined, [false]],
+            ["disabled", false, [true]],
+            ["still disabled", false, [true]],
+            ["re-enabled", true, [true, false]],
+          ] as const) {
+            if (enabled !== undefined) {
+              await fixture.restart({ [channelId]: { enabled } });
+            }
+            const { client } = fixture;
+            const describeNode = () => client.request("node.describe", { nodeId });
+            expect(await describeNode()).toMatchObject({ nodeId, paired: true, connected: false });
+            const node = await connectGatewayClient({
+              ...fixture.connection,
+              deviceIdentity: identity,
+              role: "node",
+              clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
+              mode: GATEWAY_CLIENT_MODES.NODE,
+              platform: "linux",
+              commands: [],
+            });
+            try {
+              replies.push(`Reply for ${phase}.`);
+              await sendChatAndWait(client, sessionKey, `Check ${phase}.`);
+              await vi.waitFor(
+                async () => {
+                  const history = await client.request<{ messages: unknown[] }>("chat.history", {
+                    sessionKey,
+                  });
+                  expect(coordinator.channelProof?.monitors.map((m) => m.stopped)).toEqual(stopped);
+                  const text = JSON.stringify(history.messages);
+                  expect(
+                    replies.every((reply) => text.includes(reply)),
+                    phase,
+                  ).toBe(true);
+                },
+                { timeout: 10_000 },
+              );
+              expect(await describeNode()).toMatchObject({ nodeId, paired: true, connected: true });
+              expect(await captureNodePairingGeneration(nodeId)).toEqual(generation);
+            } finally {
+              await disconnectGatewayClient(node);
+            }
+          }
+          expect(fixture.errors).toEqual([]);
+        },
+        () => fixture.close(),
+        clearInstanceBindingProbeCoordinators,
       );
     }),
 );
