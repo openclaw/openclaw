@@ -149,7 +149,19 @@ export function createPluginServiceSessionWork(params: {
         const delegate =
           name !== input.toolName ? caller?.captureNativeToolDelegate?.(name) : undefined;
         if (delegate) {
-          nativeToolDelegates[name] = structuredClone(delegate);
+          const selection = delegate.modelSelection;
+          nativeToolDelegates[name] = {
+            executor: { ...delegate.executor },
+            modelSelection: {
+              provider: selection.provider,
+              model: selection.model,
+              ...(selection.authProfileId !== undefined
+                ? { authProfileId: selection.authProfileId }
+                : {}),
+              ...(selection.api !== undefined ? { api: selection.api } : {}),
+              ...(selection.baseUrl !== undefined ? { baseUrl: selection.baseUrl } : {}),
+            },
+          };
         } else {
           caller?.assertToolAllowed?.(name);
         }

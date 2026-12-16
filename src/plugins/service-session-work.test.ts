@@ -7,6 +7,7 @@ import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { SessionAccessPreparationPendingError } from "../gateway/session-access-authority.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { serializePluginStoreJson } from "../plugin-state/plugin-store-validation.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { createPluginServiceSessionWork } from "./service-session-work.js";
@@ -121,7 +122,17 @@ vi.mock("../plugin-state/plugin-state-store.js", () => ({
       if (state.records.has(id)) {
         return false;
       }
-      state.records.set(id, value);
+      const stored: unknown = JSON.parse(
+        serializePluginStoreJson({
+          value,
+          label: "session work fixture",
+          errors: {
+            invalid: (message) => new Error(message),
+            limit: (message) => new Error(message),
+          },
+        }),
+      );
+      state.records.set(id, stored);
       return true;
     },
     lookup: async (id: string) => {
@@ -394,6 +405,7 @@ it.each([undefined, "anthropic:selected"])(
       },
     };
     const { service } = fixture();
+    await service.admit(input);
     await service.admit(input);
     state.nativeDelegate = undefined;
     state.nativeRun.mockImplementation(async (params) => {

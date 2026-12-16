@@ -168,6 +168,7 @@ it.each(["web_search"])(
     let caller: ReturnType<typeof getGatewayToolCallerIdentity>;
     const execute = vi.fn(async () => ({
       content: [{ type: "text" as const, text: "native result" }],
+      details: {},
     }));
     const tool = { name, label: name, description: name, parameters: Type.Object({}), execute };
     resolveTools.mockResolvedValue(
@@ -181,7 +182,7 @@ it.each(["web_search"])(
               if (!caller?.captureNativeToolDelegate?.(name)) {
                 throw new Error("Native delegate not admitted");
               }
-              return { content: [{ type: "text" as const, text: "accepted" }] };
+              return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
             },
           },
           tool,
@@ -236,7 +237,7 @@ it.each(["web_search"])(
           headers: { "x-openclaw-cli-capture-key": captureKey },
         }),
       );
-      expect(direct.result?.isError || direct.error).toBeTruthy();
+      mcp.expectMcpResultText(direct, `Tool not available: ${name}`, true);
       expect(execute).not.toHaveBeenCalled();
       capture.captureNativeToolAuthority([]);
       const unavailable = await mcp.readOkMcpPayload(
