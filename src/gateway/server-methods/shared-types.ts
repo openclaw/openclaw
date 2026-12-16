@@ -357,6 +357,7 @@ type GatewayTransportContext = {
   }) => void;
   disconnectClientsUsingSharedGatewayAuth?: () => void;
   terminalSessions?: TerminalSessionManager;
+  gatewayLocalTerminalBlockReason?: string;
   subscribeSessionEvents: (connId: string) => void;
   unsubscribeSessionEvents: (connId: string) => void;
   forgetConnectionAncestors: (connId: string) => void;
