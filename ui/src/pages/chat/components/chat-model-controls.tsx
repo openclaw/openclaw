@@ -503,11 +503,22 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const thinkingDefaults = props.thinkingDefaults ?? props.sessionsResult?.defaults;
     const settingsTarget =
       thinkingSession?.model || thinkingSession?.modelProvider ? thinkingSession : thinkingDefaults;
+    const requestedModel = props.modelOverrides?.[props.sessionKey]?.trim();
+    const agentDefault = props.agentDefaultModel?.trim();
+    const defaultSettingsModel = policy?.restricted
+      ? policy.defaultModel
+      : agentDefault || props.sessionsResult?.defaults.model;
+    const defaultSettingsProvider =
+      policy?.restricted || agentDefault ? undefined : props.sessionsResult?.defaults.modelProvider;
     const modelSettingsPending =
       props.modelSwitching ||
       (props.modelOverrides !== undefined &&
         Object.hasOwn(props.modelOverrides, props.sessionKey) &&
-        modelSettingsIdentity(currentOverride || defaultModel, undefined, props.modelCatalog) !==
+        modelSettingsIdentity(
+          requestedModel || defaultSettingsModel,
+          requestedModel ? undefined : defaultSettingsProvider,
+          props.modelCatalog,
+        ) !==
           modelSettingsIdentity(
             settingsTarget?.model,
             settingsTarget?.modelProvider,

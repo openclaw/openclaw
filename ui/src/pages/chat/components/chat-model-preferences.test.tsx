@@ -311,23 +311,107 @@ it.each(["materialized", "rowless", "provider collision"] as const)(
   },
 );
 
-it.each(["draft", "alias", "default"] as const)(
-  "keeps coherent %s model settings editable",
-  async (selection) => {
-    const view = await controls({});
+it.each([
+  "draft",
+  "alias",
+  "default",
+  "default provider collision",
+  "agent default",
+  "restricted default",
+] as const)("reconciles %s model settings without stale edits", async (selection) => {
+  const view = await controls({});
+  const collidingDefaults = [
+    "default provider collision",
+    "agent default",
+    "restricted default",
+  ].includes(selection);
+  const session = {
+    ...view.selectedSession,
+    model: "shared",
+    modelProvider: "example",
+    modelOverrideSource: "user" as const,
+    contextWindow: "standard",
+    contextWindows: [
+      { id: "standard", label: "Standard", contextWindow: 100_000 },
+      { id: "extended", label: "Extended", contextWindow: 200_000 },
+    ],
+  };
+  if (collidingDefaults) {
     view.update({
-      modelOverrides: { main: selection === "default" ? null : "primary" },
-      ...(selection === "draft" ? { selectedSession: undefined } : {}),
-      agentDefaultModel: "example/primary",
+      modelCatalog: [
+        { id: "shared", provider: "example", name: "Shared model", supportsFastMode: true },
+      ],
+      selectedSession: session,
+      thinkingSession: session,
+      sessionsResult: createSessionsListResult({
+        model: "shared",
+        modelProvider: "example",
+        defaultsModel: "shared",
+        defaultsProvider: "previous",
+      }),
+      ...(selection === "restricted default"
+        ? {
+            modelCatalogState: {
+              hasSnapshot: true,
+              status: "ready",
+              modelSelectionPolicy: { restricted: true, defaultModel: "example/shared" },
+            },
+          }
+        : {}),
     });
-    expect(view.model.textContent).toContain("primary");
-    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-    expect(view.slider.disabled).toBe(false);
-    view.slider.value = "0";
-    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  view.update({
+    modelOverrides: { main: selection === "draft" || selection === "alias" ? "primary" : null },
+    ...(selection === "draft" ? { selectedSession: undefined } : {}),
+    agentDefaultModel:
+      selection === "agent default"
+        ? "example/shared"
+        : selection === "restricted default"
+          ? "previous/shared"
+          : collidingDefaults
+            ? undefined
+            : "example/primary",
+  });
+  expect(view.model.textContent).toContain(collidingDefaults ? "Shared model" : "primary");
+  const pending = selection === "default provider collision";
+  expect(view.effort.getAttribute("aria-disabled")).toBe(String(pending));
+  expect(view.slider.disabled).toBe(pending);
+  view.slider.value = "0";
+  view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+  if (!pending) {
     expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "main");
-  },
-);
+    return;
+  }
+  expect(view.onThinkingSelect).not.toHaveBeenCalled();
+  const context = () =>
+    view.container.querySelector<HTMLButtonElement>(".chat-controls__context-trigger");
+  expect(context()?.disabled).toBe(true);
+
+  view.update({ modelOverrides: {} });
+  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+  expect(view.slider.disabled).toBe(false);
+  expect(context()?.disabled).toBe(false);
+  expect(view.slider.dataset.chatThinkingValues).toBe("low,high");
+
+  view.update({ modelOverrides: { main: null } });
+  const confirmed = {
+    ...session,
+    modelProvider: "previous",
+    modelOverrideSource: null,
+    thinkingLevels: [
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+    ],
+  };
+  view.update({ selectedSession: confirmed, thinkingSession: confirmed });
+  expect(view.effort.textContent).toContain("High");
+  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+  expect(view.slider.disabled).toBe(false);
+  expect(context()?.disabled).toBe(false);
+  expect(view.slider.dataset.chatThinkingValues).toBe("medium,high");
+  view.update({ modelOverrides: {} });
+  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+});
 
 it.each([
   ["legacy provider", "openai-codex/shared", "openai-codex", "shared", "openai"],
