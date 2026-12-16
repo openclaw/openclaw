@@ -169,7 +169,10 @@ the native database closes successfully. Failed or unfinished cleanup cannot
 publish a seal. During Gateway shutdown, the state owner drains shared-state
 resources before releasing the Gateway owner lease. The lease deletion is the
 final write and its connection checkpoints and closes before publishing the
-seal. The seal contains the admitted schema and integrity facts, a
+seal. If update staging created the ledger while the Gateway was running, the
+lease connection checks that this canonical addition is the only catalog change
+before carrying forward the existing verification. The seal contains the
+admitted schema and integrity facts, a
 schema identity, the time and kind of the accepted verification, and the final
 physical file metadata. A recovery-quick receipt remains distinct from a full
 verification. The seal is reconstructible verification metadata, not database state
@@ -207,8 +210,8 @@ inode, stable birthtime, byte size, nanosecond modification time, and schema
 identity. Metadata comes from the owner's retained file descriptor through
 `fstat`, not a database query. Before publishing or reusing a seal, the owner compares
 the catalog’s schema cookie with the checkpointed file header on that descriptor.
-A peer can create a first-use table after the catalog was captured. A mismatch leaves
-the next reader to admit the current catalog. SQLite can also create its own
+A remaining mismatch leaves the next reader to admit the current catalog.
+SQLite can also create its own
 `sqlite_stat1` table during planner maintenance. Admission tracks `ANALYZE` and
 write-capable `PRAGMA optimize` calls so a clean close can seal that catalog.
 WAL and rollback-journal files must be absent or empty. The accepted verification

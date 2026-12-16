@@ -8,6 +8,7 @@ import * as pluginTools from "../agents/openclaw-plugin-tools.js";
 import type { OpenClawToolsOptions as CoreTools } from "../agents/openclaw-tools.types.js";
 import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
 import { createPluginOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
+import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import {
@@ -71,6 +72,10 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
     | typeof buildEmbeddedAttemptToolRunContext
     | typeof resolveEmbeddedAttemptToolConstructionPlan;
   expectTypeOf<ReturnType<Builders>["runtimeToolAllowlist"]>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  type CodingFactories = typeof createOpenClawCodingTools | typeof createOpenClawCodingToolsAsync;
+  expectTypeOf<Options<CodingFactories>["runtimeToolAllowlist"]>().toEqualTypeOf<
     string[] | undefined
   >();
   type Factories = typeof createSync | typeof createAsync;
@@ -193,23 +198,33 @@ it.each(["sync", "async"] as const)(
   },
 );
 
-it("keeps discovery controls out of exact runtime grants without a presentation", async () => {
-  const runtime = await createAsync({
-    modelToolsEnabled: true,
-    config: { tools: { codeMode: false, toolSearch: true } },
-    runtimeToolAllowlist: { mode: "exact", allow: ["read"] },
-    executeTool: execute,
-  });
-  onTestFinished(runtime.cleanup);
-  expect(runtime.toolSearchControlsEnabled).toBe(false);
-  expect(
-    runtime
-      .compactTools([
-        { name: "read", label: "read", description: "read", parameters: Type.Object({}), execute },
-      ])
-      .tools.map((tool) => tool.name),
-  ).toEqual(["read"]);
-});
+it.each([false, true])(
+  "keeps discovery controls out of exact grants with prepared surface %s",
+  async (prepared) => {
+    const config = { tools: { codeMode: false, toolSearch: true } } as const;
+    const grant = { mode: "exact" as const, allow: ["read"] };
+    const runtime = await createAsync({
+      modelToolsEnabled: true,
+      config,
+      presentation: prepared
+        ? prepareAgentToolSurfacePresentation({
+            config,
+            toolsEnabled: true,
+            isRawModelRun: false,
+            forceDirectMessageTool: false,
+          })
+        : undefined,
+      ...(prepared ? { toolsAllow: grant } : { runtimeToolAllowlist: grant }),
+      executeTool: execute,
+    });
+    onTestFinished(runtime.cleanup);
+    const selected = filterRunTools(
+      ["read", "skills_read", "write"].map(createStubTool),
+      runtime.runtimeToolAllowlist,
+    );
+    expect(runtime.compactTools(selected).tools.map((tool) => tool.name)).toEqual(["read"]);
+  },
+);
 
 it("keeps ordinary SDK selectors inert across tool preparation and filtering", () => {
   const tools = [{ name: "read" }, { name: "skills_read" }, { name: "=read" }];

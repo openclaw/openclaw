@@ -303,16 +303,18 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-transcript-runtime";
     case "ui/src/pages/chat/chat-provider-review-controller.tsx":
       return "chat-provider-review";
+    case "ui/src/pages/chat/chat-command-dispatch.runtime.ts":
+    case "ui/src/i18n/locales/en-chat-command-results.ts":
+      return "chat-command-dispatch";
     case "ui/src/pages/chat/chat-send-delivery.runtime.ts":
     case "ui/src/pages/chat/chat-send-queue-runtime.ts":
     case "ui/src/pages/chat/chat-model-recovery.runtime.ts":
-    case "ui/src/pages/chat/chat-command-dispatch.runtime.ts":
       return "chat-interaction-runtime";
     case "ui/src/pages/chat/components/chat-context-breakdown.tsx":
     case "src/shared/context-budget-categories.ts":
     case "ui/src/pages/chat/components/chat-context-report.tsx":
     case "ui/src/lib/session-context-report.ts":
-      return "chat-interaction-runtime";
+      return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":

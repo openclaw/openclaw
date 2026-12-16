@@ -149,6 +149,17 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
 });
 
 describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
+  it("limits a normalized exact read grant to core tools", () => {
+    const plan = resolveEmbeddedAttemptToolConstructionPlan({
+      toolsAllow: { mode: "exact", allow: [" READ "] },
+    });
+    expect(plan.codingToolConstructionPlan).toMatchObject({
+      includeBaseCodingTools: true,
+      includePluginTools: false,
+      includeChannelTools: false,
+    });
+  });
+
   it("builds all tool families when no runtime allowlist is present", () => {
     expectConstructionPlan(resolveEmbeddedAttemptToolConstructionPlan({}), {
       constructTools: true,
@@ -279,6 +290,15 @@ describe("shouldCreateBundleMcpRuntimeForAttempt", () => {
     expect(mcp(["group:plugins"])).toBe(true);
     expect(mcp(["bundle-mcp"])).toBe(true);
     expect(mcp(["strict__strict_probe"])).toBe(true);
+    const check = (allow: string[]) =>
+      shouldCreateBundleMcpRuntimeForAttempt({
+        toolsEnabled: true,
+        toolsAllow: { mode: "exact", allow },
+        resolveConfiguredMcpNamespaces: () => ["strict__"],
+      });
+    expect(check(["group:plugins", "bundle-mcp", "strict__*"])).toBe(false);
+    expect(check(["plugin__lookup"])).toBe(false);
+    expect(check([" STRICT__strict_probe "])).toBe(true);
   });
 });
 
@@ -289,5 +309,12 @@ describe("shouldCreateBundleLspRuntimeForAttempt", () => {
     expect(lsp([])).toBe(false);
     expect(lsp(["memory_search"])).toBe(false);
     expect(lsp(["lsp_hover_typescript"])).toBe(true);
+    const check = (allow: string[]) =>
+      shouldCreateBundleLspRuntimeForAttempt({
+        toolsEnabled: true,
+        toolsAllow: { mode: "exact", allow },
+      });
+    expect(check([" LSP_HOVER_TYPESCRIPT "])).toBe(true);
+    expect(check(["group:plugins", "bundle-lsp", "lsp_*"])).toBe(false);
   });
 });

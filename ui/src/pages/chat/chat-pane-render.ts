@@ -505,7 +505,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         state.connected && state.client && !mentionsUnsupported && !sessionParticipationBlocked
           ? {
               client: state.client,
-              ownerKey: JSON.stringify([state.connectionEpoch, selfProfileId]),
+              ownerKey: selfProfileId,
+              connectionEpoch: state.connectionEpoch,
               params: { sessionKey: state.sessionKey, agentId: currentAgentId },
               ...this.sessionMentionInvitationProps(),
             }

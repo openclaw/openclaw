@@ -1,7 +1,9 @@
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { setHostToolFactoryForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 
-type ToolsFactory = typeof createOpenClawCodingTools;
+type ToolsFactory = Parameters<typeof setHostToolFactoryForTest>[1];
+export type CodexTestToolOptions = Parameters<ToolsFactory>[0];
 type HostCapabilities = EmbeddedRunAttemptParams["hostCapabilities"];
 const toolFactories = new WeakMap<object, ToolsFactory | undefined>();
 
