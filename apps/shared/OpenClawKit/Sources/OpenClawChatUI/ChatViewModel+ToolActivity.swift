@@ -15,6 +15,19 @@ extension OpenClawChatViewModel {
         self.updateStreamingAssistantText(nil)
     }
 
+    #if os(iOS)
+    func settleToolActivitiesAfterStop() {
+        self.cliAssistantStream = nil
+        self.runStartup = nil
+        self.turnToolCallsById = self.turnToolCallsById.mapValues { call in
+            var settled = call
+            settled.isComplete = true
+            return settled
+        }
+        self.updateStreamingAssistantText(nil)
+    }
+    #endif
+
     public var pendingToolCalls: [OpenClawChatPendingToolCall] {
         self.toolActivities.filter { !$0.isComplete }
     }

@@ -5,9 +5,11 @@ import XCTest
 final class ChatInterruptedReplyTests: XCTestCase {
     private struct Transport: OpenClawChatTransport {
         var history = #"{"sessionKey":"main","messages":[]}"#
+        var historyFails = false
 
         func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-            try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(self.history.utf8))
+            if self.historyFails { throw URLError(.notConnectedToInternet) }
+            return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(self.history.utf8))
         }
 
         func sendMessage(
@@ -573,6 +575,25 @@ final class ChatInterruptedReplyTests: XCTestCase {
         """#.utf8))
         await model.handleTransportEvent(.chat(abort))?.value
         XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), ["Saved.\n\nTail."])
+    }
+
+    func testVisibleToolStepStaysWhenHistoryFailsAfterStop() async throws {
+        var transport = Transport()
+        transport.historyFails = true
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        model.handleTransportEvent(.agent(.init(runId: "r", seq: 2, stream: "tool", ts: 2, data: [
+            "phase": .init("start"), "name": .init("read"), "toolCallId": .init("c1"),
+        ])))
+        XCTAssertEqual(model.toolActivities.count, 1)
+        let stopped = try JSONDecoder().decode(OpenClawAgentEventPayload.self, from: Data(#"""
+        {"runId":"r","seq":3,"stream":"lifecycle","data":{"phase":"end","status":"cancelled","aborted":true,"startedAt":1}}
+        """#.utf8))
+        await model.handleTransportEvent(.agent(stopped))?.value
+        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).count, 1)
+        XCTAssertEqual(model.toolActivities.map(\.isComplete), [true])
+        XCTAssertFalse(model.hasBlockingRunActivity)
     }
 
     private func assertSingleStoppedTail(in model: OpenClawChatViewModel, line: UInt = #line) {
