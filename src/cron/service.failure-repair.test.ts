@@ -179,7 +179,7 @@ describe("CronService failure repair", () => {
       expect(f.requestHeartbeat).not.toHaveBeenCalled();
       const brief = request?.message ?? "";
       expect(brief).toContain(`(id ${job.id}), created in this conversation, failed.`);
-      expect(brief).toContain("The user was not alerted.");
+      expect(brief).toContain("Check the latest run and conversation before acting.");
       expect(brief).toContain(`automations update jobId "${job.id}"`);
       expect(brief).toContain("This is the only repair request for this failure streak.");
       expect(brief).not.toMatch(/^[^<]*gmail sync/u);

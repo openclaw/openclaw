@@ -116,6 +116,7 @@ export function holdsFailureNotificationForRetry(
   }
   return (
     category !== "timeout" ||
+    result.failureNotificationDetail?.kind === "scheduler-setup-timeout" ||
     (job.payload.kind !== "command" && !isCronTimeoutErrorText(result.error))
   );
 }

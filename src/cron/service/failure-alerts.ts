@@ -447,7 +447,9 @@ function buildFailureAlertPayload(params: {
       ? [ONE_TIME_RUN_ENDED]
       : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
-    ...(params.status === "error" && params.route.mode !== "webhook"
+    ...(params.status === "error" &&
+    params.route.mode !== "webhook" &&
+    params.failureNotificationDetail?.kind !== "scheduler-setup-timeout"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");

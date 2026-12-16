@@ -101,6 +101,14 @@ export function cronFailureDetailLines(
     legacySetupTimeout?: boolean;
   } = {},
 ): readonly string[] {
+  if (failureNotificationDetail?.kind === "scheduler-setup-timeout") {
+    return [
+      options.latestRun
+        ? "Latest run: setup timed out before the agent started."
+        : "Setup timed out before the agent started.",
+      "Check automation history for a later run before trying again.",
+    ];
+  }
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
   if (
     errorReason === "timeout" &&

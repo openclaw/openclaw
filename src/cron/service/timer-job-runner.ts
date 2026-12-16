@@ -307,11 +307,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
         }
       }
     }
-    const isolatedAgentSetupTimeout =
+    const setupTimeout =
       interruption !== "cancelled" &&
-      job.sessionTarget === "isolated" &&
       isSetupTimeoutErrorText(error) &&
-      !watchdog?.observedLaneWait()
+      !watchdog?.observedLaneWait();
+    const isolatedAgentSetupTimeout =
+      setupTimeout && job.sessionTarget === "isolated"
         ? {
             error,
             timeoutMs: watchdog?.setupTimeoutMs() ?? CRON_AGENT_SETUP_WATCHDOG_MS,
@@ -331,9 +332,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
         sessionKey: execution.sessionKey,
       }),
       ...(isolatedAgentSetupTimeout ? { isolatedAgentSetupTimeout } : {}),
-      ...(interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
-        ? { failureNotificationDetail: { kind: "scheduler-execution-deadline" } as const }
-        : {}),
+      failureNotificationDetail:
+        setupTimeout && job.payload.kind === "agentTurn" && !execution
+          ? { kind: "scheduler-setup-timeout" }
+          : interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
+            ? { kind: "scheduler-execution-deadline" }
+            : undefined,
       diagnostics: createCronRunDiagnosticsFromError("cron-setup", error, {
         nowMs: state.deps.nowMs,
       }),

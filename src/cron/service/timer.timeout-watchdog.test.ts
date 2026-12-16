@@ -562,6 +562,64 @@ it("gives CPU-starved isolated setup time to run but still bounds a hung runner"
   }
 });
 
+it.each([true, false])(
+  "waits for bounded setup retries before alerting (recovers: %s)",
+  async (recovers) => {
+    const job = dueJob("startup-retries", {
+      schedule: { kind: "every", everyMs: 300_000, anchorMs: SCHEDULED_AT },
+      delivery: { mode: "announce", channel: "telegram", to: "12345" },
+      failureAlert: { after: 1, channel: "telegram", to: "67890" },
+    });
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => {},
+    );
+    const run = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>();
+    const { state, advance, jobState } = await fixture(job, {
+      nowMs: Date.now,
+      runIsolatedAgentJob: run,
+      sendCronFailureAlert,
+    });
+    try {
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        vi.setSystemTime(attempt === 1 ? SCHEDULED_AT : jobState().nextRunAtMs!);
+        if (recovers && attempt === 4) {
+          run.mockResolvedValueOnce({ ...done, delivered: true });
+          await onTimer(state);
+          expect(jobState().lastStatus).toBe("ok");
+          expect(jobState().failureAlertIncident).toBeUndefined();
+          break;
+        }
+        const runner = pendingRunner();
+        run.mockImplementationOnce(runner.run);
+        const timer = onTimer(state);
+        await runner.started.promise;
+        await advance(60_100);
+        await timer;
+        runner.result.resolve(done);
+        await vi.waitFor(() =>
+          expect(
+            inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+          ).toBeUndefined(),
+        );
+        expect(jobState().consecutiveErrors).toBe(attempt);
+        if (attempt < 4) {
+          expect(sendCronFailureAlert).not.toHaveBeenCalled();
+        }
+      }
+      expect(run).toHaveBeenCalledTimes(4);
+      expect(sendCronFailureAlert).toHaveBeenCalledTimes(recovers ? 0 : 1);
+      if (!recovers) {
+        const text = sendCronFailureAlert.mock.calls[0]?.[0].payload.text;
+        expect(text).toContain("4 times in a row");
+        expect(text).toContain("before the agent started");
+        expect(text).not.toContain("couldn't confirm");
+      }
+    } finally {
+      stop(state);
+    }
+  },
+);
+
 it("notifies setup timeout after startup catch-up finalization", async () => {
   const job = agentJob("startup-setup-timeout", 120);
   const runner = pendingRunner();
