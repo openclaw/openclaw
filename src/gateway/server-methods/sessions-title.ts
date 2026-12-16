@@ -14,6 +14,7 @@ import {
   extractProjectedText,
   userMessageStartsDisplayTurn,
 } from "../chat-display-projection.helpers.js";
+import { CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES } from "../chat-history-budget.js";
 import {
   prepareDashboardSessionTitle,
   suggestSessionTitleFromHistory,
@@ -205,7 +206,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
               max,
               maxHistoryBytes: 1_000_000,
               responseHistoryBytes: 1_000_000,
-              effectiveMaxChars: 8_000,
+              effectiveMaxChars: CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES,
               toolResultMaxChars: 0,
               offset,
               messageId: undefined,

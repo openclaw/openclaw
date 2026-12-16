@@ -12,6 +12,7 @@ import {
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
+import { formatSessionTitleContext } from "../session-title-context.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
@@ -260,4 +261,16 @@ it("does not duplicate the opener when hidden updates overlap opening pages", ()
       { role: "user", text: "Plan a garden" },
       { role: "user", text: "Preserve CSV leading zeros" },
     ]);
+  }));
+
+it("retains the actual request after a long paste while keeping the total title input under the limit", () =>
+  withTitleTest(async (rpc) => {
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: `Revised ${"🤖".repeat(4000)} actual goal` },
+    });
+    expect(await rpc()).toMatchObject([true, suggestion]);
+    const input = formatSessionTitleContext(suggest.mock.calls[0]?.[0].messages);
+    expect(input).toMatch(/Plan a garden.*Revised.*actual goal/su);
+    expect(input.length).toBeLessThanOrEqual(8000);
+    expect(input).not.toMatch(/\p{Surrogate}/u);
   }));
