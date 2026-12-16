@@ -86,9 +86,8 @@ export async function preparePluginUpdateConfigMigration(params: {
       const migrated = contracts.applyCompatibilityMigrations(params.config, {
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
-      const warnings = migrated.warnings ?? [];
-      if (warnings.length > 0 && !params.keepMigratedOnWarning) {
-        throw new Error(warnings.join("\n"));
+      if (migrated.warnings?.length && !params.keepMigratedOnWarning) {
+        throw new Error(migrated.warnings.join("\n"));
       }
       const unavailable = metadata.plugins.filter(
         (plugin) =>
@@ -96,11 +95,18 @@ export async function preparePluginUpdateConfigMigration(params: {
           plugin.doctorContract?.configRepair === true &&
           inspected.get(plugin.id) !== true,
       );
-      if (unavailable.length > 0) {
+      if (unavailable.length > 0 && !params.keepMigratedOnWarning) {
         throw new Error(
           `Plugin config repair could not be inspected: ${unavailable.map((plugin) => plugin.id).join(", ")}. Repair the plugin's Doctor artifact, then retry the update.`,
         );
       }
+      const warnings = [
+        ...(migrated.warnings ?? []),
+        ...unavailable.map(
+          (plugin) =>
+            `Plugin "${plugin.id}" config repair could not be loaded. Its config was preserved; run \`openclaw doctor --fix\` after repairing the plugin.`,
+        ),
+      ];
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
         return { config: params.config, selectedIds, selectedPending, inspected, warnings };
       }

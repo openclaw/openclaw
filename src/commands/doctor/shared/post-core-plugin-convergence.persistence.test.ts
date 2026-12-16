@@ -381,9 +381,10 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
 );
 
 it.for([
-  ["all succeed", false],
-  ["one fails", true],
-] as const)("applies the settings migrations of updated plugins when %s", async ([, fails]) => {
+  ["all succeed", undefined],
+  ["one throws", "throws"],
+  ["one cannot load", "cannot-load"],
+] as const)("applies the settings migrations of updated plugins when %s", async ([, failure]) => {
   await withOpenClawTestState(
     {
       label: "convergence-settings-migration",
@@ -394,7 +395,10 @@ it.for([
       },
     },
     async (state) => {
-      const installPlugin = (pluginId: string, normalizer: string): PluginInstallRecord => {
+      const installPlugin = (
+        pluginId: string,
+        normalizer: string,
+      ): PluginInstallRecord & { installPath: string } => {
         const packageName = `@acme/${pluginId}`;
         const installPath = writeManagedNpmPlugin({
           stateDir: state.stateDir,
@@ -419,12 +423,28 @@ it.for([
       const records = {
         broken: installPlugin(
           "broken",
-          fails ? 'throw new Error("fixture migration refused");' : moveToken("broken"),
+          failure === "throws"
+            ? 'throw new Error("fixture migration refused");'
+            : moveToken("broken"),
         ),
         current: installPlugin("current", moveToken("current")),
         renamed: installPlugin("renamed", moveToken("renamed")),
         updated: installPlugin("updated", moveToken("updated")),
       };
+      if (failure === "cannot-load") {
+        fs.writeFileSync(
+          path.join(records.broken.installPath, "openclaw.plugin.json"),
+          JSON.stringify({
+            id: "broken",
+            doctorContract: { configRepair: true },
+            configSchema: { type: "object" },
+          }),
+        );
+        fs.writeFileSync(
+          path.join(records.broken.installPath, "doctor-contract-api.mjs"),
+          'throw new Error("fixture module refused");',
+        );
+      }
       const config = (oldToken: string, webPath: string) => ({
         plugins: {
           allow: Object.keys(records),
@@ -460,7 +480,7 @@ it.for([
       const migrated = { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
       const kept = { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
       expect(result.config.plugins?.entries).toEqual({
-        broken: { enabled: true, config: fails ? kept : migrated },
+        broken: { enabled: true, config: failure ? kept : migrated },
         current: { enabled: true, config: kept },
         renamed: { enabled: true, config: migrated },
         updated: { enabled: true, config: migrated },
@@ -469,12 +489,14 @@ it.for([
         "Updated plugin settings for the new plugin versions.",
       ]);
       expect(result.warnings).toEqual(
-        fails
+        failure
           ? [
               expect.objectContaining({
                 kind: "load",
                 message: expect.stringMatching(
-                  /Plugin "broken" config repair failed: fixture migration refused.*openclaw doctor --fix/,
+                  failure === "throws"
+                    ? /Plugin "broken" config repair failed: fixture migration refused.*openclaw doctor --fix/
+                    : /Plugin "broken" config repair could not be loaded.*openclaw doctor --fix/,
                 ),
               }),
             ]
