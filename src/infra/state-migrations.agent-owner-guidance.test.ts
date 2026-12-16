@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createAgentDatabaseInspectionRefusal } from "../state/agent-database-admission.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  readAgentDatabaseAdmissionRefusal,
+} from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import {
@@ -42,12 +45,13 @@ it.each([
   const command = `openclaw${profile ? ` --profile ${profile}` : ""} doctor --session-sqlite recover --session-sqlite-agent ${agentId}`;
   const config = { agents: { entries: { [agentId]: {} }, defaults: { systemAgent: { agentId } } } };
   await withAgentDatabaseStartupAdmission(
-    () =>
-      expect
-        .soft(assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config }))
-        .rejects.toThrow(command),
+    () => assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config }),
     { deferInspections: false },
   );
+  expect.soft(readAgentDatabaseAdmissionRefusal(agentId, { env })).toMatchObject({
+    code: "agent-database-inspection-failed",
+    repairHint: expect.stringContaining(command),
+  });
   const receipt = createLegacyStateMigrationStepReceipt(
     migrationStepInput("media-persistence", "required", "checkpoint-required"),
     await migrateLegacyMediaPersistence({ env }),

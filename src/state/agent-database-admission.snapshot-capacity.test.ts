@@ -37,7 +37,7 @@ it.each([
       const error = new AgentDatabaseAdmissionError(
         createAgentDatabaseInspectionRefusal({ agentId: "main", paths: [], reason, cause }),
       );
-      expect(error.message.includes("doctor --fix")).toBe(!failure.capacity);
+      expect(error.refusal.repairHint.includes("doctor --fix")).toBe(!failure.capacity);
       if (failure.capacity) {
         expect(error.message).toContain("retry the update");
       }
