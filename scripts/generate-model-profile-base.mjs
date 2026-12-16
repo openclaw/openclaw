@@ -48,7 +48,12 @@ const profileSources = /** @type {const} */ ([
   [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis", language: true },
+    {
+      provider: "azure-speech",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav"],
+    },
   ],
   [
     "GOOGLE_GEMINI_3_5_FLASH",
@@ -370,6 +375,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "BASETEN_BINARY_TEMPLATE",
+    "extensions/baseten/model-profiles/binary-template.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-binary-template",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
@@ -400,7 +414,12 @@ const profileSources = /** @type {const} */ ([
   [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
-    { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
+    {
+      provider: "volcengine",
+      task: "speech-synthesis",
+      speed: [0.2, 3],
+      outputFormats: ["mp3", "opus"],
+    },
   ],
   [
     "DEEPGRAM_REALTIME_TRANSCRIPTION",
