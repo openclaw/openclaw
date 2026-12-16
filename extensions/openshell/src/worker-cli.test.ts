@@ -273,15 +273,25 @@ describe("OpenShell standalone worker CLI", () => {
       await expect(configure(source, "--device", "different-device", "--apply")).rejects.toThrow(
         "does not match",
       );
-      const legacy = structuredClone(source);
-      legacy.cloudWorkers!.profiles!.native = {
-        provider: "device",
-        settings: { device: deviceId, inference: "worker" },
-      };
-      await expect(configure(legacy, "--apply")).rejects.toThrow("worker-local inference");
       expect((await readConfig(configPath)).cloudWorkers.profiles.native.settings.device).toBe(
         deviceId,
       );
+      const legacy = {
+        ...source,
+        cloudWorkers: {
+          ...source.cloudWorkers,
+          profiles: {
+            ...source.cloudWorkers.profiles,
+            native: { provider: "device", settings: { device: deviceId, inference: "worker" } },
+          },
+        },
+      };
+      const legacyText = JSON.stringify(legacy);
+      await fs.writeFile(configPath, legacyText);
+      await expect(configure(legacy, "--device", deviceId, "--apply")).rejects.toThrow(
+        "worker-local inference",
+      );
+      expect(await fs.readFile(configPath, "utf8")).toBe(legacyText);
     });
   });
 });

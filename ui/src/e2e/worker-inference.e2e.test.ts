@@ -161,7 +161,9 @@ suite.define(() => {
         });
         await page.reload();
         if (required) {
-          await page.getByText("Cloud device", { exact: true }).waitFor();
+          await expect
+            .poll(() => page.locator("[data-required-placement]").textContent())
+            .toContain("Device");
           expect(await where.count()).toBe(0);
           expect(await page.locator("#new-session-project-trigger").count()).toBe(0);
         } else {
