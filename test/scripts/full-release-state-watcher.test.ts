@@ -147,6 +147,7 @@ it.each([
   "transient",
   "completed",
   "offline",
+  "inflight",
   "missing",
   "foreign",
   "ambiguous",
@@ -155,6 +156,7 @@ it.each([
   let now = 0;
   let cancelled = false;
   let reads = 0;
+  let settlementReads = 0;
   const failures: string[] = [];
   const job = {
     name: "release_decision / Watch",
@@ -171,9 +173,12 @@ it.each([
   };
   const step = workflow.requiredWorkflowStep(startup.steps, "Bound the Boat watcher queue");
   const listJobs = Symbol("listJobsForWorkflowRunAttempt");
+  const latestJobs = Symbol("listJobsForWorkflowRun");
   await runInNewContext(`(async () => { ${step.with.script} })()`, {
     context: { repo: { owner: "openclaw", repo: "openclaw" }, runId: 123, sha: "source" },
-    process: { env: { GITHUB_RUN_ATTEMPT: "2", WATCHER_LABEL: "owned-label" } },
+    process: {
+      env: { GITHUB_RUN_ATTEMPT: "2", WATCHER_LABEL: "owned-label", WATCHER_ROLE: "decision" },
+    },
     Date: { now: () => now },
     setTimeout: (callback: () => void, delay: number) => {
       now += delay;
@@ -182,6 +187,26 @@ it.each([
     core: { warning: () => {}, setFailed: (message: string) => failures.push(message) },
     github: {
       paginate: async (method: unknown, request: unknown) => {
+        if (method === latestJobs) {
+          expect(request).toMatchObject({ run_id: 123, filter: "latest", per_page: 100 });
+          settlementReads++;
+          if (scenario === "unreadable") {
+            throw new Error("GitHub unavailable");
+          }
+          return [
+            {
+              name: "Release Decision / Provision Boat decision watcher",
+              head_sha: "source",
+              status: "completed",
+            },
+            {
+              name: "Diagnostic Drain / Provision Boat drain watcher",
+              head_sha: "source",
+              status:
+                scenario === "inflight" && settlementReads === 1 ? "in_progress" : "completed",
+            },
+          ];
+        }
         expect(method).toBe(listJobs);
         expect(request).toMatchObject({
           run_id: 123,
@@ -204,6 +229,7 @@ it.each([
       rest: {
         actions: {
           listJobsForWorkflowRunAttempt: listJobs,
+          listJobsForWorkflowRun: latestJobs,
           cancelWorkflowRun: async (request: unknown) => {
             expect(request).toMatchObject({ run_id: 123, request: { timeout: 10_000 } });
             cancelled = true;
@@ -213,8 +239,18 @@ it.each([
     },
   });
   const accepted = ["running", "transient", "completed"].includes(scenario);
-  expect(cancelled).toBe(!accepted);
+  expect(cancelled).toBe(!accepted && scenario !== "unreadable");
   expect(failures).toHaveLength(accepted ? 0 : 1);
-  expect(now).toBe(scenario === "transient" ? 5_000 : accepted ? 0 : 300_000);
+  expect(now).toBe(
+    scenario === "transient"
+      ? 5_000
+      : accepted
+        ? 0
+        : scenario === "inflight"
+          ? 305_000
+          : scenario === "unreadable"
+            ? 2_700_000
+            : 300_000,
+  );
   expect(reads).toBeGreaterThan(0);
 });

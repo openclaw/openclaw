@@ -296,21 +296,25 @@ jobs:
       !cancelled() && inputs.source_admitted && needs.provision.result == 'success' &&
       needs.provision.outputs.attempt == format('{0}', github.run_attempt)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 50
     permissions:
       actions: write
     steps:
       # A queued self-hosted job has no execution timeout. Stop the parent if the
       # runner stays offline; cleanup still waits for Watch to actually finish.
       - name: Bound the Boat watcher queue
-        timeout-minutes: 8
+        timeout-minutes: 47
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          WATCHER_ROLE: ${{ inputs.mode }}
           WATCHER_LABEL: ${{ needs.provision.outputs.label }}
         with:
           script: |
-            const deadline = Date.now() + 5 * 60_000;
-            while (Date.now() < deadline) {
+            const startupDeadline = Date.now() + 5 * 60_000;
+            const settlementDeadline = Date.now() + 45 * 60_000;
+            const provisionName = `Provision Boat ${process.env.WATCHER_ROLE} watcher`;
+            const isProvision = (job) => /(?:^| \/ )Provision Boat (?:decision|drain) watcher$/.test(job.name);
+            while (Date.now() < settlementDeadline) {
               try {
                 const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
                   ...context.repo, run_id: context.runId,
@@ -330,12 +334,30 @@ jobs:
               } catch (error) {
                 core.warning(`Could not verify Boat watcher startup: ${error.message}`);
               }
+              if (Date.now() >= startupDeadline) {
+                try {
+                  // Cancellation must not interrupt the sibling between VM creation
+                  // and receipt publication. Latest jobs include selective reruns.
+                  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                    ...context.repo, run_id: context.runId, filter: "latest", per_page: 100,
+                    request: { timeout: 10_000 },
+                  });
+                  const provisions = jobs.filter(isProvision);
+                  const ownsProvision = provisions.some((job) => job.name === provisionName || job.name.endsWith(` / ${provisionName}`));
+                  if (ownsProvision && provisions.every((job) => job.head_sha === context.sha && job.status === "completed")) {
+                    await github.rest.actions.cancelWorkflowRun({
+                      ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
+                    });
+                    core.setFailed("Boat watcher startup was not confirmed. Cancelled this run after provisioning settled; wait for Remove Boat watcher before retrying provisioning.");
+                    return;
+                  }
+                } catch (error) {
+                  core.warning(`Could not confirm settled Boat provisioning: ${error.message}`);
+                }
+              }
               await new Promise((resolve) => setTimeout(resolve, 5_000));
             }
-            await github.rest.actions.cancelWorkflowRun({
-              ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
-            });
-            core.setFailed("Boat watcher startup was not confirmed. Cancelled this run; wait for Remove Boat watcher before retrying provisioning.");
+            core.setFailed(`Boat provisioning could not be confirmed settled. Use pnpm frv cancel --run ${context.runId} to reconcile this run before replacing it.`);
 
   cleanup:
     name: Remove Boat watcher

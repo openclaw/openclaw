@@ -452,12 +452,20 @@ Watch separately afterward. Recovery uses the same authenticated receipts as the
 runner, including original job logs after full reruns remove artifacts. Missing or
 invalid allocation evidence still requires manual reconciliation.
 
-A hosted startup watchdog waits up to five minutes for the current watcher to
-start on its unique runner. If the runner stays offline or startup cannot be
-verified, it cancels this workflow run. Cleanup waits for Watch to terminate before
-removing the runner and VM; it never deletes a VM while Watch is still running.
-If cancellation fails, cancel the run manually and confirm **Remove Boat watcher**
-finishes before retrying provisioning.
+A hosted startup watchdog waits five minutes for the current watcher to start on
+its unique runner. Before cancelling the parent, it waits for both watcher
+provisioning jobs to settle so cancellation cannot interrupt VM receipt creation.
+This settlement wait is bounded at 45 minutes. If GitHub cannot confirm settlement,
+the watchdog reports a manual recovery command instead of interrupting an unknown
+allocation. Cleanup waits for Watch to terminate before removing the runner and VM;
+it never deletes a VM while Watch is still running.
+
+An in-place provisioning retry resumes the same immutable execution plan and its
+existing child checks. Cancelling the parent does not cancel independent child
+runs. Before abandoning it and starting a replacement parent, use
+`pnpm frv cancel --run <parent-run-id>` to settle the authenticated owned tree;
+reused or borrowed checks remain untouched. If automatic cancellation fails, use
+that same controller and confirm **Remove Boat watcher** finishes before retrying.
 
 Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
