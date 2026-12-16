@@ -137,6 +137,7 @@ export async function prepareGit(params: {
     },
   });
   try {
+    // Bun can shadow the Node that pnpm needs when its own directory leads PATH.
     if (isBunRuntime(params.node) || (params.node === process.execPath && process.versions.bun)) {
       const runtime = await prepareGitCandidateNodeRuntime(
         params.replayedRoot ?? params.checkout,
@@ -156,15 +157,14 @@ export async function prepareGit(params: {
     if (!params.replayedRoot) {
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
     }
-    const run = async (
-      name: string,
-      argv: string[],
-      cwd: string,
-      commandEnv: NodeJS.ProcessEnv = env,
-    ) => {
+    const runPnpm = async (name: string, commandEnv: NodeJS.ProcessEnv, ...args: string[]) => {
       reason = `${name}-failed`;
       await params.onStep?.(name, "in_progress");
-      const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
+      const result = await runCommand(["pnpm", name, ...args], {
+        cwd: releaseRoot,
+        env: commandEnv,
+        timeoutMs: remaining(),
+      });
       if (result.code !== 0 || result.killed || result.signal) {
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
       }
@@ -220,18 +220,13 @@ export async function prepareGit(params: {
         );
       }
     }
-    await run(
+    await runPnpm(
       "install",
-      [
-        "pnpm",
-        "install",
-        "--frozen-lockfile",
-        ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
-      ],
-      releaseRoot,
       pnpmEnv,
+      "--frozen-lockfile",
+      ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
     );
-    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
+    await runPnpm("build", pnpmEnv);
     if (iroh) {
       reason = IROH_BUILD_STEP + "-failed";
       const destination = path.join(releaseRoot, IROH_CRATE, binary);
@@ -240,7 +235,7 @@ export async function prepareGit(params: {
         await fs.copyFile(iroh.reuse, destination, fsConstants.COPYFILE_EXCL);
         remaining();
       } else {
-        await run(IROH_BUILD_STEP, ["pnpm", IROH_BUILD_STEP], releaseRoot, irohEnv);
+        await runPnpm(IROH_BUILD_STEP, irohEnv);
         if (!(await hasNativeArtifact(destination))) {
           throw new Error(
             "pnpm build:iroh did not produce the expected OpenClaw ID binding: " + binary,
