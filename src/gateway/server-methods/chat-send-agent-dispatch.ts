@@ -347,7 +347,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           ...titleScope,
           admittedSessionId: anchor.sessionId,
           storePath: anchor.storePath,
-          request: { rawMessage, normalizedAttachments },
+          request: {
+            rawMessage: request.rawMessage,
+            workContext: request.workContext,
+            normalizedAttachments,
+          },
+          committedText: rawMessage,
         },
         titleTurn.promise,
       );

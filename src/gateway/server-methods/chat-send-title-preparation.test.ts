@@ -20,6 +20,7 @@ import {
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sessionTitleRequests } from "../session-title-state.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
+import { normalizeChatSendRequest } from "./chat-send-request.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import { sessionCompactHandlers } from "./sessions-compact.js";
 
@@ -30,6 +31,12 @@ const generate = vi.hoisted(() =>
 );
 vi.mock("../../auto-reply/reply/conversation-label-generator.js", () => ({
   generateConversationLabelWithFallback: generate,
+}));
+
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock(import("../session-title-links.js"), async (original) => ({
+  ...(await original()),
+  resolveSessionTitleLinks: lookup,
 }));
 
 type TitleOptions = {
@@ -75,7 +82,15 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
         });
       }
     },
-    start: async (rawMessage: string, released?: Promise<void>, failOnWarn = false) => {
+    start: async (
+      rawMessage: string,
+      released?: Promise<void>,
+      failOnWarn = false,
+      normalized?: Pick<
+        Parameters<typeof scheduleChatDashboardSessionTitle>[0],
+        "request" | "committedText"
+      >,
+    ) => {
       const failed = createDeferredCore<never>();
       if (failOnWarn) {
         context.logGateway.warn = (message) => failed.reject(new Error(message));
@@ -87,6 +102,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
           cfg,
           context,
           request: { rawMessage, normalizedAttachments: [] },
+          ...normalized,
         },
         released,
       );
@@ -242,3 +258,49 @@ it("compacts after the reply releases its admission while its title is still gen
     },
   );
 });
+
+it.each(["direct", "committed", "edited"])(
+  "never resolves links from captured working context or hook edits on %s input",
+  async (mode) => {
+    const contextOnly = "https://github.com/example/context/issues/42";
+    for (const message of [
+      "Explain this task",
+      "Review https://github.com/example/project/issues/12",
+    ]) {
+      await withTitle({}, async ({ scope, start, append, finish }) => {
+        lookup.mockReset().mockResolvedValue(undefined);
+        const normalized = await normalizeChatSendRequest({
+          client: null,
+          params: {
+            sessionKey: scope.sessionKey,
+            message,
+            idempotencyKey: "context-case",
+            workContext: { page: "chat", selection: contextOnly },
+          },
+        });
+        if (!normalized.ok) {
+          throw new Error(normalized.error);
+        }
+        const request = normalized.value;
+        expect(request.rawMessage).toContain(contextOnly);
+        const committedText =
+          mode === "direct"
+            ? undefined
+            : mode === "committed"
+              ? request.rawMessage
+              : "Changed https://github.com/example/added/issues/7";
+        if (committedText) {
+          await append(committedText);
+        }
+        await start(request.rawMessage, undefined, true, { request, committedText });
+        await finish();
+        expect(lookup.mock.calls.map(([text]) => text)).toEqual(
+          mode !== "edited" && message.includes("https:") ? [message] : [],
+        );
+        if (mode === "edited") {
+          expect(generate.mock.calls[0]?.[0].userMessage).toBe(committedText);
+        }
+      });
+    }
+  },
+);
