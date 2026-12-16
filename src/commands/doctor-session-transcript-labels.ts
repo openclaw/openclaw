@@ -24,6 +24,8 @@ type SessionTranscriptLabelParams = {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   shouldRepair: boolean;
+  onChanges?: (changes: readonly string[]) => void;
+  onWarnings?: (warnings: readonly string[]) => void;
   integrityCheck?: "quick" | "full";
 };
 
@@ -96,6 +98,7 @@ export async function noteSessionTranscriptLabelHealth(
     {
       ...labelScanParams(params),
       title: NOTE_TITLE,
+      onWarnings: params.onWarnings,
       failureLabel: "Failed to inspect or rewrite labels",
     },
     async ({ reader, target, databaseOptions, reportError, sessionId }) => {
@@ -150,6 +153,7 @@ export async function noteSessionTranscriptLabelHealth(
             },
           );
           repairedSessions += 1;
+          params.onChanges?.([`Repaired labels for session ${sessionId} (${target.agentId}).`]);
           repairedEvents += updates.length;
         } catch (repairError) {
           reportError(

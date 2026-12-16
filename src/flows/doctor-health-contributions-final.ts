@@ -97,7 +97,9 @@ function heartbeatRetirementInputs(ctx: DoctorHealthFlowContext) {
 async function runHeartbeatRetirementHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { maybeMigrateHeartbeatCadenceToCron } =
     await import("../commands/doctor-heartbeat-retirement.js");
-  await maybeMigrateHeartbeatCadenceToCron(heartbeatRetirementInputs(ctx));
+  const result = await maybeMigrateHeartbeatCadenceToCron(heartbeatRetirementInputs(ctx));
+  ctx.repairEvidence?.applied("doctor:heartbeat-retirement", result.changes);
+  recordDoctorHealthWarnings(ctx, [], result.warnings);
 }
 
 async function checkHeartbeatRetirementContributionPending(ctx: DoctorHealthFlowContext) {

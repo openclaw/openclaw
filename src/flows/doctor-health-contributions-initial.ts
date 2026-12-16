@@ -547,8 +547,7 @@ export function resolveInitialDoctorHealthContributions(params: {
           shouldRepair: ctx.prompter.shouldRepair,
         });
         if (warnings.length > 0) {
-          ctx.updateWarnings ??= [];
-          ctx.updateWarnings.push(...warnings);
+          recordDoctorHealthWarnings(ctx, [], warnings);
         }
         const { noteStateIntegrity } = await import("../commands/doctor-state-integrity.js");
         await noteStateIntegrity(ctx.cfg, ctx.prompter, ctx.configPath, {

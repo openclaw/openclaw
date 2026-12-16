@@ -7,6 +7,7 @@ import type { PreparedAgentDatabaseMigrationDiscovery } from "../../../infra/sta
 import type {
   LegacyStateMigrationInvocationPurpose,
   LegacyStateMigrationStepReceipt,
+  MigrationMessages,
   PreparedPostSessionPluginMigration,
 } from "../../../infra/state-migrations.types.js";
 import type { PluginCache } from "../../../plugins/plugin-cache.js";
@@ -32,6 +33,7 @@ export type DoctorConfigPreflightOptions = {
   cronStoreSelection?: { options: DoctorOptions; prompter?: DoctorPrompter };
   preparePluginMetadataSnapshot?: boolean;
   doctorOnlyStateMigrations?: boolean;
+  onStateMigrationMessage?: (stepId: string, result: MigrationMessages) => void;
   deferPluginPackageRepair?: boolean;
 };
 
