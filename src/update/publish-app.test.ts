@@ -49,8 +49,8 @@ vi.mock("../infra/update-git-runtime.js", async (importOriginal) => ({
   readBuiltGatewayBuildId: async (root: string) =>
     root === mocks.root ? mocks.buildId : "old-build",
 }));
-vi.mock("./run.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./run.js")>()),
+vi.mock("./release-commands.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./release-commands.js")>()),
   runCheckRelease: mocks.check,
 }));
 vi.mock("./attach-launcher.js", async (importOriginal) => ({
