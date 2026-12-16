@@ -487,10 +487,10 @@ their transcript retention references and historical token metrics. Replacing
 these supported readers with a durable migration would add more than 300 net
 production lines; retain the readers until the format leaves the support window.
 
-The last release verified to create checkpoints is `v2026.9.3`. In
-`v2026.12.12`, rewinding a session in place writes its existing checkpoints
-back to the session entry. Forking leaves them on the original session and
-omits them from the new one.
+`v2026.9.5` created checkpoints during compaction. `v2026.9.6` removed that
+writer. In `v2026.12.12`, rewinding a session in place writes its existing
+checkpoints back to the session entry. Forking leaves them on the original
+session and omits them from the new one.
 
 Preserving checkpoints counts as writing them under the [retention policy](#retention-policy).
 Keep the readers past **January 1, 2027** if any supported release still
