@@ -640,7 +640,7 @@ This handoff applies only to an actual resume of the same native session, includ
 opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
 conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
 is present in the copied chat history and the history account boundary permits replay,
-the fork also receives stopped replies after it and their matching chat prompts.
+the fork also receives stopped replies after it, their matching chat prompts, and every accepted correction for those stopped turns. Each stopped exchange stays together within the replay budget.
 If Claude rejects the checkpoint or cannot find the parent conversation on the child's
 opening turn, a fresh retry can still receive the spawning request's saved images.
 If a Claude child forks again during its opening turn, the next child receives the

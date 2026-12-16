@@ -347,17 +347,11 @@ export function installMcpAuthLoginSuite() {
     get config() {
       return config;
     },
-    get expectedChallenge() {
-      return expectedChallenge;
-    },
     set expectedChallenge(value: typeof expectedChallenge) {
       expectedChallenge = value;
     },
     get registeredRedirect() {
       return registeredRedirect;
-    },
-    set registeredRedirect(value: typeof registeredRedirect) {
-      registeredRedirect = value;
     },
     get tokenError() {
       return tokenError;
@@ -403,9 +397,6 @@ export function installMcpAuthLoginSuite() {
     },
     get admitted() {
       return admitted;
-    },
-    set admitted(value: typeof admitted) {
-      admitted = value;
     },
     get beforeLogin() {
       return beforeLogin;

@@ -20,6 +20,7 @@ type LlamaServerModelWire = Record<string, unknown> & {
   meta?: {
     n_ctx?: unknown;
     n_ctx_train?: unknown;
+    n_params?: unknown;
   };
   status?: {
     value?: unknown;
@@ -158,6 +159,13 @@ export function mapLlamaServerModel(
   if (row.status?.value === "downloading" || row.status?.value === "incomplete") {
     return null;
   }
+  const status = normalizeStatus(row.status?.value);
+  const failed = row.status?.failed === true;
+  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
+  const parameterCount =
+    !failed && hasRuntime
+      ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
+      : undefined;
   const nativeContextWindow =
     asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
   const runtimeContextWindow =
@@ -186,6 +194,7 @@ export function mapLlamaServerModel(
     config: {
       id,
       name: id,
+      ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: compat.supportsReasoningEffort === true || binaryThinking,
       input: resolveInput(row, props),
       cost: { ...SELF_HOSTED_DEFAULT_COST },
@@ -197,8 +206,8 @@ export function mapLlamaServerModel(
       ),
       compat,
     },
-    status: normalizeStatus(row.status?.value),
-    failed: row.status?.failed === true,
+    status,
+    failed,
   };
 }
 
