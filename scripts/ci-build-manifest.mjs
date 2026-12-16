@@ -1056,7 +1056,9 @@ if (runCheckPlan && proposedCheckScope?.types) {
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
           (extensionLintMode === "affected" &&
-            (testPlannerInputs.has(file) || (facts.isRootTestSource && isTestFileTarget(file)))) ||
+            (testPlannerInputs.has(file) ||
+              (file.endsWith(".json") && compilerPaths.includes(file)) ||
+              (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
