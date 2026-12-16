@@ -266,9 +266,9 @@ it.for(["valid", "malformed"] as const)(
           expect(resumed).toContain(summary);
           expect(resumed).toContain(recentAnswer);
           expect(resumed).toContain("Continue the inventory.");
-          const checkpoint = JSON.stringify(idle.result.summary).slice(1, -1);
-          expect(resumed).toContain(checkpoint);
-          expect(resumed.replace(checkpoint, "")).not.toContain("Archive record.");
+          const serializedSummary = JSON.stringify(idle.result.summary).slice(1, -1);
+          expect(resumed).toContain(serializedSummary);
+          expect(resumed.replace(serializedSummary, "")).not.toContain("Archive record.");
           expect(resumed).not.toContain("Acknowledged.");
           expect(resumed).not.toContain(CHECKPOINT_INSTRUCTION_MARKER);
           const after = await SessionManager.openAsync(target);
