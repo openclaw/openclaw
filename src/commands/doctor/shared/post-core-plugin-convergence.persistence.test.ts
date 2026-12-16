@@ -493,6 +493,7 @@ it.for([
           ? [
               expect.objectContaining({
                 kind: "load",
+                pluginId: "broken",
                 message: expect.stringMatching(
                   failure === "throws"
                     ? /Plugin "broken" config repair failed: fixture migration refused.*openclaw doctor --fix/

@@ -246,7 +246,12 @@ async function runPostCorePluginConvergenceWithLease(
       config = migration.config;
       // A plugin whose migration fails keeps its settings; the others still migrate.
       for (const message of migration.warnings) {
-        warnings.push({ ...convergenceNotice(message, []), kind: "load" });
+        const pluginId = updatedPluginIds.find((id) => message.startsWith(`Plugin "${id}" `));
+        warnings.push({
+          ...convergenceNotice(message, []),
+          kind: "load",
+          ...(pluginId ? { pluginId } : {}),
+        });
       }
     } catch (error) {
       beforePersistentEffect?.();
