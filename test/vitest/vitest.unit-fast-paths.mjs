@@ -538,6 +538,9 @@ function analyzeUnitFastTestFile(cwd, file) {
     try {
       const source = fs.readFileSync(path.join(cwd, file), "utf8");
       const reasons = classifyUnitFastTestFileContent(source);
+      if (file.endsWith(".postgres.test.ts")) {
+        reasons.push("database-conformance");
+      }
       if (importsStatefulTestHelper(cwd, file, source)) {
         reasons.push("stateful-test-helper");
       }
