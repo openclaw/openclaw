@@ -279,7 +279,12 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
     },
   ));
 
-it.each(["audio", "video"] as const)("resolves selected %s request secrets", async (capability) =>
+it.each([
+  ["audio", "literal"],
+  ["audio", "secret"],
+  ["video", "literal"],
+  ["video", "secret"],
+] as const)("resolves %s secrets with %s header overrides", async (capability, header) =>
   withOpenClawTestState(
     { env: { [envKey]: apiKey, UNSET_MEDIA_TEST_TOKEN: undefined } },
     async (state) => {
@@ -287,12 +292,16 @@ it.each(["audio", "video"] as const)("resolves selected %s request secrets", asy
       const mediaProvider = audio ? "openai" : "google";
       const command = audio ? "transcribe" : "describe";
       vi.mocked(audio ? media.transcribeAudioFile : media.describeVideoFile).mockRestore();
-      const model = (name: string, id: string) => ({
+      const model = (
+        name: string,
+        id: string,
+        value: SecretInput = { source: "env", provider: "default", id },
+      ) => ({
         provider: mediaProvider,
         model: name,
         capabilities: [capability],
         request: {
-          headers: { "X-Proxy-Key": { source: "env" as const, provider: "default", id } },
+          headers: { "X-Proxy-Key": value },
           auth: {
             mode: "authorization-bearer" as const,
             token: { source: "env" as const, provider: "default", id },
@@ -312,7 +321,25 @@ it.each(["audio", "video"] as const)("resolves selected %s request secrets", asy
         },
         tools: {
           media: {
-            models: [model("selected", envKey), model("unused", "UNSET_MEDIA_TEST_TOKEN")],
+            [capability]: {
+              request: {
+                headers: {
+                  "x-proxy-key": {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
+                },
+                auth: {
+                  mode: "authorization-bearer",
+                  token: { source: "env", provider: "default", id: "UNSET_MEDIA_TEST_TOKEN" },
+                },
+              },
+            },
+            models: [
+              model("selected", envKey, header === "literal" ? apiKey : undefined),
+              model("unused", "UNSET_MEDIA_TEST_TOKEN"),
+            ],
           },
         },
       };

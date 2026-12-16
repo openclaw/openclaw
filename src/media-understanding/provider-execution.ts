@@ -9,7 +9,6 @@ import {
   mergeModelProviderRequestOverrides,
   mergeProviderRequestHeaders,
   sanitizeConfiguredModelProviderRequest,
-  sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { parseSecretRef, type SecretInput } from "../config/types.secrets.js";
@@ -76,10 +75,12 @@ export function resolveProviderRequestContext(params: {
     }
   }
   const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
-  const request = mergeModelProviderRequestOverrides(
-    sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-    sanitizeConfiguredProviderRequest(params.config?.request),
-    sanitizeConfiguredProviderRequest(params.entry.request),
+  const request = sanitizeConfiguredModelProviderRequest(
+    mergeModelProviderRequestOverrides(
+      providerConfig?.request,
+      params.config?.request,
+      params.entry.request,
+    ),
   );
   return { baseUrl, headers, request };
 }

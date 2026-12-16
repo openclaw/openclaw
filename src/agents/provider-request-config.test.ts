@@ -318,16 +318,19 @@ describe("provider request config", () => {
     expect(
       mergeModelProviderRequestOverrides(
         {
-          headers: { "X-Provider": "1", "X-Shared": "provider" },
+          headers: {
+            "X-Provider": "1",
+            "X-Shared": { source: "env", provider: "default", id: "UNUSED_PROVIDER_HEADER" },
+          },
           auth: { mode: "authorization-bearer", token: "provider-token" },
         },
         {
-          headers: { "X-Entry": "2", "X-Shared": "entry" },
+          headers: { "X-Entry": "2", "x-shared": "entry" },
           auth: { mode: "header", headerName: "api-key", value: "entry-key" },
         },
       ),
     ).toEqual({
-      headers: { "X-Provider": "1", "X-Shared": "entry", "X-Entry": "2" },
+      headers: { "X-Provider": "1", "x-shared": "entry", "X-Entry": "2" },
       auth: { mode: "header", headerName: "api-key", value: "entry-key" },
     });
   });

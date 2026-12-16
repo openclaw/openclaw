@@ -195,10 +195,20 @@ export function sanitizeConfiguredModelProviderRequest(
   };
 }
 
+type MergeableProviderRequest = Omit<ConfiguredModelProviderRequest, "headers"> & {
+  headers?: Record<string, SecretInput | null>;
+};
+
 export function mergeModelProviderRequestOverrides(
   ...overrides: Array<ModelProviderRequestTransportOverrides | undefined>
-): ModelProviderRequestTransportOverrides | undefined {
-  const merged: ModelProviderRequestTransportOverrides = {};
+): ModelProviderRequestTransportOverrides | undefined;
+export function mergeModelProviderRequestOverrides(
+  ...overrides: Array<ConfiguredModelProviderRequest | undefined>
+): ConfiguredModelProviderRequest | undefined;
+export function mergeModelProviderRequestOverrides(
+  ...overrides: Array<MergeableProviderRequest | undefined>
+): MergeableProviderRequest | undefined {
+  const merged: MergeableProviderRequest = {};
   let hasMerged = false;
   for (const current of overrides) {
     if (!current) {
@@ -206,7 +216,7 @@ export function mergeModelProviderRequestOverrides(
     }
     hasMerged = true;
     if (current.headers) {
-      merged.headers = Object.assign({}, merged.headers, current.headers);
+      merged.headers = mergeProviderRequestHeaders(merged.headers, current.headers);
     }
     if (current.auth) {
       merged.auth = current.auth;
