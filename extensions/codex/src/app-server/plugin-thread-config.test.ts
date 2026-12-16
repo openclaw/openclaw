@@ -14,6 +14,7 @@ import {
   appSummary,
   pluginInstalled,
   pluginList,
+  pluginSearch,
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
@@ -463,9 +464,13 @@ describe("Codex plugin thread config", () => {
             marketplaceLoadErrors: [],
           } satisfies v2.PluginInstalledResponse;
         }
-        if (method === "plugin/list") {
-          expect(params).toEqual({ cwds: ["/repo/company"] });
-          return pluginList(
+        if (method === "plugin/search") {
+          expect(params).toEqual({
+            cwds: ["/repo/company"],
+            searchTerm: "security-review",
+            limit: 16,
+          });
+          return pluginSearch(
             [pluginSummary("security-review", { installed: false, enabled: false })],
             {
               name: "company-tools",
@@ -1578,8 +1583,8 @@ describe("Codex plugin thread config", () => {
       if (method === "plugin/installed") {
         return pluginInstalled([], { name: marketplaceName, path: "/company/marketplace.json" });
       }
-      if (method === "plugin/list") {
-        return pluginList(listedPlugins, {
+      if (method === "plugin/search") {
+        return pluginSearch(listedPlugins, {
           name: marketplaceName,
           path: "/company/marketplace.json",
         });
@@ -2300,6 +2305,91 @@ describe("Codex plugin thread config", () => {
     },
   );
 
+  it("finds the exact curated plugin on a later page and activates it before app refresh", async () => {
+    const appCache = new CodexAppInventoryCache();
+    const marketplaceName = "openai-curated-remote";
+    const remotePluginId = "plugin_calendar";
+    const candidate = {
+      marketplaceName,
+      marketplacePath: null,
+      plugin: pluginSummary("google-calendar@openai-curated-remote", {
+        name: "google-calendar",
+        remotePluginId,
+      }),
+    };
+    let installed = false;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config/read") {
+        expect(params).toEqual({ includeLayers: true });
+        return { config: {}, layers: [] };
+      }
+      if (method === "plugin/installed") {
+        return pluginInstalled(
+          installed ? [{ ...candidate.plugin, installed, enabled: true }] : [],
+          {
+            name: marketplaceName,
+            path: null,
+          },
+        );
+      }
+      if (method === "plugin/list") {
+        throw new Error("Full catalog exceeds the WebSocket message limit");
+      }
+      if (method === "plugin/search") {
+        const { cursor } = params as v2.PluginSearchParams;
+        if (!cursor) {
+          return pluginSearch(
+            [pluginSummary("google-calendar")],
+            { name: "other", path: "/other.json" },
+            "filtered",
+          );
+        }
+        return cursor === "filtered"
+          ? { data: [], nextCursor: "last" }
+          : { data: [candidate], nextCursor: null };
+      }
+      if (method === "plugin/read") {
+        return pluginDetail("google-calendar", [appSummary("google-calendar-app")]);
+      }
+      if (method === "plugin/install") {
+        installed = true;
+        return { authPolicy: "ON_USE", appsNeedingAuth: [] } satisfies v2.PluginInstallResponse;
+      }
+      if (method === "app/installed" || method === "app/read") {
+        return codexAppInventoryResponse(method, [appInfo("google-calendar-app", true, installed)]);
+      }
+      throw new Error(`unexpected request ${method}: ${JSON.stringify(params)}`);
+    });
+
+    const config = await buildCodexPluginThreadConfig({
+      pluginConfig: calendarPluginConfig(),
+      appCache,
+      appCacheKey: "runtime",
+      request,
+    });
+
+    expect(config.configPatch?.apps).toMatchObject({
+      "google-calendar-app": {
+        enabled: true,
+      },
+    });
+    const methods = request.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("plugin/list");
+    expect(methods.filter((method) => method === "plugin/installed")).toHaveLength(2);
+    const search = { searchTerm: "google-calendar", scope: "global", limit: 16 };
+    expect(request.mock.calls.filter(([method]) => method === "plugin/search")).toEqual([
+      ["plugin/search", search],
+      ["plugin/search", { ...search, cursor: "filtered" }],
+      ["plugin/search", { ...search, cursor: "last" }],
+    ]);
+    const target = { remoteMarketplaceName: marketplaceName, pluginName: remotePluginId };
+    expect(request).toHaveBeenCalledWith("plugin/read", target);
+    expect(request.mock.calls.filter(([method]) => method === "plugin/install")).toEqual([
+      ["plugin/install", target],
+    ]);
+    expect(methods.indexOf("app/installed")).toBeGreaterThan(methods.indexOf("plugin/install"));
+  });
+
   it("re-reads app readiness after re-enabling an installed plugin", async () => {
     const appCache = new CodexAppInventoryCache();
     const metadataCache = new CodexPluginMetadataCache();
@@ -2366,9 +2456,8 @@ describe("Codex plugin thread config", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "plugin/installed",
       "plugin/read",
-      "plugin/list",
+      "plugin/installed",
       "plugin/install",
-      "plugin/list",
       "app/installed",
       "app/read",
       "plugin/installed",
@@ -2469,21 +2558,26 @@ describe("Codex plugin thread config", () => {
         codexAppInventoryResponse(method, [appInfo("google-calendar-app", true)], params),
     });
 
+    let activated = false;
     const config = await buildCodexPluginThreadConfig({
       pluginConfig: calendarPluginConfig(),
       appCache,
       appCacheKey: "runtime",
       nowMs: 1,
       request: async (method) => {
-        if (method === "plugin/installed" || method === "plugin/list") {
-          return pluginList([
-            pluginSummary("google-calendar", { installed: false, enabled: false }),
-          ]);
+        if (method === "plugin/installed") {
+          return pluginInstalled(
+            activated ? [pluginSummary("google-calendar", { installed: true, enabled: true })] : [],
+          );
+        }
+        if (method === "plugin/search") {
+          return pluginSearch([pluginSummary("google-calendar")]);
         }
         if (method === "plugin/read") {
           return pluginDetail("google-calendar", [appSummary("google-calendar-app")]);
         }
         if (method === "plugin/install") {
+          activated = true;
           return { authPolicy: "ON_USE", appsNeedingAuth: [] } satisfies v2.PluginInstallResponse;
         }
         if (method === "skills/list") {
@@ -2499,6 +2593,7 @@ describe("Codex plugin thread config", () => {
       },
     });
 
+    expect(activated).toBe(true);
     expect(config.configPatch?.apps).toMatchObject({
       "google-calendar-app": { enabled: true },
     });
@@ -2845,7 +2940,7 @@ describe("Codex plugin thread config", () => {
         if (method === "config/read") {
           return { config: {}, layers: [] };
         }
-        return method === "plugin/installed" ? pluginInstalled([]) : pluginList([]);
+        return method === "plugin/installed" ? pluginInstalled([]) : pluginSearch([]);
       },
     );
 
@@ -3086,6 +3181,37 @@ describe("Codex plugin thread config", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("does not expose account apps when a configured plugin lookup fails", async () => {
+    const config = await buildCodexPluginThreadConfig({
+      pluginConfig: {
+        codexPlugins: {
+          enabled: true,
+          allow_all_plugins: true,
+          plugins: {
+            calendar: { marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME, pluginName: "calendar" },
+          },
+        },
+      },
+      appCacheKey: "search-failure",
+      request: async (method) => {
+        if (method === "app/installed" || method === "app/read") {
+          return codexAppInventoryResponse(method, [appInfo("unverified", true)]);
+        }
+        if (method === "plugin/installed") {
+          return pluginInstalled([]);
+        }
+        if (method === "config/read") {
+          return { config: {}, layers: [] };
+        }
+        throw new Error("search unavailable");
+      },
+    });
+    expect(config.configPatch?.apps).not.toHaveProperty("unverified");
+    expect(config.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "account_app_ownership_unavailable" }),
+    );
+  });
+
   it("settles a missing plugin from one successful metadata snapshot", async () => {
     const appCache = new CodexAppInventoryCache();
     const metadataCache = new CodexPluginMetadataCache();
@@ -3109,13 +3235,15 @@ describe("Codex plugin thread config", () => {
       if (method === "config/read") {
         return { config: {}, layers: [] };
       }
-      if (method !== "plugin/installed" && method !== "plugin/list") {
-        throw new Error(`unexpected request ${method}`);
+      if (method === "plugin/installed") {
+        expect(params).toEqual({});
+        return pluginInstalled([], { name: "openai-curated-remote", path: null });
       }
-      expect(params).toEqual({});
-      return method === "plugin/installed"
-        ? pluginInstalled([], { name: "openai-curated-remote", path: null })
-        : pluginList([], { name: "openai-curated-remote", path: null });
+      if (method === "plugin/search") {
+        expect(params).toEqual({ searchTerm: "calendar", scope: "global", limit: 16 });
+        return pluginSearch([]);
+      }
+      throw new Error(`unexpected request ${method}`);
     });
     const build = () =>
       buildCodexPluginThreadConfig({
@@ -3132,7 +3260,7 @@ describe("Codex plugin thread config", () => {
 
     expect(first.diagnostics.map((diagnostic) => diagnostic.code)).toContain("plugin_missing");
     expect(second.diagnostics.map((diagnostic) => diagnostic.code)).toContain("plugin_missing");
-    expect(request.mock.calls.filter(([method]) => method === "plugin/list")).toHaveLength(1);
+    expect(request.mock.calls.filter(([method]) => method === "plugin/search")).toHaveLength(1);
     expect(
       resolveRecoverableCodexPluginConfigKeys({
         policy: first.inventory?.policy ?? second.inventory!.policy,

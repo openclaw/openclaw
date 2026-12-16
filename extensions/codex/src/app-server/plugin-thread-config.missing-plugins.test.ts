@@ -7,7 +7,7 @@ import {
   appSummary,
   pluginDetail,
   pluginInstalled,
-  pluginList,
+  pluginSearch,
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
 import { buildCodexPluginThreadConfig } from "./plugin-thread-config.js";
@@ -124,8 +124,8 @@ function inventoryRequest(isMissingAvailable: () => boolean) {
     if (method === "plugin/installed") {
       return pluginInstalled(summaries);
     }
-    if (method === "plugin/list") {
-      return pluginList(summaries);
+    if (method === "plugin/search") {
+      return pluginSearch(summaries);
     }
     if (method === "plugin/read") {
       const name = (params as { pluginName: string }).pluginName;

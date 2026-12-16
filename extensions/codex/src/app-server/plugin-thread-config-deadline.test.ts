@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppInventoryCache } from "./app-inventory-cache.js";
 import { CODEX_PLUGINS_MARKETPLACE_NAME } from "./config.js";
-import { pluginInstalled, pluginList } from "./plugin-inventory.test-helpers.js";
+import { pluginInstalled, pluginSearch } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
 import { createCodexPluginThreadConfigStartupProvider } from "./plugin-thread-config-deadline.js";
 
@@ -33,7 +33,7 @@ describe("Codex plugin thread config deadline", () => {
           if (method === "config/read") {
             return { config: {}, layers: [] };
           }
-          return method === "plugin/installed" ? pluginInstalled([]) : pluginList([]);
+          return method === "plugin/installed" ? pluginInstalled([]) : pluginSearch([]);
         },
       );
 
@@ -67,6 +67,8 @@ describe("Codex plugin thread config deadline", () => {
       // after the wall clock rewinds. A wall-clock budget would hand the second
       // RPC a timeoutMs well above 60_000.
       expect(capturedTimeoutMs.length).toBeGreaterThan(1);
+      const search = request.mock.calls.find(([method]) => method === "plugin/search");
+      expect(search?.[2].timeoutMs).toBeLessThanOrEqual(30_000);
       for (const captured of capturedTimeoutMs) {
         expect(captured).toBeLessThanOrEqual(60_000);
       }
