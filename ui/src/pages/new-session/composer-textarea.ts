@@ -116,7 +116,7 @@ export function createNewSessionComposerTextarea() {
       ) {
         return undefined;
       }
-      skillCommandHello = hello;
+      skillCommandHello = undefined;
       const scope = {
         agentId: skillCommandAgentId,
         draftOwnerKey: skillCommandDraftOwnerKey,
@@ -127,6 +127,9 @@ export function createNewSessionComposerTextarea() {
         agentId: scope.agentId,
         projectId: scope.commandProjectId,
         shouldApply: () => client.hello === hello && control.ownsSkillCommands(client, scope),
+        onResolved: () => {
+          skillCommandHello = hello;
+        },
       });
     },
     disconnect() {

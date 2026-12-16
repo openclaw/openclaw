@@ -155,6 +155,54 @@ describe("new-session submission preview", () => {
 });
 
 describe("new-session composer keyboard submission", () => {
+  it("recovers argument choices after the first catalog lookup fails", async () => {
+    const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+    const request = vi
+      .spyOn(client, "request")
+      .mockRejectedValueOnce(new Error("Catalog temporarily unavailable"))
+      .mockResolvedValue({
+        commands: [
+          {
+            name: "harbor_mode",
+            description: "Choose a mode.",
+            source: "plugin",
+            scope: "both",
+            textAliases: ["/harbor_mode"],
+            acceptsArgs: true,
+            args: [
+              {
+                name: "mode",
+                description: "Mode",
+                type: "string",
+                choices: [{ value: "fast", label: "Fast" }],
+              },
+            ],
+          },
+        ],
+      } satisfies CommandsListResult);
+    vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    const { composer, composerTextarea } = renderComposer({ context: composerContext({ client }) });
+    const refresh = vi.spyOn(composerTextarea, "refreshSkillCommands");
+    const settle = () =>
+      Promise.all(
+        refresh.mock.results.flatMap((result) =>
+          result.type === "return" && result.value ? [result.value] : [],
+        ),
+      );
+    const textarea = getComposerTextarea(composer);
+    typeDraft(textarea, "/harbor_mode ");
+    await settle();
+    expect(request).toHaveBeenCalledOnce();
+    expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("fast");
+    typeDraft(textarea, "/harbor_mode f");
+    await settle();
+    typeDraft(textarea, "/harbor_mode fa");
+    await settle();
+    await waitForSolid(() =>
+      expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("fast"),
+    );
+  });
+
   it("opens slash commands and inserts the selected command with Enter", () => {
     replaceSlashCommands([
       {
@@ -342,7 +390,9 @@ describe("new-session composer keyboard submission", () => {
     for (const value of ["/harbor_updated hello", "/harbor_updated hello again"]) {
       typeDraft(textarea, value);
       await Promise.all(
-        refresh.mock.results.map((result) => (result.type === "return" ? result.value : undefined)),
+        refresh.mock.results.flatMap((result) =>
+          result.type === "return" && result.value ? [result.value] : [],
+        ),
       );
     }
     expect(request).toHaveBeenCalledTimes(5);

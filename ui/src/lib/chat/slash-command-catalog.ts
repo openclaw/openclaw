@@ -23,7 +23,7 @@ const REMOTE_SLASH_COMMAND_CACHE_TTL_MS = 60_000;
 type RemoteSlashCommandCacheEntry = {
   commands?: SlashCommandDef[];
   expiresAt: number;
-  inFlight?: Promise<SlashCommandDef[]>;
+  inFlight?: Promise<SlashCommandDef[] | undefined>;
 };
 
 const remoteSlashCommandCache = new WeakMap<
@@ -64,7 +64,7 @@ function sessionCacheKey(
 function loadRemoteSlashCommands(
   client: GatewayBrowserClient,
   scope: RemoteSlashCommandScope,
-): Promise<SlashCommandDef[]> {
+): Promise<SlashCommandDef[] | undefined> {
   const { agentId, sessionKey, projectId } = scope;
   if (
     !canPresentGatewayMethod(client, "commands.list", "operator.read", {
@@ -116,7 +116,7 @@ function loadRemoteSlashCommands(
         entry.commands = commands;
         entry.expiresAt = Date.now() + REMOTE_SLASH_COMMAND_CACHE_TTL_MS;
       }
-      return commands ?? cached?.commands ?? buildFallbackSlashCommands();
+      return commands ?? cached?.commands;
     })
     .finally(() => {
       delete entry.inFlight;
