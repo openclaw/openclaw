@@ -264,7 +264,7 @@ identity and request timeout.
   same conversation; the failed turn and its tools are not replayed.
   Native-owned and supervised sessions keep their binding. A single message or
   attachment over the limit must be made smaller.
-- When a managed turn ends with `Codex parent-local inference transport failed`,
+- <a id="parent-local-inference-connection-recovery"></a>When a managed turn ends with `Codex parent-local inference transport failed`,
   OpenClaw retires that connection unless sibling work or idle Incognito
   history still uses the process. The next attempt can resume the saved thread
   on a fresh connection.
@@ -308,12 +308,15 @@ covered. With the OpenClaw sandbox exec-server, Visitor Access expiry and
 revocation stop the guest's retained processes without interrupting a later
 maintainer turn.
 
+<a id="intentional-yield-and-native-interruption-markers"></a>
 `sessions_yield` pauses a run while it waits for a follow-up event, and stops
 the native turn with `turn/interrupt`. Codex can then record a `<turn_aborted>`
 marker saying the user interrupted the turn. OpenClaw adds yield context to the
 continuation, so the marker does not mean the user pressed Stop.
 
 ## Native subagents
+
+<a id="native-subagent-status"></a>
 
 OpenClaw leaves Codex native multi-agent (`spawn_agent`,
 `send_input`, `resume_agent`, `wait_agent`, `close_agent` and the v2 tools) at
@@ -398,8 +401,19 @@ your account settings. Check the provider’s usage and spending controls before
 high-volume automation. `/status` and `/codex binding` do not establish the
 service tier or charge applied to a completed request.
 
+<a id="where-each-section-moved"></a>
+
 ## Related
 
+- <a id="codex-routing-and-deployment"></a><a id="routing-and-model-selection"></a><a id="deployment-patterns"></a><a id="basic-codex-deployment"></a><a id="mixed-provider-deployment"></a><a id="fail-closed-codex-deployment"></a>[Routing and deployment](/plugins/codex-harness/routing)
+- <a id="run-codex-on-another-machine"></a><a id="run-codex-on-a-paired-device"></a><a id="run-codex-on-a-cloud-worker"></a>[Run Codex on another machine](/plugins/codex-harness/placement)
+- <a id="codex-harness-configuration"></a><a id="configuration"></a><a id="compaction"></a><a id="direct-api-long-context"></a><a id="project-instructions"></a><a id="restricted-turns-and-ring-zero"></a>[Configuration](/plugins/codex-harness/configuration)
+- <a id="codex-plugin-config-fields"></a><a id="config-fields"></a>[Config fields](/plugins/codex-harness/config-fields)
+- <a id="codex-app-server-policy"></a><a id="app-server-policy"></a><a id="auth-order"></a><a id="environment-isolation"></a><a id="local-testing-env-overrides"></a><a id="native-approval-audit-evidence"></a><a id="scheduled-app-authority"></a>[App-server policy](/plugins/codex-harness/app-server)
+- <a id="codex-commands-and-diagnostics"></a><a id="commands-and-diagnostics"></a><a id="inspect-codex-threads-locally"></a><a id="shared-fast-mode-and-codex-fast-mode"></a>[Commands and diagnostics](/plugins/codex-harness/commands)
+- <a id="codex-runtime-behavior"></a><a id="runtime-boundaries"></a><a id="shared-output-projection"></a><a id="dynamic-tools-and-web-search"></a><a id="image-loader-ownership"></a><a id="parallel-chats-and-thread-ownership"></a><a id="turn-liveness-and-timeouts"></a>[Runtime behavior](/plugins/codex-harness/runtime-behavior)
+- <a id="native-codex-state-and-features"></a><a id="native-codex-plugins"></a><a id="computer-use"></a><a id="share-threads-with-codex-desktop-and-cli"></a><a id="supervise-codex-sessions"></a>[Native Codex state and features](/plugins/codex-harness/native-features)
+- <a id="codex-harness-troubleshooting"></a><a id="troubleshooting"></a>[Troubleshooting](/plugins/codex-harness/troubleshooting)
 - [Codex supervision](/plugins/codex-supervision)
 - [Native Codex plugins](/plugins/codex-native-plugins)
 - [Codex Computer Use](/plugins/codex-computer-use)
