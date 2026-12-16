@@ -343,7 +343,7 @@ export async function runWithUsageRequestBudget<T>(
       }
       try {
         const result = await racePromiseWithAbortSignal(
-          () => data.track(load),
+          () => data.track(() => runWithRetainedGatewayRootWork(load)),
           data.signal,
           (signal) => signal.reason,
         );
@@ -376,14 +376,12 @@ export async function runWithUsageRequestBudget<T>(
       cancelOuter();
     }
     void trackAsyncWork(() =>
-      runWithRetainedGatewayRootWork(() =>
-        AsyncWorkScope.runWhenAllIdle(
-          () => [data, caller],
-          async () => {
-            await data.drain();
-            await caller.drain();
-          },
-        ),
+      AsyncWorkScope.runWhenAllIdle(
+        () => [data, caller],
+        async () => {
+          await data.drain();
+          await caller.drain();
+        },
       ),
     ).finally(() => {
       parent.removeEventListener("abort", cancel);

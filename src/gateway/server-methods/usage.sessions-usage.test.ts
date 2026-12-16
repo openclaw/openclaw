@@ -283,6 +283,34 @@ it("keeps the request admitted for restart readiness while a read past its time 
   }
 });
 
+it("does not hold restart readiness for background refresh work after a read that finished in budget", async () => {
+  const refreshStarted = createDeferred();
+  const refresh = createDeferred();
+  summaryLoader.mockImplementationOnce(async () => {
+    void trackAsyncWork(async () => {
+      refreshStarted.resolve();
+      await refresh.promise;
+    });
+    return tokenBatch(1, 123);
+  });
+  try {
+    const lease = expectDefined(
+      tryBeginGatewayRootWorkAdmission("ws:sessions.usage"),
+      "usage request admission",
+    );
+    const respond = vi.fn();
+    await lease
+      .run(() => runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, { respond }))
+      .finally(lease.release);
+    await refreshStarted.promise;
+    expect(readResult(respond).totals.totalTokens).toBe(123);
+    expect(readGatewayMaintenanceWork().counts.rootRequests).toBe(0);
+  } finally {
+    refresh.resolve();
+    resetGatewayWorkAdmission();
+  }
+});
+
 it("returns complete family usage while other reports occupy worker input capacity", async () => {
   const families = [
     { key: "agent:opus:capacity-first", prefix: "capacity-first", count: 2049 },
