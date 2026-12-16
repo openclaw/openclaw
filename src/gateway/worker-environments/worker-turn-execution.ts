@@ -98,6 +98,7 @@ export async function executeWorkerTurn(
   },
 ) {
   const { placement, turn: input } = params;
+  const workerProviderId = params.environments.get(placement.environmentId)?.providerId;
   await using preparedRuntime = await acquireAgentRunPreparedModelRuntime(
     {
       config: input.config ?? {},
@@ -105,7 +106,7 @@ export async function executeWorkerTurn(
       agentDir: input.agentDir ?? resolveAgentDir(input.config ?? {}, placement.agentId),
       workspaceDir: input.workspaceDir,
     },
-    workerTurnRuntimeLeaseOptions(input),
+    workerTurnRuntimeLeaseOptions(input, workerProviderId),
   );
   return await preparedRuntime.run(async () => {
     const backend = "cloud-worker";
@@ -114,7 +115,7 @@ export async function executeWorkerTurn(
     params.assertRunCurrent();
     input.abortSignal?.throwIfAborted();
     const turn = { ...input, config: preparedRuntime.snapshot.config };
-    const modelRef = assertSupportedTurn(turn);
+    const modelRef = assertSupportedTurn(turn, workerProviderId);
     const { environment, bootstrapReceipt } = requireCurrentWorkerTurnEnvironment({
       environments: params.environments,
       placement,

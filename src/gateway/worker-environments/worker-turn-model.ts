@@ -21,12 +21,13 @@ import { assertSupportedTurn } from "./worker-turn-payload.js";
 /** Reacquires the admitted runtime, which may be a generation derived for this turn's model. */
 export function workerTurnRuntimeLeaseOptions(
   turn: SessionPlacementTurnParams,
+  workerProviderId: string | undefined,
 ): PreparedModelRuntimeLeaseOptions {
   return {
     pluginGeneration: turn.pluginGeneration,
     abortSignal: turn.abortSignal,
     deriveRuntimePluginSelections: ({ config }) => {
-      const { provider, model } = assertSupportedTurn({ ...turn, config });
+      const { provider, model } = assertSupportedTurn({ ...turn, config }, workerProviderId);
       return [{ provider, modelId: model, runtime: OPENCLAW_AGENT_RUNTIME_ID }];
     },
   };

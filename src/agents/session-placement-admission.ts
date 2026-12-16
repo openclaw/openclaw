@@ -66,6 +66,10 @@ export type PreparedSessionPlacementSandbox = Disposable & {
 export type SessionPlacementAdmissionProvider = {
   withRequiredSession?: RequiredSessionPlacementAdmission;
   usesWorkerInference?: (identity: Omit<LocalTurnPlacementClaim, "runId">) => Promise<boolean>;
+  /** Execution mode of the active placement; absent when no placement owns this session. */
+  resolvePlacementExecutionMode?: (
+    identity: Omit<LocalTurnPlacementClaim, "runId">,
+  ) => Promise<"worker-turn" | "remote-exec" | undefined>;
   resolveRuntimeOverride?: (
     identity: Omit<LocalTurnPlacementClaim, "runId">,
   ) => Promise<string | undefined>;
@@ -122,6 +126,13 @@ export async function resolveSessionPlacementRuntimeOverride(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
 ): Promise<string | undefined> {
   return state.provider?.resolveRuntimeOverride?.(identity);
+}
+
+/** Reports the active placement's execution mode without granting turn authority. */
+export async function resolveSessionPlacementExecutionMode(
+  identity: Omit<LocalTurnPlacementClaim, "runId">,
+): Promise<"worker-turn" | "remote-exec" | undefined> {
+  return state.provider?.resolvePlacementExecutionMode?.(identity);
 }
 
 const requiredPlacementScope = resolveGlobalSingleton(

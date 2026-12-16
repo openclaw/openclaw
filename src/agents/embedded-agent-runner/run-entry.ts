@@ -1,6 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveWorkerPlacementCapabilities } from "../../gateway/worker-environments/placement-capabilities.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -38,10 +39,12 @@ import { withAgentPromptProjects } from "../prompt-projects.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
 import {
+  resolveSessionPlacementExecutionMode,
   resolveSessionPlacementRuntimeOverride,
   sessionPlacementUsesWorkerInference,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
 import {
   didEmbeddedCyberFailoverTargetCommitWork,
@@ -126,6 +129,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
   const placementRuntime = await resolveSessionPlacementRuntimeOverride(params.identity);
+  const placementExecutionMode = await resolveSessionPlacementExecutionMode(params.identity);
   const assertCurrent = () => {
     params.abortSignal?.throwIfAborted();
     params.preparedRunAdmission?.assertSourceCurrent();
@@ -185,14 +189,33 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const requestedRuntime = params.harness.resolveRuntimeOverride(provider, model);
     assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
     const policy = resolveAgentHarnessPolicy(harnessContext(provider, model));
-    if (params.selection.cfg.cloudWorkers?.requiredProfile) {
-      return policy.runtime;
+    const selectedRuntime = params.selection.cfg.cloudWorkers?.requiredProfile
+      ? policy.runtime
+      : requestedRuntime || !placementRuntime
+        ? requestedRuntime
+        : policy.runtimeSource === "implicit"
+          ? placementRuntime
+          : undefined;
+    if (placementExecutionMode === "remote-exec") {
+      // A remote-exec placement owns the host and workspace. Native Gateway turns ignore
+      // its node sandbox, so an incompatible fallback must fail instead of running locally.
+      const effectiveRuntime =
+        selectedRuntime ??
+        resolveEffectiveAgentRuntime({
+          cfg: params.selection.cfg,
+          provider,
+          modelId: model,
+          agentId: params.identity.agentId,
+          sessionKey: params.harness.sessionKey,
+          sessionEntry: params.selection.sessionEntry,
+        });
+      if (resolveWorkerPlacementCapabilities(effectiveRuntime).executionMode !== "remote-exec") {
+        throw new Error(
+          `This session is placed on a remote-exec worker. ${provider}/${model} requires runtime ${effectiveRuntime}, which cannot continue on that placement; select a compatible runtime or move the session back to the Gateway.`,
+        );
+      }
     }
-    return requestedRuntime || !placementRuntime
-      ? requestedRuntime
-      : policy.runtimeSource === "implicit"
-        ? placementRuntime
-        : undefined;
+    return selectedRuntime;
   };
   const clearObservedModel = () => {
     const event = {

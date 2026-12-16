@@ -2,11 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { workerTurnRuntimeLeaseOptions } from "../../gateway/worker-environments/worker-turn-model.js";
 import { assertSupportedTurn } from "../../gateway/worker-environments/worker-turn-payload.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import {
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
+import { registerAgentHarness } from "../harness/registry.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
-import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
+import {
+  createDirectHarness,
+  initialAttemptOptions,
+  makeResult,
+} from "./run-entry.test-support.js";
 
 const state = setupRunEntryTestState();
 const sessionIdentity = { agentId: "main", sessionId: "session-1", sessionKey: "agent:main:chat" };
@@ -14,16 +28,64 @@ const sessionIdentity = { agentId: "main", sessionId: "session-1", sessionKey: "
 function installPlacement<TResolve extends () => Promise<string | undefined>>(
   resolveRuntimeOverride: TResolve,
   worker = false,
+  executionMode?: "worker-turn" | "remote-exec",
 ) {
   const provider = {
     assertCompactionSuccessorAllowed: () => {},
     resolveRuntimeOverride,
+    ...(executionMode ? { resolvePlacementExecutionMode: async () => executionMode } : {}),
     ...(worker ? { usesWorkerInference: async () => true } : {}),
     executeLocalTurn: async <T>(_claim: unknown, run: () => Promise<T>) => run(),
     executeTurn: vi.fn(),
   };
   onTestFinished(installSessionPlacementAdmissionProvider(provider));
   return provider;
+}
+
+function installCodexRemoteExecHarness() {
+  const originalRegistry = getActivePluginRegistry();
+  setActivePluginRegistry(createEmptyPluginRegistry(), "dev-run-1216", "default");
+  onTestFinished(() => {
+    if (originalRegistry) {
+      setActivePluginRegistry(originalRegistry, "dev-run-1216-restore", "default");
+      return;
+    }
+    resetPluginRuntimeStateForTest();
+  });
+  registerAgentHarness({
+    id: "codex",
+    label: "codex",
+    cloudPlacement: {
+      mode: "remote-exec",
+      devicePlacement: {
+        requiredNodeCommands: ["codex.exec-server.stdio.v1"],
+        consumesWorkerSlot: false,
+      },
+    },
+    supports: (context: { provider?: string }) =>
+      context.provider === "openai" || context.provider === "codex"
+        ? { supported: true }
+        : { supported: false, reason: "provider is not supported by codex" },
+    async runAttempt() {
+      throw new Error("unused");
+    },
+  });
+}
+
+function createCodexSessionHarness() {
+  const harness = createDirectHarness("/tmp/workspace");
+  return {
+    ...harness,
+    resolveRuntimeOverride: (provider: string) => (provider === "openai" ? "codex" : undefined),
+  };
+}
+
+function createExplicitOpenclawSessionHarness() {
+  const harness = createDirectHarness("/tmp/workspace");
+  return {
+    ...harness,
+    resolveRuntimeOverride: (provider: string) => (provider === "openai" ? "openclaw" : undefined),
+  };
 }
 
 beforeEach(() => setRuntimeConfigSnapshot({}));
@@ -72,6 +134,137 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       }
     },
   );
+
+  it("keeps implicit OpenAI on a device worker admitted after candidate preparation", () => {
+    const turn = {
+      ...sessionIdentity,
+      sessionFile: "/tmp/worker-device.sqlite",
+      workspaceDir: "/tmp/workspace",
+      runId: "run-worker-device",
+      prompt: "Continue",
+      timeoutMs: 1_000,
+      provider: "openai",
+      model: "gpt-6.3-astra",
+      thinkLevel: "high" as const,
+    };
+    const error = "Cloud worker turns require the OpenClaw runtime, not codex";
+    expect(
+      resolveEffectiveAgentRuntime({ cfg: {}, provider: turn.provider, modelId: turn.model }),
+    ).toBe("codex");
+    expect(() => assertSupportedTurn(turn, "other")).toThrow(error);
+    const config = {
+      agents: {
+        defaults: {
+          models: { [`${turn.provider}/${turn.model}`]: { agentRuntime: { id: "codex" } } },
+        },
+      },
+    };
+    expect(() => assertSupportedTurn({ ...turn, config }, "device")).toThrow(error);
+    expect(() =>
+      assertSupportedTurn({ ...turn, agentHarnessRuntimeOverride: "codex" }, "device"),
+    ).toThrow(error);
+    const lease = workerTurnRuntimeLeaseOptions(turn, "device");
+    expect(
+      lease.deriveRuntimePluginSelections?.({
+        config: {},
+        metadataSnapshot: createEmptyPluginMetadataSnapshot(turn.workspaceDir),
+      }),
+    ).toEqual([{ provider: turn.provider, modelId: turn.model, runtime: "openclaw" }]);
+    expect(assertSupportedTurn(turn, "device")).toEqual({
+      provider: turn.provider,
+      model: turn.model,
+    });
+    expect(
+      assertSupportedTurn({ ...turn, agentHarnessRuntimeOverride: "openclaw" }, "device"),
+    ).toEqual({ provider: turn.provider, model: turn.model });
+  });
+
+  it("keeps an explicit codex remote-exec candidate for openai/gpt-6.3-astra", async () => {
+    installCodexRemoteExecHarness();
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", "gpt-6.3-astra", {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: "gpt-6.3-astra",
+        attempts: [],
+      };
+    });
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      identity: { ...sessionIdentity, runId: "run-device-codex" },
+      harness: createCodexSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model, options) => {
+        expect(options.agentHarnessRuntimeOverride).toBe("codex");
+        return makeResult({ provider, model });
+      },
+    });
+    await expect(entry).resolves.toMatchObject({ model: "gpt-6.3-astra" });
+  });
+
+  it("keeps an explicit openclaw worker-turn candidate for openai/gpt-6.3-astra", async () => {
+    installPlacement(
+      vi.fn(async () => "openclaw"),
+      false,
+      "worker-turn",
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", "gpt-6.3-astra", {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: "gpt-6.3-astra",
+        attempts: [],
+      };
+    });
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      identity: { ...sessionIdentity, runId: "run-device-openclaw" },
+      harness: createExplicitOpenclawSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model, options) => {
+        expect(options.agentHarnessRuntimeOverride).toBe("openclaw");
+        return makeResult({ provider, model });
+      },
+    });
+    await expect(entry).resolves.toMatchObject({ model: "gpt-6.3-astra" });
+  });
+
+  it("fails instead of running an incompatible fallback locally on a remote-exec placement", async () => {
+    installCodexRemoteExecHarness();
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model, classification: "empty" as const }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      identity: { ...sessionIdentity, runId: "run-device-fallback" },
+      harness: createCodexSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker.*fallback-provider\/fallback-model/);
+    expect(runCandidate).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["implicit", "session", "configured"] as const)(
     "keeps worker fallback preparation and execution on its placement runtime (%s selection)",

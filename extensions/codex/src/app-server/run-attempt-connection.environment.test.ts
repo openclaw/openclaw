@@ -490,3 +490,71 @@ it.each(["ordinary", "ordinary-profile"] as const)(
     expect(readHostProfiles).not.toHaveBeenCalled();
   },
 );
+
+it("uses isolated agent home and prepared agent-scoped OpenAI auth for remote-exec placement", async () => {
+  const params = createParams(
+    path.join(tempDir, "remote-exec-home.jsonl"),
+    path.join(tempDir, "remote-exec-home-workspace"),
+  );
+  params.permissionMode = "full";
+  params.agentDir = path.join(tempDir, "agent-remote-exec");
+  params.authProfileId = "openai:device";
+  params.authProfileStore = {
+    version: 1,
+    profiles: {
+      "openai:device": { type: "api_key", provider: "openai", key: "synthetic-device-key" },
+    },
+  };
+  params.sandbox = {
+    ...createSandboxContext({}),
+    backendId: "node",
+    placementExecutionMode: "remote-exec",
+    placementNodeId: "device-node",
+    placementEnvironmentId: "device-environment",
+    placementSessionId: params.sessionId,
+    placementOwnerEpoch: 1,
+  };
+  const connection = await prepareCodexAttemptConnection({
+    params,
+    options: {
+      bindingStore: testCodexAppServerBindingStore,
+      runtime: createPluginRuntimeMock(),
+      // The operator's local turns keep user scope; this placement must override it.
+      pluginConfig: { appServer: { homeScope: "user" } },
+    },
+  });
+  try {
+    expect(connection.appServer.start.homeScope).toBe("agent");
+    expect(connection.startupPreparedAuth).toMatchObject({
+      kind: "profile",
+      profileId: "openai:device",
+    });
+  } finally {
+    connection.cancellation.dispose();
+    connection.releaseModelExecution();
+    connection.releaseBindingAuthority();
+  }
+});
+
+it("keeps the configured user home scope for local Codex turns", async () => {
+  const params = createParams(
+    path.join(tempDir, "local-user-home.jsonl"),
+    path.join(tempDir, "local-user-home-workspace"),
+  );
+  params.agentDir = path.join(tempDir, "agent-local-user");
+  const connection = await prepareCodexAttemptConnection({
+    params,
+    options: {
+      bindingStore: testCodexAppServerBindingStore,
+      runtime: createPluginRuntimeMock(),
+      pluginConfig: { appServer: { homeScope: "user" } },
+    },
+  });
+  try {
+    expect(connection.appServer.start.homeScope).toBe("user");
+  } finally {
+    connection.cancellation.dispose();
+    connection.releaseModelExecution();
+    connection.releaseBindingAuthority();
+  }
+});
