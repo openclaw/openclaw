@@ -141,12 +141,9 @@ it.each([
 it("uses the profile format for buffered and streamed playback without requiring a voice", async () => {
   profileFormat.mockReturnValue("wav");
   respond((_url, init) => {
-    expect(JSON.parse(String(init?.body))).toStrictEqual({
-      text: "hi",
-      format: "wav",
-      sample_rate: 44100,
-      latency: "balanced",
-    });
+    expect(init?.body).toBe(
+      '{"text":"hi","format":"wav","sample_rate":44100,"latency":"balanced"}',
+    );
     return new Response("audio", { headers: { "content-type": "audio/wav" } });
   });
   for (const method of ["synthesize", "streamSynthesize"] as const) {
