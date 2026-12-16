@@ -22,6 +22,7 @@ import {
   isContainerEnvironment,
   isLoopbackHost,
   resolveGatewayBindHost,
+  resolveGatewayRequiredListenHosts,
 } from "../../gateway/net.js";
 import { installGatewayDatabaseEngine } from "../../gateway/server-database-engine.js";
 import { isChannelStartupSuppressedByEnvironment } from "../../gateway/server-sidecar-startup-mode.js";
@@ -498,7 +499,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
               ? toOptionString(cfg.gateway?.customBindHost)
               : undefined;
       const { killed, waitedMs, escalatedToSigkill } = await forceFreePortAndWait(port, {
-        bindHost: bindProbeHost,
+        requiredHosts: bindProbeHost ? resolveGatewayRequiredListenHosts(bindProbeHost) : undefined,
         timeoutMs: 2000,
         intervalMs: 100,
         sigtermTimeoutMs: 700,

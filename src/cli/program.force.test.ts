@@ -85,16 +85,20 @@ describe("gateway --force helpers", () => {
 
   it("allows the requested loopback bind when only an unrelated address is inconclusive", async () => {
     execFileSyncMock.mockReturnValue("");
-    probePortUsageMock.mockImplementation(async (_port, hosts) =>
-      hosts?.length === 1 && hosts[0] === "127.0.0.1" ? "free" : "unknown",
+    probePortUsageMock.mockImplementation(async (_port, scope) =>
+      scope?.requiredHosts?.length === 1 && scope.requiredHosts[0] === "127.0.0.1"
+        ? "free"
+        : "unknown",
     );
 
-    await expect(forceFreePortAndWait(18789, { bindHost: "127.0.0.1" })).resolves.toEqual({
+    await expect(forceFreePortAndWait(18789, { requiredHosts: ["127.0.0.1"] })).resolves.toEqual({
       killed: [],
       waitedMs: 0,
       escalatedToSigkill: false,
     });
-    expect(probePortUsageMock).toHaveBeenCalledExactlyOnceWith(18789, ["127.0.0.1"]);
+    expect(probePortUsageMock).toHaveBeenCalledExactlyOnceWith(18789, {
+      requiredHosts: ["127.0.0.1"],
+    });
     expect(defaultKillMock).not.toHaveBeenCalled();
   });
 
@@ -102,10 +106,12 @@ describe("gateway --force helpers", () => {
     execFileSyncMock.mockReturnValue("");
     probePortUsageMock.mockResolvedValue(status);
 
-    await expect(forceFreePortAndWait(18789, { bindHost: "127.0.0.1" })).rejects.toThrow(
+    await expect(forceFreePortAndWait(18789, { requiredHosts: ["127.0.0.1"] })).rejects.toThrow(
       /still busy.*no listener PID/i,
     );
-    expect(probePortUsageMock).toHaveBeenCalledExactlyOnceWith(18789, ["127.0.0.1"]);
+    expect(probePortUsageMock).toHaveBeenCalledExactlyOnceWith(18789, {
+      requiredHosts: ["127.0.0.1"],
+    });
     expect(defaultKillMock).not.toHaveBeenCalled();
   });
 
