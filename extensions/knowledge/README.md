@@ -6,7 +6,8 @@ records with retained source evidence, journaled writes, and local Git history.
 
 ## Get started
 
-Fresh local setup selects Knowledge when both Knowledge and Active Memory are installed and the first agent is created. To use it on an existing installation:
+Fresh local setup selects Knowledge when the bundled plugin is available.
+To use it on an existing installation, select it as the memory provider.
 
 ```json5
 {

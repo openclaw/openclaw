@@ -1957,25 +1957,6 @@ it.each(["snapshot-runtime"] as const)(
   }),
 );
 
-itWithHome("restores the root config even if onboarding recovery fails", async (home) => {
-  const wizard = { firstAgentSetupId: "d2f04b00-1852-4abd-a093-1e81529769bf" };
-  const { configPath, raw } = await seed(home, { wizard });
-  const onboarding = await import("../state/local-onboarding-state.js");
-  using change = vi.spyOn(onboarding, "changeFirstAgentMemorySetup");
-  const failure = new Error("onboarding store unavailable");
-  change.mockResolvedValueOnce(true).mockRejectedValueOnce(failure);
-  setRefreshHandler({ refresh: () => Promise.reject(new Error("refresh failed")) });
-  await withActiveConfig(configPath, async () => {
-    await expect(
-      writeConfigFile({ wizard, plugins: { slots: { memory: "none" } } }),
-    ).rejects.toMatchObject({
-      rollbackStatus: "restored",
-      cause: { errors: [expect.any(Error), failure] },
-    });
-    await expectRaw(configPath, raw);
-  });
-});
-
 for (const failure of ["warnings", "missing-raw", "concurrent", "env"] as const) {
   itWithHome(`preserves rollback state after refresh failure: ${failure}`, async (home) => {
     const envKey = "OPENCLAW_TEST_RUNTIME_ROLLBACK_ENV";

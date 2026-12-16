@@ -10,7 +10,7 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { loadManifestModelCatalog } from "../agents/model-catalog.js";
-import { canEnrollFirstAgentMemory } from "../cli/fresh-install-config.js";
+import { applyFreshInstallKnowledge } from "../cli/fresh-install-config.js";
 import {
   ANTHROPIC_API_DEFAULT_MODEL_REF,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
@@ -19,12 +19,10 @@ import {
   OPENAI_API_DEFAULT_MODEL_REF,
 } from "../commands/onboard-inference.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
-import { hashConfigRaw, resolveConfigSnapshotHash } from "../config/io.read-helpers.js";
-import type { ConfigWriteOptions } from "../config/io.types.js";
+import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { applyMergePatch, createMergePatch, mergePatchConflicts } from "../config/merge-patch.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
-import { copyRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { stripPendingPluginInstallRecords } from "../plugins/install-record-commit.js";
@@ -358,7 +356,8 @@ async function verifyAndActivateCandidate(
           ? { requested: params.nativeSessionCatalogsEnabled }
           : {}),
       });
-  const prepared =
+  const prepared = await applyFreshInstallKnowledge(
+    snapshot,
     catalogPreference === undefined
       ? staged.config
       : applySetupNativeSessionCatalogPreference({
@@ -366,7 +365,8 @@ async function verifyAndActivateCandidate(
           enabled: catalogPreference,
           onlyUnset: params.automaticSetup === true,
           workspaceDir: ctx.workspace,
-        });
+        }),
+  );
   const patchOptions = {
     mergeObjectArraysById: Object.entries(prepared.models?.providers ?? {}).every(
       ([id, provider]) =>
@@ -381,21 +381,15 @@ async function verifyAndActivateCandidate(
     stripPendingPluginInstallRecords(prepared),
     patchOptions,
   );
-  const hasRoster = hasResolvedRosterBeforeMigrations(snapshot);
-  const provisional =
-    params.selectModel !== false &&
-    params.agentId &&
-    !hasRoster &&
-    (await canEnrollFirstAgentMemory(snapshot, prepared));
   const selectModel: (config: OpenClawConfig, previousConfig: OpenClawConfig) => OpenClawConfig =
     params.kind === "existing-model"
       ? (config: OpenClawConfig) => config
       : await createSystemAgentModelSelectionUpdater({
           model: staged.modelRef,
           ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
-          ...(params.agentId && !provisional ? { targetAgentId: routeAgentId } : {}),
+          ...(params.agentId ? { targetAgentId: routeAgentId } : {}),
           ...(staged.agentRuntimeId ? { agentRuntimeId: staged.agentRuntimeId } : {}),
-          runtimeInDefaults: !hasRoster && (!params.agentId || Boolean(provisional)),
+          runtimeInDefaults: !params.agentId && !hasResolvedRosterBeforeMigrations(snapshot),
           ...(staged.authProfileId ? { authProfileId: staged.authProfileId } : {}),
         });
   const buildCandidate = (base: OpenClawConfig) => {
@@ -594,12 +588,6 @@ async function verifyAndActivateCandidate(
     const config = currentSnapshot.runtimeConfig ?? currentSnapshot.config;
     const sourceConfig = currentSnapshot.sourceConfig;
     if (
-      (provisional &&
-        resolveConfigSnapshotHash(currentSnapshot) !== resolveConfigSnapshotHash(snapshot) &&
-        (currentSnapshot.sourceConfig.wizard?.firstAgentSetupId !==
-          source.wizard?.firstAgentSetupId ||
-          hasResolvedRosterBeforeMigrations(currentSnapshot) ||
-          !(await canEnrollFirstAgentMemory(currentSnapshot, sourceConfig)))) ||
       !isDeepStrictEqual(await project(config, sourceConfig), baselineRoute) ||
       mergePatchConflicts(
         source,
@@ -682,10 +670,7 @@ async function verifyAndActivateCandidate(
           );
         const committed = await transform({
           base: "source",
-          writeOptions: copyRuntimeConfigWriteApplication<ConfigWriteOptions>(writeOptions, {
-            ...writeOptions,
-            startsFirstAgentSetup: true,
-          }),
+          writeOptions,
           transform: async (current, context) => {
             await ctx.beforePersistentEffect();
             await revalidate(context.snapshot);

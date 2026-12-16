@@ -15,9 +15,9 @@ relationship keeps its supporting source excerpt, every change is journaled with
 automatic local Git checkpoints, and you can inspect everything in a read-only
 **Knowledge** explorer and project **Timeline** inside the Control UI.
 
-Fresh local setup selects Knowledge and enrolls the first agent in Active Memory
-when both plugins are installed and the agent is created. Signing in or saving a
-global default model can come first. Existing installations keep their memory settings.
+Fresh local setup selects Knowledge when the bundled plugin is available.
+Existing installations keep their memory settings. You can switch providers
+without restarting the Gateway or changing your existing `memory-core` files.
 
 ## What Knowledge does
 

@@ -14,6 +14,7 @@ import {
 } from "../../agents/model-selection.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import { applyFreshInstallKnowledge } from "../../cli/fresh-install-config.js";
 import {
   type OpenClawConfig,
   type ConfigFileSnapshot,
@@ -142,7 +143,7 @@ export async function updateConfig(
         }
         return mutator(sourceConfig, context);
       };
-      const nextConfig = selectModelRefs
+      const updated = selectModelRefs
         ? await (
             await import("./model-selection.runtime.js")
           ).withModelCommandProviderRuntime(
@@ -153,6 +154,10 @@ export async function updateConfig(
             mutate,
           )
         : await mutate();
+      const nextConfig =
+        updated.agents?.defaults?.model || updated.auth?.profiles
+          ? await applyFreshInstallKnowledge(snapshot, updated)
+          : updated;
       return { nextConfig, result: nextConfig };
     },
   });

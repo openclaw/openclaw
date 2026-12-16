@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createOpenClawTestInstance } from "../helpers/openclaw-test-instance.js";
 
 it.for(["continue", "replace"] as const)(
-  "resolves the first agent when a Models key save is followed by %s",
+  "keeps fresh Knowledge defaults scoped to the saved config after %s",
   { timeout: 180_000 },
   async (mode, { onTestFinished }) => {
     const token = randomUUID();
@@ -48,12 +48,12 @@ it.for(["continue", "replace"] as const)(
     const model = "llama-cpp/first-agent";
     const saved = await read();
     expect(saved.auth?.profiles?.["llama-cpp:manual"]?.provider).toBe("llama-cpp");
+    expect(saved.plugins?.slots?.memory).toBe("knowledge");
     const next: OpenClawConfig = mode === "continue" ? saved : { agents: { defaults: { model } } };
     const replacement = instance.configPath + ".next";
     await fs.writeFile(replacement, JSON.stringify(next, null, 4));
     await fs.rename(replacement, instance.configPath);
     await cli(["models", "set", model]);
-    expect((await read()).plugins?.entries?.["active-memory"]?.config?.agents).toBeUndefined();
     await cli([
       "onboard",
       "--non-interactive",
@@ -77,8 +77,6 @@ it.for(["continue", "replace"] as const)(
     const result = await read();
     expect(Object.keys(result.agents?.entries ?? {})).toEqual(["ember"]);
     expect(result.plugins?.slots?.memory).toBe(mode === "continue" ? "knowledge" : undefined);
-    expect(result.plugins?.entries?.["active-memory"]?.config?.agents).toEqual(
-      mode === "continue" ? ["ember"] : undefined,
-    );
+    expect(result.plugins?.entries?.["active-memory"]).toBeUndefined();
   },
 );

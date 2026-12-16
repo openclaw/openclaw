@@ -20,7 +20,6 @@ import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
-import type { ConfigWriteOptions } from "../../config/io.types.js";
 import {
   captureBillingRoutesBeforeAuthStoreWrite,
   reportCommittedBillingRouteChanges,
@@ -248,10 +247,7 @@ export async function saveModelProviderApiKey(params: {
       }),
     undefined,
     params.assertCurrent,
-    attachRuntimeConfigWriteApplication<ConfigWriteOptions>(
-      { assertCurrent: params.assertCurrent, startsFirstAgentSetup: true },
-      application,
-    ),
+    attachRuntimeConfigWriteApplication({ assertCurrent: params.assertCurrent }, application),
   ).catch((error: unknown) => {
     throw new Error(
       "API key saved, but provider settings could not be applied: " +

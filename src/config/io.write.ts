@@ -1,7 +1,6 @@
 import type fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { firstAgentMemoryPublication } from "../cli/fresh-install-config.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store.js";
 import { isVerbose } from "../global-state.js";
 import {
@@ -283,15 +282,6 @@ export async function writeConfigFileFromContext(
   validateCandidate(validationCandidate);
   // SAFETY: the original resolved input was just validated; retain raw values, not parser defaults.
   const validatedCandidate = validationCandidate as OpenClawConfig;
-  const memoryReceipt = databaseAccessAllowed
-    ? firstAgentMemoryPublication(snapshot, validatedCandidate, deps.env)
-    : undefined;
-  if (
-    memoryReceipt &&
-    validatedCandidate.wizard?.firstAgentSetupId === snapshot.sourceConfig.wizard?.firstAgentSetupId
-  ) {
-    unsetPaths.push(["wizard", "firstAgentSetupId"]);
-  }
   const previousSource =
     snapshot.authoredConfig ?? snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
   const materialized = stampConfigWriteMetadata(
@@ -548,7 +538,6 @@ export async function writeConfigFileFromContext(
         )
       : publish();
     options.assertConfigPathForWrite?.();
-    await memoryReceipt?.commit();
     publication.phase = "accepted";
     recordUpdateDoctorConfigWrite(configPath, previousHash, nextHash, snapshot.parsed, json);
     const acceptedStateSelection = databaseAccessAllowed
@@ -660,10 +649,6 @@ export async function writeConfigFileFromContext(
           await withConfigWriteState(acceptedStateSelection, () =>
             restoreConfigHealthBaselineForRolledBackWrite(deps, healthBaselineCompensation),
           );
-          if (memoryReceipt) {
-            assertCurrent();
-            await memoryReceipt.restore();
-          }
         },
       },
     };

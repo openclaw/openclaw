@@ -338,10 +338,6 @@ const genericCredentialCallers = new Map<string, readonly string[]>([
     key(machineState, "updateConfigMachineStateInDatabase"),
     [
       key(machineState, "updateConfigMachineState"),
-      key(
-        "src/state/local-onboarding-state.worker.ts",
-        "localOnboarding.setPendingFirstAgentMemory",
-      ),
       key("src/infra/update-run-recovery-store.ts", "deletePluginCohortRecovery"),
       ...["recordDefaultProactiveJobInDatabase", "recordConvertedProactiveJobInDatabase"].map(
         (name) => key("src/cron/proactive-job-receipt.kernel.ts", name),

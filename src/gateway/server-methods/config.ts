@@ -10,6 +10,7 @@ import {
   validateConfigSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readAgentRosterProperty } from "../../agents/agent-scope-config.js";
+import { applyFreshInstallKnowledge } from "../../cli/fresh-install-config.js";
 import {
   createConfigIO,
   parseConfigJson5,
@@ -640,7 +641,14 @@ export const configHandlers: GatewayRequestHandlers = {
       snapshot.sourceConfig,
       modelIdNormalizationPolicies,
     );
-    const mergedSource = applyMergePatch(sourceConfig, normalizedPatch, {
+    const patch =
+      !hashlessPatch &&
+      normalizedPatch.agents?.defaults?.model &&
+      normalizedPatch.agents.entries === undefined &&
+      normalizedPatch.plugins === undefined
+        ? await applyFreshInstallKnowledge(snapshot, normalizedPatch)
+        : normalizedPatch;
+    const mergedSource = applyMergePatch(sourceConfig, patch, {
       mergeObjectArraysById: true,
       replaceArrayPaths: replacePaths,
     });
