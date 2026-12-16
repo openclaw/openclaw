@@ -141,6 +141,7 @@ it.each([
       agentId: "main",
       sandboxAvailable: false,
     });
-    expect(policy?.mode).toBe(ceiling === "read-only" ? target : (ceiling ?? target));
+    const callMode = { "read-only": target, workspace: "guarded", guarded: "guarded" } as const;
+    expect(policy?.mode).toBe(ceiling ? callMode[ceiling] : target);
   },
 );

@@ -16,7 +16,10 @@ import type { SkillLibraryAuthoringCapability } from "../skills/library/authorin
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import { decideSessionExecutionGrant } from "./admitted-run-context.js";
+import {
+  decideSessionExecutionGrant,
+  readPolicyPermissionCeiling,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { narrowToolsAllowToSenderCeiling } from "./agent-command-execution-identity.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
@@ -807,7 +810,12 @@ it.each(["workspace", "guarded"] as const)(
         sessionPermissionPolicy: await prepareRunSessionPermissionPolicy({
           root,
           mode: "full",
-          permissionCeiling,
+          permissionCeiling: readPolicyPermissionCeiling({
+            executionGrant: decideSessionExecutionGrant({
+              permissionMode: "full",
+              senderPermissionMode: permissionCeiling,
+            }),
+          }),
           agentId: "main",
           sandboxAvailable: false,
         }),

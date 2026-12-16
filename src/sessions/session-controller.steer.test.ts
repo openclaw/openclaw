@@ -22,7 +22,6 @@ import type {
   ReplyBackendHandle,
   ReplyMessageInjectionOptions,
 } from "./session-controller.contracts.js";
-import { bindSessionControllerInputOperation } from "./session-controller.mailbox-claim.js";
 import {
   abortSessionControllerInput,
   bindSessionControllerSource,
@@ -94,6 +93,7 @@ function startTurn(
     nativeCommitSupport?: false;
     target?: SessionTarget;
     adapter?: SessionControllerSourceAdapter;
+    mailboxClaim?: Parameters<typeof createReplyOperation>[0]["mailboxClaim"];
     direct?: boolean;
     turnKind?: "direct";
     replyContract?: Pick<
@@ -110,6 +110,7 @@ function startTurn(
     resetTriggered: false,
     turnKind: params.turnKind,
     target: params.target,
+    mailboxClaim: params.mailboxClaim,
   });
   operation.setPhase("running");
   const injected: string[] = [];
@@ -241,8 +242,7 @@ it.each([
       releaseSessionControllerClaim(claim);
       retireSessionControllerInput(narrowed);
     });
-    const { operation, input, injected } = startTurn({ queueMessage: acceptQueue });
-    bindSessionControllerInputOperation(source, operation);
+    const { input, injected } = startTurn({ queueMessage: acceptQueue, mailboxClaim: claim });
     const result = await steer(
       input,
       { steeringMode: "all" },

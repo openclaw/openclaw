@@ -111,9 +111,10 @@ the sender's mode:
 - The send still succeeds. The target sees a short note that says which session
   asked and that tools are limited to what the sender's mode allows.
 - The target keeps its tool list and system prompt; each call is checked against
-  the sender's mode. A **Workspace** or **Guarded** sender's request runs with that
-  mode's own rules, so it can edit files in the workspace root, and a Guarded
-  request asks for approval before commands run.
+  the sender's mode. A **Guarded** sender's request runs with Guarded rules: it can
+  edit files in the workspace root and asks for approval before commands run. A
+  **Workspace** sender's request runs with the same Guarded rules, because a
+  Workspace turn without a sandbox would drop the command tool from the list.
 - A **Read only** sender's request may call only `read`, `ls`, web search and
   fetch, memory reads, session list and history, skill reads, and tool search;
   other calls return the usual "not allowed" result. The same set applies to
