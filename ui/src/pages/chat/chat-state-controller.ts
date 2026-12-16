@@ -24,7 +24,10 @@ import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
-import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
+import {
+  preloadPrivateComposerRecovery,
+  reviewPrivateComposerDraft,
+} from "./components/private-composer-recovery-dialog.tsx";
 import { markChatComposerEdit } from "./composer-draft-storage.ts";
 import {
   captureChatComposerOwner,
@@ -32,7 +35,7 @@ import {
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
-import { activeChatInputRecall } from "./input-history.ts";
+import { activeChatInputRecall, chatDraftForPersistence } from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -407,14 +410,15 @@ export function createChatState<TState extends ChatPageHost>(
   }
 
   function hasPrivateComposerInput(state: TState): boolean {
+    const draft = chatDraftForPersistence(state);
     return (
       isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey)) &&
       Boolean(
-        state.chatMessage ||
+        draft.chatMessage ||
         state.chatAttachments.length ||
         state.chatGoalDraftMode ||
         state.chatReplyTarget ||
-        state.chatMentions?.length ||
+        draft.chatMentions?.length ||
         attachmentReadsValue.pendingReads,
       )
     );
@@ -446,9 +450,10 @@ export function createChatState<TState extends ChatPageHost>(
     }
     const owner = captureChatComposerOwner(state);
     const fallback = hasPrivateComposerInput(state) ? undefined : privateFallback(state);
+    const draft = chatDraftForPersistence(state);
     const { sessionKey, connectionEpoch } = state;
-    const chatMessage = fallback?.[1].message ?? state.chatMessage;
-    const chatMentions = fallback ? fallback[1].mentions : state.chatMentions;
+    const chatMessage = fallback?.[1].message ?? draft.chatMessage;
+    const chatMentions = fallback ? fallback[1].mentions : draft.chatMentions;
     const chatGoalDraftMode = fallback ? fallback[1].goalMode : state.chatGoalDraftMode;
     const chatReplyTarget = fallback ? fallback[1].replyTarget : state.chatReplyTarget;
     const attachments = [...(fallback?.[1].attachments ?? state.chatAttachments)];
@@ -465,8 +470,8 @@ export function createChatState<TState extends ChatPageHost>(
         state.connectionEpoch === connectionEpoch &&
         (fallback
           ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
-          : state.chatMessage === chatMessage &&
-            state.chatMentions === chatMentions &&
+          : chatDraftForPersistence(state).chatMessage === chatMessage &&
+            chatDraftForPersistence(state).chatMentions === chatMentions &&
             state.chatGoalDraftMode === chatGoalDraftMode &&
             state.chatReplyTarget === chatReplyTarget &&
             attachmentReadsValue === reads &&
@@ -557,6 +562,9 @@ export function createChatState<TState extends ChatPageHost>(
       draft.attachmentReadRevision !== publishedDraft.attachmentReadRevision ||
       draft.goalDraftMode !== publishedDraft.goalDraftMode
     ) {
+      if (stateValue && hasPrivateDraft(stateValue)) {
+        void preloadPrivateComposerRecovery().catch(() => undefined);
+      }
       publishComposerDraft();
     }
     onStateChange?.();

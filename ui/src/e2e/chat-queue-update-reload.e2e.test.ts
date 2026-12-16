@@ -292,7 +292,10 @@ suite.define(() => {
       ],
       sessionTranscripts: {
         [privateKey]: {
-          messages: [{ role: "assistant", content: "Synthetic private conversation." }],
+          messages: [
+            { role: "user", content: "Earlier private prompt" },
+            { role: "assistant", content: "Synthetic private conversation." },
+          ],
         },
       },
     });
@@ -312,6 +315,10 @@ suite.define(() => {
       .locator(`[data-session-key="${ordinaryKey}"] a.sidebar-recent-session__link`)
       .click();
     await siblingPane.locator(composer).fill(siblingDraft);
+    const recoveryReady = page.waitForResponse(
+      (response) =>
+        response.url().includes("private-composer-recovery-content-") && response.status() === 200,
+    );
     await privatePane.locator(composer).fill(privateDraft);
     await privatePane.locator(".agent-chat__file-input").setInputFiles({
       name: "private-note.txt",
@@ -319,6 +326,15 @@ suite.define(() => {
       buffer: Buffer.from("QA832 staged private attachment — 雪"),
     });
     await privatePane.getByText("private-note.txt", { exact: true }).first().waitFor();
+    await (await recoveryReady).finished();
+    await privatePane.locator(composer).press("Control+Home");
+    await privatePane.locator(composer).press("ArrowUp");
+    expect(await privatePane.locator(composer).inputValue()).toBe("Earlier private prompt");
+    const retiredRecoveryAssets =
+      /\/assets\/(?:toast-view|toast-notice|private-composer-recovery-content|modal-dialog)-[^/]+\.(?:js|css)(?:\?.*)?$/u;
+    await page.route(retiredRecoveryAssets, (route) =>
+      route.fulfill({ status: 404, body: "Old build asset removed" }),
+    );
     page.on("domcontentloaded", () => {
       reloads += 1;
     });
@@ -347,10 +363,14 @@ suite.define(() => {
     expect(download.suggestedFilename()).toBe("private-note.txt");
     await exactButton(dialog, "Keep in this tab").click();
     expect(reloads).toBe(0);
-    expect(await privatePane.locator(composer).inputValue()).toBe(privateDraft);
+    expect(await privatePane.locator(composer).inputValue()).toBe("Earlier private prompt");
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await refresh.click();
     await exactButton(page, "Review private draft").click();
+    expect(
+      await dialog.getByRole("textbox", { name: "Draft text", exact: true }).inputValue(),
+    ).toBe(privateDraft);
+    await page.unroute(retiredRecoveryAssets);
     const reloaded = page.waitForEvent("domcontentloaded");
     await exactButton(dialog, "Discard this draft and refresh").click();
     await reloaded;

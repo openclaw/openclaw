@@ -2,6 +2,7 @@ import { lazy } from "solid-js";
 import { ensureCustomElementDefined } from "../../../app/lazy-custom-element.ts";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import { preloadToastView } from "../../../lib/toast-host.tsx";
 
 export type PrivateComposerDraft = {
   text: string;
@@ -22,6 +23,7 @@ const PrivateComposerRecoveryDialog = lazy(
 
 export async function preloadPrivateComposerRecovery(): Promise<void> {
   await Promise.all([
+    preloadToastView(),
     PrivateComposerRecoveryDialog.preload(),
     ensureCustomElementDefined(
       "openclaw-modal-dialog",

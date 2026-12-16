@@ -14,6 +14,7 @@ import { chatOfflineQueueStorageError as storageError } from "./chat-send-suppor
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
+import { handleChatInputHistoryKey } from "./input-history.ts";
 import { QUEUED_MESSAGE_EDIT_CONFLICT_ERROR as conflict } from "./queued-message-edit.ts";
 
 const recovery = vi.hoisted(() => ({
@@ -24,6 +25,7 @@ const historyError = "History could not be refreshed";
 const noop = () => {};
 vi.mock("./components/private-composer-recovery-dialog.tsx", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./components/private-composer-recovery-dialog.tsx")>()),
+  preloadPrivateComposerRecovery: vi.fn(async () => undefined),
   reviewPrivateComposerDraft: recovery.review,
 }));
 vi.mock("../../lib/toast.ts", () => ({ showToast: recovery.toast }));
@@ -78,6 +80,17 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     const sessionKey = "agent:main:dashboard:incognito-private-review";
     state.sessionKey = sessionKey;
     state.chatMessage = "captured private text";
+    if (scenario === "edit" || scenario === "discard") {
+      state.chatMessages = [{ role: "user", content: "earlier prompt" }];
+      expect(
+        handleChatInputHistoryKey(state, {
+          key: "ArrowUp",
+          selectionStart: 0,
+          selectionEnd: 0,
+        }),
+      ).toBe(true);
+      expect(state.chatMessage).toBe("earlier prompt");
+    }
     if (scenario === "fallback") {
       const fallback = { message: "fallback", attachments: [] };
       storeChatComposerMemoryFallback(state, { sessionKey }, fallback);
@@ -92,6 +105,11 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     expect(canReloadControlUiDocument(true)).toBe(false);
     recovery.toast.mock.lastCall?.[0].onAction?.();
     expect(recovery.review).toHaveBeenCalledOnce();
+    expect(recovery.review).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: scenario === "fallback" ? "fallback" : "captured private text",
+      }),
+    );
     if (scenario === "edit") {
       state.handleChatDraftChange("newer private edit", []);
     }
@@ -111,3 +129,14 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     expect(canReloadControlUiDocument()).toBe(true);
   },
 );
+
+it("does not treat browsing an earlier private prompt as an unsent draft", () => {
+  const { state } = createControllerFixture();
+  state.sessionKey = "agent:main:dashboard:incognito-history";
+  state.chatMessages = [{ role: "user", content: "earlier prompt" }];
+  expect(
+    handleChatInputHistoryKey(state, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 }),
+  ).toBe(true);
+  expect(state.chatMessage).toBe("earlier prompt");
+  expect(canReloadControlUiDocument()).toBe(true);
+});
