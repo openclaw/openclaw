@@ -27,6 +27,8 @@ import {
   hasMemorySourceSelection,
   importLanceDbMemories,
   listDailyMemoryPaths,
+  type PendingImportDates,
+  reconcileImportDates,
   resolveMemoryImportFile,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
@@ -422,7 +424,7 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let sourceHash = finishing?.file.sha256;
+            let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
             if (finishing && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
@@ -432,7 +434,7 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              sourceHash = await verifyMemoryImportSource(
+              source = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
@@ -440,9 +442,7 @@ export function createKnowledgeService(
               );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
-              const progress = api.runtime.state.openKeyedStoreV2<
-                string | { sourceHash?: string; pendingDates: [string, number][] }
-              >(
+              const progress = api.runtime.state.openKeyedStoreV2<string | PendingImportDates>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
@@ -488,15 +488,16 @@ export function createKnowledgeService(
                 const prior = path.startsWith("memory/")
                   ? await progress.lookup(pendingKey)
                   : undefined;
-                const pending = new Map<string, number>(
+                const sourceHash = source?.sha256;
+                let pending =
                   typeof prior === "object" &&
-                    (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
+                  (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
                     ? prior.pendingDates
-                    : [],
-                );
+                    : [];
                 let counts;
                 if (learning) {
                   const checked = dailyNoteClaims(path, learning);
+                  let results;
                   if (checked.items.length) {
                     const requestId = publicationRequestId(
                       canonical(["memory-import", sourceKey, sha256, checked]),
@@ -512,54 +513,30 @@ export function createKnowledgeService(
                         `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
                       );
                     }
+                    results = saved.items;
                     const inserted = saved.items.filter(
                       (item) => item.status === "inserted",
                     ).length;
                     counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                   }
-                  if (pending.size || checked.items.length !== learning.items.length) {
-                    const groups = new Map<string, Set<string>>();
-                    const unresolved = new Set<string>();
-                    for (const item of learning.items) {
-                      const id = publicationRequestId(
-                        canonical([
-                          learning.excerpt,
-                          item.kind,
-                          item.text.trim().replace(/\s+/gu, " "),
-                        ]),
-                      );
-                      const dates = groups.get(id) ?? new Set<string>();
-                      dates.add(
-                        canonical([
-                          item.occurred_at,
-                          item.due_at,
-                          item.valid_from,
-                          item.expires_at,
-                        ]),
-                      );
-                      groups.set(id, dates);
-                      if (!checked.items.includes(item)) {
-                        unresolved.add(id);
-                      }
-                    }
-                    for (const [id, dates] of groups) {
-                      const required = pending.get(id) ?? 0;
-                      if (unresolved.has(id)) {
-                        pending.set(id, Math.max(required, dates.size));
-                      } else if (dates.size >= required) {
-                        pending.delete(id);
-                      }
-                    }
+                  if (pending.length || checked.items.length !== learning.items.length) {
+                    pending = reconcileImportDates(
+                      pending,
+                      learning,
+                      checked.items,
+                      results ?? [],
+                      source?.offset,
+                    );
                   }
                 }
-                if (pending.size) {
-                  await progress.register(pendingKey, { sourceHash, pendingDates: [...pending] });
+                if (pending.length) {
+                  await progress.register(pendingKey, { sourceHash, pendingDates: pending });
                   return {
                     completed: [],
                     ...counts,
                     unresolvedDate: true as const,
                     nextAction:
-                      "Some items are still pending. Read the file again and resubmit the same passages and claims with corrected dates. Omit dates based only on the filename.",
+                      "Some items are still pending. Read the file again and resubmit the affected claims with corrected dates. Quote the relevant passage. Omit dates based only on the filename.",
                   };
                 }
                 if (prior) {

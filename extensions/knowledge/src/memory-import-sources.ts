@@ -20,7 +20,11 @@ import {
 } from "./memory-import-progress-contract.js";
 import type { ClaimInput } from "./mutation-contract.js";
 import { memoryVersion, publicationRequestId } from "./publication-request-id.js";
-import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
+import {
+  RememberInput,
+  REMEMBER_EXCERPT_MAX_BYTES,
+  type RememberResult,
+} from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import { validSourceDate } from "./temporal.js";
@@ -136,6 +140,92 @@ export function dailyNoteClaims(
   return { ...learning, items };
 }
 
+type PendingDate = {
+  claim: string;
+  claimLength: number;
+  passage: string;
+  span?: [number, number];
+  remaining: number;
+  accepted: string[];
+};
+
+export type PendingImportDates = { sourceHash?: string; pendingDates: PendingDate[] };
+
+export function reconcileImportDates(
+  pending: PendingDate[],
+  learning: Pick<RememberInput, "excerpt" | "items">,
+  accepted: RememberInput["items"],
+  results: readonly RememberResult[],
+  start?: number,
+) {
+  const passage = digest(learning.excerpt);
+  const span: [number, number] | undefined =
+    start === undefined ? undefined : [start, start + Buffer.byteLength(learning.excerpt)];
+  const normalize = (text: string) =>
+    text
+      .trim()
+      .replace(/\s+/gu, " ")
+      .replace(/\p{P}+$/u, "");
+  const quote = normalize(learning.excerpt);
+  const unresolved = new Map<PendingDate, Set<string>>();
+  const current = new Map<string, PendingDate>();
+  for (const item of learning.items) {
+    const text = normalize(item.text);
+    const key = (value: string) => digest(JSON.stringify([item.kind, value]));
+    const claim = key(text);
+    let group = current.get(claim);
+    if (!group) {
+      const matches = pending.filter((prior) => {
+        const samePassage =
+          prior.passage === passage ||
+          (span &&
+            prior.span &&
+            ((prior.span[0] <= span[0] && span[1] <= prior.span[1]) ||
+              (span[0] <= prior.span[0] && prior.span[1] <= span[1])));
+        return (
+          samePassage &&
+          (prior.claim === claim ||
+            (text === quote &&
+              text[prior.claimLength] === " " &&
+              key(text.slice(0, prior.claimLength)) === prior.claim))
+        );
+      });
+      group =
+        matches.length === 1
+          ? matches[0]
+          : matches.find((p) => p.passage === passage && p.claim === claim);
+      if (!group) {
+        group = { claim, claimLength: text.length, passage, span, remaining: 0, accepted: [] };
+      }
+      current.set(claim, group);
+    }
+    const date = digest(
+      JSON.stringify([item.occurred_at, item.due_at, item.valid_from, item.expires_at]),
+    );
+    const result = results[accepted.indexOf(item)];
+    if (!result) {
+      const missing = unresolved.get(group) ?? new Set<string>();
+      missing.add(date);
+      unresolved.set(group, missing);
+    } else if (
+      (result.status === "inserted" || group.passage === passage) &&
+      !group.accepted.includes(date)
+    ) {
+      group.accepted.push(date);
+      if (group.remaining > 0) {
+        group.remaining--;
+      }
+    }
+  }
+  for (const [group, missing] of unresolved) {
+    group.remaining = Math.max(group.remaining, missing.size);
+    if (!pending.includes(group)) {
+      pending.push(group);
+    }
+  }
+  return pending.filter((group) => group.remaining > 0);
+}
+
 export async function listDailyMemoryPaths(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
@@ -202,7 +292,7 @@ export async function resolveMemoryImportFile(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-) {
+): Promise<{ path: string; sha256?: string; offset?: number } | undefined> {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
@@ -217,7 +307,9 @@ case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 sha256sum < "$1"
 [ "$2" = hash ] || LC_ALL=C awk '
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
-  { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
+  { window = tail $0 "\\n"; at = index(window, quote)
+    if (at) { print bytes - length(tail) + at - 1; found = 1; exit }
+    bytes += length($0) + 1
     tail = substr(window, length(window) - length(quote) + 2) }
   END { exit !found }' - "$1"`,
         "memory-import",
@@ -235,7 +327,12 @@ sha256sum < "$1"
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
+    const [sum, offset] = result.stdout.trim().split(/\r?\n/u);
+    return {
+      path: file.path,
+      sha256: sum?.split(/\s+/, 1)[0],
+      ...(offset && { offset: Number(offset) }),
+    };
   }
   if (!workspace || tool.sandboxed) {
     return file;
@@ -263,21 +360,26 @@ sha256sum < "$1"
   const hash = createHash("sha256");
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
-  let matched = !needle;
+  let offset: number | undefined;
+  let size = 0;
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
-    if (needle && !matched) {
+    if (needle && offset === undefined) {
       const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-      matched = window.includes(needle);
+      const at = window.indexOf(needle);
+      if (at >= 0) {
+        offset = size - tail.length + at;
+      }
+      size += bytes.length;
       tail = window.subarray(Math.max(0, window.length - needle.length + 1));
     }
   }
-  if (!matched) {
+  if (needle && offset === undefined) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return { path: file.path, sha256: hash.digest("hex") };
+  return { path: file.path, sha256: hash.digest("hex"), ...(needle && { offset }) };
 }
 
 export async function verifyMemoryImportSource(
@@ -306,7 +408,7 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return file.sha256;
+    return { sha256: file.sha256, offset: file.sha256 ? 0 : undefined };
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   if (!found) {
@@ -316,7 +418,7 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
-  return hash;
+  return found;
 }
 
 type SavedRow = Static<typeof LanceDbImportPage>["entries"][number];

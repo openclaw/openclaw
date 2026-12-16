@@ -323,12 +323,13 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
     completed: [],
     unresolvedDate: true,
   });
-  items[3]!.occurred_at = "2026-11-08";
-  expect(await submit([...items, other])).toMatchObject({
+  const correction = { ...other, occurred_at: "2026-11-08" };
+  expect(await submit([correction], "The courier arrived on 2026-11-08.")).toMatchObject({
     saved: 1,
-    alreadyKnown: 4,
     completed: [note],
   });
+  start();
+  expect((await f.tool(progress, check)).completed).toEqual([note]);
   const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
   expect(hits).toHaveLength(5);
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
