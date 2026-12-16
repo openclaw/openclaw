@@ -947,6 +947,7 @@ async function systemdUnitsShareInstallation(
     const command = await readSystemdGatewayCommand(env, target, {
       requireExclusiveState: options?.requireExclusiveState,
       requireLoaded: true,
+      ...(target.scope === "user" && inspection ? { loadForInspection: inspection } : {}),
       timeoutMs: remaining(),
     });
     remaining();

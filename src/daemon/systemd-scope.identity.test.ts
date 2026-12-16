@@ -289,6 +289,21 @@ it("keeps the selected user unit but checks its current system name before write
     return assertNoSystemGatewayOwnership(env);
   };
   await expect(checkWrapper()).resolves.toBeUndefined();
+  const inspection = { managerUid: 1001, assertCurrent: vi.fn() };
+  read
+    .mockImplementationOnce(async (_, options) => (options?.loadForInspection ? null : separate))
+    .mockImplementationOnce(async (_, options) =>
+      options?.loadForInspection === inspection
+        ? { ...separate, environment: env, sourcePath: userPath(legacy) }
+        : null,
+    );
+  await expect(
+    findSystemdGatewayInstallation(env, {
+      ...ownership,
+      requireLoaded: true,
+      loadForInspection: inspection,
+    }),
+  ).resolves.toMatchObject({ kind: "user", user: { unitPath: userPath(legacy) } });
   database.mockRejectedValueOnce(Object.assign(new Error("permission denied"), { code: "EACCES" }));
   await expect(checkWrapper()).rejects.toThrow("separate data folders");
   lock.mockResolvedValueOnce({ ...owner, stateDir: HOME });
