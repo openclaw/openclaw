@@ -188,7 +188,8 @@ runs each one-shot `claude -p` turn there. The first turn still uses
 `--fork-session`, preserving the source transcript.
 
 Node-placed turns use the node's Claude defaults. They do not receive the
-Gateway MCP config or Gateway skills, and reject attachments and images. Claude
+Gateway MCP config or Gateway skills, cannot reseed from a Gateway transcript,
+and reject attachments and images. Claude
 Desktop rows, macOS app nodes, and nodes without the run command are
 view-only.
 

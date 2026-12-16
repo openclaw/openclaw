@@ -95,7 +95,8 @@ openclaw node restart
 ```
 
 If the plugin is installed but disabled, run `openclaw plugins enable codex`
-before restarting. Approve the node's updated command surface on the Gateway.
+before restarting. Approve the node's updated command surface on the Gateway;
+approval refreshes session hosting without another restart.
 The picker keeps the device unavailable for Codex until the node advertises the
 command in its effective `invocableCommands` and approval is complete.
 Alternatively, choose a model using the OpenClaw harness; OpenClaw does not

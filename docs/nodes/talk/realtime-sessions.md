@@ -104,7 +104,8 @@ transports report finalized transcripts with stable entry ids; Gateway relay and
 Gateway-controlled WebRTC sessions append them server-side.
 
 New Gateway-relay calls, including Android Talk, and voice replacements load the
-session's recent history as quoted background in their instructions. It keeps
+session's recent history. Gateway-relay and Gateway-controlled native WebRTC
+calls receive it as quoted background in their instructions. It keeps
 the newest 16 entries, up to 800 characters per entry and 8,000 UTF-8 bytes in
 total. Saved transcripts and chat display do not change.
 

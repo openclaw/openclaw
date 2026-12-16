@@ -136,7 +136,7 @@ Four separate approval and policy gates control whether a node command succeeds:
 
 The device and surface request IDs are distinct. An unapproved surface exposes
 no commands; during a pending expansion, previously approved commands keep
-working. For
+working while they remain declared and pass Gateway policy. For
 `system.run`, shell allowlist and ask policy live in the node's exec approvals
 (`openclaw approvals get --node ...`), not the pairing record. Platform permissions
 and foreground requirements still apply.
