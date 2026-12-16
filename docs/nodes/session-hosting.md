@@ -573,7 +573,6 @@ preserve the original disk and fail with a retryable explanation instead.
 The existing process owner keeps responsibility for descendants. Normal shutdown
 removes temporary storage after their extinction. An abrupt node-host exit can leave
 temporary directories; remove them only after its worker processes have exited.
-Worker-local inference is supported without a nested container.
 
 This mode restricts filesystem access, not network access, signals, or all file
 metadata operations. It does not revoke inherited file descriptors or confine

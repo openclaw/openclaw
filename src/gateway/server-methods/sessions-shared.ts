@@ -124,6 +124,9 @@ function resolveSessionWorkerPlacementPatchError(
     runtime,
     `Session ${params.key}`,
     params.entry?.deviceFolder !== undefined,
+    placement.environmentId
+      ? params.context.workerEnvironmentService?.get(placement.environmentId)
+      : undefined,
   );
 }
 
