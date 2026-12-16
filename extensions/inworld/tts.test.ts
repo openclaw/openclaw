@@ -1,11 +1,16 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import assert from "node:assert/strict";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 const { fetchWithSsrFGuardMock } = vi.hoisted(() => ({ fetchWithSsrFGuardMock: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
 }));
+import plugin from "./index.js";
 import { inworldTTS, listInworldVoices } from "./tts.js";
 type GuardRequest = Parameters<
   typeof import("openclaw/plugin-sdk/ssrf-runtime").fetchWithSsrFGuard
@@ -153,6 +158,111 @@ describe("inworldTTS", () => {
       hostnameAllowlist: ["custom.inworld.example.com"],
     });
   });
+});
+
+it("sends Sarah through registered playback, voice notes and telephony by default", async () => {
+  const { speechProviders } = await registerProviderPlugin({
+    plugin,
+    id: "inworld",
+    name: "Inworld",
+  });
+  const provider = requireRegisteredProvider(speechProviders, "inworld");
+  const request = {
+    text: "test",
+    cfg: {},
+    providerConfig: { apiKey: "test-key" },
+    timeoutMs: 12_345,
+  };
+  for (const [target, audioConfig, delivery] of [
+    [
+      "audio-file",
+      { audioEncoding: "MP3" },
+      { outputFormat: "mp3", fileExtension: ".mp3", voiceCompatible: false },
+    ],
+    [
+      "voice-note",
+      { audioEncoding: "OGG_OPUS" },
+      { outputFormat: "ogg_opus", fileExtension: ".ogg", voiceCompatible: true },
+    ],
+    [
+      "telephony",
+      { audioEncoding: "PCM", sampleRateHertz: 22_050 },
+      { outputFormat: "pcm", sampleRate: 22_050 },
+    ],
+  ] as const) {
+    const { release } = queueResponse(
+      [JSON.stringify(audio("one")), JSON.stringify(audio("two"))].join("\n"),
+    );
+    const result =
+      target === "telephony"
+        ? await provider.synthesizeTelephony?.(request)
+        : await provider.synthesize({ ...request, target });
+    expect(requestBody()).toStrictEqual({
+      text: "test",
+      voiceId: "Sarah",
+      modelId: "inworld-tts-1.5-max",
+      audioConfig,
+    });
+    expect(result).toStrictEqual({ audioBuffer: Buffer.from("onetwo"), ...delivery });
+    expect(release).toHaveBeenCalledOnce();
+  }
+});
+
+it("uses the generated voice for direct requests and Talk unless overridden", async () => {
+  vi.resetModules();
+  vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
+    INWORLD_SPEECH_DEFAULTS: { voice: "fixture-voice" },
+  }));
+  try {
+    const transport = await import("./tts.js");
+    expect(transport.DEFAULT_INWORLD_VOICE_ID).toBe("fixture-voice");
+    for (const [config, expected] of [
+      [{}, "fixture-voice"],
+      [{ voiceId: " " }, " "],
+    ] as const) {
+      const { release } = queueResponse(audio("ok"));
+      await transport.inworldTTS({ text: "test", apiKey: "test-key", ...config });
+      expect(requestBody()).toHaveProperty("voiceId", expected);
+      expect(release).toHaveBeenCalledOnce();
+    }
+
+    const { default: catalog } = await import("./capability-catalog.js");
+    const [provider] = catalog.speechProviders;
+    assert(provider);
+    const context = { cfg: {}, timeoutMs: 1_000 };
+    const providerConfig = provider.resolveTalkConfig?.({
+      ...context,
+      baseTtsConfig: { providers: { inworld: { apiKey: "test-key", voiceId: " " } } },
+      talkProviderConfig: { voiceId: " ", modelId: "inworld-tts-2" },
+    });
+    assert(providerConfig);
+    expect(providerConfig.voiceId).toBe("fixture-voice");
+    for (const [providerOverrides, voiceId] of [
+      [{ voiceId: " ", voice: "ignored" }, "fixture-voice"],
+      [{ voice: " Ashley " }, "Ashley"],
+      [{ voiceId: " Dennis ", voice: "Ashley" }, "Dennis"],
+    ] as const) {
+      const { release } = queueResponse(audio("ok"));
+      await provider.synthesize({
+        ...context,
+        text: "test",
+        providerConfig,
+        providerOverrides,
+        target: "audio-file",
+      });
+      expect(requestBody()).toStrictEqual({
+        text: "test",
+        voiceId,
+        modelId: "inworld-tts-2",
+        audioConfig: { audioEncoding: "MP3" },
+      });
+      expect(release).toHaveBeenCalledOnce();
+    }
+  } finally {
+    vi.doUnmock("./model-profiles/speech.generated.js");
+    vi.resetModules();
+  }
 });
 
 describe("Inworld response read bounding", () => {

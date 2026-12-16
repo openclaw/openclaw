@@ -19,6 +19,7 @@ import { resolveGatewayLockDir } from "../config/paths.js";
 import * as gatewayLocks from "../infra/gateway-lock.js";
 import { hasNodeErrorCode } from "../infra/path-guards.js";
 import type { RuntimeEnv } from "../runtime.js";
+import * as agentDatabaseRegistry from "../state/openclaw-agent-db-registry-listing.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -121,6 +122,7 @@ async function cleanupFixture(configOutside = false, configRaw = "{}") {
   };
   return {
     tmpRoot,
+    cfg: {} as OpenClawConfig,
     ...paths,
     runtime,
     env: { ...process.env, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_STATE_DIR: stateDir },
@@ -1584,6 +1586,273 @@ describe("cleanup path removals", () => {
       }
     },
   );
+
+  it.each([true, false])(
+    "refuses to remove a workspace containing retained state (dry run: %s)",
+    async (dryRun) => {
+      const { tmpRoot, runtime, stateDir, configPath, oauthDir } = await cleanupFixture();
+      const sibling = path.join(tmpRoot, "other-workspace");
+      await fs.mkdir(sibling);
+      const workspaceFile = path.join(tmpRoot, "AGENTS.md");
+      await fs.writeFile(workspaceFile, "project instructions");
+
+      await expect(
+        removeWorkspaceDirs([sibling, tmpRoot], runtime, {
+          dryRun,
+          removeStateRows: true,
+          retainedState: { stateDir, configPath, oauthDir, cfg: {} },
+        }),
+      ).rejects.toThrow("contains retained OpenClaw state");
+
+      await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+      await expect(fs.readFile(workspaceFile, "utf8")).resolves.toBe("project instructions");
+      await expect(fs.readdir(sibling)).resolves.toEqual([]);
+    },
+  );
+
+  it.each(["agents", "credentials", "custom-agent", "custom-session"] as const)(
+    "retains %s data even when its directory is selected as a workspace",
+    async (kind) => {
+      const fixture = await cleanupFixture();
+      const target =
+        kind === "agents" || kind === "credentials"
+          ? path.join(fixture.stateDir, kind)
+          : path.join(fixture.tmpRoot, kind);
+      const marker = path.join(target, "nested", "retained.bin");
+      await fs.mkdir(path.dirname(marker), { recursive: true });
+      await fs.writeFile(marker, "retained");
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: { agentDir: kind === "custom-agent" ? target : undefined } } },
+        session:
+          kind === "custom-session" ? { store: path.join(target, "sessions.json") } : undefined,
+      };
+      await expect(
+        removeWorkspaceDirs([target], fixture.runtime, {
+          retainedState: { ...fixture, cfg, authoredConfig: cfg },
+          removeStateRows: true,
+        }),
+      ).rejects.toThrow("retained OpenClaw state");
+      expect(await fs.readFile(marker, "utf8")).toBe("retained");
+      expect(workspaceStateMocks.deleteWorkspaceState).not.toHaveBeenCalled();
+    },
+  );
+
+  it("fails the entire batch when retained database inventory is unavailable", async () => {
+    const fixture = await cleanupFixture();
+    const workspace = path.join(fixture.tmpRoot, "workspace");
+    await fs.mkdir(workspace);
+    vi.spyOn(
+      agentDatabaseRegistry,
+      "inspectOpenClawRegisteredAgentDatabases",
+    ).mockRejectedValueOnce(new Error("retained inventory unavailable"));
+    await expect(
+      removeWorkspaceDirs([workspace], fixture.runtime, {
+        retainedState: fixture,
+        removeStateRows: true,
+      }),
+    ).rejects.toThrow("retained inventory unavailable");
+    expect(await fs.readdir(workspace)).toEqual([]);
+    expect(workspaceStateMocks.deleteWorkspaceState).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "protects a config link reached through a different parent alias",
+    async () => {
+      const fixture = await cleanupFixture();
+      const workspace = path.join(fixture.tmpRoot, "workspace");
+      const alias = path.join(fixture.tmpRoot, "parent-alias");
+      await fs.mkdir(workspace);
+      await fs.symlink(workspace, alias, "dir");
+      await fs.symlink(fixture.configPath, path.join(workspace, "config-link"));
+      await expect(
+        removeWorkspaceDirs([workspace], fixture.runtime, {
+          retainedState: { ...fixture, configPath: path.join(alias, "config-link") },
+        }),
+      ).rejects.toThrow("retained OpenClaw state");
+      expect(await fs.readFile(path.join(alias, "config-link"), "utf8")).toBe("{}");
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "unlinks a workspace alias without cleaning its surviving target (dangling: %s)",
+    async (dangling) => {
+      const fixture = await cleanupFixture();
+      const workspace = path.join(fixture.tmpRoot, "workspace-link");
+      const target = dangling ? path.join(fixture.tmpRoot, "missing") : fixture.stateDir;
+      await fs.symlink(target, workspace, "dir");
+      const marker = `${target}.attested`;
+      await fs.writeFile(marker, "openclaw-workspace-attestation:v1\n");
+      workspaceStateMocks.prepareWorkspaceStateDeletion.mockClear();
+      await expect(
+        removeWorkspaceDirs([workspace], fixture.runtime, {
+          retainedState: fixture,
+          removeStateRows: true,
+        }),
+      ).resolves.toEqual([]);
+      await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
+      expect(await fs.readFile(marker, "utf8")).toContain("openclaw-workspace-attestation");
+      expect(workspaceStateMocks.prepareWorkspaceStateDeletion).toHaveBeenCalledWith(
+        workspace,
+        "alias",
+      );
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "retains an intermediate link in the configured file's symlink chain",
+    async () => {
+      const fixture = await cleanupFixture();
+      const workspace = path.join(fixture.tmpRoot, "workspace");
+      await fs.mkdir(workspace);
+      const intermediate = path.join(workspace, "intermediate");
+      await fs.symlink(fixture.configPath, intermediate);
+      const configPath = path.join(fixture.tmpRoot, "config-link");
+      await fs.symlink(intermediate, configPath);
+      await expect(
+        removeWorkspaceDirs([workspace], fixture.runtime, {
+          retainedState: { ...fixture, configPath },
+        }),
+      ).rejects.toThrow("retained OpenClaw state");
+      expect(await fs.readFile(configPath, "utf8")).toBe("{}");
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "unlinks a looping final link without blocking a healthy workspace (link first: %s)",
+    async (linkFirst) => {
+      const fixture = await cleanupFixture();
+      const loop = path.join(fixture.tmpRoot, "loop");
+      const healthy = path.join(fixture.tmpRoot, "healthy");
+      await fs.symlink(loop, loop, "dir");
+      await fs.mkdir(healthy);
+      await expect(
+        removeWorkspaceDirs(linkFirst ? [loop, healthy] : [healthy, loop], fixture.runtime, {
+          retainedState: fixture,
+          removeStateRows: true,
+        }),
+      ).resolves.toEqual([]);
+      for (const removed of [loop, healthy]) {
+        await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([false, true])(
+    "removes overlapping workspaces once and settles every selected identity (child first: %s)",
+    async (childFirst) => {
+      const fixture = await cleanupFixture();
+      const parent = path.join(fixture.tmpRoot, "workspace");
+      const child = path.join(parent, "nested");
+      await fs.mkdir(child, { recursive: true });
+      workspaceStateMocks.prepareWorkspaceStateDeletion.mockClear();
+      await expect(
+        removeWorkspaceDirs(childFirst ? [child, parent] : [parent, child], fixture.runtime, {
+          retainedState: fixture,
+          removeStateRows: true,
+        }),
+      ).resolves.toEqual([]);
+      await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledWith({
+        workspaceDir: parent,
+      });
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledWith({
+        workspaceDir: child,
+      });
+    },
+  );
+
+  it("allows an ordinary workspace below retained state", async () => {
+    const fixture = await cleanupFixture();
+    const workspace = path.join(fixture.stateDir, "workspace");
+    await fs.mkdir(workspace);
+    await expect(
+      removeWorkspaceDirs([workspace], fixture.runtime, {
+        retainedState: fixture,
+      }),
+    ).resolves.toEqual([]);
+    expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
+    await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("retains legacy markers when cleanup ownership expires after workspace removal", async () => {
+    const fixture = await cleanupFixture();
+    const workspace = path.join(fixture.tmpRoot, "workspace");
+    const marker = `${workspace}.attested`;
+    await fs.mkdir(workspace);
+    await fs.writeFile(marker, "openclaw-workspace-attestation:v1\n");
+    const rm = fs.rm;
+    vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+      await rm(target, options);
+      if (target === workspace) {
+        const { stateLockPath } = gatewayLocks.resolveGatewayLockPaths(fixture.env);
+        await rm(stateLockPath, { force: true });
+      }
+    });
+
+    const failures = await removeWorkspaceDirs([workspace], fixture.runtime, {
+      retainedState: fixture,
+    });
+
+    expect(failures.join("\n")).toContain("no longer current");
+    await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(marker, "utf8")).toBe("openclaw-workspace-attestation:v1\n");
+    expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
+  });
+
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "removes a selected link and its separately selected child (child first: %s)",
+    async (childFirst) => {
+      const fixture = await cleanupFixture();
+      const target = path.join(fixture.tmpRoot, "target");
+      const child = path.join(target, "child");
+      const alias = path.join(fixture.tmpRoot, "workspace-link");
+      await fs.mkdir(child, { recursive: true });
+      await fs.symlink(target, alias, "dir");
+      const selectedChild = path.join(alias, "child");
+      await expect(
+        removeWorkspaceDirs(
+          childFirst ? [selectedChild, alias] : [alias, selectedChild],
+          fixture.runtime,
+          { retainedState: fixture, removeStateRows: true },
+        ),
+      ).resolves.toEqual([]);
+      expect(await fs.readdir(target)).toEqual([]);
+      await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledTimes(2);
+      expect(workspaceStateMocks.prepareWorkspaceStateDeletion).toHaveBeenCalledWith(
+        alias,
+        "alias",
+      );
+      expect(workspaceStateMocks.prepareWorkspaceStateDeletion).toHaveBeenCalledWith(
+        selectedChild,
+        "workspace",
+      );
+    },
+  );
+
+  it("retains a replacement workspace introduced during metadata preparation", async () => {
+    const fixture = await cleanupFixture();
+    const workspace = path.join(fixture.tmpRoot, "workspace");
+    await fs.mkdir(workspace);
+    workspaceStateMocks.prepareWorkspaceStateDeletion.mockImplementationOnce((workspaceDir) => {
+      fsSync.renameSync(workspaceDir, `${workspaceDir}-original`);
+      fsSync.mkdirSync(workspaceDir);
+      fsSync.writeFileSync(path.join(workspaceDir, "replacement.txt"), "retain");
+      return { workspaceDir };
+    });
+    await expect(
+      removeWorkspaceDirs([workspace], fixture.runtime, {
+        retainedState: fixture,
+        removeStateRows: true,
+      }),
+    ).rejects.toThrow("Workspace cleanup path changed");
+    expect(await fs.readFile(path.join(workspace, "replacement.txt"), "utf8")).toBe("retain");
+    expect(workspaceStateMocks.deleteWorkspaceState).not.toHaveBeenCalled();
+  });
 
   it("continues after an injected workspace remover rejects", async () => {
     const runtime = createRuntimeMock();

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
 import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-discovery.js";
+import { isEmptyLegacySessionIndex } from "../config/sessions/legacy-store-inspection.js";
 import { resolveConfiguredSessionStoreTargets } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { detectManagedWorktreeStateMigration } from "../infra/state-migrations.doctor-discovery.js";
@@ -44,7 +45,8 @@ export async function hasStartupSessionImportSources(
   ];
   return sessionStores.some(
     (storePath) =>
-      listExistingRetiredStateFiles([storePath]).length > 0 ||
+      (listExistingRetiredStateFiles([storePath]).length > 0 &&
+        !isEmptyLegacySessionIndex(storePath)) ||
       listUnreferencedJsonlFiles(storePath, []).length > 0,
   );
 }

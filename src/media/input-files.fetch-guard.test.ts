@@ -69,7 +69,6 @@ function createFileSourceLimits(allowedMimes: string[], allowUrl = false) {
 
 function mockUrlFetchResponse(params: {
   source: Parameters<typeof extractImageContentFromSource>[0];
-  fetchedUrl?: string;
   fetchedContentType?: string;
   fetchedBody?: Uint8Array;
 }) {
@@ -95,7 +94,6 @@ function mockUrlFetchResponse(params: {
       },
     ),
     release,
-    finalUrl: params.fetchedUrl ?? params.source.url,
   });
 
   return release;
@@ -105,7 +103,6 @@ async function expectRejectedImageMimeCase(params: {
   source: Parameters<typeof extractImageContentFromSource>[0];
   limits: Parameters<typeof extractImageContentFromSource>[1];
   expectedError: string;
-  fetchedUrl?: string;
   fetchedContentType?: string;
   fetchedBody?: Uint8Array;
 }) {
@@ -249,7 +246,6 @@ describe("HEIC input image normalization", () => {
       limits: createImageSourceLimits(["image/png", "image/jpeg"], true),
       detectedMime: "application/pdf",
       expectedError: "Unsupported image MIME type: application/pdf",
-      fetchedUrl: "https://example.com/photo.png",
       fetchedContentType: "image/png",
       fetchedBody: Buffer.from("%PDF-1.4\n"),
     },
@@ -392,7 +388,6 @@ describe("guarded input file URL fetches", () => {
     fetchWithSsrFGuardMock.mockResolvedValueOnce({
       response: new Response(stream, createResponseInit()),
       release,
-      finalUrl: "https://example.com/file.bin",
     });
 
     await expect(
@@ -434,7 +429,6 @@ describe("guarded input file URL fetches", () => {
         headers: { "content-type": "application/octet-stream" },
       }),
       release,
-      finalUrl: "https://example.com/file.bin",
     });
 
     await expect(

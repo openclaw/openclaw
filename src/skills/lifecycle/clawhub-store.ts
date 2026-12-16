@@ -49,6 +49,13 @@ export type {
 
 export { normalizeOptionalStringValue };
 
+export const CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS = [
+  "SKILL.md",
+  "skill.md",
+  "skills.md",
+  "SKILL.MD",
+] as const;
+
 const DOT_DIR = ".clawhub";
 const CLAWHUB_OWNER_HANDLE_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,38}[a-z0-9])?$/;
 const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
@@ -399,7 +406,6 @@ async function writeClawHubSkillOrigin(
 async function readInstalledSkillFileLock(
   skillDir: string,
 ): Promise<ClawHubSkillFileLock | undefined> {
-  const { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } = await import("./archive-install.js");
   for (const marker of CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS) {
     try {
       return { path: marker, sha256: sha256Hex(await fs.readFile(path.join(skillDir, marker))) };

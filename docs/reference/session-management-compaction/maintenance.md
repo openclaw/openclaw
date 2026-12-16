@@ -39,10 +39,10 @@ store's reset custody; ordinary archive expiry and disk-budget pruning do not
 remove them.
 
 If an archive file export fails after deletion commits, its stored archive
-remains in SQLite for retry. Creating an unrelated new session does not retry
-that export or fail because of it. Retry the deletion after resolving the file
-error to publish the retained archive, even if the deleted session is already
-absent.
+remains in SQLite for retry. Starting a new session or continuing an existing
+conversation does not retry another session's failed export. After resolving
+the file error, retry the deletion to publish the retained archive, even if
+the deleted session is already absent.
 
 Archive admission allows at most 128 outstanding claims. Archive and transcript
 reconciliation tasks request retirement after three minutes. Their FIFO slots,
@@ -175,7 +175,9 @@ existing cold history.
 
 When the Gateway stops or restarts, cold storage cancels pending preparation
 and stops starting new archive transactions. A transaction already authorized
-to commit finishes before the database closes.
+to commit finishes before the database closes. When the Gateway has a spawn
+broker, it starts SQLite preparation children through the broker so that
+starting a child does not block the Gateway main thread.
 
 `coldStorage.enabled` is a separate, default-on policy. It runs even when
 `session.maintenance.mode` is `warn`; that mode controls age, count, and

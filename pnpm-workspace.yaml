@@ -16,6 +16,8 @@ minimumReleaseAgeExclude:
   # Solid itself is exempt from the release-age gate (Peter, 2026-10-11).
   - "solid-js"
   - "@solidjs/*"
+  # Reviewed acpx 0.26.0 release for ACP steering and session controls; remove after 2026-12-21T19:32:18.175Z.
+  - "acpx@0.26.0"
 
 # Isolated installs let pnpm reuse whole-package APFS clones instead of relinking every file.
 nodeLinker: isolated

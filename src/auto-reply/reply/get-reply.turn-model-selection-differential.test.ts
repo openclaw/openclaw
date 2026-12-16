@@ -191,11 +191,19 @@ it("prepares the provisional reply profile before requesting its thinking defaul
   );
   mocks.resolveReplyDirectives.mockImplementation(async (...args) => {
     const directives = await resolveDirectives(...args);
+    const selectedModel = {
+      provider: directives.result.provider,
+      id: directives.result.model,
+      name: "Selected",
+      parameterCount: 1_000_000_000,
+    };
+    directives.result.modelState.allowedModelCatalog = [selectedModel];
     const resolveLevels = directives.result.resolveModelLevels;
     directives.result.resolveModelLevels = async (
       preparedModelProfile: ReturnType<typeof profileSelection.prepareProvisionalModelProfile>,
     ) => {
       expect(prepareProfile).toHaveBeenCalledOnce();
+      expect(prepareProfile.mock.calls[0]?.[0].selectedModel).toBe(selectedModel);
       expect(preparedModelProfile).toBe(prepareProfile.mock.results[0]?.value);
       return resolveLevels(preparedModelProfile);
     };

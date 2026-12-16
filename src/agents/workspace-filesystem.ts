@@ -67,7 +67,10 @@ export async function runWorkspaceFilesystemOperation(
         stateOwnerPath: guard?.stateOwnerPath,
         decision: authority.buffer,
       },
-      { onNotification: authority.onNotification },
+      {
+        onNotification: authority.onNotification,
+        signal: operation.kind === "stage-input" ? signal : undefined,
+      },
     );
     if (!legacyReset) {
       authority.throwIfRefused();

@@ -481,7 +481,8 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           }),
         ),
         wakeMode: optionalStringEnum(CRON_WAKE_MODES, {
-          description: 'main jobs: "now" (default) or "next-heartbeat"',
+          deprecated: true,
+          description: "Deprecated. Omit this field and use the schedule to control job timing.",
         }),
         payload: createCronPayloadSchema({
           triggersEnabled,

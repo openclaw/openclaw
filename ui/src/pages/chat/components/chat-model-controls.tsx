@@ -1,5 +1,6 @@
 import { createMemo, type Accessor } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
+import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
@@ -211,6 +212,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           : {}),
         catalogBacked: true,
         catalogName: catalogEntry?.name.trim(),
+        family: modelMakerIconHint(catalogEntry),
         commitValue: isDefault ? "" : option.value,
         isDefault,
         value: option.value,
@@ -248,6 +250,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         options.push({
           catalogBacked: true,
           catalogName: pickerOption.catalogName,
+          ...(pickerOption.presentation ? { presentation: pickerOption.presentation } : {}),
+          family: pickerOption.family,
           value: option.value,
           commitValue: option.value,
           isDefault: false,
@@ -500,18 +504,21 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       props.sessionRowCurrent &&
       !props.modelSwitching &&
       props.selectedSession?.thinkingLevels?.length &&
-      thinking.selection.kind === "anchored";
+      (thinking.selection.kind === "anchored" ||
+        thinking.defaultOnly ||
+        thinking.modes.some((mode) => mode.value === thinking.selection.value));
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
     const commonDisabled = modelControlsDisabled || props.loading;
     const effortMutationDisabled = Boolean(props.effortMutationDisabledReason);
     const modelDisabled = modelControlsDisabled || Boolean(props.modelMutationDisabledReason);
+    const thinkingSelectable =
+      thinking.options.length > 0 ||
+      thinking.modes.length > 0 ||
+      thinking.selection.source === "override";
     const thinkingDisabled =
-      commonDisabled ||
-      effortMutationDisabled ||
-      !catalogState.hasSnapshot ||
-      (thinking.options.length === 0 && thinking.selection.source === "default");
+      commonDisabled || effortMutationDisabled || !catalogState.hasSnapshot || !thinkingSelectable;
     const contextWindowOwner =
       props.contextWindowTarget ?? props.selectedSession ?? props.sessionsResult?.defaults;
     const contextWindows = contextWindowOwner?.contextWindows ?? [];
@@ -545,7 +552,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const effortDisabled =
       commonDisabled ||
       !hasResolvableModel ||
-      ((effortMutationDisabled || (thinking.options.length === 0 && fastMode.disabled)) &&
+      ((effortMutationDisabled || (!thinkingSelectable && fastMode.disabled)) &&
         (!showAccessProgram || accessProgramDisabled));
     const confirmedEmptyCatalog =
       catalogState.hasSnapshot &&

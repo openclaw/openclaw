@@ -17,6 +17,7 @@ import {
   createPluginPrereleaseTestPlan,
   resolvePluginPrereleaseExtensionRuntime,
 } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
+import { resolveVitestPretestBuildMode } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowExpression,
@@ -559,7 +560,20 @@ export const createExtensionTestShards = () => [{
     expect(evaluate(exclusions.env.EXTENSION_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
     const extensionJob = workflow.jobs["plugin-prerelease-extension-shard"];
     expect(extensionJob.strategy).toMatchObject({ "fail-fast": false });
-    expect(evaluate(extensionJob.strategy["max-parallel"])).toBe(12);
+    const parallelism = extensionJob.strategy["max-parallel"];
+    const boat = { runnerBackend: "boat" } as const;
+    expect(evaluate(parallelism, boat)).toBe(14);
+    expect(evaluate(parallelism)).toBe(12);
+    expect(evaluate(parallelism, { ...boat, runAttempt: 2 })).toBe(12);
+    expect(evaluate(parallelism, { ...boat, repository: "contributor/openclaw" })).toBe(12);
+    expect(evaluate(parallelism, { ...boat, eventName: "workflow_dispatch" })).toBe(12);
+    expect(
+      evaluate(parallelism, {
+        ...boat,
+        eventName: "workflow_dispatch",
+        inputs: { full_release_validation: true },
+      }),
+    ).toBe(36);
     expect(
       extensionJob.steps.find((step: WorkflowStep) => step.name === "Run extension shard").env,
     ).toMatchObject({
@@ -600,9 +614,30 @@ export const createExtensionTestShards = () => [{
     const boatRows = JSON.parse(
       expectDefined(outputs(boatHourly.output).plugin_prerelease_extension_matrix, "Boat matrix"),
     ).include;
+    const releasedFileRows = parseExtensionMatrix(
+      outputs(release.output).plugin_prerelease_extension_matrix,
+    ).filter((row) => ["telegram", "codex"].includes(row.extensions_csv));
+    const hourlyFileRows = parseExtensionMatrix(selected.plugin_prerelease_extension_matrix).filter(
+      (row) => ["telegram", "codex"].includes(row.extensions_csv),
+    );
+    for (const row of hourlyFileRows) {
+      const selection = { config: row.vitest_config, includePatterns: row.includePatterns };
+      expect(row.exclusion_configs).toEqual([selection]);
+      expect(row.pretest_build_mode).toBe(
+        resolveVitestPretestBuildMode([
+          { configs: [selection.config], includePatterns: selection.includePatterns },
+        ]),
+      );
+    }
+    expect(hourlyFileRows.slice(0, 2).map((row) => row.includePatterns)).toEqual(
+      releasedFileRows.slice(0, 2).map((row) => row.includePatterns),
+    );
+    expect(
+      hourlyFileRows.filter((row) => row.pretest_build_mode === "runtime").length,
+    ).toBeLessThan(releasedFileRows.filter((row) => row.pretest_build_mode === "runtime").length);
     expect(
       boatRows.filter((row: { runner_label: string }) => row.runner_label.startsWith("boat")),
-    ).toHaveLength(20);
+    ).toHaveLength(2);
     expect(
       boatRows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row),
     ).toEqual(physicalRows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row));
@@ -687,22 +722,37 @@ export const createExtensionTestShards = () => [{
         ),
       ).values(),
     ];
-    const otherCoverage = (rows: ReturnType<typeof ownership>) => ({
-      fileJobs: rows.filter(
+    const otherCoverage = (rows: ReturnType<typeof ownership>) => {
+      const fileJobs = rows.filter(
         (row) => row.task === "extension-file-shard" && row.extensions_csv !== "knowledge",
-      ),
-      batchSelectors: rows
-        .flatMap((row) =>
-          row.task === "extensions-batch"
-            ? row.exclusion_configs.flatMap(({ config, includePatterns }) =>
-                includePatterns
-                  .filter((pattern) => !pattern.startsWith("extensions/knowledge/"))
-                  .map((pattern) => JSON.stringify([config, pattern])),
-              )
-            : [],
-        )
-        .toSorted(),
-    });
+      );
+      return {
+        fileJobs: fileJobs.map(
+          ({
+            includePatterns,
+            exclusion_configs: _exclusions,
+            pretest_build_mode: _build,
+            ...job
+          }) => ({ ...job, fileCount: includePatterns.length }),
+        ),
+        fileSelectors: fileJobs
+          .flatMap((row) =>
+            row.includePatterns.map((file) => JSON.stringify([row.vitest_config, file])),
+          )
+          .toSorted(),
+        batchSelectors: rows
+          .flatMap((row) =>
+            row.task === "extensions-batch"
+              ? row.exclusion_configs.flatMap(({ config, includePatterns }) =>
+                  includePatterns
+                    .filter((pattern) => !pattern.startsWith("extensions/knowledge/"))
+                    .map((pattern) => JSON.stringify([config, pattern])),
+                )
+              : [],
+          )
+          .toSorted(),
+      };
+    };
     const releaseOwnership = ownership(outputs(release.output).plugin_prerelease_extension_matrix);
     expect(otherCoverage(ownership(selected.plugin_prerelease_extension_matrix))).toEqual(
       otherCoverage(releaseOwnership),

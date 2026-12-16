@@ -1,4 +1,5 @@
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import {
   assembleHarnessContextEngine,
   CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
@@ -6,6 +7,10 @@ import {
   formatErrorMessage,
   resolveAgentHarnessBeforePromptBuildResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  type ContextHandoffRecord,
+  selectNativeSwitchHistory,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   buildCodexSystemPromptReport,
@@ -121,6 +126,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     forkedSession.forkSource?.sessionKey === forkedSession.parentSessionKey &&
     forkedSession.forkSource.sessionId !== params.sessionId,
   );
+  // Tool payloads reach Codex only here; elsewhere calls and results both render empty.
+  const preserveToolPayloads = Boolean(
+    params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
+  );
   let contextImageGroups: CodexProjectedImageGroup[] = [];
   let turnContextImageGroups: CodexProjectedImageGroup[] = [];
   const assertProjectionCurrent = () => {
@@ -183,17 +192,44 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       );
     }
   };
+  // A switch or fallback into Codex seeds a bounded history; the transcript is unchanged. The
+  // turn's reply records the view, so the run's later fresh threads keep it.
+  let contextHandoff: ContextHandoffRecord | undefined;
+  const selectSwitchView = (messages: AgentMessage[], maxBytes?: number) => {
+    if (params.continuation || params.pluginRuntimeRefreshMessages) {
+      return undefined;
+    }
+    return selectNativeSwitchHistory({
+      messages: messages.filter(
+        (message) =>
+          !currentUserTurnIdempotencyKey ||
+          Reflect.get(message, "idempotencyKey") !== currentUserTurnIdempotencyKey,
+      ),
+      route: `${params.provider}/${params.modelId}`,
+      sessionKey: contextSessionKey,
+      historyTool: availableToolNames().includes("sessions_history"),
+      searchTool: availableToolNames().includes("sessions_search"),
+      contextTokens: effectiveContextTokenBudget ?? params.model.contextWindow,
+      config: params.config,
+      ...(maxBytes !== undefined && { maxBytes }),
+    });
+  };
+  const switchHistory = (messages: AgentMessage[]) => {
+    const view = selectSwitchView(messages);
+    contextHandoff = view?.record;
+    return view?.messages;
+  };
   const applyContinuityProjection = async (
     messages = selectFreshHistory(historyState.messages),
   ) => {
     const projection = await projectContextEngineAssemblyForCodex({
-      assembledMessages: [...messages, ...(params.continuation?.messages ?? [])],
+      assembledMessages: [
+        ...(switchHistory(messages) ?? messages),
+        ...(params.continuation?.messages ?? []),
+      ],
       prompt: params.prompt,
       maxRenderedContextChars: codexContinuityProjectionMaxChars,
-      toolPayloadMode:
-        params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults
-          ? "preserve"
-          : "elide",
+      toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
       prepareFileContext,
       currentUserTurnIdempotencyKey,
       currentUserMessage: admittedMessage,
@@ -265,6 +301,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       if (!assembled) {
         throw new Error("context engine assemble returned no result");
       }
+      const reusedThreadId = decisionStartupBinding?.threadId;
       const history = await prepareCodexContextEngineHistory({
         assembled,
         runtimeParams,
@@ -272,9 +309,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         toolSpecs: toolBridge.specs,
         hasContinuation: Boolean(params.continuation),
         continuationMessages: params.continuation?.messages,
-        preserveToolPayload: Boolean(
-          params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
-        ),
+        preserveToolPayload: preserveToolPayloads,
         projectionParams: {
           prompt: params.prompt,
           maxRenderedContextChars: codexContextProjectionMaxChars,
@@ -284,6 +319,23 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           imageHistory,
         },
         historyTokenBudget: historyBudget?.tokenBudget,
+        switchHistory: selectSwitchView,
+        recordSwitch: (record) => {
+          contextHandoff = record;
+        },
+        // A custom context engine owns what a reused thread receives.
+        missedHistory:
+          (activeContextEngine?.info.id ?? "legacy") === "legacy" && reusedThreadId
+            ? (messages) =>
+                selectCodexStaleBindingDelta(
+                  messages,
+                  {
+                    threadId: reusedThreadId,
+                    historyCoveredThrough: decisionStartupBinding?.historyCoveredThrough,
+                  },
+                  { toolResults: true },
+                )
+            : undefined,
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });
@@ -497,7 +549,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const applyResumeStaleBindingContinuityProjection = async (
     binding: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    const newerVisibleMessages = selectCodexStaleBindingDelta(historyState.messages, binding);
+    const newerVisibleMessages = selectCodexStaleBindingDelta(historyState.messages, binding, {
+      toolResults: preserveToolPayloads,
+    });
     if (newerVisibleMessages.length === 0) {
       return false;
     }
@@ -668,6 +722,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     context,
     get contextImageGroups() {
       return turnContextImageGroups;
+    },
+    get contextHandoff() {
+      return contextHandoff;
     },
     nativeHistoryProvenancePrefix,
     turnState,

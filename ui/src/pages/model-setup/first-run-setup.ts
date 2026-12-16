@@ -9,6 +9,7 @@ import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { formatDateTimeMs } from "../../lib/format.ts";
+import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
 import {
   clearFirstRunActivationReceipt,
   persistFirstRunActivationReceipt,
@@ -543,10 +544,18 @@ export class FirstRunSetup {
               : {},
           );
       } else {
-        this.host.context().navigate("chat");
+        void this.openChat(this.owner(true));
       }
     } else if (this.pending.outcome === "verified" && this.ownsActivation()) {
       this.completeNavigation();
+    }
+  }
+
+  private async openChat(owner: FirstRunOwner): Promise<void> {
+    const context = this.host.context();
+    const welcome = await firstRunChatTarget(context);
+    if (this.owns(owner)) {
+      context.navigate("chat", welcome?.options);
     }
   }
 
@@ -597,7 +606,7 @@ export class FirstRunSetup {
     }
     const { modelRef, modelTarget } = outcome.value;
     if (!this.pending) {
-      this.host.context().navigate("chat");
+      await this.openChat(owner);
     } else if (this.pending.modelRef === modelRef && this.pending.modelTarget === modelTarget) {
       this.completeNavigation();
     } else {

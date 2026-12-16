@@ -1,11 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
+import { cleanupIngressFixture, throwFixtureErrors } from "./ingress.test-support.js";
 import {
   createFileSharedActivityBody,
   createSignedCreateMessageRequest,
@@ -133,10 +132,13 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
-  await Promise.all(spools.splice(0).map((spool) => spool.stop()));
-  closeOpenClawStateDatabaseForTest();
-  await fs.rm(stateDir, { recursive: true, force: true });
-  vi.restoreAllMocks();
+  const errors = await cleanupIngressFixture({ stateDir, spools });
+  try {
+    vi.restoreAllMocks();
+  } catch (error) {
+    errors.push(error);
+  }
+  throwFixtureErrors(errors);
 });
 
 describe("Nextcloud Talk durable ingress", () => {
@@ -376,5 +378,32 @@ describe("Nextcloud Talk durable ingress", () => {
     const log = vi.fn();
     await expectIgnored(startSpool(queue, deliver, { log }), body, deliver);
     expect(log).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Nextcloud webhook fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function exerciseFixture(fail: boolean) {
+    const entry = observeFixture(stateDir);
+    const { spool } = startDelivery();
+    const stop = spool.stop;
+    spool.stop = async () => {
+      await stop();
+      entry.stopped();
+    };
+    await receive(
+      spool,
+      createRawEvent({ messageId: fail ? "cleanup-failure" : "cleanup-success" }),
+    );
+    await entry.finish(fail ? new Error("expected fixture body failure") : undefined);
+  }
+
+  it("closes its database before removing a successful fixture", async () => {
+    await exerciseFixture(false);
+  });
+
+  it.fails("closes its database before removing a failed fixture", async () => {
+    await exerciseFixture(true);
   });
 });

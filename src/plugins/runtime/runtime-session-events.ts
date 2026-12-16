@@ -46,6 +46,7 @@ function enqueueSessionEvent(
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
     createIfMissing?: true;
+    presentation?: "internal";
   },
   enqueueForHost: typeof enqueueSessionEventForHost,
 ) {
@@ -73,10 +74,19 @@ function enqueueSessionEvent(
     }
     sourceTurnId = `plugin-event:${sha256Hex(JSON.stringify([pluginId, options.idempotencyKey]))}`;
   }
+  const internal = options.presentation === "internal";
+  if (internal && (!sourceTurnId || options.createIfMissing || options.deliveryContext)) {
+    throw new Error(
+      "Internal plugin events require a captured existing session and idempotency key, without a delivery override",
+    );
+  }
   return enqueueForHost(text, {
     agentId: options.agentId,
     sessionKey: options.sessionKey,
     source: "plugin",
+    ...(internal
+      ? { internalPluginId: scope?.pluginId, deliver: false, replyExpectation: "optional" }
+      : {}),
     ...(sourceTurnId ? { sourceTurnId } : {}),
     contextKey: options.contextKey,
     deliveryContext: options.deliveryContext,

@@ -49,8 +49,8 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget, resolveTargetKind } from "./target.js";
+import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
+import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
@@ -192,7 +192,7 @@ async function delegateInstalledPackageUpdate(
   action?: "start" | "restart",
   rolledBackBuildId?: string,
 ): Promise<boolean> {
-  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
+  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot, opts, action);
   if (!frontend) {
     return false;
   }
@@ -203,14 +203,7 @@ async function delegateInstalledPackageUpdate(
     installKind: "package",
     timeoutMs: opts.timeoutMs ?? 10_000,
   });
-  const order = compareSemverStrings(frontend.version, frontend.selectedVersion);
-  const sameBuild =
-    order === 0 && Boolean(frontend.buildId) && frontend.buildId === frontend.selectedBuildId;
-  const installedTarget =
-    !opts.tag &&
-    !opts.channel &&
-    !opts.sha &&
-    (order === 1 || (order === 0 && !sameBuild && !action));
+  const { order, sameBuild, installedTarget } = frontend;
   const notice = (message: string) =>
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
   if (order === -1) {
@@ -246,15 +239,12 @@ async function delegateInstalledPackageUpdate(
         : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
+  const tag = installedTarget ?? opts.tag;
   const argv = [
     process.execPath,
     launcher,
     "update",
-    ...(installedTarget
-      ? ["--tag", `file:${path.resolve(opts.runningRoot)}`]
-      : opts.tag
-        ? ["--tag", opts.tag]
-        : []),
+    ...(tag ? ["--tag", tag] : []),
     ...(opts.channel ? ["--channel", opts.channel] : []),
     ...(opts.sha ? ["--sha", opts.sha] : []),
     ...(opts.json ? ["--json"] : []),
@@ -375,8 +365,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const upstreamRef = opts.sha ? (await installStatus()).status.git?.upstream : undefined;
-  if (opts.sha && !upstreamRef) {
+  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
+  if (needsUpstream && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );
@@ -386,9 +377,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
   requireUpdateBudget(deadline);
+  const channelChanged = Boolean(channel && channel !== opts.storedChannel);
   let channelWritten = false;
   const saveChannel = async () => {
-    if (channel) {
+    if (channelChanged) {
       await writeUpdateChannel(channel);
       channelWritten = true;
     }
@@ -397,7 +389,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     await saveChannel();
   }
   let request =
-    opts.restart && !prepareLocally ? await requestGatewayUpdate(target, opts, deadline) : null;
+    opts.restart && !prepareLocally
+      ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
+      : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
@@ -413,7 +407,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         });
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(opts.gitTag && channel);
+      channelWritten ||= Boolean(opts.gitTag && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
@@ -575,6 +569,7 @@ async function requestGatewayUpdate(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   consentRetry?: UpdateRunRecord,
+  restoreChannel = false,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
   const requestDeadline = consentRetry
     ? {
@@ -629,7 +624,7 @@ async function requestGatewayUpdate(
       timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
-      if (opts.channel && !consentRetry) {
+      if (restoreChannel && !consentRetry) {
         await writeUpdateChannel(opts.storedChannel);
       }
       throw new Error(response.message ?? "The Gateway refused the update.");
@@ -683,6 +678,15 @@ async function followRun(
       if (!restarting) {
         throw error;
       }
+      const lock = await readUpdateLock().catch(() => null);
+      // A dead preparer with no active trial exited before any restart; failed reads keep polling.
+      const trial = lock?.dead ? await readTrial().catch(() => undefined) : undefined;
+      if (trial === null || trial?.phase === "committed" || trial?.phase === "rolled-back") {
+        throw new Error(
+          `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
+          { cause: error },
+        );
+      }
     }
     if (record) {
       const step = record.steps.at(-1)?.step ?? record.phase;
@@ -695,10 +699,7 @@ async function followRun(
         return record;
       }
     }
-    const remaining = remainingUpdateBudget(deadline);
-    if (remaining > 0) {
-      await sleep(Math.min(POLL_MS, remaining));
-    }
+    await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)));
   }
   return record;
 }
@@ -714,9 +715,10 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
+  const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
-    before: opts.gitTag ? {} : { version: VERSION },
+    before: pin ? {} : { version: VERSION },
   });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
@@ -737,8 +739,8 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
-    gitPin: opts.gitTag
-      ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+    gitPin: pin
+      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,

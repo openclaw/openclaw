@@ -59,6 +59,26 @@ export function boundExecApprovalVisibleText(text: string, maxChars: number): st
   return truncateUtf16Safe(sanitizeExecApprovalDisplayText(text), maxChars);
 }
 
+export function truncateExecApprovalCommand(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const marker = `…[${text.length} chars hidden]…`;
+  if (maxChars <= marker.length) {
+    return truncateUtf16Safe(marker, Math.max(0, maxChars));
+  }
+  const budget = maxChars - marker.length;
+  const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text);
+  const headEnd = segments.containing(Math.ceil(budget / 2))!.index;
+  const tailOffset = text.length - Math.floor(budget / 2);
+  const tailSegment = segments.containing(tailOffset);
+  const tailStart =
+    tailSegment && tailSegment.index < tailOffset
+      ? tailSegment.index + tailSegment.segment.length
+      : tailOffset;
+  return `${text.slice(0, headEnd)}…[${tailStart - headEnd} chars hidden]…${text.slice(tailStart)}`;
+}
+
 export function sanitizeExecApprovalDisplayTextWithStatus(
   commandText: string,
 ): SanitizedExecApprovalDisplayText {

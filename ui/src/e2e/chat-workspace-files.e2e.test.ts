@@ -5,7 +5,10 @@ import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-sup
 import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { createControlUiMockSameOriginGatewayScript } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockSameOriginGatewayScript,
+  defaultControlUiFeatureMethods,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { chatDelta } from "./chat-flow-fixtures.test-support.ts";
 import {
@@ -28,6 +31,93 @@ const previewArtifact = {
 };
 
 suite.define(() => {
+  it.each(["available", "device folder", "not advertised", "restricted", "placeholder"])(
+    "offers Files search for an oversized attachment only when usable (%s)",
+    async (scenario) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const filename = scenario === "placeholder" ? "Attachment 12" : "Project export.zip";
+        const sessionKey = "agent:main:main";
+        const access = scenario !== "not advertised" && scenario !== "restricted";
+        const offer = access && scenario !== "placeholder";
+        const workspaceDenied = "Workspace files are not available for this session.";
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            createControlUiSessionRow(sessionKey, "Attachment review", 1, {
+              sharingRole: "owner",
+              workspaceReadDisabledReason: scenario === "restricted" ? workspaceDenied : null,
+              ...(scenario === "device folder"
+                ? { deviceFolder: { deviceId: "paired-device", path: "/device/project" } }
+                : {}),
+            }),
+          ],
+          operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
+          featureMethods: [
+            ...defaultControlUiFeatureMethods,
+            ...(scenario === "not advertised" ? [] : ["sessions.files.list"]),
+          ],
+          historyMessages: [
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "attachment_error",
+                  attachment: { code: "file-too-large", kind: "document", label: filename },
+                },
+              ],
+            },
+          ],
+          methodResponses: {
+            "sessions.files.list": access
+              ? { sessionKey, root: "/workspace", files: [], browser: { path: "", entries: [] } }
+              : { __mockError: { code: "INVALID_REQUEST", message: workspaceDenied } },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const card = page.locator(".chat-assistant-attachment-card").filter({ hasText: filename });
+        await card.getByText("This file is too large to attach.", { exact: true }).waitFor();
+        const action = { name: "Find " + filename + " in Files", exact: true };
+        const cardAction = card.getByRole("button", action);
+        const search = page.getByRole("searchbox", { name: "Search files", exact: true });
+        const match = { sessionKey, agentId: "main", path: "", search: filename };
+        const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+        if (offer) {
+          await composer.fill("Keep this unsent note.");
+          await cardAction.click();
+          expect((await gateway.waitForRequest("sessions.files.list", { match })).params).toEqual(
+            match,
+          );
+          expect(await search.inputValue()).toBe(filename);
+        } else {
+          expect(await cardAction.count()).toBe(0);
+          await openChatSidePanelType(page, "Files");
+          await page.getByRole("button", { name: "Search files", exact: true }).click();
+        }
+        const partial = scenario === "placeholder" ? "Attachment" : "export";
+        await search.fill(partial);
+        await gateway.waitForRequest("sessions.files.list", {
+          match: { ...match, search: partial },
+        });
+        const row = page.locator(".workspace-desktop__item").filter({ hasText: filename });
+        await row.waitFor();
+        const rowAction = row.getByRole("button", action);
+        if (offer) {
+          await rowAction.click();
+          expect(
+            (await gateway.waitForRequest("sessions.files.list", { match, after: 1 })).params,
+          ).toEqual(match);
+          expect(await search.inputValue()).toBe(filename);
+          expect(await composer.inputValue()).toBe("Keep this unsent note.");
+        } else {
+          expect(await rowAction.count()).toBe(0);
+          expect(await gateway.getRequests("sessions.files.list", match)).toEqual([]);
+        }
+        expect(await gateway.getRequests("sessions.files.get")).toEqual([]);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+      });
+    },
+  );
+
   it("shows scratch expiry in Files and when opening its artifact", async () => {
     const evidence = createControlUiE2eArtifactDir("scratch-expiry");
     for (const expired of [false, true]) {

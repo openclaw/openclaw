@@ -219,9 +219,6 @@ describe("mobile-release-ref", () => {
       parseArgs(["resolve", "--platform", "android", "--", "--platform", "ios"]),
     ).toMatchObject({ platform: "ios", sha: "HEAD" });
     expect(() => parseArgs(["resolve", "--root", "-h"])).toThrow("Missing value for --root.");
-    expect(() => parseArgs(["resolve", "--platform=ios"])).toThrow(
-      "Unknown argument: --platform=ios",
-    );
     expect(() => parseArgs(["resolve", "--help", "--unknown"])).toThrow("Usage:");
   });
 

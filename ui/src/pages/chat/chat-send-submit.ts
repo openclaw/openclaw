@@ -26,6 +26,7 @@ import {
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { readChatFailureEvidence, retirePrivateChatFailure } from "./chat-failure-evidence.ts";
 import {
   chatGoalCreationObjective,
   currentChatGoalSession,
@@ -82,6 +83,7 @@ import {
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
 import {
+  chatFailureRunId,
   handleAbortChat,
   hasDirectSessionRun,
   isChatBusy,
@@ -142,6 +144,8 @@ export async function handleSendChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
+  const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
+  const supersededFailureRunId = recoveryRunId ?? chatFailureRunId(host.chatRunError, review);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
@@ -372,7 +376,12 @@ export async function handleSendChat(
         }
         const submitKey = chatSubmitKey(host, "local", message, attachmentsToSend);
         await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
-          const admission = captureChatOutboxAdmission(host, host.sessionKey);
+          const admission = captureChatOutboxAdmission(
+            host,
+            host.sessionKey,
+            undefined,
+            inlineFailures,
+          );
           recordHistory();
           clearComposer("all");
           const queued = enqueueChatMessage(
@@ -386,6 +395,7 @@ export async function handleSendChat(
           if (!queued) {
             return;
           }
+          queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);
           if (chatOutboxOwner(host).admit(host, admission, queued) !== "admitted") {
             chatOutboxOwner(host).remove(host, queued.id);
@@ -399,6 +409,7 @@ export async function handleSendChat(
             setChatError(host, chatOfflineQueueStorageError());
             return;
           }
+          retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
           scheduleChatScroll(host, true, false, { source: "manual" });
           await deliverChatQueueItem(host, queued, { routingSessionKey: host.sessionKey });
         });
@@ -561,7 +572,7 @@ export async function handleSendChat(
     if (!queuedText.text && !attachments) {
       return false;
     }
-    const admission = captureChatOutboxAdmission(host, host.sessionKey);
+    const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const sendRunId = recoveryRunId ? `retry:${recoveryRunId}` : generateUUID();
     let queued: ChatQueueItem = {
@@ -578,6 +589,7 @@ export async function handleSendChat(
       refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
       sendRunId,
+      ...(supersededFailureRunId ? { supersededFailureRunId } : {}),
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
         ? { intent, ...(host.currentSessionId ? { sessionId: host.currentSessionId } : {}) }
@@ -659,6 +671,7 @@ export async function handleSendChat(
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
       return false;
     }
+    retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     const sendResult = await withChatSubmitHandoff(

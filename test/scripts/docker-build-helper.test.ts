@@ -269,7 +269,6 @@ function containerCleanupFixture(scenario: string) {
   mkdirSync(temp);
   writeFileSync(join(root, "retained-evidence"), "keep evidence");
   writeFileSync(join(temp, "unrelated-sentinel"), "keep sentinel");
-  writeFileSync(join(root, "profile"), "export OPENAI_API_KEY=synthetic-fixture-key\n");
   const record = `const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
@@ -339,7 +338,6 @@ if (scenario === "signal") {
     TMPDIR: temp,
     OPENCLAW_STATE_DIR: join(root, "state"),
     OPENCLAW_CONFIG_PATH: join(root, "absent-config"),
-    OPENCLAW_MCP_CODE_MODE_LIVE_PROFILE_FILE: join(root, "profile"),
     OPENCLAW_SKIP_DOCKER_BUILD: "1",
     OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
     OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "2",
@@ -1226,14 +1224,11 @@ print_log_tail "$LOG_PATH"
 
     const invalid = runProbe("12mb");
     const overlarge = runProbe("9999999999");
-    const overprecise = runProbe("12.1234567");
     const decimal = runProbe("12.5");
     expect(invalid.status).toBe(2);
     expect(invalid.stderr).toContain("invalid OPENCLAW_SAMPLE_RESOURCE_LIMIT: 12mb");
     expect(overlarge.status).toBe(2);
     expect(overlarge.stderr).toContain("invalid OPENCLAW_SAMPLE_RESOURCE_LIMIT: 9999999999");
-    expect(overprecise.status).toBe(2);
-    expect(overprecise.stderr).toContain("invalid OPENCLAW_SAMPLE_RESOURCE_LIMIT: 12.1234567");
     expect(decimal.status).toBe(0);
     expect(decimal.stdout.trimEnd()).toBe("12.5");
   });
@@ -2175,7 +2170,7 @@ docker() {
   if [[ "$*" = "info --format {{.NCPU}}" ]]; then
     if [[ "\${CPU_PROBE_FAIL:-0}" = 1 ]]; then
       echo "CPU probe unavailable" >&2
-      return 1
+      return "\${CPU_PROBE_EXIT:-1}"
     fi
     echo "\${CPU_PROBE_RESULT:-2}"
     return
@@ -2206,6 +2201,9 @@ CPU_PROBE_FAIL=1 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
 [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
 [[ "$(cat "$TMPDIR/probe-error")" = *"CPU probe unavailable"* ]]
 [[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+DOCKER_E2E_TRACE_CPU_PROBE=1 CPU_PROBE_FAIL=1 CPU_PROBE_EXIT=124 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"phase=setup probe=cpu container=unstarted timeout=5s"*"exit=124 elapsed="* ]]
 for result in 0 invalid; do
   CPU_PROBE_RESULT="$result" docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
   [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]

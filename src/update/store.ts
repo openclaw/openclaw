@@ -6,7 +6,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -112,23 +112,17 @@ async function stagingLinks(staging: Staging) {
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
-  try {
-    // SAFETY: these files are written only by this module's own writers for the same type.
-    return JSON.parse(await fs.readFile(file, "utf8")) as T;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
-  }
+  const raw = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
+  // SAFETY: these files are written only by this module's own writers for the same type.
+  return raw === undefined ? null : (JSON.parse(raw) as T);
 }
 
-async function atomicJson(file: string, value: unknown): Promise<void> {
+export async function atomicWrite(file: string, data: string, mode = 0o600): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}-${randomUUID()}`;
-  const handle = await fs.open(temporary, "wx", 0o600);
+  const handle = await fs.open(temporary, "wx", mode);
   try {
-    await handle.writeFile(JSON.stringify(value));
+    await handle.writeFile(data);
     await handle.sync();
   } finally {
     await handle.close();
@@ -142,7 +136,7 @@ export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
 }
 
 export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
-  return atomicJson(path.join(prefix, "releases", ".trial"), trial);
+  return atomicWrite(path.join(prefix, "releases", ".trial"), JSON.stringify(trial));
 }
 
 export async function removeTrial(prefix = resolvePrefix()): Promise<void> {
@@ -269,12 +263,7 @@ export async function retireDeadUpdateLock(
 
 export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {
   const slot = path.join(prefix, "openclaw");
-  const current = await fs.lstat(slot).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return null;
-  });
+  const current = await fs.lstat(slot).catch(ignoreMissingPath);
   if (!current) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");

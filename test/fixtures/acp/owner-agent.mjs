@@ -23,6 +23,13 @@ const promptGateUrl = process.argv
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
+const antigravity = process.argv.slice(3).includes("--antigravity");
+const backendError = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--backend-error="))
+  ?.slice("--backend-error=".length)
+  .split(":");
+let backendFailures = Number(backendError?.[0] ?? 0);
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -104,6 +111,7 @@ agent()
       sessionCapabilities: { close: {} },
       ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
       ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
+      ...(antigravity ? { _meta: { antigravity: { tier: true } } } : {}),
     },
     authMethods: [],
   }))
@@ -187,6 +195,19 @@ agent()
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
+    }
+    if (backendFailures > 0) {
+      backendFailures -= 1;
+      for (const text of [
+        "Checking.",
+        `\n⚠ ${backendError[1]} (code ${backendError[2]}): Requested entity was not found.\n`,
+      ]) {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        });
+      }
+      return { stopReason: "end_turn" };
     }
     await client.notify(methods.client.session.update, {
       sessionId,

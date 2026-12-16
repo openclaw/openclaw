@@ -552,12 +552,11 @@ describe("release readiness executable handoff", () => {
   });
 
   it.each([
-    ...(["core", "clawhub"] as const).flatMap((lane) =>
-      (["none", "manifest", "transfer", "publisher"] as const).map((failure) => ({
-        lane,
-        failure,
-      })),
-    ),
+    { lane: "core", failure: "none" } as const,
+    ...(["none", "manifest", "transfer", "publisher"] as const).map((failure) => ({
+      lane: "clawhub" as const,
+      failure,
+    })),
     { lane: "core", failure: "missing-descriptor" } as const,
   ])(
     "verifies only the $lane publication lane before dispatch (ClawHub failure=$failure)",

@@ -137,7 +137,7 @@ describe("public Gateway close approval lifetime", () => {
       await using fixture = lifetimeResources(signal);
       const waitEntered = createDeferredCore();
       let approvalId: string | undefined;
-      const originalWait = approvalShared.handleApprovalWaitDecision;
+      const createHandlers = approvalShared.createApprovalReadHandlers;
       fixture.observeRequest((params) => {
         if (params.approvalKind !== kind) {
           return undefined;
@@ -146,14 +146,22 @@ describe("public Gateway close approval lifetime", () => {
         return "request";
       });
       fixture.spies.use(
-        vi.spyOn(approvalShared, "handleApprovalWaitDecision").mockImplementation((params) => {
-          const run = originalWait(params);
-          if (params.inputId === approvalId) {
-            fixture.track("wait", run);
-            waitEntered.resolve();
-          }
-          return run;
-        }),
+        vi
+          .spyOn(approvalShared, "createApprovalReadHandlers")
+          .mockImplementation((route, manager) => {
+            const handlers = createHandlers(route, manager);
+            return {
+              ...handlers,
+              waitDecision(options) {
+                const run = Promise.resolve(handlers.waitDecision(options));
+                if (options.params.id === approvalId) {
+                  fixture.track("wait", run);
+                  waitEntered.resolve();
+                }
+                return run;
+              },
+            };
+          }),
       );
       await fixture.start();
       const requester = await fixture.open();

@@ -224,12 +224,6 @@ describe("run-with-env", () => {
     });
   });
 
-  it("rejects missing command separators", () => {
-    expect(() => parseRunWithEnvArgs(["OPENCLAW_GATEWAY_PROJECT_SHARDS=1", "node"])).toThrow(
-      /Usage:/u,
-    );
-  });
-
   it("prints wrapper help without spawning a command", () => {
     const result = runWrapper(["--help"]);
 

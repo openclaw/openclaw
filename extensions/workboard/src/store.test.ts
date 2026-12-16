@@ -326,6 +326,21 @@ describe("WorkboardStore", () => {
     },
   );
 
+  it("does not attach a claim after another host changes the running card's owner", async () => {
+    await using harness = createConcurrentSqliteHarness("openclaw-workboard-running-claim-");
+    const { operation, host, paused } = harness;
+    const card = await createCard(host, "Running", { status: "running", agentId: "worker" });
+    const pause = paused.pauseNextWrite();
+    const pending = operation
+      .claim(card.id, { ownerId: "worker" })
+      .catch((error: unknown) => error);
+    await pause.reached;
+    const newer = await host.update(card.id, { agentId: "other" });
+    pause.resume();
+    expect(await pending).toMatchObject({ name: "WorkboardCardConflictError", current: newer });
+    await expect(host.get(card.id)).resolves.toEqual(newer);
+  });
+
   it("allows only one cross-host claim per owner", async () => {
     await using harness = createConcurrentSqliteHarness("openclaw-workboard-claim-race-");
     const { operation: first, host: second } = harness;

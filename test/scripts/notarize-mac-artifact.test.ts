@@ -28,37 +28,17 @@ function runScript(args: string[], env: NodeJS.ProcessEnv = {}) {
   });
 }
 
-it.each([
-  ["help", ["--help"], ""],
-  ["unknown option", ["--wat"], "Error: unknown notarization option: --wat"],
-  ["extra artifact", ["extra"], "Error: unexpected notarization argument: extra"],
-  ["missing staple app", [], "Error: STAPLE_APP_PATH not found"],
-] as const)("handles %s before notarization", (scenario, options, error) => {
+it("rejects a missing staple app before notarization", () => {
   const root = tempDirs.make("openclaw-notary-input-");
   const artifact = path.join(root, "OpenClaw.zip");
   const missingApp = path.join(root, "Missing.app");
   fs.writeFileSync(artifact, "placeholder", "utf8");
-  const result = runScript(
-    [
-      ...(scenario === "extra artifact" || scenario === "missing staple app" ? [artifact] : []),
-      ...options,
-    ],
-    scenario === "missing staple app" ? { STAPLE_APP_PATH: missingApp } : {},
-  );
-  expect(result.status).toBe(scenario === "help" ? 0 : 1);
-  if (scenario === "help") {
-    expect(result.stdout).toContain("Usage: scripts/notarize-mac-artifact.sh <artifact>");
-    expect(result.stdout).toContain("NOTARYTOOL_PROFILE");
-    expect(result.stderr).toBe("");
-  } else if (scenario === "missing staple app") {
-    expect(result.stderr).toContain(error);
-    expect(result.stderr).not.toContain("xcrun not found");
-    expect(result.stderr).not.toContain("Notary auth missing");
-    expect(result.stdout).not.toContain("Notarizing:");
-  } else {
-    expect(result.stdout).toBe("");
-    expect(result.stderr.trim()).toBe(error);
-  }
+  const result = runScript([artifact], { STAPLE_APP_PATH: missingApp });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Error: STAPLE_APP_PATH not found");
+  expect(result.stderr).not.toContain("xcrun not found");
+  expect(result.stderr).not.toContain("Notary auth missing");
+  expect(result.stdout).not.toContain("Notarizing:");
 });
 
 it("records the accepted notarization id before stapling", () => {

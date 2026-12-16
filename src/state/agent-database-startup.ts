@@ -38,10 +38,6 @@ import {
 } from "./agent-database-admission.js";
 import { withAgentDatabasePreparationContext } from "./agent-database-preparation-context.js";
 import {
-  prepareAgentDatabaseStartupVerification,
-  createAgentDatabaseRuntimeIntegrityObserver,
-} from "./agent-database-startup-integrity.js";
-import {
   createAgentDatabaseStartupObservation,
   startAgentDatabasePreparationProgress,
   recoveryTiming,
@@ -79,24 +75,17 @@ export class AgentDatabaseStartupSupersededError extends Error {
 }
 
 class AgentDatabaseStartupAdmission {
-  constructor(private readonly deferInspections = true) {}
+  constructor(
+    private readonly deferInspections = true,
+    private readonly requiredAgentId?: string,
+  ) {}
 
   private readonly controller = new AbortController();
   readonly signal = this.controller.signal;
   private readonly activation = createDeferredCore<Activation | undefined>();
   private readonly work = new Set<Promise<unknown>>();
   private readonly pending = new Map<string, PendingRecovery>();
-  private readonly verifying = createPermitPool(2);
-  readonly observation = createAgentDatabaseStartupObservation(
-    this.pending,
-    this.signal,
-    createAgentDatabaseRuntimeIntegrityObserver(
-      this.signal,
-      this.activation.promise,
-      this.verifying,
-      (work) => this.track(work),
-    ),
-  );
+  readonly observation = createAgentDatabaseStartupObservation(this.pending, this.signal);
   private adopted = false;
   private activated = false;
   private stopped = false;
@@ -212,6 +201,7 @@ class AgentDatabaseStartupAdmission {
       canDefer: (target: PendingInspection["target"]) =>
         this.deferInspections &&
         target.agentId !== undefined &&
+        target.agentId !== this.requiredAgentId &&
         runtimeAgentIds.has(target.agentId) &&
         includesOpenClawAgentDatabasePath(runtimePaths, target.path, samePath),
       cleanClose: (target: PendingInspection["target"]) => {
@@ -352,8 +342,6 @@ class AgentDatabaseStartupAdmission {
           }
           publicationComplete.resolve();
         };
-        let integrity: ReturnType<typeof prepareAgentDatabaseStartupVerification>;
-        let preparedSuccessfully = false;
         try {
           const results = await checked;
           phase("activation");
@@ -430,13 +418,6 @@ class AgentDatabaseStartupAdmission {
           phase("readiness");
           await racePromiseWithAbortSignal(activation.preparationReady, this.signal);
           assertCurrent();
-          if (canReadBeforeOpen) {
-            integrity = prepareAgentDatabaseStartupVerification(
-              { agentId, paths, env, signal: this.signal },
-              activation,
-              this.verifying,
-            );
-          }
           const preparationOptions = { env, assertCurrent, signal: this.signal };
           await withSqliteReadOnlyWorkerScope(
             async () => {
@@ -569,7 +550,9 @@ class AgentDatabaseStartupAdmission {
                   try {
                     assertCurrent();
                     phase("migration");
-                    const migrated = await activation.migrateAgent(input);
+                    const migrated = await startupAdmission.run(this, () =>
+                      activation.migrateAgent(input),
+                    );
                     preparation.maintenance = migrated ? migrated.maintain : undefined;
                     preparation.recoverInputs = migrated ? migrated.recoverInputs : undefined;
                     if (preparation.recoverInputs) {
@@ -599,7 +582,6 @@ class AgentDatabaseStartupAdmission {
             paths,
             ...recoveryTiming(recovery),
           });
-          preparedSuccessfully = true;
         } catch (error) {
           if (!this.stopped) {
             const reason = formatErrorMessage(error);
@@ -616,9 +598,6 @@ class AgentDatabaseStartupAdmission {
             });
           }
         } finally {
-          if (!preparedSuccessfully) {
-            integrity?.revoke();
-          }
           revokeReadAdmission?.();
           releasePublication();
           readReady.resolve();
@@ -630,9 +609,6 @@ class AgentDatabaseStartupAdmission {
           ) {
             finishInputs();
           }
-        }
-        if (preparedSuccessfully && integrity) {
-          this.track(runInDetachedAsyncContext(integrity.verify));
         }
         try {
           if (!readAgentDatabaseAdmissionRefusal(agentId, { env }) && !this.stopped) {
@@ -714,11 +690,11 @@ export function getAgentDatabaseStartupAdmission(): AgentDatabaseStartupAdmissio
 
 export async function withAgentDatabaseStartupAdmission<T>(
   run: (admission: AgentDatabaseStartupAdmission) => Promise<T>,
-  options: { deferInspections?: boolean } = {},
+  options: { deferInspections?: boolean; requiredAgentId?: string } = {},
 ): Promise<T> {
   const admission =
     getAgentDatabaseStartupAdmission() ??
-    new AgentDatabaseStartupAdmission(options.deferInspections);
+    new AgentDatabaseStartupAdmission(options.deferInspections, options.requiredAgentId);
   try {
     return await startupAdmission.run(admission, () =>
       withAgentDatabasePreparationContext(

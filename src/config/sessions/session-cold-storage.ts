@@ -236,6 +236,10 @@ async function archiveSessionColdBatch(
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
+        options.onCommitted?.({
+          archivedTranscripts: committed.archivedTranscripts,
+          externalizedTranscripts: committed.externalizedTranscripts,
+        });
       }
       const pendingSweep = pendingSweeps.get(storePath);
       const sweepIds = new Set([
@@ -285,9 +289,22 @@ async function archiveSessionColdBatch(
         }
         pendingSweeps.delete(storePath);
       }
-      if (included.length > 0 || batch.cleanupSessionIds.length > 0 || batch.freePages > 0) {
+      const cleanupMarks =
+        batch.installCleanupMarks || batch.cleanupMarkVerdicts.length > 0
+          ? { install: batch.installCleanupMarks, verdicts: batch.cleanupMarkVerdicts }
+          : undefined;
+      if (
+        included.length > 0 ||
+        batch.cleanupSessionIds.length > 0 ||
+        batch.freePages > 0 ||
+        cleanupMarks
+      ) {
         await runColdMutation(
-          { kind: "cold-maintain", databaseOptions: input.databaseOptions },
+          {
+            kind: "cold-maintain",
+            databaseOptions: input.databaseOptions,
+            ...(cleanupMarks ? { cleanupMarks } : {}),
+          },
           source,
           assertCurrent,
           options.signal,
@@ -588,10 +605,13 @@ export async function runSessionColdStorageMaintenance(params: {
       maxBytes: remainingBytes,
       assertCurrent,
       signal: params.signal,
+      onCommitted: (committed) => {
+        result.archivedTranscripts += committed.archivedTranscripts;
+        result.externalizedTranscripts += committed.externalizedTranscripts;
+        params.onProgress?.({ ...result });
+      },
     });
     assertCurrent();
-    result.archivedTranscripts += batch.archivedTranscripts;
-    result.externalizedTranscripts += batch.externalizedTranscripts;
     if (config.detachArchivedAfterDays !== undefined) {
       const workerOptions = workerDatabaseOptions(databaseOptions);
       const source = { readIdentity, readCustody };

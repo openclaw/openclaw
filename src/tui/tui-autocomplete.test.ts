@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { createTuiAutocompleteProvider } from "./tui-autocomplete.js";
 
 describe("createTuiAutocompleteProvider", () => {
@@ -20,43 +20,29 @@ describe("createTuiAutocompleteProvider", () => {
     ).resolves.not.toBeNull();
   });
 
-  it("uses the provisioned file finder for attachment completion", async () => {
+  async function completeAttachment(path: string, prefix: string) {
     const fixture = await mkdtemp(join(tmpdir(), "openclaw-tui-autocomplete-"));
+    onTestFinished(() => rm(fixture, { recursive: true, force: true }));
     const fdPath = join(fixture, "fd");
-    await writeFile(fdPath, "#!/bin/sh\nprintf 'nested/needle.txt\\n'\n");
+    await writeFile(fdPath, `#!/bin/sh\nprintf '${path}\\n'\n`);
     await chmod(fdPath, 0o755);
+    const provider = createTuiAutocompleteProvider([], fixture, fdPath);
+    return provider.getSuggestions([prefix], 0, prefix.length, {
+      signal: new AbortController().signal,
+    });
+  }
 
-    try {
-      const provider = createTuiAutocompleteProvider([], fixture, fdPath);
-      const suggestions = await provider.getSuggestions(["@needle"], 0, 7, {
-        signal: new AbortController().signal,
-      });
-
-      expect(suggestions).toMatchObject({
-        items: [{ label: "needle.txt", value: "@nested/needle.txt" }],
-        prefix: "@needle",
-      });
-    } finally {
-      await rm(fixture, { recursive: true, force: true });
-    }
+  it("uses the provisioned file finder for attachment completion", async () => {
+    const suggestions = await completeAttachment("nested/needle.txt", "@needle");
+    expect(suggestions).toMatchObject({
+      items: [{ label: "needle.txt", value: "@nested/needle.txt" }],
+      prefix: "@needle",
+    });
   });
 
   it("supports quoted attachment prefixes", async () => {
-    const fixture = await mkdtemp(join(tmpdir(), "openclaw-tui-autocomplete-"));
-    const fdPath = join(fixture, "fd");
-    await writeFile(fdPath, "#!/bin/sh\nprintf 'needle file.txt\\n'\n");
-    await chmod(fdPath, 0o755);
-
-    try {
-      const provider = createTuiAutocompleteProvider([], fixture, fdPath);
-      const suggestions = await provider.getSuggestions(['@"needle'], 0, 8, {
-        signal: new AbortController().signal,
-      });
-
-      expect(suggestions?.items[0]?.value).toBe('@"needle file.txt"');
-    } finally {
-      await rm(fixture, { recursive: true, force: true });
-    }
+    const suggestions = await completeAttachment("needle file.txt", '@"needle');
+    expect(suggestions?.items[0]?.value).toBe('@"needle file.txt"');
   });
 
   it("omits terminal-unsafe paths while preserving safe Unicode paths", async () => {

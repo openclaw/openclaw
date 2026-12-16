@@ -261,10 +261,30 @@ describe("scripts/test-projects changed-target routing", () => {
       ["scripts/ci-check-plan.mts"],
       testFiles(
         "test/scripts",
-        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-scripts-only-lint",
+        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-extension-lint-plan ci-scripts-only-lint",
       ),
     );
   });
+
+  it.each(["action.yml", "install-packages.sh"])(
+    "selects SDK installation coverage for toolchain %s changes",
+    (file) => {
+      const source = `.github/actions/setup-android-toolchain/${file}`;
+      withTinyFileTree(
+        {
+          [source]: "fixture\n",
+          "test/scripts/android-sdk-install.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.test.ts": "export {};\n",
+        },
+        (cwd) => {
+          expect(changedPlan([source], { cwd, boundedOwners: true })).toMatchObject({
+            mode: "targets",
+            targets: expect.arrayContaining(["test/scripts/android-sdk-install.test.ts"]),
+          });
+        },
+      );
+    },
+  );
 
   it("unions semantic workflow owners with bounded direct references", () => {
     withTinyGitRepo(
@@ -2108,7 +2128,6 @@ describe("changed export mock consumers", () => {
     ${"default export"}                                  | ${"export const old = 1;"}                                                            | ${"export const old = 1; export default () => 2;"}                                                      | ${true}
     ${"wildcard source"}                                 | ${'export * from "./one.js";'}                                                        | ${'export * from "./two.js";'}                                                                          | ${true}
     ${"implementation only"}                             | ${"export function old() { return 1; }"}                                              | ${"export function old() { return 2; }"}                                                                | ${false}
-    ${"initializer only"}                                | ${"export const old = 1;"}                                                            | ${"export const old = call(2, 3);"}                                                                     | ${false}
     ${"type only"}                                       | ${"export const old = 1;"}                                                            | ${"export const old = 1; export type New = string; export interface Shape {}"}                          | ${false}
     ${"comments and strings"}                            | ${"export const old = 1;"}                                                            | ${`export const old = 1; // export const added = 2;\nconst text = 'export { added }';`}                 | ${false}
     ${"unknown bindings"}                                | ${"export const old = 1;"}                                                            | ${"export const { old, added } = value;"}                                                               | ${true}

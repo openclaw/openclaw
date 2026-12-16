@@ -24,7 +24,6 @@ In the Control UI, right-click an automation in the sidebar or use its **More ac
       --name "Reminder" \
       --session main \
       --system-event "Reminder: check the automations docs draft" \
-      --wake now \
       --delete-after-run
     ```
   </Step>

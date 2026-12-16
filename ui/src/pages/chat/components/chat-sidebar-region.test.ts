@@ -180,7 +180,7 @@ describe("chat sidebar region", () => {
 
   it("restores an expanded panel from its active tab unless focus is locked", async () => {
     const region = await createRegion({
-      ...openSlot({ columns: [] }, "workspace"),
+      ...slots("workspace"),
       expanded: true,
       expandedSide: true,
     });
@@ -575,33 +575,27 @@ describe("chat sidebar region", () => {
   });
 
   it("docks and resizes the same panel across left, right, and bottom layouts", async () => {
-    const region = await createRegion(
-      setSidebarDock(openSlot({ columns: [] }, "detail"), "bottom"),
-    );
+    const region = await createRegion(setSidebarDock(slots("detail"), "bottom"));
     const primary = query(region, ".sidebar-region__primary")!;
     const panel = query(region, '[data-region="side"]:not([hidden])')!;
-    const divider = root(region).querySelector<HTMLElement & { orientation: string }>(
-      "resizable-divider",
-    )!;
+    const getDivider = () =>
+      root(region).querySelector<HTMLElement & { orientation: string }>("resizable-divider")!;
+    const resize = (target: HTMLElement, splitRatio: number) =>
+      target.dispatchEvent(new CustomEvent("resize", { bubbles: true, detail: { splitRatio } }));
+    const divider = getDivider();
     primary.getBoundingClientRect = () => ({ height: 440 }) as DOMRect;
     panel.getBoundingClientRect = () => ({ height: 360 }) as DOMRect;
     root(region).getBoundingClientRect = () => ({ height: 800 }) as DOMRect;
 
     expect(divider.orientation).toBe("horizontal");
-    divider.dispatchEvent(
-      new CustomEvent("resize", { bubbles: true, detail: { splitRatio: 0.5 } }),
-    );
+    resize(divider, 0.5);
     expect(region.callbacks?.resizePanel).toHaveBeenCalledWith(region.layout.columns[0]!.id, 400);
     await update(region, { layout: setSidebarDock(region.layout, "left") });
     primary.getBoundingClientRect = () => ({ width: 800 }) as DOMRect;
     panel.getBoundingClientRect = () => ({ width: 400 }) as DOMRect;
-    const leftDivider = root(region).querySelector<HTMLElement & { orientation: string }>(
-      "resizable-divider",
-    )!;
+    const leftDivider = getDivider();
     expect(leftDivider.orientation).toBe("vertical");
-    leftDivider.dispatchEvent(
-      new CustomEvent("resize", { bubbles: true, detail: { splitRatio: 0.25 } }),
-    );
+    resize(leftDivider, 0.25);
     expect(region.callbacks?.resizePanel).toHaveBeenLastCalledWith(
       region.layout.columns[0]!.id,
       300,

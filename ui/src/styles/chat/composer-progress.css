@@ -4,24 +4,22 @@
   corner-shape: superellipse(1.5);
 }
 
+.session-progress-card--composer,
+.agent-chat__progress-float {
+  display: block;
+  width: 100%;
+  max-width: none;
+}
+
 .session-progress-card--composer {
   --session-progress-marker-size: var(--chat-stack-icon-size, 14px);
 
   animation: none;
 
   position: relative;
-  display: block;
-  width: 100%;
-  max-width: none;
   border: 1px solid var(--chat-composer-hairline);
   background: var(--composer-attached-surface, var(--chat-composer-surface));
   backdrop-filter: blur(8px);
-}
-
-.agent-chat__progress-float {
-  display: block;
-  width: 100%;
-  max-width: none;
 }
 
 .agent-chat__progress-float[hidden] {
@@ -171,59 +169,55 @@
 }
 
 @media (max-width: 560px) {
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-row {
-    grid-template-rows: auto auto;
-    row-gap: 2px;
-  }
+  .agent-chat__goal[data-expanded="false"] {
+    .agent-chat__goal-row {
+      grid-template-rows: auto auto;
+      row-gap: 2px;
+    }
 
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-copy {
-    display: contents;
-  }
+    .agent-chat__goal-copy {
+      display: contents;
+    }
 
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-label {
-    grid-row: 1;
-    grid-column: 2;
-  }
+    .agent-chat__goal-label {
+      grid-row: 1;
+      grid-column: 2;
+    }
 
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-objective {
-    grid-row: 2;
-    grid-column: 2 / -1;
-  }
+    .agent-chat__goal-objective {
+      grid-row: 2;
+      grid-column: 2 / -1;
+    }
 
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-elapsed {
-    grid-row: 1;
-    grid-column: 3;
-  }
+    .agent-chat__goal-elapsed {
+      grid-row: 1;
+      grid-column: 3;
+    }
 
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-actions {
-    grid-row: 1;
-    grid-column: 4;
-  }
+    .agent-chat__goal-actions {
+      grid-row: 1;
+      grid-column: 4;
+    }
 
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-command-actions {
-    display: none;
-  }
+    .agent-chat__goal-command-actions,
+    .agent-chat__goal-command-actions .agent-chat__goal-action:not(.agent-chat__goal-resume) {
+      display: none;
+    }
 
-  .agent-chat__goal[data-expanded="false"]
-    .agent-chat__goal-command-actions
-    .agent-chat__goal-action:not(.agent-chat__goal-resume) {
-    display: none;
-  }
+    &:has(.agent-chat__goal-resume) .agent-chat__goal-actions {
+      display: contents;
+    }
 
-  .agent-chat__goal[data-expanded="false"]:has(.agent-chat__goal-resume) .agent-chat__goal-actions {
-    display: contents;
-  }
+    &:has(.agent-chat__goal-resume) .agent-chat__goal-command-actions {
+      display: flex;
+      grid-row: 3;
+      grid-column: 2 / -1;
+    }
 
-  .agent-chat__goal[data-expanded="false"]:has(.agent-chat__goal-resume)
-    .agent-chat__goal-command-actions {
-    display: flex;
-    grid-row: 3;
-    grid-column: 2 / -1;
-  }
-
-  .agent-chat__goal[data-expanded="false"] .agent-chat__goal-expand {
-    grid-row: 1;
-    grid-column: 4;
+    .agent-chat__goal-expand {
+      grid-row: 1;
+      grid-column: 4;
+    }
   }
 
   .agent-chat__goal--resuming[data-expanded="false"] .agent-chat__goal-elapsed {
@@ -242,126 +236,124 @@
     padding: 8px var(--chat-stack-trailing-inset) 14px var(--chat-stack-leading-inset);
   }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-row,
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-actions,
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail,
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-content {
-    display: contents;
-  }
+  .agent-chat__goal[data-expanded="true"] {
+    .agent-chat__goal-row,
+    .agent-chat__goal-actions,
+    .agent-chat__goal-detail,
+    .agent-chat__goal-detail-content {
+      display: contents;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-icon {
-    grid-row: 1;
-    grid-column: 1;
-    align-self: center;
-  }
+    .agent-chat__goal-icon {
+      grid-row: 1;
+      grid-column: 1;
+      align-self: center;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-copy {
-    grid-row: 1;
-    grid-column: 2;
-    align-items: center;
-  }
+    .agent-chat__goal-copy {
+      grid-row: 1;
+      grid-column: 2;
+      align-items: center;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-command-actions {
-    display: flex;
-    grid-row: 2;
-    grid-column: 1 / -1;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
+    .agent-chat__goal-command-actions {
+      display: flex;
+      grid-row: 2;
+      grid-column: 1 / -1;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-command-actions openclaw-tooltip {
-    display: inline-flex;
-  }
+    .agent-chat__goal-command-actions openclaw-tooltip {
+      display: inline-flex;
+    }
 
-  .agent-chat__goal[data-expanded="true"]
-    .agent-chat__goal-command-actions
-    .agent-chat__goal-action {
-    width: auto;
-    min-height: 28px;
-    height: auto;
-    gap: 4px;
-    padding: 4px 8px;
-    font-size: 11px;
-    line-height: 1.2;
-    color: var(--text);
-    background: color-mix(in srgb, var(--text) 7%, transparent);
-    border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
-    border-radius: var(--radius-full);
-  }
+    .agent-chat__goal-command-actions .agent-chat__goal-action {
+      width: auto;
+      min-height: 28px;
+      height: auto;
+      gap: 4px;
+      padding: 4px 8px;
+      font-size: 11px;
+      line-height: 1.2;
+      color: var(--text);
+      background: color-mix(in srgb, var(--text) 7%, transparent);
+      border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+      border-radius: var(--radius-full);
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-action-label {
-    display: inline;
-  }
+    .agent-chat__goal-action-label {
+      display: inline;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-expand {
-    grid-row: 1;
-    grid-column: 3;
-    justify-self: end;
-  }
+    .agent-chat__goal-expand {
+      grid-row: 1;
+      grid-column: 3;
+      justify-self: end;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-objective {
-    grid-row: 3;
-    grid-column: 1 / -1;
-    min-height: 0;
-    max-height: min(220px, 32dvh);
-    padding-inline-end: 4px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
+    .agent-chat__goal-detail-objective {
+      grid-row: 3;
+      grid-column: 1 / -1;
+      min-height: 0;
+      max-height: min(220px, 32dvh);
+      padding-inline-end: 4px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
 
-  .agent-chat__goal[data-expanded="true"]
     .agent-chat__goal-detail-objective[data-scrollable="true"] {
-    --chat-goal-scroll-mask-top: black;
-    --chat-goal-scroll-mask-bottom: black;
+      --chat-goal-scroll-mask-top: black;
+      --chat-goal-scroll-mask-bottom: black;
 
-    --chat-goal-scroll-mask: linear-gradient(
-      to bottom,
-      var(--chat-goal-scroll-mask-top) 0,
-      black 16px,
-      black calc(100% - 22px),
-      var(--chat-goal-scroll-mask-bottom) 100%
-    );
-    mask-image: var(--chat-goal-scroll-mask);
-  }
+      --chat-goal-scroll-mask: linear-gradient(
+        to bottom,
+        var(--chat-goal-scroll-mask-top) 0,
+        black 16px,
+        black calc(100% - 22px),
+        var(--chat-goal-scroll-mask-bottom) 100%
+      );
+      mask-image: var(--chat-goal-scroll-mask);
+    }
 
-  .agent-chat__goal[data-expanded="true"]
     .agent-chat__goal-detail-objective[data-at-start="false"] {
-    --chat-goal-scroll-mask-top: transparent;
-  }
+      --chat-goal-scroll-mask-top: transparent;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-objective[data-at-end="false"] {
-    --chat-goal-scroll-mask-bottom: transparent;
-  }
+    .agent-chat__goal-detail-objective[data-at-end="false"] {
+      --chat-goal-scroll-mask-bottom: transparent;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-note {
-    grid-row: 4;
-    grid-column: 1 / -1;
-  }
+    .agent-chat__goal-detail-note {
+      grid-row: 4;
+      grid-column: 1 / -1;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-meta {
-    display: inline-flex;
-    grid-row: 5;
-    grid-column: 1 / -1;
-    align-self: center;
-    align-items: baseline;
-    justify-content: flex-end;
-    gap: 7px;
-    text-align: right;
-    white-space: nowrap;
-  }
+    .agent-chat__goal-detail-meta {
+      display: inline-flex;
+      grid-row: 5;
+      grid-column: 1 / -1;
+      align-self: center;
+      align-items: baseline;
+      justify-content: flex-end;
+      gap: 7px;
+      text-align: right;
+      white-space: nowrap;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-usage {
-    color: color-mix(in srgb, var(--muted) 82%, transparent);
-    font-size: 11px;
-  }
+    .agent-chat__goal-detail-usage {
+      color: color-mix(in srgb, var(--muted) 82%, transparent);
+      font-size: 11px;
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-separator {
-    color: color-mix(in srgb, var(--muted) 45%, transparent);
-  }
+    .agent-chat__goal-detail-separator {
+      color: color-mix(in srgb, var(--muted) 45%, transparent);
+    }
 
-  .agent-chat__goal[data-expanded="true"] .agent-chat__goal-detail-duration {
-    color: color-mix(in srgb, var(--text) 78%, var(--muted));
-    font-weight: 500;
+    .agent-chat__goal-detail-duration {
+      color: color-mix(in srgb, var(--text) 78%, var(--muted));
+      font-weight: 500;
+    }
   }
 }
 
@@ -557,19 +549,18 @@
   height: 14px;
 }
 
-.session-progress-card__summary-indicator {
-  position: relative;
-  display: inline-grid;
-  width: var(--session-progress-marker-size);
-  height: var(--session-progress-marker-size);
-  place-items: center;
-  flex: 0 0 var(--session-progress-marker-size);
-  color: var(--muted);
-}
-
+.session-progress-card__summary-indicator,
 .session-progress-card__summary-indicator > svg {
   width: var(--session-progress-marker-size);
   height: var(--session-progress-marker-size);
+}
+
+.session-progress-card__summary-indicator {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 var(--session-progress-marker-size);
+  color: var(--muted);
 }
 
 .session-progress-card__summary-indicator--complete {

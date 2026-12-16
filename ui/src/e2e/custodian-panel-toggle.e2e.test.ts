@@ -144,7 +144,9 @@ suite.define(() => {
 
         const link = panel.getByRole("link", { name: /^Open .+ chat$/ });
         expect(await link.getAttribute("href")).toBe("/chat/main");
-        expect(await panel.locator(".rail-header__title").textContent()).toBe("Release planning");
+        const agentName = await panel.locator(".assistant-panel-identity__name").textContent();
+        expect(agentName).toBeTruthy();
+        expect(await link.getAttribute("aria-label")).toBe(`Open ${agentName} chat`);
         expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
         await link.click();
         await home.waitFor({ state: "hidden" });

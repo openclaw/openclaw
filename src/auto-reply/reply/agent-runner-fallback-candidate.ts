@@ -122,6 +122,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
+      goalUsage: params.state.goalUsage,
       preparedRunAdmission: params.preparedRunAdmission,
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
@@ -280,6 +281,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         let announcedFallback = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
+            runOptions.observeMeteredPhase?.(info.phase);
             const route = runOptions.modelRoutingProvenance;
             const origin = fallbackOrigin ?? {
               provider: route.requestedProvider,
