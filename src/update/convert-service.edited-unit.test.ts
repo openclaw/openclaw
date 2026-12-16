@@ -24,13 +24,13 @@ it.each([
     path.join(runningRoot, "package.json"),
     JSON.stringify({ name: "openclaw", version: "2026.12.12" }),
   );
-  f.command.programArguments = ["/usr/bin/node", entry, "gateway", "%t/%n", f.env.HOME!];
+  f.command.programArguments = ["/usr/bin/node", entry, "gateway", "%t/%n", "x20", f.env.HOME!];
   const edited = buildSystemdUnit(f.command)
-    .replace(`%%t/%%n ${f.env.HOME}`, "%t/%%n %h")
+    .replace(`%%t/%%n x20 ${f.env.HOME}`, "%t/%%n \\x20 %h")
     .replace("Description=OpenClaw Gateway", "Description=My gateway")
     .replace(
       "ExecStart=",
-      "# mine\nIOAccounting=yes\nRestartStpes=5\nEnvironmentFile=/etc/my.env\nExecStart=\nExecStart=",
+      "# mine\nIOAccounting=yes\nEnvironment=A=1 \\\n# why B\nB=2\nRestartStpes=5\nEnvironmentFile=/etc/my.env\nExecStart=\nExecStart=",
     );
   const original = edited.replaceAll("\n", "\r\n");
   await fs.writeFile(f.sourcePath, original);
@@ -52,9 +52,7 @@ it.each([
   const staged = stageReleaseService({ runningRoot, launcher, env: f.env, warn });
   if (outcome === "converted") {
     await staged;
-    expect(await fs.readFile(f.sourcePath, "utf8")).toBe(
-      edited.replace("ExecStart=\n", "").replace(entry, launcher),
-    );
+    expect(await fs.readFile(f.sourcePath, "utf8")).toBe(original.replace(entry, launcher));
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("Service.RestartStpes contains an unrecognized setting."),
     );

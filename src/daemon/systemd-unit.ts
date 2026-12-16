@@ -120,7 +120,7 @@ function assertNoSystemdLineBreaks(value: string, label: string): void {
   }
 }
 
-function systemdEscapeArg(value: string): string {
+export function systemdEscapeArg(value: string): string {
   assertNoSystemdLineBreaks(value, "Systemd unit values");
   if (value.length > 0 && !/[\s"'\\]/.test(value)) {
     return value;
@@ -152,10 +152,6 @@ export function renderSystemdEnvironmentFile(entry: string): string {
   return `-${escapeGlob(entry).replaceAll("%", "%%")}`;
 }
 
-export function renderSystemdExecStart(words: readonly string[]): string {
-  return `ExecStart=${words.map(systemdEscapeArg).join(" ")}`;
-}
-
 export function buildSystemdUnit({
   description,
   programArguments,
@@ -163,6 +159,9 @@ export function buildSystemdUnit({
   environment,
   environmentFiles,
 }: GatewayServiceRenderArgs): string {
+  const execStart = programArguments
+    .map((argument) => systemdEscapeArg(argument.replaceAll("%", "%%")))
+    .join(" ");
   const descriptionValue = description?.trim() || "OpenClaw Gateway";
   assertNoSystemdLineBreaks(descriptionValue, "Systemd Description");
   const descriptionLine = `Description=${descriptionValue}`;
@@ -188,7 +187,7 @@ export function buildSystemdUnit({
     ...renderFixedPolicy("Unit"),
     "",
     "[Service]",
-    renderSystemdExecStart(programArguments.map((argument) => argument.replaceAll("%", "%%"))),
+    `ExecStart=${execStart}`,
     ...renderFixedPolicy("Service", environment?.OPENCLAW_SERVICE_KIND === "node"),
     workingDirLine,
     ...normalizeStringEntries(environmentFiles).map(

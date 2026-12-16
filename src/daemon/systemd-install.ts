@@ -80,8 +80,8 @@ import {
   parseSystemdEnvAssignments,
   parseSystemdExecStart,
   renderSystemdEnvAssignment,
-  renderSystemdExecStart,
   splitSystemdLogicalLines,
+  systemdEscapeArg,
 } from "./systemd-unit.js";
 
 const SYSTEMD_GATEWAY_CREDENTIAL_KEYS = new Set([
@@ -358,21 +358,19 @@ async function writeSystemdUnit(
       const publish = async () => {
         if (definitionTransaction?.execStartOnly && existingUnit) {
           const edited = existingUnit.contents.toString("utf8");
-          const execStart = splitSystemdLogicalLines(edited).findLast((line) =>
-            /^\s*ExecStart\s*=/u.test(line),
-          );
-          const words = parseSystemdExecStart(execStart?.replace(/^[^=]*=/u, "").trim() ?? "");
-          const launch = renderSystemdExecStart(
-            programArguments.map((argument, index) => {
-              const word = words[index] ?? "";
-              return expandSystemdSpecifier(word, env) === argument
-                ? word
-                : argument.replaceAll("%", "%%");
-            }),
-          );
-          return await publishUnit(
-            preserveSystemdUnitPolicy(edited, `[Service]\n${launch}`, ["Service.ExecStart"]),
-          );
+          const start = edited.search(/^[ \t]*ExecStart[ \t]*=(?![^]*^[ \t]*ExecStart[ \t]*=)/mu);
+          const [line = ""] = splitSystemdLogicalLines(edited.slice(start));
+          const words = parseSystemdExecStart(line.slice(line.indexOf("=") + 1).trim());
+          let launch = edited.slice(start);
+          for (const [index, argument] of programArguments.entries()) {
+            const word = words[index] ?? "";
+            if (expandSystemdSpecifier(word, env) !== argument) {
+              launch = launch.replace(systemdEscapeArg(word), () =>
+                systemdEscapeArg(argument.replaceAll("%", "%%")),
+              );
+            }
+          }
+          return await publishUnit(edited.slice(0, start) + launch);
         }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
