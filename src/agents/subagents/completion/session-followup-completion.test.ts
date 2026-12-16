@@ -7,6 +7,7 @@ import { expectCollected } from "../../../test-utils/retention.js";
 import { createOperationalRunInstanceRef } from "../../admitted-run-context.js";
 import {
   addSession,
+  canAwaitWorkerCommand,
   deleteSession,
   getSession,
   markExited,
@@ -22,6 +23,7 @@ import { transferFollowupCohort } from "./session-followup-cohort.js";
 import {
   SessionFollowupCompletion,
   getFollowupForCohort,
+  workerAssignmentSignal,
   promoteFollowupYield,
 } from "./session-followup-completion.js";
 
@@ -623,3 +625,48 @@ it("releases a cancelled worker wait before a new yield on the same running comm
     settleNotifyOnExit(command);
   }
 });
+
+it.each([false, true])(
+  "reserves self-send commands for the active wake without taking the child result (child: %s)",
+  async (child) => {
+    owner.request.requesterSessionKey = owner.request.targetSessionKey;
+    const a = createProcessSessionFixture({ id: "self-a" });
+    const b = createProcessSessionFixture({ id: "self-b" });
+    for (const process of [a, b]) {
+      process.notifySessionTarget = { sessionKey: "B", sessionId: "worker", generation: "worker" };
+      await markProcessAwaitedByYield(process, "first");
+      beginNotifyOnExit(process);
+    }
+    try {
+      const entry = child ? await yieldCohort() : undefined;
+      if (!entry) {
+        await owner.settle("first", yielded);
+        owner.finishExecution("first");
+      }
+      a.execWakeRunId = "self-wake";
+      expect(canAwaitWorkerCommand(b, workerAssignmentSignal("other"))).toBe(false);
+      expect(canAwaitWorkerCommand(b, workerAssignmentSignal("self-wake"))).toBe(true);
+      if (entry) {
+        const next = successor(entry);
+        await owner.prepareSuccessor(next);
+        adopt(next);
+        expect(canAwaitWorkerCommand(b, workerAssignmentSignal(next.runId))).toBe(true);
+        await owner.settle(next.runId, final);
+        owner.finishExecution(next.runId);
+        await expect(owner.take(50)).resolves.toEqual(final);
+      } else {
+        markExitNoticeAdopted(a, { yieldedRunId: "self-wake" });
+        settleNotifyOnExit(a);
+        await expect(owner.take(50)).resolves.toMatchObject({
+          status: "ok",
+          terminalReply: { disposition: "silent" },
+        });
+      }
+      owner.close();
+      expect(canAwaitWorkerCommand(b)).toBe(true);
+    } finally {
+      settleNotifyOnExit(a);
+      settleNotifyOnExit(b);
+    }
+  },
+);

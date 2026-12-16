@@ -34,11 +34,11 @@ export function workerAssignmentSignal(runId: string | undefined) {
     return undefined;
   }
   const direct = state.executions.get(runId);
-  if (direct && "workerRequester" in direct.request && direct.request.workerRequester) {
+  if (direct) {
     return direct.signal;
   }
   for (const owner of state.executions.values()) {
-    if (owner.ownsWorkerWake(runId)) {
+    if (owner.ownsCommandWake(runId)) {
       return owner.signal;
     }
   }
@@ -234,7 +234,8 @@ export class SessionFollowupCompletion<
     if (
       this.signal.aborted ||
       !this.execution.finished ||
-      this.command ||
+      (this.command &&
+        (!this.terminal || ("workerRequester" in this.request && this.request.workerRequester))) ||
       (!this.terminal && (!this.execution.yielded || this.cohorts.size > 0))
     ) {
       return;
@@ -265,12 +266,8 @@ export class SessionFollowupCompletion<
       throw new Error("Followup no longer owns this accepted execution.");
     }
   }
-  ownsWorkerWake(runId: string) {
-    return (
-      "workerRequester" in this.request &&
-      this.request.workerRequester &&
-      this.command?.ownsWake(runId)
-    );
+  ownsCommandWake(runId: string) {
+    return this.command?.ownsWake(runId);
   }
   claimWorkerWake(runId: string, entries: readonly SubagentRunRecord[]) {
     if (
@@ -373,19 +370,18 @@ export class SessionFollowupCompletion<
         this.command.addRun(runId);
       } else if (
         "requesterSessionKey" in this.request &&
-        (worker ||
-          (!this.cohorts.size &&
-            this.request.requesterSessionKey === this.request.targetSessionKey))
+        (worker || this.request.requesterSessionKey === this.request.targetSessionKey)
       ) {
+        const childOwnsReply = !worker && this.cohorts.size > 0;
         this.command = waitForExecYieldWake(
           runId,
           this.request.targetSessionKey,
           this.signal,
-          worker ? "all" : "first",
+          worker || childOwnsReply ? "all" : "first",
         );
         void this.command?.settled.then((completed) => {
           this.command = undefined;
-          this.commandFailed ||= !completed;
+          this.commandFailed ||= !childOwnsReply && !completed;
           this.workerVisible ||= Boolean(worker && completed === true);
           this.publishIfComplete();
         });
