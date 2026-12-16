@@ -45,8 +45,18 @@ function cacheKey(chatId: number | string, threadId: number | string): string {
   return `${chatId}:${threadId}`;
 }
 
+const ACCOUNT_SCOPE_SEPARATOR = "\u0000telegram-account:";
+
 export function resolveTelegramAccountTopicCacheScope(scope: string, accountId: string): string {
-  return scope + "\u0000telegram-account:" + accountId;
+  return scope + ACCOUNT_SCOPE_SEPARATOR + accountId;
+}
+
+function telegramForumCreatorScope(chatId: number | string, scope?: string) {
+  if (!scope || !String(chatId).startsWith("-")) {
+    return undefined;
+  }
+  const split = scope.indexOf(ACCOUNT_SCOPE_SEPARATOR);
+  return split > 0 ? scope.slice(0, split) : undefined;
 }
 
 export function resolveTelegramTopicNameCacheScope(params: {
@@ -62,7 +72,6 @@ export function resolveTelegramTopicNameCacheScope(params: {
       params.ownerAgentId?.trim() ||
       resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
   });
-  // Forum IDs identify a shared chat, but names and lifecycle observations belong to the bot that saw them.
   return resolveTelegramAccountTopicCacheScope(scope, accountId);
 }
 
@@ -100,6 +109,9 @@ function isTopicEntry(value: unknown): value is TopicEntry {
       (Number.isSafeInteger(entry.observedAt) && entry.observedAt > 0)) &&
     (entry.name !== undefined ||
       entry.observedAt !== undefined ||
+      (entry.creatorUserId !== undefined &&
+        Number.isSafeInteger(entry.creatorUserId) &&
+        entry.creatorUserId > 0) ||
       typeof entry.iconCustomEmojiId === "string" ||
       typeof entry.closed === "boolean" ||
       typeof entry.hidden === "boolean") &&
@@ -168,7 +180,6 @@ export async function updateTopicMetadata(
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
-  // A historical creation can fill a gap. Only a live event can supersede that hint.
   const applyTitle =
     patch.name !== undefined &&
     (source !== "creation" ||
@@ -237,11 +248,14 @@ export async function observeTelegramTopic(params: {
 }
 
 export async function forgetTelegramTopic(chatId: string, threadId: number, scope: string) {
-  const state = getTopicStoreState(scope);
-  await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
-  state.store.delete(key);
-  await state.persistentStore.delete(key);
+  const owner = telegramForumCreatorScope(chatId, scope);
+  for (const namespace of owner ? [scope, owner] : [scope]) {
+    const state = getTopicStoreState(namespace);
+    await hydrateTopicStoreState(state);
+    state.store.delete(key);
+    await state.persistentStore.delete(key);
+  }
 }
 
 export async function getTopicMetadata(
@@ -253,10 +267,20 @@ export async function getTopicMetadata(
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
-  if (!observation && !state.store.has(key)) {
-    return undefined;
+  const owner = telegramForumCreatorScope(chatId, scope);
+  const creators = owner ? getTopicStoreState(owner) : undefined;
+  if (creators) {
+    await hydrateTopicStoreState(creators);
   }
-  const entry = await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation);
+  const creator = creators?.store.get(key);
+  const topic =
+    observation || state.store.has(key)
+      ? await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation)
+      : undefined;
+  const entry =
+    creator?.creatorUserId !== undefined
+      ? { updatedAt: creator.updatedAt, ...topic, creatorUserId: creator.creatorUserId }
+      : topic;
   if (entry?.iconCustomEmojiId === "") {
     const { iconCustomEmojiId: _cleared, ...topic } = entry;
     return topic;
@@ -278,6 +302,12 @@ export async function recordTopicCreation(
   scope?: string,
   observation?: "observe",
 ): Promise<void> {
+  const owner = telegramForumCreatorScope(chatId, scope);
+  if (owner && creation.creatorUserId !== undefined) {
+    const { creatorUserId, ...metadata } = creation;
+    await updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
+    creation = metadata;
+  }
   await updateTopicMetadata(
     chatId,
     threadId,
