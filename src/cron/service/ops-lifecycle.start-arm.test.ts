@@ -17,8 +17,14 @@ import {
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { GatewayCronState } from "../../gateway/server-cron-contract.js";
 import { createLazyGatewayCronState } from "../../gateway/server-cron-lazy.js";
-import type { SqliteWorkerCommand, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
-import { openOpenClawStateDatabase, runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import type {
+  SqliteWorkerCommand,
+  SqliteWorkerRequest,
+} from "../../infra/sqlite-worker-contract.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerOperations } from "../../state/openclaw-state-worker-contract.js";
 import { retainOpenClawStateWorkerLease } from "../../state/openclaw-state-worker-lease.js";
 import * as leaseStore from "../../state/openclaw-state-worker-store.js";
@@ -183,7 +189,12 @@ for (const failAdmission of [false, true]) {
         if (failAdmission) {
           vi.spyOn(leaseStore, "createOpenClawStateWorkerLease").mockImplementationOnce(
             (context, finalize, onNativeLost) =>
-              retainOpenClawStateWorkerLease(context, { open, retainOperation }, finalize, onNativeLost),
+              retainOpenClawStateWorkerLease(
+                context,
+                { open, retainOperation },
+                finalize,
+                onNativeLost,
+              ),
           );
         }
         runOpenClawStateWriteTransaction((database) => {

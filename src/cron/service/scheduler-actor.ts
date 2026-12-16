@@ -62,41 +62,43 @@ function executeScheduler(
     input: CronSchedulerOperations["cron.schedulerStart"]["input"];
   },
 ): Promise<CronSchedulerResult> {
-  const pending = connection.pending.catch(() => {}).then(async () => {
-    if (connections.get(state) !== connection || state.stopped) {
-      throw new Error("Cron scheduler is closed");
-    }
-    const lease = connection.lease ?? connection.acquireLease();
-    if (state.deps.cronEnabled) {
-      const subscribe = !connection.lease && command.type === "cron.schedulerRefresh";
-      connection.lease = lease;
-      if (subscribe) {
-        try {
-          await lease.ready;
-        } catch (error) {
-          connection.lease = undefined;
-          connection.nativeLost = true;
-          if (connections.get(state) === connection) {
-            recoverCronScheduler(state);
-          }
-          throw error;
-        }
+  const pending = connection.pending
+    .catch(() => {})
+    .then(async () => {
+      if (connections.get(state) !== connection || state.stopped) {
+        throw new Error("Cron scheduler is closed");
       }
-      const result = await lease.execute(
-        subscribe
-          ? { type: "cron.schedulerRefresh", input: { ...command.input, subscribe } }
-          : command,
-      );
-      await releaseEmptyLease(state, connection, lease, result);
-      return result;
-    }
-    connection.borrowedLease = lease;
-    try {
-      return await lease.execute({ type: "cron.schedulerStart", input: command.input });
-    } finally {
-      await releaseBorrowedLease(connection, lease);
-    }
-  });
+      const lease = connection.lease ?? connection.acquireLease();
+      if (state.deps.cronEnabled) {
+        const subscribe = !connection.lease && command.type === "cron.schedulerRefresh";
+        connection.lease = lease;
+        if (subscribe) {
+          try {
+            await lease.ready;
+          } catch (error) {
+            connection.lease = undefined;
+            connection.nativeLost = true;
+            if (connections.get(state) === connection) {
+              recoverCronScheduler(state);
+            }
+            throw error;
+          }
+        }
+        const result = await lease.execute(
+          subscribe
+            ? { type: "cron.schedulerRefresh", input: { ...command.input, subscribe } }
+            : command,
+        );
+        await releaseEmptyLease(state, connection, lease, result);
+        return result;
+      }
+      connection.borrowedLease = lease;
+      try {
+        return await lease.execute({ type: "cron.schedulerStart", input: command.input });
+      } finally {
+        await releaseBorrowedLease(connection, lease);
+      }
+    });
   connection.pending = pending.then(
     () => {},
     () => {},
