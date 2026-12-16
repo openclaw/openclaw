@@ -1,7 +1,7 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import {
   collectNestedErrorCandidates,
   extractErrorCodeOrErrno,
@@ -72,27 +72,62 @@ type Diagnostic = {
   context: string[];
 };
 
+const XCODE_FAILURE_MARKERS: [string, string][] = [
+  ["unable to find a destination", "destination-unavailable"],
+  ["could not resolve package dependencies", "package-resolution-failed"],
+  ["build failed", "build-failed"],
+  ["test failed", "test-failed"],
+  ["permission denied", "permission-denied"],
+  ["no space left", "disk-full"],
+  ["connection refused", "connection-refused"],
+];
+
+export function summarizeXcodeFailure(output: string): string[] {
+  const lines = stripVTControlCharacters(output)
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const capabilityResults = lines.flatMap((line) => {
+    const result = line.match(
+      /\bOPENCLAW_CAPABILITY_RESULT (?:network|notifications) (?:passed|unexpected|failed:(?:loopback-input|network-path|loopback-response|initial-settings|initial-state-unexpected|authorization|authorization-denied|authorization-status|schedule-control|schedule-delivery|schedule-control-timeout|schedule-control-rejected|schedule-delivered-control-timeout|schedule-delivered-control-rejected|schedule-delivery-timeout|schedule-delivery-rejected|delivery|targeted-removal|cleanup|cancelled|probe))(?=\s|$)/u,
+    );
+    return result ? [`xcode-message:${result[0]}`] : [];
+  });
+  const general = lines.filter((line) => !line.includes("OPENCLAW_CAPABILITY_RESULT")).join("\n");
+  const tags = XCODE_FAILURE_MARKERS.filter(([match]) => general.toLowerCase().includes(match)).map(
+    ([, tag]) => `xcode-message:${tag}`,
+  );
+  if (general && tags.length === 0) {
+    tags.push("xcode-output-unclassified");
+  }
+  return [...new Set([...capabilityResults, ...tags])].slice(0, 8);
+}
+
 export class OperationError extends Error {
   diagnostic: Diagnostic;
   constructor(operation: Operation, code: OperationCode, exitCode?: number, output = "") {
     super(`${operation}:${code}`);
-    const markers: [string, string][] = [
-      ["unable to find a destination", "destination-unavailable"],
-      ["could not resolve package dependencies", "package-resolution-failed"],
-      ["build failed", "build-failed"],
-      ["test failed", "test-failed"],
-      ["permission denied", "permission-denied"],
-      ["no space left", "disk-full"],
-      ["connection refused", "connection-refused"],
-    ];
     this.diagnostic = {
       operation,
       code,
       ...(Number.isInteger(exitCode) && exitCode! >= 0 && exitCode! <= 255 ? { exitCode } : {}),
-      context: markers
-        .filter(([match]) => output.toLowerCase().includes(match))
-        .map(([, tag]) => tag),
+      context: XCODE_FAILURE_MARKERS.filter(([match]) => output.toLowerCase().includes(match)).map(
+        ([, tag]) => tag,
+      ),
     };
+    if (operation === "native-build") {
+      if (/(?:^|\n)[^\n]*\.swift:[1-9][0-9]{0,5}:(?:[0-9]+:)? error:/u.test(output)) {
+        this.diagnostic.context.push("swift-compiler-error");
+      }
+      if (code === "exit" && this.diagnostic.context.length === 0) {
+        this.diagnostic.context.push(...summarizeXcodeFailure(output));
+        if (this.diagnostic.context.length === 0) {
+          this.diagnostic.context.push(
+            output.trim() ? "xcode-output-unclassified" : "xcode-output-empty",
+          );
+        }
+      }
+    }
     if (operation === "native-test") {
       const chatFailure = output.match(IOS_RELEASE_CHAT_FAILURE);
       if (chatFailure) {
@@ -234,6 +269,7 @@ export function testRunnerEnv(setupCode: string): NodeJS.ProcessEnv {
 type TrialResources = {
   prepare: () => Promise<void>;
   test: (test: TestIdentity) => Promise<unknown>;
+  testCapabilities?: () => Promise<unknown>;
   measure: () => Promise<unknown>;
   cleanup: () => Promise<void>;
 };

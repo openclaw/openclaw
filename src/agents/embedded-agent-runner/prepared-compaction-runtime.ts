@@ -47,7 +47,10 @@ import {
 import { prepareRunSessionPermissionPolicy } from "../session-permission-policy.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
-import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import {
+  buildConfiguredAgentSystemPrompt,
+  callableAgentToolNames,
+} from "../system-prompt-config.js";
 import { resolveRuntimeAgentName } from "../system-prompt-params.js";
 import { toolPolicyRestrictsTools } from "../tool-policy.js";
 import {
@@ -64,6 +67,7 @@ import { prepareAttemptAccessPrograms } from "./run/access-program.js";
 import { resolvePromptModeForSession } from "./run/attempt-prompt-helpers.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./run/attempt-thread-helpers.js";
 import { applyEmbeddedAttemptToolsAllow } from "./run/attempt-tool-construction-plan.js";
+import { resolveEmbeddedBootstrapWorkspace } from "./run/bootstrap-workspace.js";
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "./sandbox-info.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 import { collectAllowedToolNames } from "./tool-name-allowlist.js";
@@ -163,21 +167,26 @@ export async function buildPreparedCompactionRuntime(
     const sessionLabel = params.sessionKey ?? params.sessionId;
     const resolvedMessageProvider = params.messageChannel ?? params.messageProvider;
     const contextInjectionMode = resolveContextInjectionMode(params.config, sessionAgentId);
-    const { bootstrapFiles, contextFiles } =
+    const workspace =
       contextInjectionMode === "never"
-        ? { bootstrapFiles: [], contextFiles: [] }
-        : await resolveBootstrapContextForRun({
-            workspaceDir: effectiveWorkspace,
-            config: params.config,
-            sessionKey: params.sessionKey,
-            sessionId: params.sessionId,
-            chatType: params.chatType,
-            agentId: sessionAgentId,
-            warn: makeBootstrapWarn({
-              sessionLabel,
-              warn: (message) => log.warn(message),
-            }),
-          });
+        ? undefined
+        : await resolveEmbeddedBootstrapWorkspace({ ...params, sessionRoot: root }, prepared);
+    const { bootstrapFiles, contextFiles } = !workspace
+      ? { bootstrapFiles: [], contextFiles: [] }
+      : await resolveBootstrapContextForRun({
+          workspaceDir: workspace.workspaceDir,
+          executionWorkspaceDir: workspace.executionWorkspaceDir,
+          config: params.config,
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          chatType: params.chatType,
+          agentId: sessionAgentId,
+          warn: makeBootstrapWarn({
+            sessionLabel,
+            workspaceDir: workspace.workspaceDir,
+            warn: (message) => log.warn(message),
+          }),
+        });
     const bootstrapInjectionStats = buildBootstrapInjectionStats({
       bootstrapFiles,
       injectedFiles: contextFiles,
@@ -190,6 +199,7 @@ export async function buildPreparedCompactionRuntime(
     const bootstrapTruncationNotice = buildBootstrapPromptWarningNotice(
       bootstrapBudget.bootstrapPromptWarning.lines,
     );
+    const promptContextFiles = workspace?.remapContextFiles(contextFiles) ?? contextFiles;
     const contextTokenBudget = resolveCompactionContextTokenBudget({
       config: params.config,
       provider: contextConfigProvider,
@@ -526,7 +536,7 @@ export async function buildPreparedCompactionRuntime(
     );
     const preparedMemoryPrompt = await prepareAgentMemoryPrompt({
       enabled: promptMode === "full",
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       citationsMode: params.config?.memory?.citations,
       agentId: runtimeInfo.agentId,
       agentSessionKey: runtimeInfo.sessionKey,
@@ -537,7 +547,7 @@ export async function buildPreparedCompactionRuntime(
       config: params.config,
       sessionKey: params.sessionKey,
       sandboxed: sandboxInfo?.enabled === true,
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       capabilityToolNames: promptAllowedToolNames,
       assertCurrent: () => params.abortSignal?.throwIfAborted(),
     });
@@ -573,7 +583,7 @@ export async function buildPreparedCompactionRuntime(
         sandboxInfo,
         tools: promptTools,
         capabilityToolNames: [...promptAllowedToolNames],
-        contextFiles,
+        contextFiles: promptContextFiles,
         bootstrapTruncationNotice,
         activeProjectKeys,
         preparedMemoryPrompt,

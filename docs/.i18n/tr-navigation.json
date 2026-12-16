@@ -978,13 +978,6 @@
         {
           "group": "Test ve CI",
           "pages": [
-            "tr/reference/test",
-            {
-              "group": "Testler",
-              "pages": [
-                "tr/reference/test/local"
-              ]
-            },
             {
               "group": "CI",
               "pages": [

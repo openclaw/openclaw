@@ -414,7 +414,9 @@ async function runEmbeddedAttemptOwned(
           webSearchUnconfigured: () => preparedToolBase.webSearchUnconfigured,
           toolSearchCatalogRef,
           toolSearchDirectoryEnabled:
-            toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
+            toolSearchControlsEnabledForRun &&
+            toolSearch.catalogRegistered &&
+            toolSearchRunPlan.catalogCallable,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
           toolSearchConfig,
           toolSearchRuntimeConfig,

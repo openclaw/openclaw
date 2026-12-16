@@ -4705,7 +4705,7 @@
       }
     ]
   },
-  "source": "median of successful timing jobs from 6 CI and release-check runs: 49590626138, 49602858286, 49609622119, 49610393870, 49611760119, 49611875981; pull_request merge-ref runs: 49611760119, 49611875981",
+  "source": "Workflow succession/proof publication file timings from successful pull_request CI run 49787567982; all other timings retained from: median of successful timing jobs from 6 CI and release-check runs: 49590626138, 49602858286, 49609622119, 49610393870, 49611760119, 49611875981; pull_request merge-ref runs: 49611760119, 49611875981",
   "toolingFileSeconds": {
     "boat": {},
     "blacksmith": {
@@ -6407,7 +6407,8 @@
       "bun-all:test/scripts/pr-review-transition-recovery.test.ts": 5,
       "bun-all:test/scripts/pr-review-transition-state.test.ts": 1,
       "bun-all:test/scripts/pr-workflow-binding.test.ts": 3,
-      "bun-all:test/scripts/pr-workflow-successor.test.ts": 1013,
+      "bun-all:test/scripts/pr-workflow-successor.proof-publication.test.ts": 437,
+      "bun-all:test/scripts/pr-workflow-successor.test.ts": 707,
       "bun-all:test/scripts/pr-workspace.test.ts": 8,
       "bun-all:test/scripts/pr-worktree-containment.test.ts": 39,
       "bun-all:test/scripts/pr-worktree-evidence.test.ts": 17,
@@ -7986,6 +7987,6 @@
     },
     "perFileOverheadSeconds": 0.8
   },
-  "updatedAt": "2026-12-15",
+  "updatedAt": "2026-12-16",
   "version": 1
 }

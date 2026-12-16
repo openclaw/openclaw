@@ -18,6 +18,7 @@ import {
   buildGuardedModelFetch,
   copyProviderAcceptanceObserver,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL } from "./model-profiles/claude-effort.generated.js";
 
 const MANTLE_ANTHROPIC_BETA = "fine-grained-tool-streaming-2025-05-14";
 
@@ -43,7 +44,8 @@ function resolveMantleReasoning(
   const mythosPreview = isClaudeMythosPreviewModel(model);
   const mandatoryMythos = resolveClaudeMythos5ModelIdentity(model) !== undefined || mythosPreview;
   const reasoning =
-    options?.reasoning ?? (mandatoryMythos || opus5 || sonnet5 ? "high" : undefined);
+    options?.reasoning ??
+    (mandatoryMythos || opus5 || sonnet5 ? MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL : undefined);
   if (opus5) {
     return reasoning === "minimal" ? "low" : reasoning;
   }

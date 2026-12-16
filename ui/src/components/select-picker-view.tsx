@@ -235,7 +235,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     },
     { anchored: !initialSheet, paused: () => !overlay.open },
   );
-  onSettled(() => overlay.bindSurface(surface));
   const menuDirection: typeof direction = () => (overlay.open ? direction() : "ltr");
   const menu = useMenuMachine(overlay, menuDirection, commit, undefined, {
     ids: { content: contentId, trigger: triggerId },
@@ -440,6 +439,7 @@ export function PickerContent<Option extends PickerOption>(props: {
     }
   }
   onSettled(() => {
+    overlay.bindSurface(surface);
     const disconnectAnchor = anchor.connect();
     const stop = control.connect(() => {}, onOpenChange);
     const interactionRef = props.params.interactionRef;
@@ -524,7 +524,7 @@ export function PickerContent<Option extends PickerOption>(props: {
     class: "picker-select__trigger",
     type: "button",
     "aria-label": selected()
-      ? `${props.params.label}: ${[selected()?.label, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
+      ? `${props.params.label}: ${[selected()?.label, selected()?.badgeText, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
       : props.params.label,
     "aria-haspopup": "listbox",
     "aria-expanded": opened() ? "true" : "false",

@@ -192,6 +192,11 @@ export function createCronPromptExecutor(
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
       operatorAuthority: params.operatorAuthority,
+      // A read-only ceiling inherited from the scheduling conversation applies to this run.
+      executionGrant:
+        params.cronSession.sessionEntry.permissionMode === "read-only"
+          ? { permissionMode: "read-only" }
+          : undefined,
       admissionSource: params.admissionSource,
       ...(params.occurrence.childParent?.binding
         ? { assertSourceCurrent: params.occurrence.childParent.assertCurrent }

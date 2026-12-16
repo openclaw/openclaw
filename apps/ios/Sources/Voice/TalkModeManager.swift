@@ -294,6 +294,7 @@ final class TalkModeManager {
     private var pendingRealtimeIssue: TalkRuntimeIssue?
     private var realtimeRelayStartIssue: TalkRuntimeIssue?
     private var apiKey: String?
+    private var elevenLabsBaseUrl: String?
     private var voiceAliases: [String: String] = [:]
     private var interruptOnSpeech: Bool = true
     private var gatewaySpeechLocaleID: String?
@@ -3318,7 +3319,7 @@ final class TalkModeManager {
             if speechContext.canUseElevenLabs, let apiKey = speechContext.apiKey, let voiceId = speechContext.voiceId {
                 self.startSpeechInterruptionRecognitionIfNeeded()
                 self.setStatus(String(localized: "Speaking…"), phase: .speaking)
-                let result = await self.playElevenLabsSpeech(
+                let result = try await self.playElevenLabsSpeech(
                     cleaned, context: speechContext, apiKey: apiKey, voiceId: voiceId)
                 guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return false }
                 if !result.finished, let interruptedAt = result.interruptedAt {
@@ -3653,9 +3654,10 @@ final class TalkModeManager {
             language: context.language)
         let id = UUID()
         let task = Task<[Data]?, Never> { [weak self] in
-            let stream = ElevenLabsTTSClient(apiKey: apiKey).streamSynthesize(voiceId: voiceId, request: request)
             var chunks: [Data] = []
             do {
+                let client = try ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: context.baseUrl)
+                let stream = client.streamSynthesize(voiceId: voiceId, request: request)
                 for try await chunk in stream {
                     try Task.checkCancellation()
                     chunks.append(chunk)
@@ -3815,12 +3817,15 @@ final class TalkModeManager {
         let outputFormat = self.resolvedElevenLabsOutputFormat(directive?.outputFormat)
 
         let apiKey = self.resolvedElevenLabsAPIKey()
+        let baseUrl = self.elevenLabsBaseUrl
         let voiceId = await resolveVoiceId(
             preferred: preferredVoice,
             apiKey: apiKey,
+            baseUrl: baseUrl,
             speechGeneration: speechGeneration)
         return IncrementalSpeechContext(
             apiKey: apiKey,
+            baseUrl: baseUrl,
             voiceId: voiceId,
             modelId: modelId,
             outputFormat: outputFormat,
@@ -3892,13 +3897,19 @@ final class TalkModeManager {
                 return false
             }
         }
-        let result = await self.playElevenLabsSpeech(
-            text, context: context, apiKey: apiKey, voiceId: voiceId, prefetchedAudio: prefetchedAudio)
-        guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
-        if !result.finished, let interruptedAt = result.interruptedAt {
-            self.lastInterruptedAtSeconds = interruptedAt
+        do {
+            let result = try await self.playElevenLabsSpeech(
+                text, context: context, apiKey: apiKey, voiceId: voiceId, prefetchedAudio: prefetchedAudio)
+            guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
+            if !result.finished, let interruptedAt = result.interruptedAt {
+                self.lastInterruptedAtSeconds = interruptedAt
+            }
+            return result.finished
+        } catch {
+            guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
+            return await self.playSystemVoiceFallback(
+                text: text, language: self.incrementalSpeechLanguages.systemVoice, generation: speechGeneration)
         }
-        return result.finished
     }
 
     private func playElevenLabsSpeech(
@@ -3906,9 +3917,9 @@ final class TalkModeManager {
         context: IncrementalSpeechContext,
         apiKey: String,
         voiceId: String,
-        prefetchedAudio: IncrementalPrefetchedAudio? = nil) async -> StreamingPlaybackResult
+        prefetchedAudio: IncrementalPrefetchedAudio? = nil) async throws -> StreamingPlaybackResult
     {
-        let client = ElevenLabsTTSClient(apiKey: apiKey)
+        let client = try ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: context.baseUrl)
         let request = ElevenLabsTTSRequest(
             text: text,
             directive: context.directive,
@@ -3967,6 +3978,7 @@ extension TalkModeManager {
     private func resolveVoiceId(
         preferred: String?,
         apiKey: String?,
+        baseUrl: String?,
         speechGeneration: Int) async -> String?
     {
         guard let apiKey, !apiKey.isEmpty else { return nil }
@@ -3987,7 +3999,7 @@ extension TalkModeManager {
         }
 
         do {
-            let voices = try await ElevenLabsTTSClient(apiKey: apiKey).listVoices()
+            let voices = try await ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: baseUrl).listVoices()
             guard self.isCurrentSpeechGeneration(speechGeneration) else { return nil }
             guard let first = voices.first else {
                 self.logger.warning("elevenlabs voices list empty")
@@ -4290,7 +4302,14 @@ extension TalkModeManager {
         self.configuredProviderModelId = parsed.configuredModelId
         self.defaultOutputFormat = parsed.defaultOutputFormat
 
-        self.apiKey = parsed.route.gatewayOwnsCredentials ? nil : Self.normalizedTalkApiKey(parsed.rawConfigApiKey)
+        let apiKey = parsed.route.gatewayOwnsCredentials ? nil : Self.normalizedTalkApiKey(parsed.rawConfigApiKey)
+        let baseUrl = parsed.snapshot.providerConfig?["baseUrl"]?.stringValue
+        if self.apiKey != apiKey || self.elevenLabsBaseUrl != baseUrl {
+            self.fallbackVoiceId = nil
+            self.pcmFormatUnavailable = false
+        }
+        self.apiKey = apiKey
+        self.elevenLabsBaseUrl = baseUrl
         if parsed.route.gatewayOwnsCredentials {
             let credentialProvider = parsed.route.usesRealtime
                 ? (parsed.snapshot.realtime.provider ?? parsed.snapshot.activeProvider)
@@ -4902,6 +4921,7 @@ extension TalkModeManager {
 
 private struct IncrementalSpeechContext: Equatable {
     let apiKey: String?
+    let baseUrl: String?
     let voiceId: String?
     let modelId: String?
     let outputFormat: String?

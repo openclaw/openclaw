@@ -102,6 +102,9 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
+  The date in a daily note’s filename dates the note. It applies to a fact
+  only when the text says so. A month without a day stays a month.
+  If a proposed date is unresolved, the file stays pending for the next import.
   **This agent’s saved memories and MEMORY.md** also works when the file is missing.
   If prompted, install or update the [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies
   the original text into private Knowledge without sending it to the Scribe.

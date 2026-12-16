@@ -568,6 +568,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 context,
                 ...(admission ? { admission } : {}),
                 requestEntry: entry,
+                preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
                 },

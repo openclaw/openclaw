@@ -459,7 +459,7 @@ hydration. The OpenClaw wrapper selects `class: fast` (8 vCPU / 16 GB) for new
 Boat leases unless sizing or an alternate `CRABBOX_CONFIG` is explicit. The
 repository keeps `class: standard`: native Crabbox uses 4 vCPU / 8 GB on Boat,
 and other providers retain their existing sizing. New AWS Linux builds require
-16 GiB by default ([remote proof](/reference/test/remote-proof)). Boat account environment secrets
+16 GiB by default ([remote proof](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md)). Boat account environment secrets
 are disabled with `asciiBox.noEnv`; `asciiBox.noSnapshots` disables snapshots and
 `asciiBox.visibility: private` keeps new VMs private. The configured Crabbox
 environment allowlist still applies. Explicit Blacksmith Testbox workflows
@@ -492,7 +492,7 @@ Standard dispatched check leases request `blacksmith-4vcpu-ubuntu-2404` through
 hydration. The explicit `ci-check-high-memory-testbox.yml` workflow requests
 `blacksmith-8vcpu-ubuntu-2404` and retains 240 minutes for memory-heavy full-suite
 gates. Select it only for a justified memory need, not merely for more time; see
-[Testbox runner sizing](/reference/test/remote-proof#testbox-runner-sizing).
+[Testbox runner sizing](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#testbox-runner-sizing).
 Workloads still admit work from observed resources; the runner label is not a
 capacity guarantee. PR hydration checks remain on `ubuntu-24.04`.
 
@@ -507,7 +507,7 @@ deadline override.
 Sanitized AWS runs set `CRABBOX_ENV_ALLOW=CI`, pass
 `--no-hydrate`, and use a fresh temporary remote `HOME`; this prevents the repo
 `OPENCLAW_*` allowlist and existing auth profiles from reaching untrusted code.
-Follow the [untrusted AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds)
+Follow the [untrusted AWS build warmup](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#untrusted-aws-builds)
 for a lease dedicated to that source, never a trusted or previously hydrated lease.
 Run the installed trusted Crabbox binary from clean `main` to fetch the remote PR with
 `--fresh-pr`; never execute the untrusted checkout's wrapper or config locally.
@@ -742,7 +742,7 @@ mismatched tree, or silently switch providers.
 Untrusted contributor/fork code must use
 `CRABBOX_ENV_ALLOW=CI`, `--provider aws --no-hydrate`, and a fresh
 temporary remote `HOME` for every command; install dependencies inside that
-sanitized command before testing. Follow the [AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds);
+sanitized command before testing. Follow the [AWS build warmup](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#untrusted-aws-builds);
 reuse only its dedicated lease for the same untrusted source. Never
 execute the untrusted checkout's wrapper or config locally: launch the installed
 trusted Crabbox binary from clean trusted `main` and pass `--fresh-pr` on every
