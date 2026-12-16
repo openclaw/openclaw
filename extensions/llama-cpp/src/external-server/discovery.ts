@@ -12,7 +12,6 @@ import { mapLlamaServerModel } from "./models.js";
 
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
 
-/** Discovers llama-server models without loading, waking, or unloading them. */
 export async function discoverLlamaServer(params: {
   server?: LlamaServerIdentity;
   baseUrl?: string;
@@ -22,6 +21,7 @@ export async function discoverLlamaServer(params: {
   signal?: AbortSignal;
   useRuntimeDefaults?: boolean;
   requireAppListener?: boolean;
+  availabilityOnly?: boolean;
   configuredModels?: readonly { id: string }[];
 }) {
   const endpoint = resolveLlamaServerEndpoint(params.baseUrl, params.server ?? LLAMA_CPP_SERVER);
@@ -42,6 +42,7 @@ export async function discoverLlamaServer(params: {
     healthPath: "/health",
     modelsPathOrder: "server-first",
     routerModelProps: true,
+    discoverRuntimeContext: !params.availabilityOnly,
     timeoutMs: LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
     signal: params.signal,
     rawResult: true,
@@ -49,7 +50,6 @@ export async function discoverLlamaServer(params: {
   if (result.kind !== "success") {
     return { ...result, endpoint };
   }
-  // Older hosts can still connect explicitly, but cannot identify a desktop app by port alone.
   if (params.requireAppListener && result.matchedLocalListener !== true) {
     return {
       kind: "unreachable" as const,
@@ -57,7 +57,11 @@ export async function discoverLlamaServer(params: {
       error: new Error("Llama app listener was not identified"),
     };
   }
-  // Keep the catalog owner's chat eligibility alongside llama-server's runtime limits.
+  if (params.availabilityOnly) {
+    return result.health === "ready"
+      ? { kind: "success" as const, endpoint, models: [] }
+      : { kind: "unreachable" as const, endpoint, error: new Error("Llama is not ready") };
+  }
   const catalog = buildOpenAICompatibleLiveModels(
     result.rows.map(({ model }) => model),
     { baseUrl: endpoint.inferenceBaseUrl, models: [] },

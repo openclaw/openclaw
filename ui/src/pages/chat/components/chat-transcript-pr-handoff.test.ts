@@ -165,7 +165,6 @@ describe("tool media and operation receipts", () => {
         const chain = projectHistory(messages, { messages });
         const frame = framesOf(chain).at(-1)!;
         expect(frame.outcome.kind).toBe("completed");
-        // The unlabeled publication receipt stays visible; both inspections stay in one rollup.
         expect(frame.parts.map((part) => part.kind)).toEqual(["work-group", "group", "group"]);
         expect(JSON.stringify(messagesIn([frame.parts[0]!]))).toContain("before-image");
         expect(JSON.stringify(messagesIn([frame.parts[0]!]))).toContain("after-image");
@@ -185,6 +184,27 @@ describe("tool media and operation receipts", () => {
   );
 });
 
+function handoffStart(
+  kind: "prepare" | "publish",
+  request: string,
+  content: unknown[],
+  receipt: object,
+) {
+  const runId = `${kind}-run`;
+  return [
+    makeMessage(`${kind}-request`, 1, { role: "user", runId, content: request, timestamp: 1_000 }),
+    { role: "assistant", runId, timestamp: 2_000, stopReason: "toolUse", content },
+    {
+      role: "toolResult",
+      runId,
+      timestamp: 2_001,
+      toolCallId: `${kind}-call`,
+      toolName: "github_publish",
+      content: [{ type: "text", text: JSON.stringify(receipt) }],
+    },
+  ];
+}
+
 describe("PR preparation handoff", () => {
   const prepareCall = {
     type: "toolCall",
@@ -194,27 +214,12 @@ describe("PR preparation handoff", () => {
   };
   const receipt = { status: "started", async: true, yielded: true };
   const messages = [
-    makeMessage("prepare-request", 1, {
-      role: "user",
-      runId: "prepare-run",
-      content: "Prepare my PR.",
-      timestamp: 1_000,
-    }),
-    {
-      role: "assistant",
-      runId: "prepare-run",
-      timestamp: 2_000,
-      stopReason: "toolUse",
-      content: [{ type: "text", text: "Preparing your PR." }, prepareCall],
-    },
-    {
-      role: "toolResult",
-      runId: "prepare-run",
-      timestamp: 2_001,
-      toolCallId: "prepare-call",
-      toolName: "github_publish",
-      content: [{ type: "text", text: JSON.stringify(receipt) }],
-    },
+    ...handoffStart(
+      "prepare",
+      "Prepare my PR.",
+      [{ type: "text", text: "Preparing your PR." }, prepareCall],
+      receipt,
+    ),
     {
       role: "user",
       runId: "resume-run",
@@ -305,7 +310,6 @@ describe("PR preparation handoff", () => {
         expect(JSON.stringify(frames[0])).not.toContain("prepare_pr");
         expect(JSON.stringify(frames[0])).not.toContain("https://github.com/example/app/pull/1");
       }
-      // Preparation is not a private child wait and must not change its consumers.
       expect(pendingSessionsYield(entries.slice(0, 3))).toBeNull();
     },
   );
@@ -415,30 +419,11 @@ describe("workspace publication handoff", () => {
   const report =
     "Published example/app branch fix/menus: https://github.com/example/app/pull/2 Using @bot (Own account).";
   const messages = [
-    makeMessage("publish-request", 1, {
-      role: "user",
-      runId: "publish-run",
-      content: "Publish my fix.",
-      timestamp: 1_000,
+    ...handoffStart("publish", "Publish my fix.", [publishCall], {
+      status: "started",
+      async: true,
+      yielded: true,
     }),
-    {
-      role: "assistant",
-      runId: "publish-run",
-      timestamp: 2_000,
-      stopReason: "toolUse",
-      content: [publishCall],
-    },
-    {
-      role: "toolResult",
-      runId: "publish-run",
-      timestamp: 2_001,
-      toolCallId: "publish-call",
-      toolName: "github_publish",
-      content: [
-        { type: "text", text: JSON.stringify({ status: "started", async: true, yielded: true }) },
-      ],
-    },
-    // The Gateway reports the result without a run; the next run resumes after it.
     {
       role: "assistant",
       timestamp: 3_000,

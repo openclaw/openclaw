@@ -54,6 +54,17 @@ snapshots; OpenClaw owns all persistence and lifecycle coordination.
 
 Opted-in authorized commands may also use [command-scoped native children](/plugins/sdk-runtime/background-work#command-scoped-native-children) through `ctx.runtimeContext?.subagents`.
 
+Commands that declare `requiredScopes: ["operator.pairing"]` can use
+`ctx.runtimeContext?.devicePairingV1` for manual device pairing. Its `list()`,
+`approve(requestId)`, and `reject(requestId)` methods use the Gateway's
+manual-pairing authorization and lifecycle. The host captures the admitted
+scopes and authenticated device identity; callers cannot supply replacements.
+The list is filtered for a non-admin device-token caller, and approval cannot
+grant operator scopes above the caller's ceiling. A verified channel command
+owner retains the existing node-pairing flow with an `operator.pairing` ceiling.
+The capability expires when the command finishes. If it is absent, report that
+manual device pairing is unavailable; do not fall back to raw pairing storage.
+
 ## Auth-profile resolution
 
 The experimental `openclaw/plugin-sdk/agent-runtime` entrypoint exports
@@ -71,6 +82,34 @@ fence that credential generation and require reauthentication. Omitting the
 callback preserves existing behavior. Set `allowProfileFallback: false` when
 the selected profile represents an account boundary that must not rotate to a
 different configured profile.
+
+## Session visibility
+
+`openclaw/plugin-sdk/session-visibility` is a private-local subpath for official
+plugins. Its declarations are not included in the published SDK. Third-party
+plugins should use supported public SDK entrypoints instead of importing this
+subpath.
+
+Official plugins that show session previews to an agent can use
+`createSessionHistoryVisibilityGuard`. Pass the runtime config, admitted
+requester agent and session, and sandbox state. It reuses the core history
+authorization decision without recording filtered rows as direct history
+attempts. Exact stored child lineage and authenticated creator reads remain
+available for eligible sessions. Host-admitted invocation read caps apply before
+scoped shares or ordinary visibility, including the agent-only scope of
+conversation-scribe runs.
+
+For a row selected by a trusted session reader, await `guard.checkRow(row)` and
+inspect `allowed`. Include its physical `agentId`, transcript `sessionId`, and
+canonical `archived` boolean. A scoped share requires `archived: false` and
+authorizes only the shared transcript. Selected row keys are literal. The helper
+does not preload a session roster. Filter denied rows before creating previews
+or caching projections shared with other callers.
+
+The existing `createSessionVisibilityGuard(...).check(sessionKey)` and
+`createSessionVisibilityRowChecker(...).check(row)` contracts remain unchanged.
+Visibility filtering does not replace the session-store operation's existing
+lifetime or mutation checks.
 
 ## Session transcript hydration
 

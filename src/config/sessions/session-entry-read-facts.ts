@@ -53,7 +53,6 @@ const writerReads = resolveGlobalSingleton(
   () => new AsyncLocalStorage<WriterReadContext>(),
 );
 
-/** The writer lends its execution and settles accepted reads before releasing its FIFO turn. */
 export async function withSessionEntryWriterReads<T>(
   database: Database,
   reads: WriterReads,
@@ -67,7 +66,6 @@ export async function withSessionEntryWriterReads<T>(
     try {
       return await runWithAsyncStore(writerReads, context, run);
     } finally {
-      // The queue also closes over this invocation; release the complete borrow from snapshots.
       context.borrowed = undefined;
     }
   });
@@ -86,8 +84,6 @@ function readFromSessionWriter<T>(
       borrowed.database.path === database.path
     ) {
       const reads = borrowed.reads;
-      // Transcript appends have their own acceptance queue, including a nested preparation
-      // queue. Joining it prevents a read from overtaking an accepted, not-yet-dispatched write.
       return (
         runLockedSessionTranscriptRead(database, () => read(reads)) ??
         borrowed.queue(() => read(reads))
@@ -150,7 +146,6 @@ function captureTarget(database: Database, sessionKey: string): FileTarget | und
   };
 }
 
-/** Borrow immutable committed facts; callers own edits and live-authority assertions. */
 export function readRetainedSessionEntryFacts(
   database: Database,
   request: Selection,
@@ -295,7 +290,6 @@ export function readRetainedSessionEntryFacts(
   };
 }
 
-/** A cold batched read seeds the same owner that receives committed actor postimages. */
 export function retainSessionEntryReadFacts(
   database: Database,
   request: Selection,
@@ -359,10 +353,6 @@ export function retainSessionEntryReadFacts(
   retainSessionActorEntryFacts(target.database, entries, result.databaseIdentity.incarnation);
 }
 
-/**
- * Standalone reads stay off the writer FIFO, like the plain reader they replace. Retained facts
- * are keyed by the committed write token, so a hit or an install never outlives a commit.
- */
 export async function readSessionEntriesWithRetainedFacts(
   database: Database & { env: NodeJS.ProcessEnv },
   request: Selection,
@@ -387,7 +377,6 @@ export async function readSessionEntriesWithRetainedFacts(
   return result;
 }
 
-/** Preserve the plain reader's error codec while reusing the complete MAIN entry projection. */
 export async function readSessionEntryWithRetainedFacts(
   database: Database & { env: NodeJS.ProcessEnv },
   scope: SessionEntryReadScope & { agentId: string },

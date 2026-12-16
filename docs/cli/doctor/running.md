@@ -77,6 +77,8 @@ Use `openclaw doctor --json` when an operator or script wants the advisory Docto
 
 For read-only diagnosis, use `--lint` or bare `--json`. Ordinary `doctor`, including `doctor --non-interactive`, can copy legacy config and migrate state even without `--fix`. `--non-interactive` suppresses prompts, not writes.
 
+While an interactive Doctor question is waiting for your answer, Doctor pauses phase progress messages so the question and choices stay visible. Independent checks can continue; a repair that needs your consent still waits.
+
 Interactive `doctor` first checks shared schema compatibility and can offer a
 source update. If the update does not take over, Doctor checks all database
 schemas before asking to pause the matching managed Gateway while you review repairs. Accepting takes maintenance custody, keeps individual repair

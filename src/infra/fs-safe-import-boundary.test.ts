@@ -37,6 +37,9 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     ["assertDirectoryIdentitySync", "readDirectoryIdentity"],
     ["DirectoryIdentity"],
   ),
+  "extensions/codex/src/app-server/remote-workspace-path.ts": allow("path", [
+    "normalizeWindowsPathForComparison",
+  ]),
   "extensions/codex/src/migration/helpers.ts": allow("json", ["tryReadJson"]),
   "extensions/cua-computer/src/driver-artifact-verification.ts": allow("durability", [
     "sha256FileSync",
@@ -44,8 +47,14 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
   "extensions/feishu/src/doctor.ts": allow("path", ["safeStatSync"]),
   "extensions/knowledge/src/attachment-file.ts": allow("advanced", ["readFileWindowFullySync"]),
   "extensions/knowledge/src/directory-sync.ts": allow("durability", ["syncDirectorySync"]),
-  "extensions/knowledge/src/files.ts": allow("root", ["root"], ["RootReadOptions"]),
+  "extensions/knowledge/src/files.ts": allow("root", ["root"], ["Root", "RootReadOptions"]),
   "extensions/knowledge/src/ontology.ts": allow("errors", ["FsSafeError"]),
+  "extensions/knowledge/src/publication-files.ts": allow("advanced", ["retainEntryForPublication"]),
+  "extensions/knowledge/src/vault-scan.ts": allow("advanced", [
+    "openRootFileSync",
+    "readFileDescriptorBoundedSync",
+    "readFileWindowFullySync",
+  ]),
   "extensions/llama-cpp/src/llama-server-install.ts": allow("durability", ["sha256File"]),
   "extensions/qa-lab/src/lab-server-ui.ts": allow("walk", ["walkDirectorySync"]),
   "extensions/qa-lab/src/mantis/run-cleanup.runtime.ts": allow("advanced", [
@@ -59,7 +68,6 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     ...allow("atomic", ["movePathWithCopyFallback"], ["MovePathPublicationReceipt"]),
     ...allow("guest", ["GUEST_FILESYSTEM_PYTHON"]),
   },
-  // Mirror publication needs the no-replace install primitive the SDK does not expose.
   "extensions/openshell/src/mirror.ts": allow("durability", [
     "isHardlinkFallbackError",
     "publishFileExclusive",
@@ -117,7 +125,6 @@ function sourceWithoutPluginOwnedImports(filePath: string, source: string): stri
     ) {
       continue;
     }
-    // These plugins own their dependency; path admission still uses OpenClaw policy.
     const specifier = statement.moduleSpecifier;
     checkedSource =
       checkedSource.slice(0, specifier.getStart(parsed)) + checkedSource.slice(specifier.end);
@@ -144,7 +151,7 @@ const moveImport = importFsSafe("movePathWithCopyFallback");
 describe("fs-safe import boundary", () => {
   it.each([
     [
-      "tools/dir-fetch-tool",
+      "extensions/file-transfer/src/tools/dir-fetch-tool.ts",
       [
         importFsSafe("sha256File as hash", "durability"),
         importFsSafe("walkDirectory as walk", "walk"),
@@ -152,12 +159,16 @@ describe("fs-safe import boundary", () => {
       importFsSafe("sha256File, publishFileExclusive", "durability"),
     ],
     [
-      "node-host/file-write",
+      "extensions/file-transfer/src/node-host/file-write.ts",
       importFsSafe("overwriteFileHandle as operation", "advanced"),
       importFsSafe("overwriteFileHandle, root", "advanced"),
     ],
-  ])("limits File Transfer's %s helpers", (file, source, extra) => {
-    const owner = `extensions/file-transfer/src/${file}.ts`;
+    [
+      "extensions/codex/src/app-server/remote-workspace-path.ts",
+      importFsSafe("normalizeWindowsPathForComparison as normalize", "path"),
+      importFsSafe("normalizeWindowsPathForComparison, safeStatSync", "path"),
+    ],
+  ])("limits %s helpers", (owner, source, extra) => {
     expect(hasDisallowedFsSafeImport(owner, source)).toBe(false);
     expect(hasDisallowedFsSafeImport(`${owner}.other.ts`, source)).toBe(true);
     expect(hasDisallowedFsSafeImport(owner, extra)).toBe(true);

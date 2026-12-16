@@ -1,6 +1,7 @@
 import { imageMimeFromFormat } from "@openclaw/media-core/mime";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type {
   ComputerActParams,
   ComputerActResult,
@@ -14,6 +15,9 @@ import {
   parseComputerActResult,
   parseScreenSnapshotResult,
 } from "../../plugins/computer-use-contract.js";
+import { runWithSessionControllerCleanup } from "../../sessions/session-controller.cleanup-context.js";
+import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
+import { settlesWithin } from "../../shared/settle-within.js";
 import {
   NOT_COMPUTER_CAPABLE_HINT,
   resolveComputerBinding,
@@ -49,6 +53,8 @@ type ComputerState =
 const DANGEROUS_DENY_HINT = "blocked by gateway.nodes.commands.deny";
 const PLATFORM_ALLOWLIST_HINT = "is not in the allowlist for platform";
 const BUTTON_NOT_HELD_HINT = "left button is not held by computer control";
+const COMPUTER_CLOSE_WAIT_MS = 5_000;
+const cleanupLog = createSubsystemLogger("agents/computer/cleanup");
 const DEFINITIVE_NODE_COMMAND_REASONS = new Set([
   "command required",
   "command not allowlisted",
@@ -134,6 +140,7 @@ export class ComputerToolSession {
       gatewayStatus?: GatewayComputerStatus;
       onCapabilitiesChanged: (capabilities?: ComputerUseCapabilityDescriptor) => void;
       registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
+      boundComputerClose?: true;
       getOperationQueue: () => Promise<unknown>;
     },
   ) {
@@ -172,7 +179,6 @@ export class ComputerToolSession {
   private visibleFrameForTarget(target: ComputerTarget): ComputerFrame | undefined {
     const frame = this.computerState;
     const contextEpoch = this.options.contextEpoch;
-    // Without context tracking, the earlier screenshot may already have been pruned.
     if (
       contextEpoch?.frameImageIdentity &&
       frame.kind === "frame" &&
@@ -186,7 +192,6 @@ export class ComputerToolSession {
   }
 
   private prepareScreenshotTarget(target: ComputerTarget): void {
-    // Retain the visible frame only until replacement pixels are verified; failures clear it.
     if (!this.visibleFrameForTarget(target)) {
       this.setTarget(target);
     }
@@ -201,7 +206,6 @@ export class ComputerToolSession {
     if (!frame || this.options.contextEpoch?.frameImageIdentity !== params.imageIdentity) {
       return undefined;
     }
-    // Keep the model's original image/frame binding while refreshing the node's capture token.
     frame.displayFrameId = params.capture.displayFrameId;
     return frame;
   }
@@ -323,8 +327,6 @@ export class ComputerToolSession {
           gatewayOpts: selectionGatewayOpts,
           signal: params.signal,
         });
-    // Each attached preparation owns resources even when selection reuses an
-    // earlier binding. Retain it before selection or validation can reject it.
     if (resolvedBinding.host.host === "node" && resolvedBinding.host.environmentId !== undefined) {
       this.cleanupBindings.add(resolvedBinding);
     }
@@ -333,8 +335,6 @@ export class ComputerToolSession {
     const refreshNode =
       explicitNode !== undefined && !this.options.transport && resolvedBinding.host.host === "node";
     const binding = refreshNode ? resolvedBinding : (existingBinding ?? resolvedBinding);
-    // Cleanup drains the action queue before these bindings. Take custody before
-    // the closed-session fence can reject a newly resolved binding.
     this.executionTargets.set(targetKey, binding);
     this.assertOpen();
     const capabilities = binding.capabilities;
@@ -423,8 +423,6 @@ export class ComputerToolSession {
   ): Promise<void> {
     this.assertOpen();
     signal?.throwIfAborted();
-    // Human input invalidates both coordinate frames and targeted observation refs.
-    // Clear before dispatch, including uncertain failures, so no old target is reused.
     this.setTarget(resolved.target);
     this.observationState = undefined;
     const binding = this.executionTargets.get(computerHostKey(resolved.target))!;
@@ -475,7 +473,6 @@ export class ComputerToolSession {
         ) {
           throw error;
         }
-        // Only a fresh screen read can reopen the same Gateway after native retirement.
         this.setTarget(resolved.target);
         this.observationState = undefined;
         this.assertOpen();
@@ -536,8 +533,6 @@ export class ComputerToolSession {
         ? this.observationState?.imageCoordinates
         : undefined;
     if (imageCoordinates) {
-      // Map only the image bound to this validated observation. Browser CSS requests
-      // have no windowRef; native coordinate spaces and element refs remain unchanged.
       for (const [x, y] of [
         ["x", "y"],
         ["fromX", "fromY"],
@@ -557,7 +552,6 @@ export class ComputerToolSession {
     }
     this.prepareScreenshotTarget(params.resolved.target);
     if (params.purpose === "follow-up-observation") {
-      // Input may have changed the window. A failed refresh must not leave its old refs usable.
       this.observationState = undefined;
     }
     if (params.wireParams.action === "left_mouse_down") {
@@ -601,29 +595,47 @@ export class ComputerToolSession {
     if (this.disposePromise) {
       return await this.disposePromise;
     }
+    const executionId = this.options.executionId;
+    const context = `runId=${this.options.idempotencyScope ?? "unknown"} executionId=${executionId}`;
+    cleanupLog.debug(`Computer disposer started: ${context}`);
     this.disposePromise = this.options
       .getOperationQueue()
       .catch(() => {})
       .then(async () => {
-        // Distinct preparations can share a host; only identical bindings share cleanup.
         const targets = [...new Set([...this.executionTargets.values(), ...this.cleanupBindings])];
         this.executionTargets.clear();
         this.cleanupBindings.clear();
         const results = await Promise.allSettled(
-          targets.map(async (binding) => {
-            await binding.invoke({
-              command: COMPUTER_ACT_COMMAND,
-              commandParams: {
-                action: "__close_execution",
-                executionId: this.options.executionId,
-                reason,
-              },
-              idempotencyKey: `computer.close:${this.options.executionId}:${computerHostKey(binding.host)}`,
-            });
+          targets.map(async (binding, index) => {
+            const leaf = `${context} target=${binding.host.host} binding=${index + 1}`;
+            const close = async () => {
+              cleanupLog.debug(`Computer close started: ${leaf}`);
+              try {
+                await binding.invoke({
+                  command: COMPUTER_ACT_COMMAND,
+                  commandParams: { action: "__close_execution", executionId, reason },
+                  idempotencyKey: `computer.close:${executionId}:${computerHostKey(binding.host)}`,
+                });
+                cleanupLog.debug(`Computer close finished: ${leaf}`);
+              } catch (error) {
+                cleanupLog.warn(`Computer close failed: ${leaf}`);
+                throw error;
+              }
+            };
+            if (!this.options.boundComputerClose) {
+              await close();
+            } else if (
+              !(await settlesWithin(
+                runWithSessionControllerCleanup(() => runOutsideAsyncWorkScope(close)),
+                COMPUTER_CLOSE_WAIT_MS,
+              ))
+            ) {
+              cleanupLog.warn(
+                `Computer close still pending after ${COMPUTER_CLOSE_WAIT_MS}ms: ${leaf}`,
+              );
+            }
           }),
         );
-        // Ordinary paired nodes can disconnect during best-effort cleanup.
-        // A bound session owner must observe cleanup failure before acknowledging its turn.
         const ownsCleanup = (binding: ComputerBinding | undefined) =>
           this.options.transport ||
           binding?.host.host === "gateway" ||
@@ -634,7 +646,8 @@ export class ComputerToolSession {
         if (failures.length > 0) {
           throw new AggregateError(failures, "computer: session desktop cleanup failed");
         }
-      });
+      })
+      .finally(() => cleanupLog.debug(`Computer disposer finished waiting: ${context}`));
     return await this.disposePromise;
   }
 }

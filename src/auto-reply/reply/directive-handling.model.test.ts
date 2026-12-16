@@ -1,4 +1,3 @@
-// Tests model directive handling, auth profiles, and persisted provider overrides.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,7 +42,6 @@ function readAuthProfileStoreForTest() {
   return { version: 1, profiles: authProfilesStoreMock.profiles };
 }
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -166,7 +164,6 @@ const queueMocks = vi.hoisted(() => ({
   refreshQueuedFollowupSession: vi.fn(),
 }));
 
-// Mock dependencies for directive handling persistence.
 vi.mock("../../agents/agent-scope.js", () => ({
   listAgentEntries: () => [],
   resolveAgentConfig: vi.fn(() => ({})),
@@ -436,6 +433,7 @@ function createDirectiveHandlingParams(
     sessionEntry,
     sessionStore: { [sessionKey]: sessionEntry },
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     elevatedEnabled: true,
     elevatedAllowed: true,
     defaultProvider: "anthropic",
@@ -590,7 +588,7 @@ describe("/model chat UX", () => {
               sessionEntry,
               sessionKey,
               storePath,
-              ctx: { RuntimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user" },
+              runtimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user",
             }),
           );
           expect(reply?.text).toContain("Current: anthropic/claude-opus-4-6");
@@ -892,7 +890,6 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
   ] as const)(
     "handles scoped model flags %s (authorized=%s, owner=%s)",
     async (flags, authorized, owner, error) => {
-      // Unauthorized input stays plain text; it cannot surface an owner-scope error.
       const { result, sessionEntry } = await persistModelDirectiveForTest({
         command: `/model openai/gpt-4o ${flags} continue with the request`,
         isAuthorizedSender: authorized,

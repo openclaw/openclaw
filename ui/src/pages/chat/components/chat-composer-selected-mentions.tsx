@@ -63,7 +63,6 @@ function mentionOverflow(
       .join(", ");
     people[0]!.style.maxWidth = `${Math.max(0, available - (more.hidden ? 0 : moreWidth + gap))}px`;
   };
-  // Re-observe after recipient changes; native resize delivery sees committed keyed rows.
   createResizeObserver(() => {
     readPeople();
     return element ? [element] : [];

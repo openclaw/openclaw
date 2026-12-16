@@ -192,7 +192,7 @@ it("rejects a stale generation and stores prepared messages under the rebased de
     };
     expect(() =>
       appendTranscriptMessageSnapshotSync(scope, { ...options, expectedMutationAt }, prepared),
-    ).toThrow("SQLite transcript changed while preparing rewrite");
+    ).toThrow("Transcript changed while preparing rewrite");
     expect(loadTranscriptEventsSync(scope)).toEqual(before);
 
     expect(appendTranscriptMessageSnapshotSync(scope, options, prepared)).toMatchObject({

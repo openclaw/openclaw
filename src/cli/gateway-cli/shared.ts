@@ -8,7 +8,6 @@ import { defaultRuntime } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 
 export async function maybeExplainGatewayServiceStop() {
-  // Direct `gateway run` should not race a managed service on the same port.
   const service = resolveGatewayService();
   let loaded: boolean | null;
   try {

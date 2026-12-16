@@ -31,26 +31,30 @@ const previewArtifact = {
 };
 
 suite.define(() => {
-  it.each(["available", "not advertised", "restricted"])(
-    "offers scoped Files search for an oversized attachment only when available (%s)",
-    async (access) => {
+  it.each(["available", "device folder", "not advertised", "restricted", "placeholder"])(
+    "offers Files search for an oversized attachment only when usable (%s)",
+    async (scenario) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-        const filename = "Project export.zip";
+        const filename = scenario === "placeholder" ? "Attachment 12" : "Project export.zip";
         const sessionKey = "agent:main:main";
-        const reason = "This file is too large to attach.";
+        const access = scenario !== "not advertised" && scenario !== "restricted";
+        const offer = access && scenario !== "placeholder";
         const workspaceDenied = "Workspace files are not available for this session.";
         const gateway = await installMockGateway(page, {
           sessionKey,
           sessions: [
             createControlUiSessionRow(sessionKey, "Attachment review", 1, {
               sharingRole: "owner",
-              workspaceReadDisabledReason: access === "restricted" ? workspaceDenied : null,
+              workspaceReadDisabledReason: scenario === "restricted" ? workspaceDenied : null,
+              ...(scenario === "device folder"
+                ? { deviceFolder: { deviceId: "paired-device", path: "/device/project" } }
+                : {}),
             }),
           ],
           operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
           featureMethods: [
             ...defaultControlUiFeatureMethods,
-            ...(access === "not advertised" ? [] : ["sessions.files.list"]),
+            ...(scenario === "not advertised" ? [] : ["sessions.files.list"]),
           ],
           historyMessages: [
             {
@@ -64,48 +68,52 @@ suite.define(() => {
             },
           ],
           methodResponses: {
-            "sessions.files.list":
-              access === "available"
-                ? { sessionKey, root: "/workspace", files: [], browser: { path: "", entries: [] } }
-                : { __mockError: { code: "INVALID_REQUEST", message: workspaceDenied } },
+            "sessions.files.list": access
+              ? { sessionKey, root: "/workspace", files: [], browser: { path: "", entries: [] } }
+              : { __mockError: { code: "INVALID_REQUEST", message: workspaceDenied } },
           },
         });
         await page.goto(suite.server.baseUrl + "chat");
         const card = page.locator(".chat-assistant-attachment-card").filter({ hasText: filename });
-        await card.getByText(reason, { exact: true }).waitFor();
-        const button = { name: "Find Project export.zip in Files", exact: true };
-        const cardAction = card.getByRole("button", button);
+        await card.getByText("This file is too large to attach.", { exact: true }).waitFor();
+        const action = { name: "Find " + filename + " in Files", exact: true };
+        const cardAction = card.getByRole("button", action);
         const search = page.getByRole("searchbox", { name: "Search files", exact: true });
         const match = { sessionKey, agentId: "main", path: "", search: filename };
         const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
-        if (access === "available") {
+        if (offer) {
           await composer.fill("Keep this unsent note.");
           await cardAction.click();
-          await gateway.waitForRequest("sessions.files.list", { match });
+          expect((await gateway.waitForRequest("sessions.files.list", { match })).params).toEqual(
+            match,
+          );
           expect(await search.inputValue()).toBe(filename);
         } else {
           expect(await cardAction.count()).toBe(0);
           await openChatSidePanelType(page, "Files");
           await page.getByRole("button", { name: "Search files", exact: true }).click();
         }
-        // A partial filename keeps the attachment row visible but exercises a new search.
-        await search.fill("export");
+        const partial = scenario === "placeholder" ? "Attachment" : "export";
+        await search.fill(partial);
         await gateway.waitForRequest("sessions.files.list", {
-          match: { ...match, search: "export" },
+          match: { ...match, search: partial },
         });
         const row = page.locator(".workspace-desktop__item").filter({ hasText: filename });
-        await row.getByText(reason, { exact: true }).waitFor();
-        const rowAction = row.getByRole("button", button);
-        if (access === "available") {
+        await row.waitFor();
+        const rowAction = row.getByRole("button", action);
+        if (offer) {
           await rowAction.click();
-          await gateway.waitForRequest("sessions.files.list", { match, after: 1 });
+          expect(
+            (await gateway.waitForRequest("sessions.files.list", { match, after: 1 })).params,
+          ).toEqual(match);
           expect(await search.inputValue()).toBe(filename);
-          expect(await gateway.getRequests("sessions.files.get")).toHaveLength(0);
           expect(await composer.inputValue()).toBe("Keep this unsent note.");
         } else {
           expect(await rowAction.count()).toBe(0);
-          expect(await gateway.getRequests("sessions.files.list", match)).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.files.list", match)).toEqual([]);
         }
+        expect(await gateway.getRequests("sessions.files.get")).toEqual([]);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
       });
     },
   );
@@ -270,14 +278,13 @@ suite.define(() => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+      const session = createControlUiSessionRow("agent:main:main", "Delivery notes", Date.now(), {
+        visibility: "shared",
+        sharingRole: "owner",
+      });
       const gateway = await installMockGateway(page, {
         operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
-        sessions: [
-          createControlUiSessionRow("agent:main:main", "Delivery notes", Date.now(), {
-            visibility: "shared",
-            sharingRole: "owner",
-          }),
-        ],
+        sessions: [session],
         methodResponses: {
           "artifacts.list": { artifacts: [] },
           "sessions.files.list": {
@@ -309,9 +316,21 @@ suite.define(() => {
           },
         },
       });
-      await page.route("**/api/artifacts/download/navigation/notes", (route) =>
-        route.fulfill({ body: "# Delivery notes\n", contentType: "text/markdown" }),
-      );
+      await page.route("**/api/artifacts/download/navigation/notes", async (route) => {
+        await gateway.emitGatewayEvent("sessions.changed", {
+          ...session,
+          sessionKey: session.key,
+          label: "Delivery notes updated",
+          reason: "patch",
+          updatedAt: Date.now() + 1,
+        });
+        await page
+          .getByText("Delivery notes updated", { exact: true })
+          .first()
+          .waitFor({ state: "attached" });
+        await waitForLayoutSettled(page, ".agent-chat__composer-combobox");
+        await route.fulfill({ body: "# Delivery notes\n", contentType: "text/markdown" });
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
       const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
       await composer.fill("Please review the delivery notes before publishing.");
@@ -595,13 +614,13 @@ suite.define(() => {
       const labels = () => rows.evaluateAll((items) => items.map((item) => item.ariaLabel));
       expect(await labels()).toEqual([
         "/tmp/outputs/notes.md",
-        "Image",
-        "Image",
+        "Image (1 of 3)",
+        "Image (2 of 3)",
         "Back_Isometric_on_Black.jpg",
         "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
         "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
         "Silicon_Front_Detail.png",
-        "Image",
+        "Image (3 of 3)",
         "ClawCon_Shenzhen_Silicon_Concept_12.pdf",
       ]);
       const panel = page.locator('[data-panel-slot="workspace"]:not([hidden])');
@@ -621,7 +640,6 @@ suite.define(() => {
       await page.getByRole("menuitemradio", { name: "Grid" }).click();
       const tiles = sessionList.locator(".workspace-desktop__tile");
       await expect.poll(() => tiles.count()).toBe(9);
-      // Untitled transcript images show their pixels without a generic caption; files keep names.
       const untitled = tiles.nth(1);
       await untitled.locator("img.workspace-desktop__tile-media").waitFor();
       expect(await untitled.locator(".workspace-desktop__filename").count()).toBe(0);
@@ -647,9 +665,9 @@ suite.define(() => {
         .toEqual([
           "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
           "Back_Isometric_on_Black.jpg",
-          "Image",
-          "Image",
-          "Image",
+          "Image (1 of 3)",
+          "Image (2 of 3)",
+          "Image (3 of 3)",
           "Silicon_Front_Detail.png",
           "/tmp/outputs/notes.md",
           "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
@@ -657,24 +675,22 @@ suite.define(() => {
         ]);
       await capture("grid-by-type");
 
-      // Date interleaves the session file (modified between the two messages) by real time.
       await display.click();
       await page.getByRole("menuitemradio", { name: "Date" }).click();
       await expect
         .poll(labels)
         .toEqual([
           "Silicon_Front_Detail.png",
-          "Image",
+          "Image (3 of 3)",
           "ClawCon_Shenzhen_Silicon_Concept_12.pdf",
           "/tmp/outputs/notes.md",
-          "Image",
-          "Image",
+          "Image (1 of 3)",
+          "Image (2 of 3)",
           "Back_Isometric_on_Black.jpg",
           "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
           "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
         ]);
 
-      // The display is a browser preference: a reload keeps grid and date order.
       await page.reload();
       await openChatSidePanelType(page, "Files");
       await expect.poll(() => sessionList.locator(".workspace-desktop__tile").count()).toBe(9);

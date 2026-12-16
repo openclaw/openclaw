@@ -44,6 +44,23 @@ struct NativeToolStatus: Equatable {
     }
 }
 
+struct NativeToolSearch {
+    private let query: String
+
+    init(query: String) {
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isEmpty: Bool {
+        self.query.isEmpty
+    }
+
+    func filter<Item>(_ items: [Item], name: (Item) -> String) -> [Item] {
+        guard !self.isEmpty else { return items }
+        return items.filter { name($0).localizedStandardContains(self.query) }
+    }
+}
+
 /// A list section: every row in it shares a state, so the rows don't repeat it.
 struct NativeToolSection<Item: Identifiable>: Identifiable {
     let id: String
@@ -102,11 +119,19 @@ final class NativeToolSettingsInventory {
     var pendingID: String?
     var failure: String?
     var notice: String?
+    var isOffline = false
 }
 
 struct NativeInstalledPluginsReport: Decodable {
     let plugins: [NativeInstalledPlugin]
     let mutationAllowed: Bool
+
+    func mcpPluginID(for server: String) -> String? {
+        let owners = self.plugins.filter { plugin in
+            plugin.installed && plugin.enabled && plugin.mcpAuth?.contains { $0.serverName == server } == true
+        }
+        return owners.count == 1 ? owners.first?.id : nil
+    }
 }
 
 struct NativePluginUpdateResult: Decodable {
@@ -133,6 +158,11 @@ struct NativeInstalledPlugin: Decodable, Identifiable {
     let category: String?
     let packageName: String?
     let catalogId: String?
+    struct MCPAuth: Decodable {
+        let serverName: String
+    }
+
+    let mcpAuth: [MCPAuth]?
 
     /// Bundled plugins ship with OpenClaw itself.
     var sourceLabel: String {

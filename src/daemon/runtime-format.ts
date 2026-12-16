@@ -6,10 +6,12 @@ export function formatServiceLabel(label: string, runtime?: GatewayServiceRuntim
   if (runtime?.inspectionReason === "service-manager-unavailable") {
     return "no supported service manager detected";
   }
+  if (runtime?.windowsStartupEntry) {
+    return "Startup-folder login item";
+  }
   return runtime?.systemd?.scope ? `systemd ${runtime.systemd.scope}` : label;
 }
 
-// Windows and systemd expose signal exits as numeric status codes.
 const SIGNAL_NAMES_BY_STATUS = new Map<number, string>([
   [129, "SIGHUP"],
   [130, "SIGINT"],
@@ -20,7 +22,6 @@ const SIGNAL_NAMES_BY_STATUS = new Map<number, string>([
 ]);
 
 function formatLastExitStatus(status: number): string {
-  // Service managers usually report signal exits as 128 + signal number.
   const signalName = SIGNAL_NAMES_BY_STATUS.get(status);
   return signalName ? `last exit ${status} (${signalName})` : `last exit ${status}`;
 }

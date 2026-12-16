@@ -1,4 +1,3 @@
-// Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
@@ -11,7 +10,7 @@ import {
   resolveConfigIncludesForRead,
   resolveConfigPathForDeps,
 } from "../config/io.read-helpers.js";
-import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
@@ -24,6 +23,7 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { describeStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
@@ -32,17 +32,14 @@ export type CheckReleaseResult = {
   ok: boolean;
   reason?: string;
   surfaces: ReleaseSurface[];
-  // Older releases do not include warnings in their result.
   warnings?: { code: string; message: string }[];
+  stateDatabase?: ReturnType<typeof describeStateDatabaseCheck>;
 };
 
-/** The upgrade inventory owns schema and recovery admission before the old Gateway stops. */
 export async function checkRelease(
   options: {
     env?: NodeJS.ProcessEnv;
     configPath?: string;
-    /** The whole check's budget; restoring bundled files may use half of it. */
-    timeoutMs?: number;
   } = {},
 ): Promise<CheckReleaseResult> {
   const env = { ...(options.env ?? process.env) };
@@ -57,7 +54,7 @@ export async function checkRelease(
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
-      await restoreBundledFiles({ root, env, timeoutMs: (options.timeoutMs ?? 3 * 60_000) / 2 });
+      await restoreBundledFiles(root);
     } catch (error) {
       return refuse(
         `its bundled packages were changed while it was staged and could not be restored: ${formatErrorMessage(error)}`,
@@ -78,46 +75,58 @@ export async function checkRelease(
     if (validated.ok) {
       config = validated.config;
     } else {
-      // Admission projects the same captured include repair that startup commits;
-      // candidate checks never publish it or flatten the authored include graph.
       const { snapshot, writeOptions } = await createConfigIO({
         env,
         configPath,
         observe: false,
         pluginValidation: "core-only",
       }).readConfigFileSnapshotForWrite();
-      const plan = snapshot.includedPaths?.length
-        ? await withArtifactPreservingStateReads(async () =>
-            planLegacyConfigWithPluginContracts(
-              await readPluginDoctorContracts({
-                config: snapshot.sourceConfig,
-                env,
-                surface: "configRepair",
-              }),
-              snapshot,
-              writeOptions,
-            ),
-          )
-        : undefined;
-      if (!plan?.changes.length) {
+      const projected = await withArtifactPreservingStateReads(async () => {
+        if (!snapshot.includedPaths?.length) {
+          const { projectLegacyConfigForUpdateAdmission } =
+            await import("../commands/doctor-automatic-heartbeat-repair.js");
+          return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
+        }
+        const plan = planLegacyConfigWithPluginContracts(
+          await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            env,
+            surface: "configRepair",
+          }),
+          snapshot,
+          writeOptions,
+        );
+        if (!plan?.changes.length) {
+          return undefined;
+        }
+        const boundary = resolveConfigIncludeWriteBoundary({
+          snapshot,
+          nextConfig: plan.nextConfig,
+        });
+        const includeTarget =
+          boundary && writeOptions.includeFileTargetsForWrite?.[boundary.includePath];
+        if (
+          includeTarget &&
+          !isUpgradeRestorePath(path.resolve(resolveStateDir(env)), includeTarget)
+        ) {
+          throw new Error(
+            `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
+          );
+        }
+        return plan.config;
+      });
+      if (!projected) {
         return refuse(
           `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
         );
       }
-      const boundary = resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: plan.nextConfig });
-      const includeTarget =
-        boundary && writeOptions.includeFileTargetsForWrite?.[boundary.includePath];
-      if (
-        includeTarget &&
-        !isUpgradeRestorePath(path.resolve(resolveStateDir(env)), includeTarget)
-      ) {
-        return refuse(
-          `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
-        );
+      const mountRefusal = configRepairMountRefusal(snapshot.path);
+      if (mountRefusal) {
+        return refuse(mountRefusal);
       }
-      config = plan.config;
+      config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config);
+    const { metadataRows, targets } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -155,7 +164,9 @@ export async function checkRelease(
           }
         }
         const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
-        return coreError ? refuse(coreError.error!) : { ok: true, surfaces, warnings };
+        return coreError
+          ? refuse(coreError.error!)
+          : { ok: true, surfaces, warnings, stateDatabase: describeStateDatabaseCheck(targets) };
       });
     });
   } catch (error) {

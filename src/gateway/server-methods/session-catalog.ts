@@ -54,7 +54,6 @@ type SessionCatalogCreateTargetResolution =
   | { ok: true; target: SessionCatalogCreateTarget & { pluginOwnerId: string } }
   | { ok: false; message: string; unknownCatalog?: true };
 
-/** Resolves a catalog-owned create target at the start of sessions.create. */
 export function resolveRegisteredCatalogCreateTarget(
   catalogId: string,
   agentId: string,
@@ -242,8 +241,6 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
           return;
         }
         const { catalogId: _catalogId, ...providerRequest } = request;
-        // Fail closed for unscoped callers: providers gate high-authority
-        // continues (e.g. node-executing bindings) on these scopes.
         const clientScopes = Array.isArray(client?.connect?.scopes) ? client.connect.scopes : [];
         const providerContinueParams = {
           ...providerRequest,
@@ -286,8 +283,6 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         }
         const result = await continueSession(providerContinueParams);
         if (result.conversationBinding) {
-          // operator.write on Continue is the approval boundary. Per-turn plugin and
-          // node command authorization still applies after this binding is installed.
           await bindPluginSessionConversation({
             pluginId: registration.pluginId,
             pluginName: registration.pluginName,
@@ -297,13 +292,8 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
             afterBind: result.afterConversationBound,
           });
         }
-        // Session creation canonicalizes the adopted key with its resolved agent,
-        // including non-default agents. Use the returned key's owner for links and events.
         const agentId = resolveAgentIdFromSessionKey(result.sessionKey);
         if (result.upstream) {
-          // Links exist only for adoptions made on this version: pre-upgrade adopted
-          // sessions are transient linkage with no shipped contract, and re-continuing
-          // from the catalog establishes the link. No doctor backfill by design.
           await upsertSessionUpstreamLinkAsync(
             {
               sessionKey: result.sessionKey,
@@ -400,9 +390,7 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         let cwdIsDirectory = false;
         try {
           cwdIsDirectory = path.isAbsolute(request.cwd) && statSync(request.cwd).isDirectory();
-        } catch {
-          // The caller owns worktree provisioning; missing/unreadable paths must not fall back home.
-        }
+        } catch {}
         if (!cwdIsDirectory) {
           respondError(
             respond,

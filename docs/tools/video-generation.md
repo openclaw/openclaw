@@ -299,6 +299,11 @@ If a candidate fails during generation, its provider, model, and error log at
 | `status`   | Check the state of the in-flight video task for the current session without starting another generation. |
 | `list`     | Show available providers, models, and their capabilities.                                                |
 
+Exact retries reuse active or recently completed tasks. Local image, video, and
+audio references are loaded before duplicate detection, so replacing a file at
+the same path starts new work. Remote reference URLs are passed to the provider
+and remain URL-based identities; OpenClaw does not download them to detect changes.
+
 ## Model selection
 
 For `video_generate`, OpenClaw resolves the model in this order:
@@ -444,9 +449,9 @@ OpenClaw does not append auto-detected providers.
     Wan 2.6 reference-to-video images require remote `http(s)` URLs.
   </Accordion>
   <Accordion title="Runway">
-    Supports local files via data URIs. Video-to-video requires
-    `runway/aleph2`. Text-only runs expose `16:9` and `9:16` aspect
-    ratios.
+    Sends small files inline and uses [temporary uploads](/providers/runway#supported-modes-and-models)
+    for larger files. Video-to-video requires `runway/aleph2`. Text-only runs
+    support `16:9` and `9:16` aspect ratios.
   </Accordion>
   <Accordion title="Together">
     Single first-frame image only with `Wan-AI/wan2.7-i2v`. Wan 2.7 requests
@@ -467,11 +472,13 @@ OpenClaw does not append auto-detected providers.
     do not accept aspect-ratio or resolution overrides. Extension accepts 2-10
     seconds.
 
-    `grok-imagine-video-1.5` is image-to-video only: provide exactly one image.
+    `grok-imagine-video-1.5` supports text-to-video or one first-frame image.
     It supports 1-15 seconds and `480P`, `720P`, or `1080P`, defaulting to
-    `480P`; omit `aspectRatio` to inherit the source image ratio. The preview
+    `480P`; a first-frame image fixes the output aspect ratio. The preview
     and dated 1.5 identifiers receive the same validation and are forwarded
-    unchanged.
+    unchanged. Prompt-only generation supports native `1080P`, as documented in
+    the [xAI generation guide](https://docs.grok.com/developers/model-capabilities/video/generation)
+    (checked December 7, 2026).
 
   </Accordion>
   <Accordion title="Z.AI">

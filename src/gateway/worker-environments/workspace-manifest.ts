@@ -21,7 +21,6 @@ export type WorkerWorkspaceManifest = {
   baseCommit: string | null;
   entries: WorkerWorkspaceManifestEntry[];
   directories?: string[];
-  /** Local guest build-cache policy and trusted inputs; never serialized into receipt bytes. */
   buildCacheInputs?: string[];
 };
 
@@ -44,7 +43,6 @@ type WorkerWorkspaceReconciliationPlan = Omit<WorkerWorkspaceReconciliationJourn
 
 export type WorkerWorkspaceReconciliationJournalAdapter = {
   load(): Promise<WorkerWorkspaceReconciliationJournal | undefined>;
-  /** Omitted when the owner recovers from its existing forward receipt. */
   begin?(
     journal: WorkerWorkspaceReconciliationJournal,
     publicationPack?: Uint8Array<ArrayBuffer>,
@@ -53,18 +51,18 @@ export type WorkerWorkspaceReconciliationJournalAdapter = {
   abort(): Promise<void>;
 };
 
-// A complete rebase can replace every entry in both valid inventories.
 export const MAX_RECONCILIATION_ENTRIES = MAX_WORKSPACE_INVENTORY_ENTRIES * 2;
-export const MAX_RECONCILIATION_FILE_BYTES = 64 * 1024 * 1024;
+export { MAX_RECONCILIATION_FILE_BYTES } from "./workspace-inventory-limits.js";
 export const MAX_RECONCILIATION_TOTAL_BYTES = 768 * 1024 * 1024;
-// Keep the durable SQLite rollback blob bounded independently of raw file bytes.
 export const MAX_RECONCILIATION_PACK_BYTES = 256 * 1024 * 1024;
 const MANIFEST_REF_PATTERN = /^sha256:([a-f0-9]{64})$/u;
 const GIT_COMMIT_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 
 export class UnsafeWorkspaceManifestPathError extends Error {
   constructor() {
-    super("Worker workspace manifest contains an unsafe path");
+    super(
+      "Worker workspace manifest contains an unsafe path. Rename invalid paths in the source workspace, then regenerate the result and retry.",
+    );
   }
 }
 
@@ -72,6 +70,8 @@ export function manifestPath(value: unknown): string {
   if (
     typeof value !== "string" ||
     !value ||
+    !value.isWellFormed() ||
+    value.endsWith("/") ||
     value.includes("\\") ||
     path.posix.isAbsolute(value) ||
     path.posix.normalize(value) !== value ||
@@ -103,8 +103,6 @@ type RawManifestEntry =
   | { path: string; type: "directory"; mode: number }
   | WorkerWorkspaceManifestEntry;
 
-// Stored baselines retain their admitted inventory until normal reconciliation;
-// applying today's exclusions while decoding them would change their references.
 export type WorkspaceManifestPathPolicy = "current" | "stored";
 
 function createManifestBudget() {
@@ -235,8 +233,6 @@ export function serializeWorkerWorkspaceManifest(
     ...(manifest.directories ?? []).map((entryPath) => ({
       path: entryPath,
       type: "directory" as const,
-      // Phase 1 projects directory permissions away. Keep recomputed
-      // manifests deterministic without creating a new mode contract.
       mode: 0o700,
     })),
     ...manifest.entries,
@@ -344,7 +340,6 @@ export function parseWorkerWorkspaceReconciliationPlan(
   if (!isRecord(plan)) {
     throw new Error("Worker workspace reconciliation journal is invalid");
   }
-  // Only absent arrays default to empty; persisted null must still fail validation.
   const {
     baseDirectories: rawBaseDirectories = [],
     appliedDirectories: rawAppliedDirectories = [],

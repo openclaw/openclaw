@@ -3,7 +3,6 @@ import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { ManagedServiceStopParams } from "./update-command-service-context-types.js";
 
-/** Update-history records of one managed-service stop: its warnings and the stop itself. */
 export function createGatewayMaintenanceHistory(
   params: Pick<ManagedServiceStopParams, "updateRun" | "warn">,
   assertCurrent: () => void,
@@ -34,7 +33,6 @@ export function createGatewayMaintenanceHistory(
         }
       }
     },
-    // Repair restarts only the stops an update recorded; a killed updater has nothing else to say.
     recordStop: (startedAtMs: number | undefined) => {
       if (!updateRun) {
         return;

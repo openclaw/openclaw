@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { formatErrorMessage } from "../infra/errors.js";
+import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentityAsync } from "../infra/sqlite-file-generation.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
 import {
@@ -29,7 +30,6 @@ export type AgentDatabaseStartupVerifier = (input: {
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
   assertCurrent: () => void;
-  /** Runtime stores have already passed native admission, independently of the startup roster. */
   configurationBound?: boolean;
 }) => Promise<void>;
 
@@ -42,7 +42,6 @@ type IntegrityWork = {
   completion?: Promise<void>;
 };
 
-// Retain attempts while their proof is current; inconclusive checks do not loop on worker churn.
 const pending = new Map<string, IntegrityWork>();
 
 function releaseAgentDatabaseStartupVerification(signal: AbortSignal): void {
@@ -53,7 +52,6 @@ function releaseAgentDatabaseStartupVerification(signal: AbortSignal): void {
   }
 }
 
-/** Startup may defer verification only while its exact background owner remains live. */
 export function captureAgentDatabaseStartupVerification(
   canonicalPath: string,
   env: NodeJS.ProcessEnv,
@@ -83,7 +81,6 @@ export function captureAgentDatabaseStartupVerification(
   return undefined;
 }
 
-/** Lifecycle revocation is not corruption; migrations and explicit verification keep their gate. */
 export function admitAgentDatabaseRuntimeStructure(
   database: DatabaseSync,
   pathname: string,
@@ -124,7 +121,6 @@ export function admitAgentDatabaseRuntimeStructure(
   }
 }
 
-/** Startup and runtime admission share the same bounded background verification owner. */
 export function prepareAgentDatabaseStartupVerification(
   input: Omit<
     Parameters<AgentDatabaseStartupVerifier>[0],
@@ -179,7 +175,12 @@ export function prepareAgentDatabaseStartupVerification(
         identity,
         statePath,
         signal: input.signal,
-        status: prepared?.integrityVerifiedAt !== undefined ? "settled" : "pending",
+        status:
+          (prepared
+            ? prepared.integrityVerifiedAt
+            : readSqliteDatabaseIntegrityVerification(pathname)) !== undefined
+            ? "settled"
+            : "pending",
         assertCurrent() {
           input.signal.throwIfAborted();
           if (pending.get(key) !== owner || !activation.isCurrent()) {
@@ -217,13 +218,12 @@ export function prepareAgentDatabaseStartupVerification(
               owner.assertCurrent();
               await verify({
                 ...input,
-                configurationBound: prepared === undefined,
+                configurationBound: input.configurationBound ?? prepared === undefined,
                 paths: [owner.identity.canonicalPath],
                 identity: owner.identity,
                 integrityWitness,
                 assertCurrent: owner.assertCurrent,
               });
-              // The verifier publishes either verified proof or quarantine; completion itself is neither.
               owner.status = "settled";
             } catch (error) {
               owner.status = "inconclusive";
@@ -243,7 +243,6 @@ export function prepareAgentDatabaseStartupVerification(
   };
 }
 
-/** Runtime preparation contributes work to the adopted startup owner's lifetime and permits. */
 async function verifyAgentDatabaseRuntimeIntegrity(
   prepared: AgentDatabasePreparedIntegrity,
   signal: AbortSignal,

@@ -169,7 +169,7 @@ struct OpenClawIDMemberJoinTests {
             try await OpenClawIDDeviceRoute.refresh(
                 hostname: vectors.text("hostname"),
                 discoveryOrigin: #require(URL(string: "https://discovery.example")),
-                peer: vectors.identity("peer_seed_hex"), admission: admission, node: nil, session: Self.session,
+                peer: vectors.identity("peer_seed_hex"), admission: admission, node: nil, session: { Self.session },
                 store: trust, http: Hidden(), now: { (try? vectors.now) ?? 0 })
         }
         if admission == .member {
@@ -196,6 +196,13 @@ struct OpenClawIDMemberJoinTests {
 
         func observe(hostname _: String, state: OpenClawIDNodeTrustState) throws {
             self.observed = try OpenClawIDNodeTrust.mergeObservation(state, with: self.observed)
+        }
+
+        func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+            if let replacement = try request.replacement(for: self.observed) {
+                self.observed = replacement
+                self.saved = nil
+            }
         }
 
         func commit(_ target: OpenClawIDNodeTrustTarget) throws {

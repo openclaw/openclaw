@@ -39,6 +39,7 @@ import { isInternalRouteContext } from "../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { createToolTurnHandoff } from "../agent-tools.abort.js";
 import { buildSessionToolHandoffNotice } from "../sessions-yield-context.js";
+import { isToolResultValueDelivery } from "../tool-result-limits.js";
 import { jsonResult, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
@@ -55,22 +56,14 @@ type HandoffWork =
   | { run: (scope: HandoffScope) => Promise<Record<string, unknown>>; request?: never }
   | { request: { method: "plugins.reload"; params: Record<string, unknown> }; run?: never };
 
-/** Retain invocation authority while the reply owner yields to an existing Gateway operation. */
 export async function handoffSessionTool(
   params: HandoffWork & {
     name: string;
     fenceSuccessors?: true;
-    /** Retained sends may defer without stopping the current response. */
     yield?: "conditional" | "after_turn";
-    /** Accepting this handoff must stop the initiating invocation, including a Code Mode guest. */
     terminal?: true;
     retainRequester?: true;
-    /**
-     * The work moved the conversation into another workspace. Resume against the moved
-     * conversation under the requester's re-admitted source, which follows the move.
-     */
     resumeInMovedWorkspace?: true;
-    /** Keep dependent work reachable until this handoff settles or is cancelled. */
     retainWork?: (scope: HandoffScope) => () => void;
     sessionId?: string;
     runId?: string;
@@ -79,12 +72,16 @@ export async function handoffSessionTool(
     onYield?: SessionsYieldCallback;
     signal?: AbortSignal;
     formatResult: (payload: Record<string, unknown>) => string;
+    formatUndeliveredNotice?: (
+      result: Record<string, unknown> | undefined,
+      workError: unknown,
+    ) => string;
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
+  const valueDelivery = isToolResultValueDelivery();
   if (
-    !params.yield &&
-    !params.terminal &&
+    (valueDelivery || (!params.yield && !params.terminal)) &&
     getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults
   ) {
     return jsonResult({
@@ -94,7 +91,6 @@ export async function handoffSessionTool(
   }
   const caller = getGatewayToolCallerIdentity();
   const operation = params.operation;
-  // A one-shot automation run ends with this turn: no later turn could receive the result.
   if (isCronRunSessionKey(caller?.sessionKey)) {
     throw new ToolInputError(
       `${params.name} did not start. This automation run ends when this turn ends, so nothing could continue it with the result. Ask for it in a chat session instead.`,
@@ -161,8 +157,6 @@ export async function handoffSessionTool(
               if (!original) {
                 throw new Error("The moved conversation has no resume target.");
               }
-              // Only the requester's source follows the move; the initiating turn's tool,
-              // settings and delivery ceilings stay those captured before the handoff.
               const expectedTarget = await captureSessionEventTargetForHost(
                 caller.agentId,
                 caller.sessionKey,
@@ -189,9 +183,6 @@ export async function handoffSessionTool(
     if (target.sessionId !== params.sessionId || !storePath) {
       throw new ToolInputError("The requesting session changed before handoff.");
     }
-    // An internal turn without an external recipient of its own (Control UI, internal source
-    // hints) has no external conversation to resume in; keep its resume from falling back to
-    // the session's recorded external route.
     const resumeRoute =
       isInternalRouteContext({ channel: caller.turnSourceChannel }) &&
       (!caller.turnSourceTo || caller.turnSourceTo === caller.sessionKey) &&
@@ -225,7 +216,7 @@ export async function handoffSessionTool(
     } as const;
     const handoffResult = jsonResult(handoffReceipt);
     const message = buildSessionToolHandoffNotice(params.name);
-    if (params.terminal) {
+    if (params.terminal || valueDelivery) {
       await params.onYield(message, undefined, undefined, {
         terminal: createToolTurnHandoff(
           getAgentToolExecutionContext()?.toolCall.id,
@@ -242,10 +233,7 @@ export async function handoffSessionTool(
     const enqueue = enqueueDeferred;
     const contextKey = "tool-handoff:" + randomUUID();
     let result: Record<string, unknown> | undefined;
-    // Start from the context-free root: the yielded turn's caller identity, retired receipts and
-    // aborted run signal must reach neither this work nor the resumed turn's tools. Every input is
-    // captured above; no CLI child or prepared-generation borrow belongs to this work.
-    // A process crash before delivery may lose this in-memory handoff; retry explicitly.
+    let workError: unknown;
     void runInDetachedAsyncContext(() =>
       runWithGatewayDetachedWorkContinuation(
         () =>
@@ -288,6 +276,7 @@ export async function handoffSessionTool(
                   destination.release();
                 }
               } catch (error) {
+                workError = error;
                 result = {
                   ok: false,
                   error: formatErrorMessage(error),
@@ -296,7 +285,6 @@ export async function handoffSessionTool(
                     : {}),
                 };
               }
-              // A resumed turn must never wait behind its own source transition.
               handoffSettled.resolve(undefined);
               if (params.fenceSuccessors) {
                 const released = await waitForReplyRunSuccessorAdmission(caller.sessionKey, null, {
@@ -322,9 +310,9 @@ export async function handoffSessionTool(
                 params.name +
                 " result: " +
                 params.formatResult(result) +
-                "\nContinue the original task in this conversation. Do not repeat a completed operation.";
+                "\nContinue the original task in this conversation. Do not repeat a completed operation." +
+                "\nIf your earlier message in this conversation already told the person this outcome, reply NO_REPLY. If not, tell them the result. Always report a refusal or failure.";
               const completedToolCall = params.completedToolCall?.(result);
-              // Retain the admitted Gateway, but let resume select the replacement plugin registry.
               const receipt = await enqueue(
                 eventText,
                 withExecRequestOwners(
@@ -337,6 +325,7 @@ export async function handoffSessionTool(
                     expectedTarget: target,
                     ...(resumeRoute ? { deliveryContext: resumeRoute } : {}),
                     assertCurrent: retained.assertCurrent,
+                    replyExpectation: "optional",
                     abortSignal: signal,
                   },
                   params.requestOwners,
@@ -347,8 +336,6 @@ export async function handoffSessionTool(
                 throw new Error(accepted.error);
               }
               const outcome = await receipt.settled;
-              // Once execution starts, the ordinary turn owns its failure.
-              // It is no longer an undelivered tool result.
               if (outcome.status === "failed" && !outcome.executionStarted) {
                 throw new Error(outcome.error ?? "Tool result resume failed");
               }
@@ -359,22 +346,21 @@ export async function handoffSessionTool(
         .catch(async (error: unknown) => {
           const reason = formatErrorMessage(error);
           log.error(params.name + " handoff failed: " + reason);
-          // An undelivered result must not leave the conversation silent.
           const { appendAssistantMessageToSessionTranscript } =
             await import("../../config/sessions/transcript.js");
           const notice = await appendAssistantMessageToSessionTranscript({
             agentId: caller.agentId,
             sessionKey: caller.sessionKey,
             storePath,
-            // The captured conversation only: a same-ID reset rotates the lifecycle revision.
             expectedSessionId: params.sessionId,
             expectedLifecycleRevision: target.lifecycleRevision ?? null,
             idempotencyKey: contextKey + ":undelivered",
             text:
+              params.formatUndeliveredNotice?.(result, workError) ??
               `${params.name} could not continue this conversation automatically: ${reason}. ` +
-              (result
-                ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
-                : "Send a message to retry."),
+                (result
+                  ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
+                  : "Send a message to retry."),
           }).catch((noticeError: unknown) => ({
             ok: false,
             reason: formatErrorMessage(noticeError),
@@ -390,7 +376,6 @@ export async function handoffSessionTool(
           retained.release();
         }),
     );
-    // The shared async-result receipt is also the yield owner's continuation evidence.
     return handoffResult;
   } catch (error) {
     handoffSettled.resolve(undefined);

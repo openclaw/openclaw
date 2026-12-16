@@ -1,8 +1,3 @@
-/**
- * Channel inbound event context builder.
- *
- * Converts route, sender, command, media, and supplemental facts into finalized message context.
- */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   commandTurnKindToSource,
@@ -106,7 +101,6 @@ export type BuildChannelInboundEventContextParams = {
   finalize?: FinalizeInboundContextFn;
   finalizeOptions?: FinalizeInboundContextOptions;
   extra?: Record<string, unknown>;
-  /** Exact host-resolved ingress result, or an explicit unsupported adapter marker. */
   channelIngress?:
     | ResolvedChannelMessageIngress
     | readonly ResolvedChannelMessageIngress[]
@@ -211,7 +205,6 @@ export function filterChannelInboundSupplementalContext(params: {
   };
 }
 
-/** Resolves whether a supplemental-context sender passes the active group policy. */
 export function resolveInboundSupplementalSenderAllowed<TAllowFrom>(params: {
   isGroup: boolean;
   groupPolicy: string;
@@ -329,8 +322,6 @@ export function finalizeChannelInboundContext<T extends Record<string, unknown>>
       entries.push(...supplementalEntries);
     }
 
-    // User-controlled group prompt metadata must stay out of GroupSystemPrompt.
-    // Keeping it with untrusted context preserves its user-role boundary.
     const groupPrompt = normalizeUntrustedGroupPrompt(supplemental?.untrustedGroupSystemPrompt);
     if (groupPrompt) {
       entries.push({
@@ -416,7 +407,6 @@ const buildHostChannelInboundEventContextValue = createHostChannelInboundEventCo
   buildChannelInboundEventContextValue,
 );
 
-/** Core-only ownerless boundary for explicit unsupported or unknown evidence. */
 export function buildHostChannelInboundEventContext(
   params: BuildChannelInboundEventContextAsyncParams,
 ): Promise<BuiltChannelInboundEventContext>;
@@ -470,6 +460,7 @@ function buildChannelInboundEventContextValue(
     GroupSpace: params.conversation.spaceId,
     SenderName: params.sender.name ?? params.sender.displayLabel,
     SenderId: params.sender.id,
+    SenderAliases: params.sender.aliases,
     SenderUsername: params.sender.username,
     SenderTag: params.sender.tag,
     SenderIsBot: params.sender.isBot,
@@ -496,8 +487,6 @@ function buildChannelInboundEventContextValue(
     OriginatingTo: params.reply.originatingTo ?? params.reply.to,
     ...(params.reply.deliveryTarget ? { ReplyDeliveryTo: params.reply.deliveryTarget } : {}),
     ThreadParentId: params.reply.threadParentId ?? params.conversation.parentId,
-    // This builder is the post-admission boundary for channel events. Preserve
-    // that fact so interceptors cannot bypass sender, route, or pairing gates.
     InboundAccessAuthorized: true,
     ConversationRouteContextObserved: params.conversation.routePeer ? true : undefined,
     ...params.extra,

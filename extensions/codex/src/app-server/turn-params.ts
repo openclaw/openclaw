@@ -1,7 +1,6 @@
 import {
   buildTemporalContextText,
   buildHarnessVisibleReplyGuidance,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asOptionalRecord,
@@ -9,17 +8,20 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveCodexCyberAccessProgram } from "./access-program.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { codexSandboxPolicyForTurn, type CodexAppServerRuntimeOptions } from "./config.js";
 import {
   neutralizeCodexExplicitMentionSigils,
   type CodexProjectedImageGroup,
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
-import type {
-  CodexSandboxPolicy,
-  CodexTurnEnvironmentParams,
-  CodexTurnStartParams,
-  CodexUserInput,
+import type { CodexDynamicToolBridge } from "./dynamic-tools.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  type CodexSandboxPolicy,
+  type CodexTurnEnvironmentParams,
+  type CodexTurnStartParams,
+  type CodexUserInput,
 } from "./protocol.js";
 import {
   readCodexSupportedReasoningEfforts,
@@ -39,7 +41,7 @@ type CodexCurrentSender = {
   username?: string;
 };
 
-function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentSender | undefined {
+function readCodexCurrentSender(params: CodexRunAttemptParams): CodexCurrentSender | undefined {
   const metadata = asOptionalRecord(
     asOptionalRecord(params.userTurnTranscriptRecorder?.message)?.["__openclaw"],
   );
@@ -60,11 +62,9 @@ function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentS
 }
 
 export function buildCodexHistoryProvenancePrefix(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
 ): string | undefined {
   const sender = readCodexCurrentSender(params);
-  // A label is not identity. Native thread history must only attach provenance
-  // when OpenClaw supplied a stable sender id, matching generic compaction.
   return sender?.id
     ? neutralizeCodexExplicitMentionSigils(
         `[OpenClaw conversation info: sender=${JSON.stringify(sender)}]\n`,
@@ -73,7 +73,7 @@ export function buildCodexHistoryProvenancePrefix(
 }
 
 export async function buildTurnStartParams(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: {
     threadId: string;
     cwd: string;
@@ -90,6 +90,7 @@ export async function buildTurnStartParams(
     clearInheritedServiceTier?: boolean;
     sessionStatusAvailable?: boolean;
     messageToolAvailable?: boolean;
+    taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
     historyProvenancePrefix?: string;
   },
@@ -105,24 +106,21 @@ export async function buildTurnStartParams(
         agentDir: params.agentDir,
         config: params.config,
       });
-  const collaborationMode = modelSelection
-    ? buildTurnCollaborationMode(params, {
-        model: modelSelection.model,
-      })
-    : undefined;
+  const collaborationMode =
+    modelSelection && params.thinkLevel !== undefined
+      ? buildTurnCollaborationMode(params, {
+          model: modelSelection.model,
+        })
+      : undefined;
   if (collaborationMode && options.parentLocalEgress) {
-    // Catalog collaboration stays native; parent-local context exists only at inference egress.
     collaborationMode.settings.developer_instructions = null;
   }
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
-  // Codex emits only changed values and cannot retract omitted fragments from model history.
-  // Always send configured-or-host context so warm threads see rollover and removed overrides.
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
     }),
-    // Codex emits changed context only. Unknown must replace a disconnected Mac's hint.
     openclaw_active_computer: {
       kind: "application",
       value:
@@ -145,10 +143,16 @@ export async function buildTurnStartParams(
           requireExplicitMessageTarget: options.requireExplicitMessageTarget,
           messageToolFinalByDefault: params.messageToolFinalByDefault,
         }),
+        ...flattenCodexDynamicToolFunctions(options.taskSuggestionTools?.specs)
+          .filter(({ name }) => name === "suggest_task" || name === "dismiss_task")
+          .map(({ name }) =>
+            options.taskSuggestionTools?.callableTools.some((tool) => tool.name === name)
+              ? `${name}: available.`
+              : `${name}: unavailable. Do not call it, even if listed.`,
+          ),
       ].join("\n"),
     },
   };
-  // Untrusted context exposes authenticated attribution without promoting human-controlled labels.
   if (currentSender) {
     additionalContext.openclaw_current_sender = {
       kind: "untrusted",
@@ -160,9 +164,6 @@ export async function buildTurnStartParams(
     threadId: options.threadId,
     ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
-    // codex-rs/app-server-protocol/src/protocol/v2/turn.rs:292-324 at 91d6f48992ad defines
-    // UserInput::Skill; skills/src/selection.rs:60-92 blocks those names from duplicate text
-    // selection while leaving unmatched Codex-native-only names scannable.
     input: [
       ...buildCodexUserInput(
         options.promptText ?? params.prompt,
@@ -194,8 +195,6 @@ export async function buildTurnStartParams(
     ...(modelSelection
       ? { model: modelSelection.model, personality: CODEX_NATIVE_PERSONALITY_NONE }
       : {}),
-    // Codex distinguishes an omitted native default from explicitly clearing
-    // an OpenClaw-owned priority override left on this exact warm session.
     ...(options.appServer.serviceTier !== undefined
       ? { serviceTier: options.appServer.serviceTier }
       : options.clearInheritedServiceTier
@@ -216,13 +215,14 @@ export async function buildTurnStartParams(
 }
 
 export function buildCodexTemporalAdditionalContext(
-  params: Pick<EmbeddedRunAttemptParams, "config">,
+  params: Pick<CodexRunAttemptParams, "config" | "userTurnTranscriptRecorder">,
   options: { sessionStatusAvailable: boolean },
 ): NonNullable<CodexTurnStartParams["additionalContext"]> {
   return {
     openclaw_temporal_context: {
       kind: "application",
       value: buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
         sessionStatusAvailable: options.sessionStatusAvailable,
       }),
@@ -233,7 +233,7 @@ export function buildCodexTemporalAdditionalContext(
 type CodexTurnCollaborationMode = NonNullable<CodexTurnStartParams["collaborationMode"]>;
 
 export function buildTurnCollaborationMode(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: {
     model?: string;
   } = {},
@@ -243,19 +243,19 @@ export function buildTurnCollaborationMode(
     mode: "default",
     settings: {
       model,
-      reasoning_effort: resolveCodexAppServerReasoningEffort({
-        thinkLevel: params.thinkLevel,
-        modelId: model,
-        supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
-      }),
+      reasoning_effort:
+        resolveCodexAppServerReasoningEffort({
+          thinkLevel: params.thinkLevel,
+          modelId: model,
+          supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
+        }) ?? null,
       developer_instructions: params.trigger === "cron" ? CRON_COLLABORATION_INSTRUCTIONS : null,
     },
   };
 }
 
-/** Stable shared context rides the cached thread carrier; only the personal overlay stays parent-local. */
 export function buildCodexParentLocalInstructions(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   personalPersonaInstructions?: string,
 ): string | null {
   if (params.trigger === "cron") {

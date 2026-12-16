@@ -1,5 +1,3 @@
-import { once } from "node:events";
-import { createServer as createRealServer } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withEnvAsync } from "./env.js";
 
@@ -7,8 +5,20 @@ const host = vi.hoisted(() => ({
   platform: vi.fn(() => "linux"),
   range: "32768\t60999\n",
   reads: vi.fn((): string => host.range),
+  windowsRange: "Start Port : 49152\r\nNumber of Ports : 16384\r\n",
+  windowsReads: vi.fn((): string => host.windowsRange),
   rejectPort: vi.fn<(...args: [number]) => string | undefined>(() => undefined),
+  probes: new Map<number, { closed: boolean }>(),
 }));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFileSync: (...args: Parameters<typeof actual.execFileSync>) =>
+      args[0] === "netsh.exe" ? host.windowsReads() : actual.execFileSync(...args),
+  };
+});
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
@@ -23,6 +33,15 @@ vi.mock("node:net", async (importOriginal) => {
         if (code) {
           queueMicrotask(() => server.emit("error", Object.assign(new Error(code), { code })));
           return server;
+        }
+        if (typeof port === "number") {
+          server.once("listening", () => {
+            const probe = { closed: false };
+            host.probes.set(port, probe);
+            server.once("close", () => {
+              probe.closed = true;
+            });
+          });
         }
         return listen(...listenArgs);
       });
@@ -48,7 +67,6 @@ vi.mock("node:fs", async (importOriginal) => {
 const poolKey = Symbol.for("openclaw.testPortPool");
 let savedPool: PropertyDescriptor | undefined;
 
-const listeners: ReturnType<typeof createRealServer>[] = [];
 let ports: typeof import("./ports.js");
 const defaultOffsets = [0, 1, 2, 3, 4];
 const fallbackOffsets = [0, 1, 2, 4];
@@ -73,31 +91,22 @@ function expectBlock(port: number, offsets: number[], outside?: Bounds, inside?:
   }
 }
 
-async function bindPort(port: number) {
-  const server = createRealServer();
-  listeners.push(server);
-  await once(server.listen(port, "127.0.0.1"), "listening");
-}
-
 beforeEach(async () => {
   vi.resetModules();
   host.platform.mockReturnValue("linux");
   host.range = "32768\t60999\n";
+  host.windowsRange = "Start Port : 49152\r\nNumber of Ports : 16384\r\n";
+  host.windowsReads.mockReset().mockImplementation(() => host.windowsRange);
   host.rejectPort.mockReset();
   savedPool = Object.getOwnPropertyDescriptor(globalThis, poolKey);
   Reflect.deleteProperty(globalThis, poolKey);
   ports = await import("./ports.js");
 });
 
-afterEach(async () => {
+afterEach(() => {
   Reflect.deleteProperty(globalThis, poolKey);
   if (savedPool) {
     Object.defineProperty(globalThis, poolKey, savedPool);
-  }
-  for (const server of listeners.splice(0)) {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
   }
 });
 
@@ -114,22 +123,68 @@ it.each([
     first ??= port;
     return denial >= 0 && port === first + denial ? "EACCES" : undefined;
   });
-  for (let worker = 0; worker < (os === "linux" ? 64 : 2); worker++) {
+  for (let worker = 0; worker < (os === "darwin" ? 2 : 64); worker++) {
+    host.probes.clear();
     const port = await withEnvAsync({ VITEST_WORKER_ID: String(worker) }, () =>
       allocate(defaultOffsets, fallback),
     );
     expectBlock(
       port,
       defaultOffsets,
-      os === "linux" ? [20000, 65000] : undefined,
-      os === "linux" ? [1024, 65535] : [30000, 64999],
+      os === "linux" ? [20000, 65000] : os === "win32" ? [49152, 65535] : undefined,
+      os === "darwin" ? [30000, 64999] : [1024, 65535],
     );
-    if (worker < 2) {
-      for (const offset of defaultOffsets) {
-        await bindPort(port + offset);
-      }
+    for (const offset of defaultOffsets) {
+      expect(host.probes.get(port + offset), `probe for port ${port + offset}`).toEqual({
+        closed: true,
+      });
     }
   }
+});
+
+it("uses the configured Windows range for primary and fallback blocks", async () => {
+  host.platform.mockReturnValue("win32");
+  host.windowsRange = "Start : 45000\r\nCount : 5000\r\n";
+  let occupiedStart: number | undefined;
+  host.rejectPort.mockImplementation((port) => {
+    occupiedStart ??= port;
+    return port === 0 || (port >= occupiedStart && port < occupiedStart + 1000)
+      ? "EADDRINUSE"
+      : undefined;
+  });
+  const port = await allocate();
+  expectBlock(port, defaultOffsets, [45000, 49999]);
+  expectBlock(port, defaultOffsets, [occupiedStart!, occupiedStart! + 999]);
+  expect(host.windowsReads).toHaveBeenCalledOnce();
+  expect(host.rejectPort).not.toHaveBeenCalledWith(0);
+});
+
+it.each([
+  [20000, 45536],
+  [30001, 35535],
+])("uses nonprivileged ports below Windows dynamic range %s + %s", async (start, count) => {
+  host.platform.mockReturnValue("win32");
+  host.windowsRange = `Start : ${start}\r\nCount : ${count}\r\n`;
+  expectBlock(await allocate(), defaultOffsets, [start, 65535], [1024, start - 1]);
+});
+
+it.each(["Start : 49152\r\nCount : 0", "Start : 65000\r\nCount : 1000", "invalid"])(
+  "rejects invalid Windows range %s before probing",
+  async (range) => {
+    host.platform.mockReturnValue("win32");
+    host.windowsRange = range;
+    await expect(allocate()).rejects.toThrow("invalid Windows ephemeral TCP port range");
+    expect(host.rejectPort).not.toHaveBeenCalled();
+  },
+);
+
+it("reports unavailable Windows range inspection before probing", async () => {
+  host.platform.mockReturnValue("win32");
+  host.windowsReads.mockImplementationOnce(() => {
+    throw new Error("range inspection unavailable");
+  });
+  await expect(allocate()).rejects.toThrow("failed to read Windows ephemeral TCP port range");
+  expect(host.rejectPort).not.toHaveBeenCalled();
 });
 
 it("excludes HTTP-blocked base and derived ports", async () => {
@@ -186,7 +241,6 @@ it.each([
 it("skips HTTP-blocked ports before Linux permission fallback", async () => {
   host.range = "1 1711";
   host.rejectPort.mockReturnValue("EPERM");
-  // Select the first safe shard so +7 first hits Fetch-blocked port 1719.
   await withEnvAsync({ VITEST_WORKER_ID: String(64 - (process.pid % 64)) }, async () => {
     const port = await allocate([0, 7], true);
     expect(port).toBe(1728);

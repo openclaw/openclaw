@@ -33,7 +33,6 @@ function readLegacyRecord(json: string | null) {
   try {
     return asOptionalRecord(JSON.parse(json));
   } catch {
-    // Unrelated malformed widget data stays with its existing repair owner.
     return undefined;
   }
 }
@@ -74,7 +73,6 @@ function createRetiredWidgetPreview(row: ReturnType<typeof listLegacyWidgets>[nu
 </details></article>`;
 }
 
-/** The agent databases holding widgets the retirement rewrites, read-only. */
 function inspectLegacyWidgetTargets(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const warnings: string[] = [];
   const targets = listExistingAgentDatabaseTargets(cfg, env);
@@ -95,7 +93,6 @@ function inspectLegacyWidgetTargets(cfg: OpenClawConfig, env: NodeJS.ProcessEnv)
   return { targets, pending, warnings };
 }
 
-/** Read-only: whether {@link retireDoctorA2uiWidgets} would rewrite a widget. */
 export function checkDoctorA2uiWidgetsPending(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -104,7 +101,6 @@ export function checkDoctorA2uiWidgetsPending(params: {
   return pending.length > 0 ? "work" : warnings.length > 0 ? "undecidable" : "none";
 }
 
-/** Retire A2UI and preserve other removed renderers as inert HTML before canonical board reads. */
 export async function retireDoctorA2uiWidgets(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -129,7 +125,6 @@ export async function retireDoctorA2uiWidgets(params: {
     pendingDatabasePaths: pending.map((target) => target.sqlitePath),
     databasePaths: targets.map((target) => target.sqlitePath),
     check: params.integrityCheck,
-    // A same-version Doctor backup can predate newly created widgets.
     repair: { key: `retire-a2ui-widgets:${randomUUID()}` },
   });
   result.changes.push(...backup.changes);

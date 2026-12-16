@@ -1,16 +1,5 @@
 /// <reference lib="es2024.arraybuffer" />
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prometheus-cardinality-measure.ts
- *   --output .local/cardinality/base.json [--compare .local/cardinality/base.json.prom]
- * Run the same script on both revisions, alternating order. The observed October 23
- * family counts use synthetic labels/values; worker requests go through the real
- * recorder. This is an owner benchmark, not a Gateway or production traffic replay.
- * Defaults: 10k warmup requests, 100k timed requests, 2k warm renders, separate allocation passes.
- * Require fewer rows/bytes and compare unprofiled CPU. --compare verifies every
- * preserved row byte-for-byte, excluding only the two removed finite-bucket sets.
- * --recorder <file> selects a saved recorder revision with resolvable imports;
- * keep the store/formatter unchanged when isolating a recorder-only change.
- */
+
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -73,7 +62,6 @@ for (const row of [...shape.histograms, ...shape.scalars]) {
     continue;
   }
   assert(Object.hasOwn(PROMETHEUS_FAMILY_LIMITS, row.name));
-  // This committed fixture names only registered exporter families.
   const name = row.name as PrometheusMetricName;
   for (let index = 0; index < row.labelSets; index++) {
     const labels = { kind: `kind-${index % 8}`, worker_slot: String(index) };
@@ -92,7 +80,6 @@ for (const row of [...shape.histograms, ...shape.scalars]) {
     }
   }
 }
-// The recorder adds the 23rd queue-depth label and all 141 request/queue labels.
 for (let index = 0; index < 22; index++) {
   store.gauge("openclaw_worker_queue_depth", "Synthetic queue depth", { kind: `kind-${index}` }, 0);
 }
@@ -138,7 +125,6 @@ for (const line of scrape.split("\n")) {
 }
 function render() {
   const body = store.render();
-  // Match successful HTTP response ownership without waiting for external GC.
   body.buffer.transfer(0);
 }
 function cpuPass(operations: number, action: (index: number) => void) {
@@ -189,7 +175,6 @@ const observationCpu = cpuPass(100_000, observe);
 render();
 const renderCpu = cpuPass(2000, render);
 const observationAllocation = await allocationPass(10_000, observe);
-// Refresh changed rows before measuring the same warm-render path.
 render();
 const renderAllocation = await allocationPass(500, render);
 const report = {

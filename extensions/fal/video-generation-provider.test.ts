@@ -20,6 +20,8 @@ const queueSubmission = {
 const videoUrl = "https://fal.run/files/video.mp4";
 const rawVideoUrl = "https://fal.run/files/raw-output.mp4";
 const referenceModel = "bytedance/seedance-2.0/fast/reference-to-video";
+const heygenImageError =
+  "HeyGen Video Agent does not support reference images. Remove the image or choose a video model that supports images.";
 const mediaCap = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
 const references = (kind: string, count: number) =>
   Array.from({ length: count }, (_, index) => ({ url: `https://example.com/${kind}-${index}` }));
@@ -55,7 +57,7 @@ function runtimeWithProvider(provider: ReturnType<typeof buildFalVideoGeneration
 
 describe("fal video generation provider", () => {
   it.each(["fal-ai/minimax/video-01-live", "fal-ai/heygen/v2/video-agent"])(
-    "lists only prompt controls for %s while preserving explicit image dispatch",
+    "lists prompt controls and honors reference-image support for %s",
     async (model) => {
       const provider = buildFalVideoGenerationProvider();
       expect(provider.catalogByModel?.[model]?.capabilities).toEqual({
@@ -70,18 +72,36 @@ describe("fal video generation provider", () => {
 
       mockCompletedFalVideoJob();
       const image = "https://example.com/frame.png";
-      await generateRuntimeVideo(
+      const generation = generateRuntimeVideo(
         {
           cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
+          modelOverride: `fal/${model}`,
           prompt: "Animate this",
           inputImages: [{ url: image }],
         },
         runtimeWithProvider(provider),
       );
+      if (model === "fal-ai/heygen/v2/video-agent") {
+        await expect(generation).rejects.toMatchObject({ message: heygenImageError });
+        expect(fetchGuardMock).not.toHaveBeenCalled();
+        return;
+      }
+      await generation;
       expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
       expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
     },
   );
+
+  it("rejects HeyGen reference images before direct provider submission", async () => {
+    mockCompletedFalVideoJob();
+    await expect(
+      generateVideo({
+        model: "fal-ai/heygen/v2/video-agent",
+        inputImages: [{ url: "https://example.com/frame.png" }],
+      }),
+    ).rejects.toMatchObject({ message: heygenImageError });
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
 
   it("rejects a duration that rounds to zero before submission", async () => {
     mockFalProviderRuntime();

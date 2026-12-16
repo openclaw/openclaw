@@ -72,6 +72,8 @@ import {
 
 const CODEX_HOST_INSPECTION_SUBCOMMANDS = new Set([
   "account",
+  "computer-use",
+  "computeruse",
   "mcp",
   "sessions",
   "skills",
@@ -146,7 +148,6 @@ export async function handleCodexSubcommand(
     }
     const pluginConfig = readCodexPluginConfig(options.pluginConfig);
     if (normalized === "plugins") {
-      // Hosted refresh is account-wide; it does not mutate plugin configuration.
       if (rest[0]?.toLowerCase() === "refresh") {
         if (rest.length !== 1) {
           return {

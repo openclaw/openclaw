@@ -1,4 +1,3 @@
-// Config admission coverage with bounded public consumer checks where no external service is needed.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -235,7 +234,6 @@ process.stdout.write(JSON.stringify({ protocolVersion: 1, decision, reason: 'Syn
         }
         throw error;
       }
-      // Only complete appended records count; an in-progress final write is not a corrupt trace.
       return text
         .slice(0, text.lastIndexOf("\n") + 1)
         .split("\n")
@@ -276,7 +274,6 @@ process.stdout.write(JSON.stringify({ protocolVersion: 1, decision, reason: 'Syn
         );
       }
     }
-    // The final enabled turn witnesses the shared append FIFO after the disabled turn.
     const rows = await traceRows();
     for (const run of runs) {
       assert.equal(
@@ -330,7 +327,6 @@ process.stdout.write(JSON.stringify({ protocolVersion: 1, decision, reason: 'Syn
       deliver: false,
       idempotencyKey: randomUUID(),
     });
-    // Command replies are persisted asynchronously; the authored prompt is never evidence.
     return await waitForHotReloadFact("ACP install command reply", async () => {
       const history = await rpc<{
         messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }>;
@@ -358,7 +354,6 @@ process.stdout.write(JSON.stringify({ protocolVersion: 1, decision, reason: 'Syn
     update: { checkOnStart: false, auto: { enabled: false } },
     telemetry: { enabled: false },
   } as const;
-  // Keep these guards in every candidate/restore while testing metadata. No update or ping is requested.
   await patch(quiet);
   const cases: AdmissionCase[] = [
     {

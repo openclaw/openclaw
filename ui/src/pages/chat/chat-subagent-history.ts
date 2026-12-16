@@ -14,7 +14,6 @@ import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 type Position = { index: number; canonical: ReturnType<typeof readTranscriptDisplayPosition> };
 const names = createTranscriptMemo<ReadonlyMap<string, string>>();
 
-/** Derive names from loaded, earlier launch receipts without manufacturing roster rows. */
 export function indexRecordedSubagentStopNames(messages: readonly unknown[]) {
   return names(messages, [], () => {
     const items = buildMessageItems([...messages]);

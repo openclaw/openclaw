@@ -7,28 +7,35 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as logger from "../../logger.js";
-import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { buildPluginToolMetadataKey, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
-import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
+import { markCodeModeControlTool } from "../code-mode-control-tools.js";
+import { runUntilCompleted } from "../code-mode.test-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
 import * as builtInModelProfiles from "../model-profiles/built-in.js";
+import { createParticipationTestAuthority } from "../participation-ceiling.test-support.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { TOOL_CALL_RAW_TOOL_NAME, createToolSearchTools } from "../tool-search.js";
-import { prepareAgentToolSurfacePresentation } from "../tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { createAgentsWaitTool } from "../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../tools/sessions-spawn-tool.js";
-import { createAgentHarnessPromptToolPolicy } from "./prompt-tool-policy.js";
+import {
+  collectPluginToolRoutes,
+  createAgentHarnessPromptToolPolicy,
+} from "./prompt-tool-policy.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./tool-surface-bridge.js";
+import { createPreparedAgentHarnessToolSurfaceRuntime } from "./tool-surface-runtime.js";
 
 type RuntimeOptions = Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0];
 const runtimes: ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore>[] = [];
@@ -95,7 +102,72 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("certifies plugin reads only from the concrete direct or dispatchable binding", () => {
+  const tool = createStubTool("read_claim");
+  const key = buildPluginToolMetadataKey("fixture", tool.name);
+  const policy = (definitions: (typeof tool)[]) => collectPluginToolRoutes(definitions).get(key);
+  expect(policy([tool])).toBeUndefined();
+  setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+  expect(policy([tool])).toBe("direct");
+  expect(policy([tool, createStubTool(tool.name)])).toBeUndefined();
+  const dispatcher = createStubTool("dispatch_action");
+  const catalog = [
+    {
+      id: "openclaw:fixture:read_claim",
+      name: tool.name,
+      source: "openclaw" as const,
+      sourceName: "fixture",
+      description: tool.description,
+      tool,
+    },
+  ];
+  expect(collectPluginToolRoutes([dispatcher], catalog).get(key)).toBeUndefined();
+  expect(
+    collectPluginToolRoutes([bindGatewayToolPolicyControl(dispatcher)], catalog).get(key),
+  ).toBe("dispatch");
+  const executor = markCodeModeControlTool(createStubTool("exec"));
+  const client = {
+    ...catalog[0]!,
+    source: "client" as const,
+    id: "client:Read_Claim",
+    name: "Read_Claim",
+    tool: createStubTool("Read_Claim"),
+  };
+  expect(collectPluginToolRoutes([executor], [...catalog, client]).get(key)).toEqual({
+    callableName: "read_claim",
+  });
+  setPluginToolMeta(tool, { pluginId: "fixture", optional: false, ownerUnverified: true });
+  expect(collectPluginToolRoutes([dispatcher], catalog).get(key)).toBeUndefined();
+});
+
 describe("createAgentHarnessToolSurfaceRuntime", () => {
+  it("gates discovery controls compaction adds for a participant outside its ceiling", async () => {
+    const runtime = createAgentHarnessToolSurfaceRuntimeCore(
+      {
+        config: createCanonicalAgentConfigFixture({
+          tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
+        }).config,
+        modelToolsEnabled: true,
+      },
+      createParticipationTestAuthority({
+        kind: "send",
+        profileId: "participant",
+        sessionKey: "agent:main:shared",
+        tools: ["read"],
+      }),
+    );
+    runtimes.push(runtime);
+    const surface = runtime.compactTools(tools(["read", "fixture_target"]));
+    const toolDescribe = expectDefined(
+      surface.tools.find((tool) => tool.name === "tool_describe"),
+      "listed tool_describe",
+    );
+    expect((await toolDescribe.execute("describe", { id: "read" })).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: "tool_describe" },
+    });
+  });
+
   it.each(["direct", "catalog"] as const)(
     "keeps refused %s definitions out of the callable guidance",
     (mode) => {
@@ -156,7 +228,6 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       });
       const applied = policy.apply();
       expect(warn).not.toHaveBeenCalled();
-      // Reachability diagnostics and guidance do not alter stable offered definitions.
       expect(applied.tools.map((tool) => tool.name)).toEqual(
         surface.tools.map((tool) => tool.name),
       );
@@ -252,7 +323,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
         expect(policy.toolSchemaDirectoryPrompt).toContain(
           mode === "directory" && supportsDeferredToolCalls
             ? "Call a unique name directly"
-            : "not directly callable: call dispatch_action",
+            : "Call dispatch_action",
         );
       }
       expect(config.tools?.toolSearch).toEqual(configuredSearch);
@@ -357,6 +428,61 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     expect(limitedResult.details).toHaveLength(2);
   });
 
+  it("uses the same Code Mode search limits for local and placed execution", async () => {
+    const base = builtInModelProfiles.resolveBuiltInModelProfile({
+      runtime: "embedded",
+      task: "chat",
+    });
+    const defaults = { enabled: true, timeoutMs: 13579, searchDefaultLimit: 1, maxSearchLimit: 2 };
+    const modelProfile = { ...base, codeMode: { defaults, origins: {} } };
+    const params = { config: {}, runtimePlan: { modelProfile } };
+    const local = rawRuntime(params);
+    const worker = createPreparedAgentHarnessToolSurfaceRuntime({
+      presentation: structuredClone(preparePresentation(params)),
+      modelToolsEnabled: true,
+    });
+    runtimes.push(worker);
+    defaults.timeoutMs = 999;
+    defaults.searchDefaultLimit = 3;
+    for (const runtime of [local, worker]) {
+      const surface = runtime.compactTools(
+        tools(["fixture_alpha", "fixture_beta", "fixture_gamma"]),
+      );
+      const execTool = getTool(surface.tools, "exec");
+      expect(execTool.description).toContain("13579 ms");
+      const result = await runUntilCompleted({
+        execTool,
+        waitTool: getTool(surface.tools, "wait"),
+        code: `return [(await catalog.search("fixture")).length,
+                       (await catalog.search("fixture", { limit: 10 })).length];`,
+      });
+      expect(result).toMatchObject({ status: "completed", value: [1, 2] });
+    }
+  });
+
+  it("rejects invalid Code Mode limits in a prepared model profile", () => {
+    const base = builtInModelProfiles.resolveBuiltInModelProfile({
+      runtime: "embedded",
+      task: "chat",
+    });
+    const modelProfile = { ...base, codeMode: { defaults: { timeoutMs: 0 }, origins: {} } };
+    expect(() => preparePresentation({ runtimePlan: { modelProfile } })).toThrow();
+  });
+
+  it("clamps transported Code Mode limits before constructing the controls", () => {
+    const presentation = preparePresentation({ config: { tools: { codeMode: true } } });
+    presentation.codeMode.timeoutMs = 1;
+    presentation.codeMode.maxPendingToolCalls = 99999;
+    presentation.codeMode.maxSearchLimit = 99999;
+    const runtime = rawRuntime({ presentation });
+    expect(runtime.plan.codeModeConfig).toMatchObject({
+      timeoutMs: 100,
+      maxPendingToolCalls: 128,
+      maxSearchLimit: 50,
+    });
+    expect(presentation.codeMode.timeoutMs).toBe(1);
+  });
+
   it("keeps a transported Tool Search presentation within the protocol cap", () => {
     const presentation = preparePresentation({ config: { tools: { codeMode: false } } });
     const incoming = {
@@ -392,7 +518,11 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       const params = { config, model, modelProvider: "test", modelId: "model" };
       const presentation = preparePresentation(params);
       const local = rawRuntime(params);
-      const worker = rawRuntime({ presentation: structuredClone(presentation) });
+      const worker = createPreparedAgentHarnessToolSurfaceRuntime({
+        presentation: structuredClone(presentation),
+        modelToolsEnabled: true,
+      });
+      runtimes.push(worker);
       const buildTools = () => {
         const read = createStubTool("fixture_read");
         read.execute = async () => ({

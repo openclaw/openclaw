@@ -1,4 +1,3 @@
-/** Tests node-host system.run policy, approval, allowlist, and execution behavior. */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -91,10 +90,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   }
 
   beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     previousOpenClawHome = process.env.OPENCLAW_HOME;
     process.env.OPENCLAW_HOME = sharedOpenClawHome;
     approvalsStore.testing.reset();
-    // Cases isolate the canonical policy row, not shared-state schema bootstrap.
     deleteExecApprovalsConfigRow(openOpenClawStateDatabase().db);
     clearRuntimeConfigSnapshot();
   });
@@ -719,8 +719,6 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       }));
       const loginCommand = `${shell} -lc "echo auto-review-startup-proof"`;
       const command = ["/bin/sh", "-lc", loginCommand];
-      // The real plan builder already rejects this wrapper. Exercise the
-      // node trust boundary against a hostile, otherwise well-formed plan.
       const approvalPlan = {
         argv: command,
         cwd: tmp,
@@ -981,7 +979,6 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         },
       });
 
-      // The commit checked node policy once; a later revoke applies to the next command.
       expect(stdout).toBe("approved.txt\n");
       expect(invokeResult(invoke.sendInvokeResult).ok).toBe(true);
       expect(
@@ -1199,6 +1196,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         details: ["SHELLOPTS", "PS4"],
       },
       {
+        label: "blocked argv assignment behind a bare dash separator",
+        command: ["/usr/bin/env", "-", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
+      },
+      {
+        label: "blocked argv assignment behind a dashdash separator",
+        command: ["/usr/bin/env", "--", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
+      },
+      {
         label: "invalid override key",
         env: { "BAD-KEY": "x" },
         message: "SYSTEM_RUN_DENIED: environment override rejected",
@@ -1402,6 +1411,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     );
     expect(invoke.runCommand).toHaveBeenCalledTimes(1);
     expectOk(invoke.sendInvokeResult);
+  });
+
+  it("refuses permanent approval but still runs a one-time approval when the host disables grants", async () => {
+    approvalsStore.saveExecApprovals(
+      policy("allowlist", "on-miss", "deny", { main: { allowAlways: false } }),
+    );
+    const permanent = await runLocal({ approvalDecision: "allow-always", approved: true });
+    expectError(permanent.sendInvokeResult, "allow-always is disabled by host policy");
+    expect(permanent.runCommand).not.toHaveBeenCalled();
+
+    const once = await runLocal({ approvalDecision: "allow-once", approved: true });
+    expectOk(once.sendInvokeResult);
+    expect(once.runCommand).toHaveBeenCalledTimes(1);
+    expect(loadExecApprovals().agents?.main?.allowlist ?? []).toEqual([]);
   });
 
   it("does not commit allow-always state when local screen recording is unavailable", async () => {

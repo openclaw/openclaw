@@ -56,7 +56,6 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 import { createScheduledMessageReadModel } from "./helpers/scheduled-message-read-model.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
-// Attached devices are outside these scheduled message journeys.
 vi.mock("../src/agents/node-exec-availability.js", () => ({
   loadNodeExecAvailability: async () => ({ cacheKey: "no-nodes", isAvailable: () => false }),
 }));
@@ -119,13 +118,14 @@ const scenarios: Scenario[] = [
   ["claude-cli", "channel-edit", "native"],
 ];
 
-// Uses the maintained control/JSONL child protocol from anthropic/cli-process.test.ts.
-// Only the model's decisions and Discord responses are synthetic. This child reads
-// the real CLI-generated MCP config and credentials; it creates no authority.
 const PROTOCOL_CHILD = String.raw`
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+if (process.argv.length === 3 && (process.argv[2] === "--version" || process.argv[2] === "-v")) {
+  process.stdout.write("2.1.299 (Claude Code)\n");
+  process.exit(0);
+}
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const argument = (name) => process.argv[process.argv.indexOf(name) + 1];
 const configPath = argument("--mcp-config");
@@ -162,15 +162,17 @@ const callTool = async (name, args) => {
   const response = once(input, "line");
   send({ type: "control_request", request_id: id, request: {
     subtype: "hook_callback", callback_id: preToolUse, tool_use_id: "tool-" + sequence,
-    input: { hook_event_name: "PreToolUse", tool_name: "mcp__openclaw__" + name, tool_input: args },
+    input: { hook_event_name: "PreToolUse", cwd: process.cwd(), tool_name: "mcp__openclaw__" + name, tool_input: args },
   } });
   const [line] = await response;
   const frame = JSON.parse(line);
+  const hook = frame.response?.response?.hookSpecificOutput;
   if (frame.type !== "control_response" || frame.response?.request_id !== id ||
-      frame.response.subtype !== "success" || frame.response.response?.continue !== true) {
+      frame.response.subtype !== "success" || hook?.hookEventName !== "PreToolUse" ||
+      hook.permissionDecision === "deny" || !hook.updatedInput) {
     throw new Error("Claude PreToolUse did not allow the MCP tool call.");
   }
-  return rpc("tools/call", { name, arguments: args });
+  return rpc("tools/call", { name, arguments: hook.updatedInput });
 };
 input.on("line", (line) => {
   const message = JSON.parse(line);
@@ -233,7 +235,6 @@ describe("scheduled message actions", () => {
 
   async function runScenario(...[runtime, action, creator, disableBeforeResponse]: Scenario) {
     const nativeCreator = creator === "native";
-    // Local creator turns use the default account identity, independent of provider defaults.
     const creatorAccountId = nativeCreator ? "work" : "default";
     const creatorSessionKey = nativeCreator
       ? buildAgentPeerSessionKey({
@@ -314,13 +315,12 @@ describe("scheduled message actions", () => {
     const heldPatch = disableBeforeResponse
       ? { entered: createDeferred(), release: createDeferred() }
       : undefined;
-    // Job cancellation may terminate the child before it can persist the MCP reply.
     const mcpHandlerSpy = disableBeforeResponse
       ? vi.spyOn(mcpHttpHandlers, "handleMcpJsonRpc")
       : undefined;
     const providerErrors: unknown[] = [];
     const providerWork = new Set<Promise<void>>();
-    let requesterPermissions = 16n; // Discord MANAGE_CHANNELS.
+    let requesterPermissions = 16n;
     const readObservedMcpResponse = async (method: "tools/list" | "tools/call") => {
       const spy = expectDefined(mcpHandlerSpy, "MCP handler observer for a disabled job");
       const index = spy.mock.calls.findIndex(
@@ -339,8 +339,6 @@ describe("scheduled message actions", () => {
       async () => {
         await mkdir(workspaceDir, { recursive: true });
         await writeFile(childPath, `#!${process.execPath}\n${PROTOCOL_CHILD}`, { mode: 0o700 });
-        // Minimal mode suppresses initial channel startup; the skip flags would also
-        // remove channel credentials from the published runtime config.
         for (const [key, value] of Object.entries({
           OPENCLAW_STATE_DIR: stateDir,
           OPENCLAW_CONFIG_PATH: configPath,
@@ -359,7 +357,6 @@ describe("scheduled message actions", () => {
         }
         const gatewayPortClaim = await acquireGatewayE2ePortBlock();
         const gatewayPort = gatewayPortClaim.port;
-        // Released here until Gateway startup owns the claim.
         let unstartedGatewayPortClaim: typeof gatewayPortClaim | undefined = gatewayPortClaim;
         cleanup.push(() => unstartedGatewayPortClaim?.release());
         const gatewayToken = "synthetic-scheduled-read-gateway-token";
@@ -396,7 +393,6 @@ describe("scheduled message actions", () => {
             if (req.method === "POST" && url.pathname === "/scheduled-clock-gap") {
               expect(runtime).toBe("claude-cli");
               const realNow = Date.now.bind(Date);
-              // The real CLI has its grant; model a pause beyond its former timeout-plus-grace TTL.
               vi.spyOn(Date, "now").mockImplementation(() => realNow() + 120_000);
               res.writeHead(200).end();
               return;
@@ -428,7 +424,6 @@ describe("scheduled message actions", () => {
                 }
               }
               if (nativeCreator) {
-                // Each edit must use B's current permissions, independent of attribution A.
                 requesterPermissions = 0n;
               }
               respondJson(res, { ...channelInfo, topic: expectedTopic });
@@ -535,7 +530,6 @@ describe("scheduled message actions", () => {
             order: { [inferenceProvider]: [inferenceProfileId] },
           },
           tools: {
-            // The scripted provider asserts the direct message schema and scheduled authority.
             toolSearch: false,
             allow: creator !== "trusted" ? ["message", "automations"] : ["message"],
           },
@@ -546,7 +540,6 @@ describe("scheduled message actions", () => {
           channels: {
             discord: {
               enabled: true,
-              // Advancing the grant clock must not start an unrelated Discord transport.
               healthMonitor: { enabled: false },
               ...(nativeCreator
                 ? {
@@ -577,7 +570,6 @@ describe("scheduled message actions", () => {
         };
         await writeFile(configPath, JSON.stringify(cfg));
         setRuntimeConfigSnapshot(cfg, cfg);
-        // Seed both routes so CLI jobs prove they do not borrow a host inference account.
         await persistAuthProfileBatch({
           profiles: [
             {
@@ -681,7 +673,6 @@ describe("scheduled message actions", () => {
         } satisfies CronJobCreate;
         let created: { id: string };
         if (nativeCreator) {
-          // Native requester authority comes from host ingress, not plain sender fields.
           const host = createHostIngressFixture("discord", runtimeConfig);
           cleanup.push(() => host.retire());
           const message = ingressMessage("discord", creatorSessionKey, nativeRequesterId, {
@@ -765,15 +756,7 @@ describe("scheduled message actions", () => {
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === created.id),
           "persisted scheduled job",
         );
-        if (runtime === "openclaw") {
-          expect(job.inferenceBinding).toMatchObject({
-            version: 1,
-            provider: inferenceProvider,
-            profileId: inferenceProfileId,
-          });
-        } else {
-          expect(job.inferenceBinding).toBeUndefined();
-        }
+        expect(job).not.toHaveProperty("inferenceBinding");
         if (nativeCreator) {
           expect(job).toMatchObject({
             owner: accountOwner,
@@ -928,7 +911,6 @@ describe("scheduled message actions", () => {
         }
         expect(providerErrors).toEqual([]);
       },
-      // Release provider responses before Gateway shutdown waits for pending writes.
       () => heldPatch?.release.resolve(),
       () => runQaGatewayFixture(async () => {}, ...cleanup.toReversed()),
       () => vi.restoreAllMocks(),

@@ -23,7 +23,6 @@ export function expectCliResult(result: CliResult, code = 0): unknown {
 }
 type Request = ReturnType<typeof parseMinimalGatewayRequestFrame> & { id: string };
 type Hello = NonNullable<Parameters<typeof buildMinimalGatewayHelloOkPayload>[0]>;
-// Cached device credentials must not also claim shared auth and suppress human identity.
 type ExpectedGatewayAuth =
   | { token: string; deviceToken?: never }
   | { token?: never; deviceToken: string };
@@ -243,7 +242,6 @@ export async function startGatewayStabilityRpcServer(
     },
     "0.0.0.0",
   );
-  // A private non-loopback target keeps shared-secret auth from bypassing device identity.
   const host = pickMatchingExternalInterfaceAddress(os.networkInterfaces(), {
     family: "IPv4",
     matches: (candidate) =>

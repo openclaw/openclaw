@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -99,6 +101,56 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe("launcher stop before readiness", () => {
+  it("names the open startup phases and failing readiness, then stops", async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "--eval",
+        `const stale = await import(${JSON.stringify(new URL("./stale-install.ts", import.meta.url).href)});
+         const { withDiagnosticPhase } = await import(${JSON.stringify(new URL("../logging/diagnostic-phase.ts", import.meta.url).href)});
+         stale.registerGatewayInstallationReplacementHandler(() => {});
+         const read = () => ({ ready: false, coreReady: false, failing: ["startup-sidecars"], uptimeMs: 1 });
+         await stale.captureGatewayInstallationTrial(Object.assign(read, { prepare: async () => ({ publish: read }) }));
+         void withDiagnosticPhase("gateway.request-runtime", () =>
+           withDiagnosticPhase("sessions.materialize", () => new Promise(() => setInterval(() => {}, 1000))),
+         );
+         process.send("waiting");`,
+      ],
+      {
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
+          ),
+          NODE_OPTIONS: "",
+          OPENCLAW_LAUNCHER_IPC: "1",
+        },
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+      },
+    );
+    let stderr = "";
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const exited = once(child, "exit");
+    try {
+      expect((await once(child, "message"))[0]).toBe("waiting");
+      child.send({ type: "openclaw.stop" });
+      expect(await exited, stderr).toEqual([null, "SIGTERM"]);
+      expect(stderr).toMatch(
+        /\[gateway\] startup phase: sessions\.materialize starting total=[\d.]+ms; stopped before ready; failing: startup-sidecars; open phases: gateway\.request-runtime > sessions\.materialize/,
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    }
+  }, 15_000);
+});
+
 describe("running installation replacement", () => {
   it("detects replacement while a history write is pending and retries after rejection", async () => {
     const handoff = registerReplacement();
@@ -165,7 +217,6 @@ describe("running installation replacement", () => {
     const counts: Record<string, number> = {};
     const restore: Array<() => void> = [];
     try {
-      // Linux exposes unsupported methods such as lchmodSync as undefined.
       for (const key of Object.keys(syncFs).filter(
         (name) => name.endsWith("Sync") && typeof Reflect.get(syncFs, name) === "function",
       )) {
@@ -294,7 +345,6 @@ describe("running installation replacement", () => {
   });
 
   it("leaves a replaced installation to the update run that holds it", async () => {
-    // The handoff worker resolves the same coordination store from TMPDIR.
     vi.stubEnv("TMPDIR", directories.make("openclaw-update-lease-"));
     const [{ createManagedHandoffLeaseStore }, { resolveUpdateInstallRoot }] = await Promise.all([
       import("../infra/update-managed-service-handoff-lease.js"),
@@ -307,7 +357,7 @@ describe("running installation replacement", () => {
     }
     const handoff = registerReplacement();
     await writeIdentity();
-    await owner.checkGatewayInstallationReplacement();
+    expect(await owner.checkGatewayInstallationReplacement()).toBe(true);
     expectPending(handoff);
     expect(store.release(run.lease)).toBe(true);
     await owner.checkGatewayInstallationReplacement();

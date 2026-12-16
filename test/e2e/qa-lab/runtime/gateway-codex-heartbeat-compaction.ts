@@ -389,12 +389,10 @@ async function runCase(params: {
             ...config.agents,
             defaults: {
               ...config.agents?.defaults,
-              // Keep Activity recaps off the controlled compaction provider.
               utilityModel: "",
               heartbeat: { every: "24h", session: sessionName, target: "last" },
               compaction: {
                 ...config.agents?.defaults?.compaction,
-                mode: "default",
                 maxActiveTranscriptBytes: "150kb",
                 memoryFlush: { enabled: false },
               },
@@ -712,7 +710,6 @@ async function runCase(params: {
         evidence.restartedGatewayPid = gateway.pid;
         assert.notEqual(gateway.pid, gatewayPid, "Gateway restart reused the killed process");
 
-        // Gateway readiness precedes the scheduler's repair of the killed occurrence.
         evidence.restartHeartbeatRecovery = await waitForInterruptedHeartbeatRecovery(
           runtime,
           gateway,
@@ -827,7 +824,6 @@ async function runCase(params: {
         "Native synchronization request count did not match ownership policy",
       );
       if (mode === "heartbeat-upgraded-native-failure") {
-        // The fixture logs its rejection before writing the RPC reply consumed by this heartbeat.
         const nativeReplies = matchingAppServerReplies(requestsAtTerminal, nativeCompactRequestId);
         assert.equal(nativeReplies.length, 1, "Codex app-server emitted duplicate native replies");
         const [rejection] = nativeReplies;

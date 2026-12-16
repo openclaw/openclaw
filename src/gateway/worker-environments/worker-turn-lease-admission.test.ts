@@ -16,23 +16,53 @@ const identity = {
 describe("provider lease admission before a fresh turn claim", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
-  async function fixture(inspect: WorkerProvider["inspect"], destroy = vi.fn(async () => {})) {
-    const environmentId = "lease-admission-environment";
-    await support.seedAttachedIdentity(environmentId, identity.sessionId);
-    const environment = support.testState.store.get(environmentId)!;
+  async function fixture(
+    inspect: WorkerProvider["inspect"],
+    destroy = vi.fn(async () => {}),
+    node = false,
+  ) {
     const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
+    const provision = vi.fn(async () => {
+      if (node) {
+        return { leaseId: "lease-1", node: { deviceId: "node-1" }, sharedHost: false };
+      }
+      throw new Error("unexpected replacement allocation");
+    });
+    const service = support.createService(
+      support.createProvider({
+        supportedExecutionModes: ["worker-turn", "remote-exec"],
+        inspect,
+        destroy,
+        provision,
+      }),
+      {
+        placementStore: createWorkerSessionPlacementGate(placements),
+        ensureNodeWorkerBundle: async () => support.BOOTSTRAP_RECEIPT,
+      },
+    );
+    let environmentId = "lease-admission-environment";
+    if (node) {
+      const created = await service.createWithRequest({
+        profileId: "development",
+        idempotencyKey: "lease-admission-node",
+        executionMode: "worker-turn",
+      });
+      environmentId = created.environmentId;
+      await service.attachSession({
+        environmentId,
+        ownerEpoch: created.ownerEpoch,
+        sessionId: identity.sessionId,
+      });
+    } else {
+      await support.seedAttachedIdentity(environmentId, identity.sessionId);
+    }
+    const environment = support.testState.store.get(environmentId)!;
     const placement = await advancePlacementFixtureToActive(
       placements,
       support.testState.stateDb,
-      { ...identity, executionMode: "remote-exec" },
+      { ...identity, executionMode: node ? "worker-turn" : "remote-exec" },
       { environmentId, ownerEpoch: environment.ownerEpoch, seedEnvironment: false },
     );
-    const provision = vi.fn(async () => {
-      throw new Error("unexpected replacement allocation");
-    });
-    const service = support.createService(support.createProvider({ inspect, destroy, provision }), {
-      placementStore: createWorkerSessionPlacementGate(placements),
-    });
     const claim = (signal?: AbortSignal, assertCurrent?: () => void) =>
       claimWorkerTurn({
         placements,
@@ -56,6 +86,82 @@ describe("provider lease admission before a fresh turn claim", () => {
       provision,
     };
   }
+
+  it("admits the first turn on an attested node without waiting for provider inspection", async () => {
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const inspect = vi.fn<WorkerProvider["inspect"]>(async () => {
+      entered.resolve();
+      await release.promise;
+      return { status: "active", sharedHost: false };
+    });
+    const f = await fixture(inspect, undefined, true);
+    const pending = f.claim();
+    try {
+      const result = await Promise.race([
+        pending,
+        entered.promise.then(() => "waiting for provider inspection"),
+      ]);
+      expect(result).toMatchObject({
+        turnClaim: { runId: "fresh-input", owner: { environmentId: f.environmentId } },
+      });
+      expect(f.placements.get(identity.sessionId)?.turnClaim?.runId).toBe("fresh-input");
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      const admitted = await pending;
+      if (admitted) {
+        await f.placements.releaseTurnIfOwned(admitted.turnClaim);
+      }
+    }
+  });
+
+  it("admits an attested node's turn while maintenance inspection is pending", async () => {
+    const entered = createDeferredCore<AbortSignal | undefined>();
+    const release = createDeferredCore();
+    const inspect = vi.fn<WorkerProvider["inspect"]>(async ({ signal }) => {
+      entered.resolve(signal);
+      await release.promise;
+      return { status: "active", sharedHost: false };
+    });
+    const f = await fixture(inspect, undefined, true);
+    const reconciliation = f.service.reconcileEnvironment(f.environmentId);
+    const signal = await entered.promise;
+    try {
+      const admitted = await f.claim();
+      expect(admitted?.turnClaim.runId).toBe("fresh-input");
+      expect(signal?.aborted).toBe(false);
+      expect(inspect).toHaveBeenCalledOnce();
+      await f.placements.releaseTurnIfOwned(admitted!.turnClaim);
+    } finally {
+      release.resolve();
+      await reconciliation;
+    }
+  });
+
+  it("gives an unattested lease an actionable refusal when inspection exceeds its budget", async () => {
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const f = await fixture(async () => {
+      entered.resolve();
+      await release.promise;
+      return { status: "active" };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const pending = f.claim();
+    const rejected = expect(pending).rejects.toThrow("retry when provider connectivity returns");
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      await rejected;
+      f.expectUnclaimed();
+      expect(f.service.get(f.environmentId)?.lastError).toContain("15s budget");
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      await pending.catch(() => undefined);
+    }
+  });
 
   it.each(["active", "dormant", "unavailable", "unknown", "destroyed"] as const)(
     "admits only a recognized lease and preserves the %s disposition",

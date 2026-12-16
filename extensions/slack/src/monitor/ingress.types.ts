@@ -4,9 +4,9 @@ export type SlackIngressTurnLifecycle = Omit<
   ChannelIngressMonitorLifecycle,
   "onAdoptionFinalizing" | "abortSignal"
 > & {
-  /** Durable ingress cancellation; without one the message owner keeps its own. */
   abortSignal?: AbortSignal;
-  onSessionRouted?: (sessionKey: string) => Promise<void>;
-  /** A logical duplicate awaits its existing owner before session routing. */
+  onSessionRouted?: (sessionKey: string, onWaiting?: () => void) => Promise<void>;
+  onDebounceBuffered?: () => { laneKey: string; lifecycle: ChannelIngressMonitorLifecycle };
+  debouncePredecessor?: Promise<boolean>;
   onDispatchWaiting?: () => void;
 };

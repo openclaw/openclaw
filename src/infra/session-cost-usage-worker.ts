@@ -1,31 +1,46 @@
+import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
-import { isSessionArchiveDecodeError } from "../config/sessions/archive-compression.js";
+import {
+  isSessionArchiveDecodeError,
+  resolveSessionArchiveReadPathPrefix,
+} from "../config/sessions/archive-compression.js";
 import {
   formatSqliteSessionFileMarker,
+  parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { encodeOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
+import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
-  readSessionCostUsageRollupRowsInDatabase,
+  readSessionCostUsageRollupPageInDatabase,
   readSessionCostUsageRollupBodyInDatabase,
   type SessionCostUsageRollupRow,
+  type UsageCostRollupPageScope,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
+import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
+import {
+  readUsageLatencyInDatabase,
+  type UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
+  readBehindSessionUsageSourcesPageInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
   type SessionUsageRowsWrite,
@@ -53,7 +68,6 @@ import {
 import { projectUsageCostQuartersInWorker } from "./session-cost-usage-worker-overview.js";
 import {
   carryUsageCostRollupToFile,
-  collectSupersededArchiveRows,
   isCarriedArchiveCurrent,
   createSupersededArchiveKeyResolver,
   loadUsageCostRollupEntry,
@@ -63,6 +77,7 @@ import {
   createUsageCostWorkerPriceResolver,
   createUsageCostTranscriptReader,
   scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
 } from "./session-cost-usage-worker-refresh.js";
 import { projectUsageCostSessionsInWorker } from "./session-cost-usage-worker-report.js";
 import type {
@@ -82,12 +97,23 @@ type ReadDatabase = <T>(
   read: () => T | Promise<T>,
 ) => Promise<T>;
 
+function usageHeapBudgetExceeded(): boolean {
+  const { used_heap_size, heap_size_limit } = getHeapStatistics();
+  return used_heap_size > Math.min(256 * 1024 * 1024, heap_size_limit / 2);
+}
+
 export async function executeUsageCostWorker(
   input: UsageCostWorkerInput,
   channel: WorkerTaskChannel,
   control: WorkerTaskControl,
   readDatabase: ReadDatabase,
 ): Promise<UsageCostWorkerResult> {
+  const checkProgress = () => {
+    control.throwIfCancelled();
+    if (usageHeapBudgetExceeded()) {
+      throw new UsageMemoryLimitError();
+    }
+  };
   const { location, operation } = input;
   const { env } = location;
   channel.consumeInput();
@@ -119,6 +145,17 @@ export async function executeUsageCostWorker(
     const database = target(agentId, storePath);
     return control.runNativeSection(() => readDatabase(database, read));
   };
+  if (operation.kind === "logs" || operation.kind === "timeseries") {
+    const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
+    return readUsageDetailInWorker({
+      operation,
+      target,
+      readDatabase,
+      env,
+      control,
+      resolveCosts: createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs), 4096),
+    });
+  }
   const { yieldRead, readRows, settleReadPacing } = createUsageCostTranscriptReader({
     target,
     readStore,
@@ -129,20 +166,25 @@ export async function executeUsageCostWorker(
   });
   const refreshInputs =
     operation.kind === "refresh" ? usageRefreshInputs(location.databasePath) : undefined;
-  const { access, readFacts, readFreshness } = createUsageCostCollectionAccess({
+  const { access, readFacts, readFreshness, readLiveForks } = createUsageCostCollectionAccess({
     input,
     target,
     readStore,
     yieldRead,
-    readCheckpoint: (marker) => {
+    readCheckpoint: async (marker) => {
       if (operation.kind !== "refresh") {
         return undefined;
       }
       const database = target(marker.agentId, marker.storePath);
-      const checkpoint = byPath.get(
+      const row = await readMetadata(
         formatSqliteSessionFileMarker({ ...marker, storePath: database.path }),
-      )?.envelope?.checkpoint;
-      return checkpoint?.kind === "sqlite" ? checkpoint : undefined;
+      );
+      const checkpoint = row && decodeEnvelope(row)?.checkpoint;
+      if (checkpoint?.kind === "sqlite") {
+        const { eventCount, maxSeq, size, mtimeMs, generation } = checkpoint;
+        return { eventCount, maxSeq, size, mtimeMs, generation };
+      }
+      return undefined;
     },
   });
   if (operation.kind === "inventory") {
@@ -162,63 +204,29 @@ export async function executeUsageCostWorker(
     };
   }
 
-  // Resolve keys before synchronously capturing the report's bounded cache inputs.
   const sessionPaths =
     operation.kind === "sessions"
       ? await resolveUsageCostTranscriptPaths(
           operation.sessions.map((session) => session.sessionFile),
           access,
         )
-      : operation.kind === "refresh" && operation.sessionFiles
-        ? await resolveUsageCostTranscriptPaths(operation.sessionFiles, access)
-        : undefined;
-  const selectedPaths = sessionPaths?.filter((file) => file !== undefined);
+      : undefined;
   const cacheDatabase = input.databases.find(
     (entry) => entry.path === location.databasePath && entry.agentId === location.agentId,
   );
   if (!cacheDatabase) {
     throw new Error("Usage cache database is not owned by this worker operation");
   }
-  const readCache = <T>(read: (db: EngineConnection) => T, missing: T): T => {
+  const readCache = <T>(
+    read: (db: EngineConnection) => T,
+    missing: T,
+    database = cacheDatabase,
+  ): T => {
     const result = withOpenClawAgentDatabaseReadOnly(({ db }) => read(db), {
-      ...cacheDatabase,
+      ...database,
       env,
     });
     return result.found ? result.value : missing;
-  };
-  const readMetadata = async (allRows = false): Promise<SessionCostUsageRollupRow[]> => {
-    const paths = allRows ? undefined : selectedPaths;
-    const receipt = refreshInputs?.rollupReceipt();
-    const cached =
-      paths?.flatMap((filePath) => {
-        const value = refreshInputs?.readRollup(filePath, receipt);
-        return value ? [value.row] : [];
-      }) ?? [];
-    const cachedKeys = new Set(cached.map((row) => row.key));
-    const missing = paths?.filter((filePath) => !cachedKeys.has(filePath));
-    if (missing?.length === 0) {
-      return cached;
-    }
-    return control.runNativeSection(() =>
-      readDatabase(cacheDatabase, () => {
-        try {
-          const result = withOpenClawAgentDatabaseReadOnly(
-            (opened) => readSessionCostUsageRollupRowsInDatabase(opened.db, missing),
-            { ...cacheDatabase, env },
-          );
-          const rows = result.found ? result.value : [];
-          for (const row of rows) {
-            refreshInputs?.retainRollup(receipt, { row });
-          }
-          return [...cached, ...rows];
-        } catch (error) {
-          if (!isTransientSqliteError(error)) {
-            throw error;
-          }
-          return [];
-        }
-      }),
-    );
   };
   const readPartitionedBody = async (row: SessionCostUsageRollupRow) => {
     const receipt = refreshInputs?.rollupReceipt();
@@ -248,6 +256,53 @@ export async function executeUsageCostWorker(
     }
     return body;
   };
+  const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
+  const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
+  const readCacheOrEmpty = <T>(
+    read: (db: EngineConnection) => T,
+    empty: () => T,
+    database = cacheDatabase,
+  ): Promise<T> =>
+    control.runNativeSection(() =>
+      readDatabase(database, () => {
+        try {
+          return readCache(read, empty(), database);
+        } catch (error) {
+          if (!isTransientSqliteError(error)) {
+            throw error;
+          }
+          return empty();
+        }
+      }),
+    );
+  const isCacheStore = (marker: SqliteSessionFileMarker) => {
+    const database = target(marker.agentId, marker.storePath);
+    return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+  };
+  if (operation.kind === "latency") {
+    return readCacheOrEmpty(
+      (db) => readUsageLatencyInDatabase(db, operation),
+      (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
+      target(location.agentId, location.storePath),
+    );
+  }
+  if (operation.kind === "overview-sql") {
+    const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
+    return readUsageOverviewSqlInWorker({
+      operation,
+      agentId: location.agentId,
+      listFiles: () =>
+        listUsageCountedTranscriptFiles(location.agentId, {
+          ...access,
+          storePath: location.storePath,
+          minMtimeMs: operation.startMs,
+        }),
+      sessionFileOf: (sessionId) =>
+        formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
+      readCache: readCacheOrEmpty,
+      isCacheStore,
+    });
+  }
   const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
     loadUsageCostRollupEntry(row, envelope, {
       pricingFingerprint: operation.pricingFingerprint,
@@ -260,22 +315,6 @@ export async function executeUsageCostWorker(
         ),
     });
 
-  const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
-  const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
-  // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
-  const readCacheOrEmpty = <T>(read: (db: EngineConnection) => T, empty: () => T): Promise<T> =>
-    control.runNativeSection(() =>
-      readDatabase(cacheDatabase, () => {
-        try {
-          return readCache(read, empty());
-        } catch (error) {
-          if (!isTransientSqliteError(error)) {
-            throw error;
-          }
-          return empty();
-        }
-      }),
-    );
   if (operation.kind === "summary" || operation.kind === "overview") {
     return projectUsageCostQuartersInWorker({
       operation,
@@ -288,6 +327,7 @@ export async function executeUsageCostWorker(
           })
         ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
       readFreshness,
+      isCacheStore,
       readCache: readCacheOrEmpty,
       scan: {
         pricingFingerprint: operation.pricingFingerprint,
@@ -295,7 +335,7 @@ export async function executeUsageCostWorker(
         readGeneration,
         readRows,
       },
-      throwIfCancelled: control.throwIfCancelled,
+      throwIfCancelled: checkProgress,
     });
   }
   if (operation.kind === "sessions") {
@@ -311,28 +351,47 @@ export async function executeUsageCostWorker(
         readGeneration,
         readRows,
       },
-      throwIfCancelled: control.throwIfCancelled,
+      throwIfCancelled: checkProgress,
     });
   }
 
-  const rows = await readMetadata();
-  const byPath = new Map(
-    rows.map((row) => [
-      row.key,
-      {
-        row,
-        envelope: decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint),
-      },
-    ]),
-  );
+  const readPage = (scope: UsageCostRollupPageScope) =>
+    readCacheOrEmpty(
+      (db) => readSessionCostUsageRollupPageInDatabase(db, scope),
+      () => ({ rows: [], nextKey: undefined }),
+    );
+  async function* metadataPages(scope: UsageCostRollupPageScope) {
+    let after: string | undefined;
+    do {
+      checkProgress();
+      const page = await readPage({ ...scope, after });
+      yield page.rows;
+      after = page.nextKey;
+    } while (after !== undefined);
+  }
+  async function readMetadata(key: string) {
+    checkProgress();
+    const receipt = refreshInputs?.rollupReceipt();
+    const cached = refreshInputs?.readRollup(key, receipt);
+    if (cached) {
+      return cached.row;
+    }
+    const {
+      rows: [row],
+    } = await readPage({ key });
+    if (row) {
+      refreshInputs?.retainRollup(receipt, { row });
+    }
+    return row;
+  }
+  const decodeEnvelope = (row: SessionCostUsageRollupRow) =>
+    decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint);
   const selectedFiles = operation.sessionFiles
     ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
     : [];
 
+  const disappearedDuringScan: string[] = [];
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
-  if (requestedFiles.length !== (operation.sessionFiles?.length ?? 0)) {
-    throw new WorkerTaskError("Chat history for the requested usage is unavailable", "unavailable");
-  }
   const sources = operation.sessionFiles
     ? []
     : await listUsageCountedTranscriptSources(location.agentId, {
@@ -343,24 +402,34 @@ export async function executeUsageCostWorker(
   const sourcesByPath = new Map(
     sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
-  // Read upgrade gaps before selecting expensive inputs; old live sources still own cache rows.
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty<
-    readonly [Set<string>, Map<string, number> | undefined]
-  >(
-    (db) => [
-      listUsageCostQuarterGapsInDatabase(db, gapIds),
-      readSessionUsageSourceUpdatesInDatabase(db, gapIds),
-    ],
-    () => [new Set<string>(), undefined],
+  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty(
+    (db) =>
+      [
+        listUsageCostQuarterGapsInDatabase(db, gapIds),
+        readSessionUsageSourceUpdatesInDatabase(db, gapIds),
+      ] as const,
+    () => [new Set<string>(), undefined] as const,
   );
-  // Rollups whose report rows belong to another update (upgrade or an older build's rewrite).
-  const gapIdSet = gapIds && new Set(gapIds);
-  if (sourceUpdates) {
-    for (const row of rows) {
-      if ((!gapIdSet || gapIdSet.has(row.key)) && sourceUpdates.get(row.key) !== row.updatedAt) {
-        quarterGaps.add(row.key);
+  const behindRebuild = new Set<string>();
+  if (!operation.sessionFiles) {
+    let after: number | undefined = 0;
+    while (after !== undefined) {
+      control.throwIfCancelled();
+      const cursor: number = after;
+      const page: ReturnType<typeof readBehindSessionUsageSourcesPageInDatabase> =
+        await readCacheOrEmpty<ReturnType<typeof readBehindSessionUsageSourcesPageInDatabase>>(
+          (db) => readBehindSessionUsageSourcesPageInDatabase(db, cursor, 50),
+          () => ({ rebuild: [], tails: [] }),
+        );
+      for (const key of page.rebuild) {
+        behindRebuild.add(key);
+        quarterGaps.add(key);
       }
+      if (page.tails.length > 0) {
+        await host("write-quarters", { quarters: [], usage: page.tails });
+      }
+      after = page.next;
     }
   }
   const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
@@ -371,27 +440,107 @@ export async function executeUsageCostWorker(
       ? Math.floor(operation.maxFiles)
       : undefined;
   const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
-  const selectedSources = [...sourcesByPath].filter(([filePath, source]) => {
-    if (quarterGaps.has(filePath)) {
-      return true;
+  const currentSqlite = new Set<string>();
+  if (sourcesByPath.size > 0) {
+    for await (const rows of metadataPages({
+      include: ({ key, updatedAt }) => {
+        const source = sourcesByPath.get(key);
+        if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
+          quarterGaps.add(key);
+        }
+        return (
+          source?.kind === "sqlite" &&
+          !quarterGaps.has(key) &&
+          !rebuildByPath.has(key) &&
+          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
+        );
+      },
+    })) {
+      for (const row of rows) {
+        const source = sourcesByPath.get(row.key)!;
+        const envelope = decodeEnvelope(row);
+        const checkpoint = envelope?.checkpoint;
+        if (
+          source.kind === "sqlite" &&
+          checkpoint?.kind === "sqlite" &&
+          matchesUsageCostSqliteMutation(checkpoint, source) &&
+          envelope?.projection &&
+          row.bodyBytes === envelope.body.storedBytes
+        ) {
+          currentSqlite.add(row.key);
+        }
+      }
     }
-    if (minMtimeMs !== undefined && source.mtimeMs < minMtimeMs) {
-      return false;
-    }
-    // Discovery already read these mutation facts and validated the rollup envelope.
-    // A fresh window neither consumes a batch slot nor needs a continuation.
-    const cached = byPath.get(filePath);
-    const checkpoint = cached?.envelope?.checkpoint;
-    return !(
-      source.kind === "sqlite" &&
-      checkpoint?.kind === "sqlite" &&
-      matchesUsageCostSqliteMutation(checkpoint, source) &&
-      cached?.envelope?.projection &&
-      cached.row.bodyBytes === cached.envelope.body.storedBytes &&
-      !rebuildByPath.has(filePath)
+  }
+  const forkRecount =
+    operation.sessionFiles && !operation.forkRecount
+      ? undefined
+      : await listForksToRecount(operation.forkRecount, !operation.sessionFiles);
+  async function listForksToRecount(
+    outstanding: readonly string[] | undefined,
+    listSources: boolean,
+  ): Promise<Set<string> | undefined> {
+    const complete = await readCacheOrEmpty<boolean | undefined>(
+      readForkRecountCompleteInDatabase,
+      () => undefined,
     );
-  });
+    if (complete === true || (complete === undefined && !outstanding)) {
+      return undefined;
+    }
+    if (complete === undefined || !listSources) {
+      return new Set(outstanding);
+    }
+    const candidates = new Map<string, SqliteSessionFileMarker>();
+    for (const key of [...(outstanding ?? []), ...sourcesByPath.keys()]) {
+      const kind = sourcesByPath.get(key)?.kind;
+      const marker =
+        kind === undefined || kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
+      if (marker) {
+        candidates.set(key, marker);
+      }
+    }
+    const live = await readLiveForks([...candidates.values()], true);
+    return new Set([...candidates.keys()].filter((_key, index) => live[index]));
+  }
+  const lagging = new Set(
+    [...sourcesByPath].flatMap(([key, source]) =>
+      behindRebuild.has(key) ||
+      (source.kind === "sqlite" && sourceUpdates !== undefined && !sourceUpdates.has(key))
+        ? [key]
+        : [],
+    ),
+  );
+  const selectedSources = [...sourcesByPath]
+    .filter(
+      ([key, source]) =>
+        forkRecount?.has(key) ||
+        quarterGaps.has(key) ||
+        (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
+    )
+    .toSorted(
+      ([left], [right]) =>
+        Number(forkRecount?.has(right) ?? false) - Number(forkRecount?.has(left) ?? false) ||
+        Number(lagging.has(right)) - Number(lagging.has(left)),
+    );
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
+  if (forkRecount && operation.forkRecount) {
+    const batch = operation.sessionFiles
+      ? requestedFiles.map((file) => file.filePath)
+      : selectedSources.map(([key]) => key);
+    const carried = batch.flatMap((key) => {
+      const marker = forkRecount.has(key) ? parseSqliteSessionFileMarker(key) : undefined;
+      return marker ? [{ key, marker }] : [];
+    });
+    const live = await readLiveForks(
+      carried.map(({ marker }) => marker),
+      false,
+    );
+    carried.forEach(({ key }, index) => {
+      if (!live[index]) {
+        forkRecount.delete(key);
+      }
+    });
+  }
   const files = operation.sessionFiles
     ? requestedFiles
     : await readUsageCostTranscriptSourceStats(
@@ -400,8 +549,6 @@ export async function executeUsageCostWorker(
       );
   const filesByPath = new Map(files.map((file) => [file.filePath, file]));
   const livePaths = new Set(sourcesByPath.keys());
-  // Selected sources can disappear or change archive identity during expansion.
-  // Reconcile before pruning; unexpected read errors have already aborted without writes.
   for (const [filePath] of selectedSources) {
     livePaths.delete(filePath);
   }
@@ -412,7 +559,11 @@ export async function executeUsageCostWorker(
     ...files,
     ...deferredSources.map(([filePath, source]) => ({ ...source, filePath })),
   ]);
-  const supersededArchiveRows: Array<{ row: SessionCostUsageRollupRow; current: string }> = [];
+  const unreadable = new Map<string, unknown>();
+  const retainedArchiveKeys = new Set<string>();
+  const missingArchiveRollups = new Map<string, string>();
+  const remaining: typeof files = [];
+  let changed = false;
   const pruner = createUsageCostRollupPruner((batch) =>
     host(
       "prune-rows",
@@ -420,67 +571,41 @@ export async function executeUsageCostWorker(
       batch.map((row) => row.value.buffer),
     ),
   );
-  let pruned = false;
+  const prune = async (scope: UsageCostRollupPageScope) => {
+    for await (const rows of metadataPages(scope)) {
+      for (const row of rows) {
+        await pruner.prune(row);
+        changed = true;
+      }
+    }
+  };
+  let hasSupersededArchives = false;
   if (!operation.sessionFiles) {
-    for (const row of rows) {
-      if (livePaths.has(row.key)) {
-        continue;
-      }
-      const current = supersededArchiveKey(row.key);
-      if (current) {
-        supersededArchiveRows.push({ row, current });
-        continue;
-      }
-      await pruner.prune(row);
-      pruned = true;
-    }
+    await prune({
+      include: ({ key }) => {
+        if (livePaths.has(key)) {
+          return false;
+        }
+        if (supersededArchiveKey(key)) {
+          hasSupersededArchives = true;
+          return false;
+        }
+        return true;
+      },
+    });
     await pruner.flush();
-  } else if (
-    files.some((file) => file.filePath !== file.sourcePath && !byPath.has(file.filePath))
-  ) {
-    // A targeted archive with a new identity needs its prior row to carry if decoding fails.
-    supersededArchiveRows.push(
-      ...collectSupersededArchiveRows(await readMetadata(true), supersededArchiveKey, byPath),
-    );
   }
-  const unreadable = new Map<string, unknown>();
-  // Undecodable archives with no usage to carry keep their superseded rows.
-  const retainedArchiveKeys = new Set<string>();
-  const stale = [];
-  for (const file of filesByPath.values()) {
-    const old = minMtimeMs !== undefined && file.mtimeMs < minMtimeMs;
-    const gap = quarterGaps.has(file.filePath);
-    if (old && !gap) {
-      continue;
-    }
-    const cached = byPath.get(file.filePath);
-    const row = cached?.row;
-    const envelope = cached?.envelope;
-    const invalid = rebuildByPath.get(file.filePath);
-    const rebuild =
-      row &&
-      ((invalid?.valueJson === row.valueJson && invalid.updatedAt === row.updatedAt) ||
-        (row.bodyBytes !== undefined && envelope?.body.storedBytes !== row.bodyBytes));
-    const checkpoint = envelope?.checkpoint;
-    const refreshTimedUsage = operation.sessionFiles !== undefined && !envelope?.includesTimedUsage;
-    const outdated =
-      rebuild ||
-      (!isCarriedArchiveCurrent(checkpoint, file) &&
-        (!envelope?.projection ||
-          refreshTimedUsage ||
-          !isUsageCostRollupFresh({ checkpoint, file })));
-    if (outdated && !old) {
-      stale.push({ file, row, envelope, rebuild, backfill: false });
-    } else if (!outdated && row && gap) {
-      stale.push({ file, row, envelope, rebuild, backfill: true });
-    }
-  }
-  stale.sort((a, b) => a.file.size - b.file.size || a.file.filePath.localeCompare(b.file.filePath));
-  // Yield between whole-file publications so other agents do not spend their
-  // worker timeout queued behind a large batch. One large transcript can exceed this quantum.
+  const ordered = [...filesByPath.values()].toSorted(
+    (a, b) =>
+      Number(forkRecount?.has(b.filePath) ?? false) -
+        Number(forkRecount?.has(a.filePath) ?? false) ||
+      Number(lagging.has(b.filePath)) - Number(lagging.has(a.filePath)) ||
+      a.size - b.size ||
+      a.filePath.localeCompare(b.filePath),
+  );
   const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
-  let completedFiles = 0;
-  let changed = pruned;
+  let attemptedFiles = 0;
+  let replayBytes = 0;
   let pending: UsageCostWorkerHostEffects["write"]["input"] = [];
   let pendingRollups: Array<Parameters<ReturnType<typeof usageRefreshInputs>["retainRollup"]>[1]> =
     [];
@@ -521,15 +646,65 @@ export async function executeUsageCostWorker(
     pendingBytes = 0;
     flushAt = performance.now() + 1_000;
   };
-  for (const item of stale) {
-    const { file, row, envelope, backfill } = item;
-    let { rebuild } = item;
-    if (completedFiles > 0 && (completedFiles === maxFiles || performance.now() >= batchDeadline)) {
-      break;
+  const recounted = new Set<string>();
+  for (const file of ordered) {
+    const { filePath, sourcePath } = file;
+    const recount = forkRecount?.has(filePath) === true;
+    const old = minMtimeMs !== undefined && file.mtimeMs < minMtimeMs;
+    if (old && !quarterGaps.has(filePath) && !recount) {
+      continue;
     }
-    control.throwIfCancelled();
+    if (operation.background && attemptedFiles > 0 && usageHeapBudgetExceeded()) {
+      remaining.push(file);
+      continue;
+    }
+    const row = await readMetadata(filePath);
+    if (
+      operation.sessionFiles &&
+      row &&
+      sourceUpdates &&
+      sourceUpdates.get(filePath) !== row.updatedAt
+    ) {
+      quarterGaps.add(filePath);
+    }
+    const archivePrefix =
+      file.kind === "jsonl" && filePath !== sourcePath
+        ? resolveSessionArchiveReadPathPrefix(sourcePath)
+        : undefined;
+    if (operation.sessionFiles && archivePrefix && !row) {
+      missingArchiveRollups.set(filePath, archivePrefix);
+    }
+    const envelope = row && decodeEnvelope(row);
+    const invalid = rebuildByPath.get(filePath);
+    let rebuild =
+      recount ||
+      (row &&
+        ((invalid?.valueJson === row.valueJson && invalid.updatedAt === row.updatedAt) ||
+          (row.bodyBytes !== undefined && envelope?.body.storedBytes !== row.bodyBytes)));
+    const checkpoint = envelope?.checkpoint;
+    const outdated =
+      rebuild ||
+      (!isCarriedArchiveCurrent(checkpoint, file) &&
+        (!envelope?.projection ||
+          (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
+          !isUsageCostRollupFresh({ checkpoint, file })));
+    const backfill = !outdated && row && quarterGaps.has(filePath);
+    if ((!outdated || old) && !backfill && !recount) {
+      continue;
+    }
+    if (
+      attemptedFiles > 0 &&
+      (remaining.length > 0 ||
+        attemptedFiles === maxFiles ||
+        performance.now() >= batchDeadline ||
+        (operation.background && replayBytes + file.size > USAGE_REPLAY_BYTES))
+    ) {
+      remaining.push(file);
+      continue;
+    }
+    attemptedFiles++;
+    replayBytes += file.size;
     if (backfill && row && envelope) {
-      // One partition read derives both the packed quarter rows and the report table rows.
       const loaded = await loadRollupEntry(row, envelope);
       const derived =
         loaded.entry &&
@@ -538,7 +713,10 @@ export async function executeUsageCostWorker(
           quarterDates: loaded.priorQuarterDates,
         });
       if (loaded.entry && derived) {
-        const { partitions, untimestampedRows } = partitionUsageCostRollup(loaded.entry);
+        const { partitions, untimestampedRows } = partitionUsageCostRollup(
+          loaded.entry,
+          checkProgress,
+        );
         pendingQuarters.push(...derived);
         pendingUsageRows.push({
           rollupId: row.key,
@@ -561,13 +739,14 @@ export async function executeUsageCostWorker(
           await flush();
         }
         changed = true;
-        completedFiles++;
         continue;
       }
-      // An undecodable partition rebuilds the session from its transcript.
       rebuild = true;
     }
-    await host("refresh-session", { sessionFile: file.filePath });
+    await host("refresh-session", {
+      sessionFile: filePath,
+      ...(archivePrefix ? { sourcePath } : {}),
+    });
     let previous: UsageCostRollupEntry | undefined;
     let priorPartitions: UsageCostPartition[] = [];
     let priorQuarterDates: ReadonlySet<string> = new Set();
@@ -593,42 +772,56 @@ export async function executeUsageCostWorker(
           : await scanUsageCostRollupInWorker({
               file,
               previous,
+              sqliteRollup: { kind: "quarters" },
               pricingFingerprint: operation.pricingFingerprint,
               resolveCosts,
               readGeneration,
               readRows,
-              checkProgress: control.throwIfCancelled,
+              checkProgress,
             });
     } catch (error) {
-      // Rescanning bytes that cannot be decoded cannot succeed; the rest of the batch commits.
+      if (
+        file.kind === "jsonl" &&
+        error instanceof Error &&
+        "path" in error &&
+        error.path === sourcePath &&
+        hasErrnoCode(error, "ENOENT")
+      ) {
+        disappearedDuringScan.push(sourcePath);
+        retainedArchiveKeys.add(filePath);
+        continue;
+      }
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;
       }
       unreadable.set(file.sourcePath, error);
-      // Reports read only the current identity, so carry the last committed usage
-      // to it; the checkpoint matches this file, so the archive is not rescanned
-      // until its bytes change again.
       const kept =
-        row ?? supersededArchiveRows.find(({ current }) => current === file.filePath)?.row;
-      const keptEnvelope =
-        kept && decodeUsageCostRollupEnvelope(kept.valueJson, operation.pricingFingerprint);
+        row ??
+        (archivePrefix &&
+          (
+            await readPage({
+              archive: { prefix: archivePrefix, currentKey: filePath },
+              first: true,
+            })
+          ).rows[0]);
+      const keptEnvelope = kept && decodeEnvelope(kept);
       const carried = kept && keptEnvelope && (await loadRollupEntry(kept, keptEnvelope)).entry;
       const carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
       if (!carriedEntry) {
         retainedArchiveKeys.add(file.filePath);
-        completedFiles++;
         continue;
       }
       entry = carriedEntry;
     }
-    const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(entry);
-    // Without current report rows, every month rewrites so the rows cover the whole rollup.
+    const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(
+      entry,
+      checkProgress,
+    );
     const replacePartitions =
       previous === undefined || !envelope?.projection || quarterGaps.has(file.filePath);
     const previousPartitions = new Map(
       priorPartitions.map((partition) => [partition.date, partition.valueJson]),
     );
-    // Unchanged months still rewrite when their quarter row is missing or stale.
     const changedPartitions = partitions.filter(
       (partition) =>
         replacePartitions ||
@@ -645,7 +838,6 @@ export async function executeUsageCostWorker(
         (bytes, partition) => bytes + 2 * partition.valueJson.length + partition.blob.byteLength,
         0,
       );
-    // Retained inputs keep partitions only; their committed quarter rows cover every date.
     const body =
       retainedBytes <= 8 * 1024 * 1024
         ? {
@@ -659,12 +851,14 @@ export async function executeUsageCostWorker(
     pendingBytes += value.byteLength + retainedBytes;
     pending.push({
       key: file.filePath,
+      ...(archivePrefix && !unreadable.has(sourcePath) ? { sourcePath } : {}),
       value,
       blob,
       updatedAt: entry.scannedAt,
       partitions: changedPartitions,
       removedDates,
       replacePartitions,
+      ...(recount ? { recount } : {}),
       usage: {
         pricingFingerprint: entry.pricingFingerprint,
         facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
@@ -681,36 +875,57 @@ export async function executeUsageCostWorker(
         partition.quarters ? [partition.quarters.blob.buffer] : [],
       ),
     );
-    // Retained bodies stay in this worker; channel cloning copies only the
-    // changed partitions sent to the host. Oversized bodies transfer ownership.
     if (!body) {
       pendingTransfers.push(
         blob.buffer,
         ...changedPartitions.map((partition) => partition.blob.buffer),
       );
     }
-    // Bound retained bytes and writer occupancy; a single transcript may exceed
-    // the byte/time limit.
     if (pending.length === 50 || pendingBytes >= 1024 * 1024 || performance.now() >= flushAt) {
       await flush();
     }
-    changed = true;
-    completedFiles++;
-  }
-  // Refresh completion (including a yielded batch) promises committed totals.
-  await flush();
-  const unscanned = new Set([
-    ...stale.slice(completedFiles).map(({ file }) => file.filePath),
-    ...deferredSources.map(([filePath]) => filePath),
-  ]);
-  for (const { row, current } of supersededArchiveRows) {
-    if (!retainedArchiveKeys.has(current) && !unscanned.has(current)) {
-      await pruner.prune(row);
-      changed = true;
+    if (recount) {
+      recounted.add(filePath);
     }
+    changed = true;
+  }
+  await flush();
+  const forkRecountPending =
+    forkRecount &&
+    [...forkRecount].filter(
+      (key) =>
+        !recounted.has(key) && (operation.sessionFiles !== undefined || sourcesByPath.has(key)),
+    );
+  if (forkRecountPending?.length === 0) {
+    await host("write-quarters", { quarters: [], usage: [], forkRecountCompletedAt: Date.now() });
+  }
+  const remainingPaths = new Set(remaining.map((file) => file.filePath));
+  const unscanned = new Set([...remainingPaths, ...deferredSources.map(([filePath]) => filePath)]);
+  const canPruneArchive = (key: string) => !retainedArchiveKeys.has(key) && !unscanned.has(key);
+  if (operation.sessionFiles) {
+    for (const [currentKey, prefix] of missingArchiveRollups) {
+      if (canPruneArchive(currentKey)) {
+        await prune({ archive: { prefix, currentKey } });
+      }
+    }
+  } else if (hasSupersededArchives) {
+    await prune({
+      include: ({ key }) => {
+        const current = supersededArchiveKey(key);
+        return current !== undefined && !livePaths.has(key) && canPruneArchive(current);
+      },
+    });
   }
   await pruner.flush();
   await settleReadPacing();
+  const refreshResult = {
+    kind: "refresh" as const,
+    changed,
+    ...(disappearedDuringScan.length ? { disappearedDuringScan } : {}),
+    ...(operation.sessionFiles && requestedFiles.length !== operation.sessionFiles.length
+      ? { missingTranscripts: operation.sessionFiles.filter((_, index) => !selectedFiles[index]) }
+      : {}),
+  };
   const unreadableFiles = unreadable.size
     ? {
         unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
@@ -719,16 +934,14 @@ export async function executeUsageCostWorker(
         })),
       }
     : {};
-  if (stale.length === completedFiles && deferredSources.length === 0) {
-    return { kind: "refresh", changed, ...unreadableFiles };
+  const pendingForks = forkRecountPending?.length ? { forkRecount: forkRecountPending } : {};
+  if (remaining.length === 0 && deferredSources.length === 0) {
+    return { ...refreshResult, ...unreadableFiles, ...pendingForks };
   }
-  const remaining = stale.slice(completedFiles).map(({ file }) => file);
-  const remainingPaths = new Set(remaining.map((file) => file.filePath));
   return {
-    kind: "refresh",
-    changed,
+    ...refreshResult,
     ...unreadableFiles,
-    // Keep every requested alias pending even when scanning deduplicated physical keys.
+    ...pendingForks,
     remainingFiles: [
       ...(operation.sessionFiles
         ? requestedFiles.filter((file) => remainingPaths.has(file.filePath))

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Renders public maturity scorecard docs from the root taxonomy and score aggregate.
 import fs from "node:fs";
 import path from "node:path";
 import { format } from "oxfmt";
@@ -351,7 +350,6 @@ function docsLink(docPath: string, docsRouteIndex: DocsRouteIndex): string | und
   const publicRoute = docsRouteIndex.routes.has(withoutExtension)
     ? withoutExtension
     : docsRouteIndex.redirects.get(withoutExtension);
-  // Redirect fragments override source fragments; route validation only checks the page.
   const [publicPage = "", publicAnchor = anchor] = (publicRoute ?? "").split("#", 2);
   if (!publicPage || !docsRouteIndex.routes.has(publicPage)) {
     return undefined;
@@ -517,7 +515,6 @@ type DecisionContext = {
 };
 
 function renderDecisionContext(entries: DecisionContext[]): string[] {
-  // The docs publisher renders HTML/Markdown, not JSX expressions. Keep authored text literal.
   const text = (value: string | number | boolean) =>
     `<span>${String(value)
       .replaceAll("&", "&amp;")
@@ -835,7 +832,6 @@ function readEvidenceSummaries(
   return collectQaEvidenceFiles(evidenceDir).map((filePath) => {
     const payload = validateQaEvidenceSummaryJson(JSON.parse(fs.readFileSync(filePath, "utf8")));
     const entries = getEffectiveQaEvidenceEntries(payload);
-    // Rows retain diagnostics; the canonical root projection also exposes scheduled gaps.
     const unresolved = projectQaEvidenceScenarioOutcomes(payload).filter(
       (item) => item.status === null,
     );
@@ -1223,8 +1219,6 @@ function renderMaturityScorecard({
     );
   }
   lines.push(...renderEvidenceSection(evidenceSummaries, surfaceNames));
-  // Use the coverage owner's exact selection. Report-only gaps must not alter
-  // numeric scores, blocking evidence checks or strict-input warnings.
   const selected = latestCoverageScorecard(
     evidenceSummaries.filter((item) => item.taxonomyStatus === "current"),
   );

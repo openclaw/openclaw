@@ -1,9 +1,9 @@
-// Invalid plugin install requests must fail before persistent state or source execution.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { parseGitPluginSpec } from "../plugins/git-source-spec.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import * as fixture from "./plugins-cli-test-helpers.js";
@@ -55,6 +55,40 @@ describe("plugin install mutation-free preflight", () => {
       );
   });
 
+  it.each([
+    { raw: "@scope/demo", packageName: "@scope/demo", version: undefined },
+    { raw: "@scope/demo@ 1.2.4", packageName: "@scope/demo", version: "1.2.4" },
+    { raw: "@Scope/Demo@Beta+signed", packageName: "@Scope/Demo", version: "Beta+signed" },
+  ])(
+    "prefers the scoped registry spec $raw over a matching path",
+    ({ raw, packageName, version }) => {
+      const root = tempDirs.make("plugin-scoped-install-");
+      fs.mkdirSync(path.join(root, raw), { recursive: true });
+      withUserPathBaseDirectory(root, () => {
+        expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toMatchObject({
+          request: { source: "clawhub", packageName, version },
+        });
+        expect(resolvePluginInstallSourcePlan({ raw: `./${raw}`, mode: "install" })).toMatchObject({
+          request: { source: "local", path: path.join(root, raw) },
+        });
+      });
+    },
+  );
+
+  it.each(["@scope/demo~local", "@scope/demo@beta/subdir"])(
+    "keeps an existing path that is not a scoped ClawHub locator: %s",
+    (raw) => {
+      const root = tempDirs.make("plugin-scoped-install-");
+      const localPath = path.join(root, raw);
+      fs.mkdirSync(localPath, { recursive: true });
+      withUserPathBaseDirectory(root, () => {
+        expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toMatchObject({
+          request: { source: "local", path: localPath },
+        });
+      });
+    },
+  );
+
   it.each([false, true])("resolves a local archive file URL (localhost=%s)", async (localhost) => {
     const archive = path.join(tempDirs.make("plugin-file-url-"), "demo ü #%.tgz");
     fs.writeFileSync(archive, "fixture");
@@ -71,7 +105,6 @@ describe("plugin install mutation-free preflight", () => {
 
   it.skipIf(process.platform === "win32").each([
     { flags: [], mode: {} },
-    // A linked install validates in place and records this same path in plugins.load.paths.
     { flags: ["--link"], mode: { dryRun: true } },
   ])(
     "installs the plugin a symlinked parent's `..` leads to, keeping its final link $flags",
@@ -110,7 +143,6 @@ describe("plugin install mutation-free preflight", () => {
       fs.mkdirSync(path.join(root, "physical", "repo"));
       fs.mkdirSync(path.join(root, "repo"));
       fs.symlinkSync(path.join(root, "physical", "nested"), path.join(root, "selected"));
-      // Local Git sources must be relative (`./`, `../` or `~/`).
       const selected = path.relative(process.cwd(), path.join(root, "selected"));
 
       expect(
@@ -123,6 +155,15 @@ describe("plugin install mutation-free preflight", () => {
       });
     },
   );
+
+  it("passes the full local Git tag to the installer", () => {
+    const plan = resolvePluginInstallSourcePlan({ raw: "git:./demo#demo@1.2.3", mode: "install" });
+    const git = plan.ok && plan.request.source === "git" && parseGitPluginSpec(plan.request.spec);
+    expect(git).toMatchObject({
+      url: pathToFileURL(path.resolve("demo")).href.replaceAll("@", "%40"),
+      ref: "demo@1.2.3",
+    });
+  });
 
   it("resolves registered marketplace shorthand before ordinary source classification", async () => {
     fixture.resolveMarketplaceInstallShortcutMock.mockResolvedValue({

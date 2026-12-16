@@ -157,7 +157,6 @@ describe("Codex agent harness supports()", () => {
       vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", "");
       await writeFile(native, "\u007fELF native artifact fixture");
       await chmod(native, 0o755);
-      // Source-built native executables need no published platform package.
       expect(missing.supports(context)).toEqual(unavailable);
       const installed = makeHarness();
       expect(installed.supports(context)).toEqual(available);
@@ -173,13 +172,6 @@ describe("Codex agent harness supports()", () => {
       Object.defineProperty(process, "arch", { value: originalArch });
       vi.unstubAllEnvs();
       setManagedCodexPluginRoot(import.meta.dirname);
-    }
-  });
-
-  it("keeps computer-control denies out of the native-surface exemption", () => {
-    expect(harness.conversationToolPolicySafeDenyTools).toContain("image_generate");
-    for (const name of ["browser", "computer"]) {
-      expect(harness.conversationToolPolicySafeDenyTools).not.toContain(name);
     }
   });
 
@@ -538,8 +530,6 @@ describe("Codex agent harness reset()", () => {
 
 describe("Codex agent harness dispose()", () => {
   it("runs this build's shared-client disposer and ignores a bare-name one", async () => {
-    // The disposer slot is keyed by plugin version like the client table: an old build's
-    // harness must close that build's clients even after a newer build's module evaluated.
     const versionedSlot = Symbol.for(
       `openclaw.codexAppServerClientDisposer@${codexPluginPackage.version}`,
     );

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-/** Secretless HTTP/SSE proof of the same installed builders used by the live lane. */
 export async function startMockAnthropic() {
   let requests = 0;
   const server = createServer((request, response) => {

@@ -1,4 +1,3 @@
-/** Test-only seams for host ingress/runner boundary regressions. */
 export { openXAllowlist } from "./src/allowlist.js";
 export { createXPublicationPreparation, resolveXIngress } from "./src/ingress.js";
 export { setXRuntime } from "./src/runtime.js";

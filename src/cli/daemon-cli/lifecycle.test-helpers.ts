@@ -88,7 +88,7 @@ export function createGatewayLockIdentity(
 }
 
 type SafeRestartResponse = Pick<SafeGatewayRestartRequestResult, "status"> & {
-  preflight: Pick<SafeGatewayRestartRequestResult["preflight"], "blockers" | "summary">;
+  preflight: Pick<SafeGatewayRestartRequestResult["preflight"], "safe" | "blockers" | "summary">;
   restart: Pick<SafeGatewayRestartRequestResult["restart"], "pid">;
 };
 
@@ -96,8 +96,9 @@ export function createDeferredSafeRestartResult(): SafeRestartResponse {
   return {
     status: "deferred",
     preflight: {
+      safe: false,
       blockers: [{ kind: "queue", count: 1, message: "1 queued or active operation(s)" }],
-      summary: "restart deferred: 1 queued or active operation(s)",
+      summary: "1 queued or active operation(s)",
     },
     restart: { pid: 123 },
   };

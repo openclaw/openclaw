@@ -632,6 +632,7 @@ it("consumes the original qualified package in another run without a source inst
   ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
+      cacheDir: childPublication?.cacheDir ?? consumeParams.cacheDir,
       outputDir: join(root, `registry-verification-${++verificationAttempt}`),
       sourceRoot: root,
       packages: [consumeParams.package],
@@ -661,7 +662,6 @@ it("consumes the original qualified package in another run without a source inst
   const firstRead = Promise.withResolvers<void>();
   firstPackumentRead = firstRead.resolve;
   const finalRoster = verify(true).catch((error: unknown) => error);
-  // Let real artifact I/O finish before advancing the registry polling timer.
   await firstRead.promise;
   await vi.advanceTimersByTimeAsync(10_000);
   expect(await finalRoster).toEqual([]);
@@ -676,7 +676,6 @@ it("consumes the original qualified package in another run without a source inst
   );
   const operatorDeferred: string[] = [];
   expect(await verify(true, [deferral], undefined, operatorDeferred)).toEqual([]);
-  // Operator-approved deferrals are recorded in the receipt; only child checkpoints report red.
   expect(operatorDeferred).toEqual([]);
   const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
   const authDeferred: string[] = [];
@@ -782,7 +781,6 @@ it("starts core once every publish is accepted and 90% of plugins read back", as
     }
     const packument = npmRegistryPackument(item.entry.packageName, version, item.bytes);
     if (missing.has(item.entry.extensionId)) {
-      // Fresh packages can 404 at the CDN after npm accepted the publish.
       return new Response("missing", { status: 404 });
     }
     if (conflicting.has(item.entry.extensionId)) {

@@ -4,7 +4,6 @@ const MAX_ATTACHMENTS = 4096;
 type Attachment = { targetId: string; parent: string };
 type Pending = { kind: "attach"; attachment: Attachment } | { kind: "detach"; session: string };
 
-/** Restore Kitesurf's missing parent-session routing and page target context. */
 export function createKitesurfCdpNormalizer() {
   const pending = new Map<number, Pending>();
   const attached = new Map<string, Attachment>();
@@ -17,7 +16,6 @@ export function createKitesurfCdpNormalizer() {
       const targetId = readStringField(params, "targetId");
       const attachment = session ? attached.get(session) : undefined;
       if (command?.method === "Target.getTargetInfo" && attachment && !targetId) {
-        // Kitesurf defaults to the browser target, even on a page CDP session.
         return { ...command, params: { ...params, targetId: attachment.targetId } };
       }
       let operation: Pending | undefined;
@@ -42,7 +40,6 @@ export function createKitesurfCdpNormalizer() {
         const operation = pending.get(message.id);
         pending.delete(message.id);
         if (operation?.kind === "detach" && !message.error) {
-          // Upstream does not emit detachedFromTarget for explicit detach.
           attached.delete(operation.session);
         }
         return [message];
@@ -62,8 +59,6 @@ export function createKitesurfCdpNormalizer() {
             throw new Error("Kitesurf has too many attached child sessions; reconnect.");
           }
           attached.set(session, operation.attachment);
-          // Preserve the real event and session; only restore its requesting parent.
-          // Otherwise Playwright mistakes this auxiliary CDP session for a new page.
           return [{ ...message, sessionId: operation.attachment.parent }];
         }
       } else if (message.method === "Target.detachedFromTarget") {

@@ -90,7 +90,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
     call: async ({ method, params: rawParams, signal, authority }) => {
       const params = rawParams as { id?: string; answers?: unknown; cancel?: boolean } | undefined;
       const id = params?.id ?? "";
-      // No awaited preparation: this is the synthetic transport's dispatch boundary.
       signal?.throwIfAborted();
       if (authority.kind === "source-bound") {
         authority.assertCurrent();
@@ -151,7 +150,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
       gatewayQuestionMock.claimPendingAgentQuestionAnswer
         ? await gatewayQuestionMock.claimPendingAgentQuestionAnswer(...args)
         : await actual.claimPendingAgentQuestionAnswer(...args),
-    // Keep the real question owner; only its public transport override is synthetic.
     runAgentHarnessGatewayQuestion: (
       params: Parameters<typeof actual.runAgentHarnessGatewayQuestion>[0],
     ) =>
@@ -194,10 +192,11 @@ function makeSdkTool(name: string): SdkTool {
 function createStubToolBridge(
   sdkTools: SdkTool[] = [],
   sourceTools: AnyAgentTool[] = [],
-  extras: { cleanup?: () => void; codeModeEngaged?: boolean } = {},
+  extras: { cleanup?: () => void; codeModeEngaged?: boolean; refused?: readonly string[] } = {},
 ) {
+  const { refused = [], ...bridgeExtras } = extras;
   return {
-    ...extras,
+    ...bridgeExtras,
     promptToolPolicy: {
       apply: (params: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
         const allowed = applyEmbeddedAttemptToolsAllow(sdkTools, params.toolsAllow);
@@ -206,7 +205,12 @@ function createStubToolBridge(
           ...(params.forceToolNames ?? []),
         ]);
         const tools = sdkTools.filter((tool) => names.has(tool.name));
-        return { tools, callableToolNames: tools.map((tool) => tool.name) };
+        return {
+          tools,
+          callableToolNames: tools
+            .map((tool) => tool.name)
+            .filter((name) => !refused.includes(name)),
+        };
       },
     },
     sourceTools,
@@ -257,7 +261,6 @@ async function appendPreparedTranscriptMessage(params: TranscriptAppendParams) {
     : undefined;
 }
 
-// The real bootstrap loader is covered in workspace-bootstrap.test.ts.
 const workspaceBootstrapMock = vi.hoisted(() => ({
   loadCopilotWorkspaceInstructions: vi.fn().mockResolvedValue(undefined),
 }));
@@ -295,7 +298,6 @@ function requirePermissionHandler(config: Record<string, unknown>) {
 }
 
 function flushAsync() {
-  // Drain the in-flight delta and timeout continuations after SDK startup.
   const tick = () => Promise.resolve();
   return tick().then(tick).then(tick).then(tick).then(tick);
 }
@@ -526,6 +528,54 @@ describe("runCopilotAttempt", () => {
     },
   );
 
+  it("reuses Fusion's standard tier until the effective model tier changes", async () => {
+    const sdk = makeFakeSdk();
+    const harness = createCopilotAgentHarness({ pool: makeFakePool(sdk) });
+    const run = async (runId: string, modelTier?: string, configuredTier?: string) => {
+      const params = makeParams({
+        runId,
+        model: makeCopilotModel({
+          id: "fusion",
+          ...(modelTier ? { params: { fusionTier: modelTier } } : {}),
+        }),
+        config: configuredTier
+          ? {
+              agents: {
+                defaults: {
+                  models: { "github-copilot/fusion": { params: { fusionTier: configuredTier } } },
+                },
+              },
+            }
+          : {},
+      });
+      const result = await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
+        harness.runAttempt(admitted),
+      );
+      expect(result).toMatchObject({ terminal: { kind: "ok" } });
+    };
+
+    try {
+      await run("omitted");
+      expect(requireCreateSessionConfig(sdk)).toMatchObject({
+        model: "fusion",
+        capi: { fusionTier: "standard" },
+      });
+      await run("configured", "high", "standard");
+      expect(sdk.resumeSession).toHaveBeenCalledExactlyOnceWith(
+        "sess-1",
+        expect.objectContaining({ model: "fusion", capi: { fusionTier: "standard" } }),
+      );
+      await run("model-only", "high");
+      expect(sdk.resumeSession).toHaveBeenCalledOnce();
+      expect(sdk.createSession).toHaveBeenCalledTimes(2);
+      expect(sdk.createSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: "fusion", capi: { fusionTier: "high" } }),
+      );
+    } finally {
+      await harness.dispose?.();
+    }
+  });
+
   it.each(["provider headers", "prepared header auth", "token auth"] as const)(
     "preserves BYOK %s in the pool, session, and model request",
     async (mode) => {
@@ -622,14 +672,27 @@ describe("runCopilotAttempt", () => {
     },
   );
 
-  it.each(["native Fusion", "BYOK"] as const)(
-    "prepares and resumes a %s session with the current reasoning effort",
-    async (route) => {
+  it.each([
+    { route: "native Fusion", source: "reasoningEffort" },
+    { route: "BYOK", source: "reasoningEffort" },
+    { route: "native Fusion", source: "thinkLevel" },
+    { route: "BYOK", source: "thinkLevel" },
+  ] as const)(
+    "prepares and resumes a $route session with the current effort from $source",
+    async ({ route, source }) => {
       const native = route === "native Fusion";
       const sdk = makeFakeSdk();
       const pool = makeFakePool(sdk);
       const harness = createCopilotAgentHarness({ pool });
+      const llmOutput = vi.fn();
+      installHooks({ llm_output: llmOutput });
       const run = async (runId: string, reasoningEffort: "low" | "high") => {
+        const support =
+          source === "reasoningEffort"
+            ? {}
+            : native
+              ? { baseUrl: "", compat: { supportsReasoningEffort: true } }
+              : { compat: { supportedReasoningEfforts: ["low", "high"] } };
         const params = makeParams({
           auth: {
             gitHubToken: "fixture-copilot-token",
@@ -644,16 +707,22 @@ describe("runCopilotAttempt", () => {
           },
           extraSystemPrompt: "Fixture conversation instructions.",
           model: native
-            ? makeCopilotModel({ id: "fusion" })
+            ? makeCopilotModel({ id: "fusion", ...support })
             : makeCopilotModel({
                 id: "Fusion",
                 provider: "custom-openai",
                 baseUrl: "https://api.example.test/v1",
+                ...support,
               }),
           ...(!native
             ? { resolvedApiKey: "fixture-byok-token", authProfileId: "custom-openai:fixture" }
             : {}),
-          reasoningEffort,
+          ...(source === "thinkLevel"
+            ? {
+                thinkLevel: reasoningEffort,
+                ...(runId === "resume" ? { requestedThinkLevel: "max" as const } : {}),
+              }
+            : { reasoningEffort }),
           runId,
         });
         return await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
@@ -674,6 +743,8 @@ describe("runCopilotAttempt", () => {
         const resumed = requireResumeSessionConfig(sdk);
         expect(created.reasoningEffort).toBe("low");
         expect(resumed.reasoningEffort).toBe("high");
+        expectHook(llmOutput, { runId: "start", reasoningEffort: "low" });
+        expectHook(llmOutput, { runId: "resume", reasoningEffort: "high" });
         expect(created.systemMessage).toEqual({
           mode: "append",
           content: expect.stringContaining(
@@ -706,6 +777,52 @@ describe("runCopilotAttempt", () => {
       } finally {
         await harness.dispose?.();
       }
+    },
+  );
+
+  it("keeps an explicit Copilot effort ahead of the host thinking level", async () => {
+    const { sdk, run } = makeAttempt();
+    await run({
+      model: makeCopilotModel({ compat: { supportsReasoningEffort: true } }),
+      reasoningEffort: "xhigh",
+      thinkLevel: "medium",
+    });
+    expect(requireCreateSessionConfig(sdk).reasoningEffort).toBe("xhigh");
+  });
+
+  const adjustable = { compat: { supportsReasoningEffort: true } };
+  it.each([
+    ["supported", "medium", adjustable, "medium"],
+    ["extended", "xhigh", adjustable, "xhigh"],
+    ["omitted", undefined, adjustable, undefined],
+    ["off", "off", adjustable, undefined],
+    ["unsupported", "max", adjustable, undefined],
+    ["unknown support", "high", {}, undefined],
+    [
+      "disabled",
+      "high",
+      { compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["high"] } },
+      undefined,
+    ],
+    [
+      "empty list",
+      "high",
+      { compat: { supportsReasoningEffort: true, supportedReasoningEfforts: [] } },
+      undefined,
+    ],
+    ["unlisted", "high", { compat: { supportedReasoningEfforts: ["low"] } }, undefined],
+    ["excluded", "high", { ...adjustable, thinkingLevelMap: { high: null } }, undefined],
+  ] satisfies [
+    string,
+    AgentHarnessAttemptParams["thinkLevel"] | undefined,
+    Parameters<typeof makeCopilotModel>[0],
+    AttemptParamsLike["reasoningEffort"],
+  ][])(
+    "respects SDK effort support for %s thinking",
+    async (_name, thinkLevel, model, expected) => {
+      const { sdk, run } = makeAttempt();
+      await run({ model: makeCopilotModel(model), thinkLevel });
+      expect(requireCreateSessionConfig(sdk).reasoningEffort).toBe(expected);
     },
   );
 
@@ -1181,7 +1298,6 @@ describe("runCopilotAttempt", () => {
       const attempt =
         stage === "before start"
           ? runInHarnessToolAuthorityForTest(makeParams(params), "copilot", (admitted) => {
-              // Abort after host admission, before the plugin entry handles cancellation.
               controller.abort();
               return runCopilotAttemptEntry(admitted, { pool, ...deps });
             })
@@ -1276,7 +1392,6 @@ describe("runCopilotAttempt", () => {
         toolCallId: "spawn-1",
         toolName: "sessions_spawn",
       });
-      // Yield before settlement; the accepted spawn must survive in the final result.
       input.onYieldDetected?.("private continuation", "Research started; results will follow.");
       return createStubToolBridge();
     });
@@ -1560,7 +1675,7 @@ describe("runCopilotAttempt", () => {
         expect(content).toContain("Deferred tools: fixture_allowed");
         expect(content).not.toContain("Allowed catalog capability.");
         expect(submitted.tools?.map((tool) => tool.name)).not.toContain("fixture_allowed");
-        expect(content).toContain("not directly callable: call dispatch_action");
+        expect(content).toContain("Call dispatch_action");
         expect(content).not.toContain("Call a unique name directly");
         expect(content).not.toContain("fixture_denied");
       }
@@ -1622,7 +1737,6 @@ describe("runCopilotAttempt", () => {
   });
 
   it("G1: SDK timeout flushes the in-flight delta chain before snapshot so assistant text is preserved", async () => {
-    // A timeout must drain a still-blocked delta consumer before taking the snapshot.
     const sendStarted = createDeferred<FakeSession>();
     const sendDeferred = createDeferred<SessionEventShape | undefined>();
     const release = createDeferred<void>();
@@ -1639,7 +1753,6 @@ describe("runCopilotAttempt", () => {
     const session = await sendStarted.promise;
     session.emit("assistant.message_delta", { deltaContent: "partial-", messageId: "msg-1" });
     await flushAsync();
-    // SDK timer fires before the slow delta consumer resolves.
     sendDeferred.reject(new Error("Timeout after 60000ms waiting for session.idle"));
     await flushAsync();
     release.resolve();
@@ -2177,6 +2290,8 @@ describe("runCopilotAttempt", () => {
           hooksConfig: { onPreToolUse: nativeHook },
           infiniteSessionConfig: { enabled: true },
           initialReplayState: { replayInvalid: true, sdkSessionId: "sdk-settled-session" },
+          model: makeCopilotModel({ compat: { supportsReasoningEffort: true } }),
+          thinkLevel: "high",
           onAgentEvent,
           onAssistantDelta,
           permissionPolicy: permissivePolicy,
@@ -2202,6 +2317,7 @@ describe("runCopilotAttempt", () => {
         expect.objectContaining({ mode: "empty" }),
       );
       const cfg = requireResumeSessionConfig(sdk);
+      expect(cfg.reasoningEffort).toBeUndefined();
       expect(cfg).toMatchObject({
         availableTools: [],
         coauthorEnabled: false,
@@ -2265,7 +2381,6 @@ describe("runCopilotAttempt", () => {
     });
   });
 
-  // The SDK allowlist must match the host-filtered bridge catalog.
   it.each([
     ["unrestricted", ["read", "edit"], false, false, ["read", "edit", "builtin:ask_user"]],
     ["restricted without ask_user", ["read"], true, false, ["read"]],
@@ -2276,10 +2391,15 @@ describe("runCopilotAttempt", () => {
       false,
       ["read", "ask_user", "builtin:ask_user"],
     ],
+    ["restricted with a refused ask_user", ["read", "ask_user"], true, false, ["read", "ask_user"]],
     ["host-scoped", ["openclaw"], false, true, ["openclaw"]],
-  ] as const)("restricts the SDK catalog: %s", async (_name, tools, restricted, host, expected) => {
+  ] as const)("restricts the SDK catalog: %s", async (name, tools, restricted, host, expected) => {
     const { sdk, run } = makeAttempt();
-    stubToolBridge(() => createStubToolBridge(tools.map(makeSdkTool)));
+    stubToolBridge(() =>
+      createStubToolBridge(tools.map(makeSdkTool), [], {
+        refused: name.includes("refused") ? ["ask_user"] : [],
+      }),
+    );
     if (host) {
       copilotAttemptOverrides.isHostScopedAgentToolActive = (toolName: string) =>
         toolName === "openclaw";
@@ -2290,4 +2410,29 @@ describe("runCopilotAttempt", () => {
     });
     expect(requireCreateSessionConfig(sdk).availableTools).toEqual(expected);
   });
+
+  it.each([false, true])(
+    "runs after_tool_call only for a call the turn did not refuse (refused=%s)",
+    async (refused) => {
+      const afterToolCall = vi.fn();
+      installHooks({ after_tool_call: afterToolCall });
+      const { run } = makeAttempt();
+      stubToolBridge(async (input) => {
+        await input.onToolCompleted?.({
+          args: {},
+          isError: false,
+          result: { content: [{ type: "text", text: "ok" }], details: {} },
+          startedAt: Date.now(),
+          toolCallId: "call-1",
+          toolName: "read",
+          ...(refused ? { pureGate: true as const } : {}),
+        });
+        return createStubToolBridge();
+      });
+
+      await run();
+
+      expect(afterToolCall).toHaveBeenCalledTimes(refused ? 0 : 1);
+    },
+  );
 });

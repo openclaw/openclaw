@@ -21,6 +21,7 @@ import {
   completeOAuthCallback,
   startMcpOAuthAuthorization,
 } from "../../agents/mcp-oauth.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { resolveOperatorMcpOAuthConnection } from "../../plugins/mcp-auth-status.js";
@@ -129,6 +130,9 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       assertCurrent: assertServerCurrent,
       createSession: (assertCurrent) =>
         new WizardSession(async (prompter, signal, runner) => {
+          const target = request.sessionMutationAuthorization?.admittedTarget;
+          const releaseTarget = target && request.sessionMutationAuthorization?.retain?.();
+          using _ = { [Symbol.dispose]: () => releaseTarget?.() };
           let attemptState: string | undefined;
           let saved = false;
           const browser = createProviderBrowserAuthSession({
@@ -212,8 +216,6 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             } = await import("@modelcontextprotocol/client");
             let reason = "unexpected";
             let message: string | undefined;
-            // Provider errors can contain callback codes, tokens, and untrusted text.
-            // Select fixed copy instead of exposing their messages or response bodies.
             if (
               error instanceof IssuerMismatchError ||
               error instanceof AuthorizationServerMismatchError
@@ -242,6 +244,21 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
               `MCP sign-in failed for server "${params.serverName}": ${reason}`,
             );
             throw message ? new Error(message) : failure();
+          }
+          if (saved && target) {
+            try {
+              const { continuePluginCardChat } = await import("./plugin-card-chat.js");
+              await continuePluginCardChat(request, target, {
+                method: "mcp.authLogin",
+                attemptId: params.sessionId,
+                resource: params.serverName,
+                outcome: `Sign-in to the MCP server ${params.serverName} from the plugin card in this chat succeeded. This sign-in does not grant access to a separate app account; leave its consent to the user.`,
+              });
+            } catch (error) {
+              context.logGateway.warn(
+                `Could not continue chat after MCP sign-in: ${formatErrorMessage(error)}`,
+              );
+            }
           }
         }),
     });

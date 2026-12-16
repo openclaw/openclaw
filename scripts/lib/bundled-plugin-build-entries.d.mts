@@ -1,4 +1,3 @@
-// Declaration contract for the plain-Node bundled-plugin build inventory.
 export type BundledPluginBuildEntry = {
   id: string;
   hasManifest: boolean;
@@ -35,6 +34,7 @@ export function createBundledPluginBuildInventory(cwd?: string): {
   cwd: string;
   getCandidates: () => BundledPluginBuildCandidate[];
 };
+export function hasBundledPluginBuildSelection(env?: NodeJS.ProcessEnv): boolean;
 export function parseDockerSelectedPluginBuildIdFilter(env?: NodeJS.ProcessEnv): Set<string> | null;
 export function collectPluginSourceEntries(
   packageJson: unknown,

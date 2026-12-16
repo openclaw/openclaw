@@ -71,10 +71,9 @@ the connection must hold `operator.admin`. The deployment-level
 The **Owner** field under **Agent** shows the human responsible for an automation.
 Its current human owner or an administrator can select another existing profile.
 Transferring ownership pauses the automation, cancels any active occurrence, and
-retires captured credentials and operator authority; it does not lend the previous
-owner's account to the recipient.
-The recipient must select an available inference account or recapture runtime
-authority before resuming model execution.
+retires captured operator authority. Model execution uses the owning agent's
+normal credentials or the automation's explicit `model@profile` pin.
+The recipient must recapture runtime authority when required before resuming model execution.
 Existing jobs inherit a human owner from trusted creator provenance when available.
 Jobs without that provenance remain administrator-managed.
 
@@ -289,6 +288,11 @@ agents available for session creation and agent runs, a maximum set of operator
 scopes, and whether newly created sessions require sandboxing. It can also require
 an access policy supplied by a plugin.
 
+A role's agent list also covers requests that name an agent's workspace or
+memory: `memory.search`, `memory.get`, `memory.status`, `agents.files.*`,
+`agents.workspace.*` and `doctor.memory.*` refuse an agent outside the list.
+When such a request omits the agent, the Gateway default agent must be in the list.
+
 ```json5
 {
   gateway: {
@@ -485,8 +489,11 @@ list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
 `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
-`progress_card`. `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps
-the defaults.
+`progress_card`. A participant who already has automation access can also find and
+edit their own automations. Explicitly allowing `automations` also lets them create
+jobs within the invitation’s permissions. Sharing a conversation does not grant access
+to another participant’s automations.
+`invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:
 
@@ -514,7 +521,77 @@ Or keep the defaults and add browser access:
 
 Both lists use ordinary tool-policy names, groups, and wildcards. Core, plugin,
 and MCP tools are eligible when otherwise offered and authorized; there is no
-fixed upper allowlist. Agent tool policy and each tool's authorization checks
+fixed upper allowlist.
+
+A participant's turn lists the same tools as the session owner's turn, and
+tool search shows the session's whole catalog. The participant tool list
+applies when a tool is called. Each participant turn tells the agent which tools
+that participant can call. A call to a tool no participant can use, such as
+`openclaw`, never runs and returns a refusal whose `participation.status` is
+`not_grantable`. A tool that sender, group, agent, sandbox, run, or owner-only
+policy also denies keeps that ordinary refusal, which the session creator cannot
+waive. Those calls are never held for the creator.
+
+When the invitation is the only reason a listed tool is refused, the call is held,
+and the session creator gets an access request in their connected approval
+clients, such as the Control UI. The request names the participant, the tool, and
+the call's arguments. Long arguments are shortened on the request and marked as
+truncated; an allowed call still runs with the full arguments. The Control UI
+approval card and inbox show the arguments with invisible and directional
+control characters escaped, and **Show all** loads the full arguments in place,
+escaped the same way. The terminal UI also escapes control characters, the
+iPhone app shows the arguments on the approval card and review sheet, and the
+Android app shows them on its approval card.
+An approval client released before this feature can offer **Allow once**
+without showing the arguments. Only the session
+creator can answer it; administrators and other approval reviewers can't, and it
+is not sent to chat channels or push notifications. Tools reached through tool
+search or `dispatch_action` are refused rather than held.
+
+- **Allow once** runs that exact call, with those arguments, in the participant's
+  turn. The participant's permission mode, file root, and other restrictions
+  still apply, and the next call to the tool is held again.
+- **Allow for this session** runs that exact call and also lets this participant
+  use this tool on their later messages in this session. It takes effect from
+  the participant's next message. Inputs already queued or running, and
+  subagents already started, keep the tools they were admitted with, so a
+  further call to the tool in the same turn is refused with
+  `participation.access: "granted"` and does not open another request. The
+  grant only lifts the participant's invitation limit for that tool. Sender,
+  group, agent and owner-only tool policy still apply, as do the participant's
+  permission mode, file root and exec limits. It isn't offered for tools that
+  carry their own authority: Gateway owner-only tools, `session_project`,
+  `automations` and `github_publish`. Those requests offer only Allow once
+  and Deny. Because the grant covers the tool rather than one set of arguments,
+  a `before_tool_call` hook that changes the call's arguments doesn't open a
+  second request, but the changed call still has to fit the operations the
+  participant's other policies admit. The Control UI and the terminal UI offer
+  **Allow for this session**; the iPhone and Android apps offer Allow once and
+  Deny.
+- **Deny** returns a refusal, and the call does not run.
+- With no answer within two minutes, the call returns a refusal saying access
+  was requested with no response. The expired request stays in approval history
+  without actions. If the creator has no approval client connected, the refusal
+  comes immediately.
+- While one request is pending, another call to the same tool by the same
+  participant in that session does not open a second request or wait for the
+  first answer. It returns a refusal that names the pending request.
+- Stopping the run cancels its pending request.
+
+These refusals have `participation.status: "requestable"` and a
+`participation.access` of `denied`, `no_response`, `no_reviewer`, `pending`,
+`granted`, `cancelled`, or `unavailable`, plus the request's `approvalId` when
+there is one.
+
+Session grants appear in Session details under People as **Allowed for this
+session**, with each tool and who allowed it. The session creator and session
+administrators can **Revoke** a grant there or with
+`session.members.revokeToolGrant`; `session.members.listEvidence` returns the
+grants as `toolGrants`. Revoking stops that participant's running work that was
+admitted with the tool, and their next message no longer has it. Grants end when the participant is removed or lowered
+below send access, when the session is reset, and when the session gets a new
+transcript. They are not copied to forks. Inviting the participant again does
+not restore them. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
@@ -548,7 +625,9 @@ child rows or source bindings never restore owner authority. The retained spawn
 record can require current completion custody; it cannot reconstruct that custody
 or serve as a second restart mechanism.
 
-Include the discovery tools when the participant needs deferred tools. Explicitly
+Include the discovery tools when the participant needs deferred tools. Without
+`tool_search`, `tool_describe`, and `dispatch_action`, tools the session defers
+to search are listed but cannot be reached. Explicitly
 allowing tools delegates the agent's or Gateway's capabilities intentionally.
 Existing role and scope checks use the admitted participant, not the session
 creator. Plugin JavaScript, MCP servers, desktop access, and channel credentials
@@ -635,8 +714,9 @@ omitting the field keeps that behavior unchanged, and callers with
 `projects.list` and can be opened with `sessions.create`, native background
 spawns, inherited child checkouts, and [conversation moves](/tools/session-project). When the grant is the only reason a
 caller can use a project, the Gateway always creates an isolated managed
-worktree, even if the request asks for the current checkout. Grants do not
-extend folder browsing, `cwd`, `projectGitUrl`, or `projects.searchRemote`.
+worktree, even if the request asks for the current checkout. A `projectGitUrl`
+that names a granted project opens it like its `projectId`. Grants do not extend
+folder browsing, `cwd`, cloning by URL, or `projects.searchRemote`.
 A grant admits local checkouts and projects whose origin is not on GitHub as
 before. For a private GitHub repository, the grant admits only people whose own
 GitHub account can read it: the person needs a verified GitHub account on their
@@ -706,6 +786,8 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
+Approving a profile's first membership does the same when the newly enforced role
+reduces its access, even if the saved role name is unchanged.
 An individual request already admitted may finish, including a pending history
 or file read. An open history stream can receive later canonical messages, and a
 previously issued connection-bound file ticket may start a later HTTP read within
@@ -898,10 +980,15 @@ or the provider default chose it. A denied model is refused with the role
 refusal before any provider session is opened; the Gateway does not substitute
 another model. The `image_generate`, `video_generate`, and `music_generate` tools
 refuse a requested model the role denies, and skip denied models in the
-configured generation chain; a chain with no permitted model is refused. A
-policy without `allow` follows the source agent's text models, which do not
-include voice, transcription, or generation models, so a role that may use them
-lists them in `allow`, for example `openai/gpt-realtime-*` or `openai/gpt-image-*`.
+configured generation chain; a chain with no permitted model is refused.
+
+A policy without `allow` follows the configured models of each kind, minus
+`deny`: the source agent's text models, and the configured Talk voice and
+transcription models, generation chains, and image and PDF models. A model the
+request names (the tool's `model` argument, or a Talk `provider` or `model`
+parameter) must be one of the source agent's text models and not denied. With
+`allow`, every model, configured or requested, must match `allow`, for example
+`openai/gpt-realtime-*` or `openai/gpt-image-*`.
 
 Progress narration uses the turn's role: execution skips utility models the role
 refuses, and a role that refuses every utility model gets no narration. Session
@@ -969,6 +1056,11 @@ The Gateway records the authenticated creator and their sandbox requirement
 together before a new session first runs, including chat, the OpenAI-compatible
 HTTP endpoints, Talk, recovery, forks, checkpoint branches, cron, outbound
 messages, and spawned children.
+Voice Call keeps the requirement of whoever placed a call (the `voicecall.initiate`
+or `voicecall.start` caller, or the session that used the `voice_call` tool) on
+the call and its callbacks. A required call's turns run in a session created with
+that requirement; a call routed to an existing session without it, or to a
+non-agent key such as `global`, does not start a turn.
 Delegated child work inherits a required parent's original creator and sandbox
 policy, even after role changes. Recovery and branching requested by another
 person use that person's own role rather than the source session's policy.
@@ -981,11 +1073,15 @@ overwrites emit a `session-sqlite` warning. Inspect them with
 whose creator does not require sandboxing retain their existing behavior.
 
 Session-run admission rejects a target lacking the required sandbox stamp, even
-when the requester is explicitly invited. For a required session's exec and file
-tools, an unavailable sandbox backend or failed provisioning is an error, not a
-fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
-configured host targets do not bypass that exec-tool policy. This is not a
-restriction on every execution path available to the role.
+when the requester is explicitly invited. A `wake` without `sessionKey` is
+admitted as a run in the agent's main session. For a required session's exec and
+file tools, an unavailable sandbox backend or failed provisioning is an error,
+not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
+configured host targets do not bypass that exec-tool policy. Direct messages and
+side questions keep the session's requirement when their sandbox mode is
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
+This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed
 execution: `GH_CONFIG_DIR` is absent, and `GH_TOKEN` and `GITHUB_TOKEN` are blanked.
@@ -1153,8 +1249,11 @@ dispatch so authorization failures have one standard structured response:
   `operator.admin`.
   For non-admin callers, the handler limits `cwd` to configured agent
   workspaces. `projectId` cannot be combined with `cwd` or `execNode`.
-  `projectGitUrl` (clone or reuse a repository by URL with the Gateway's GitHub
-  identity) requires `operator.write`.
+  Cloning or reusing a repository by `projectGitUrl` with the Gateway's GitHub
+  identity requires `operator.write`. Without it, a `projectGitUrl` that names a
+  registered project the caller can open continues as that `projectId`; any
+  other URL is refused with the same error, whether or not it is registered, and
+  nothing is cloned or fetched.
 - Callers without `operator.write` (for example the `guest` and `contributor`
   roles) only see and open agent-workspace projects, registry projects whose
   origin is a public GitHub repository on the configured host, and registry
@@ -1228,7 +1327,7 @@ Project RPCs use these scopes:
 | `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                     |
 | `projects.register`, `projects.remove` | `operator.admin`.                                                                                                                                                                                             |
 | `projects.rename`                      | `operator.admin`. Renames a registered or cloned project; agent-workspace projects are rejected.                                                                                                              |
-| `projects.searchRemote`                | `operator.read`.                                                                                                                                                                                              |
+| `projects.searchRemote`                | `operator.write`.                                                                                                                                                                                             |
 
 `repositoryIdentity` describes only an already discoverable project, not a clone
 URL or permission to read private repository content. Origins outside the
@@ -1334,6 +1433,10 @@ has `operator.admin`: a non-admin caller sees only its own pairing entries, and
 can approve, reject, rotate, revoke, or remove only its own device entry. This
 holds on every transport: a device token used as the bearer on a Gateway HTTP
 plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
+The `/pair pending` and `/pair approve` commands use these same manual-pairing
+rules and lifecycle. A verified channel command owner can still approve a node;
+that channel authority grants only the `operator.pairing` ceiling for operator
+scopes.
 
 ## Node pairing approvals
 

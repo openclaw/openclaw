@@ -5,6 +5,7 @@ import { createRoot, flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ControlUiReplacement } from "../../../src/plugin-sdk/control-ui.js";
 import { GatewayBrowserClient, type GatewayBrowserClientOptions } from "../api/gateway.ts";
+import { pathForRoute } from "../app-route-paths.ts";
 import * as settingsSidebar from "../components/settings-sidebar-shell.tsx";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { ChatRouteData } from "../pages/chat/session-route-data.ts";
@@ -31,7 +32,6 @@ vi.mock("../components/app-sidebar.tsx", async (importOriginal) => {
 
 setupSidebarTest();
 
-// The drawer layout above phone width, where the topbar row stays.
 function mockMobile(read: () => boolean) {
   vi.stubGlobal(
     "matchMedia",
@@ -66,7 +66,6 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
     for (const source of [runtime.context.gateway, runtime.context.sessions, runtime.router]) {
       vi.spyOn(source, "subscribe").mockImplementation(() => () => {});
     }
-    // The fixture's boot router has no committed route; present workspace chrome explicitly.
     owner.routeState = { routeId: "chat" };
     refresh();
     expect(owner.routeOutlet).toBeDefined();
@@ -129,7 +128,6 @@ it("shows the read-only banner only for the serving Gateway while its configurat
   route("chat");
   await loadConfig(true);
   expect(getBanner()).toBeNull();
-  // The browser remembers this notice for this Gateway, without hiding a sibling's notice.
   const saved = loadSettings(gateway.connection.gatewayUrl);
   expect(saved.dismissedReadOnlyConfigNotice).toBeDefined();
   expect(
@@ -185,7 +183,6 @@ it("updates native history buttons only while connected and refreshes them on re
   });
   const { owner, query } = await mountShell();
   owner.connect();
-  // This view fixture leaves the router stopped; restore its selected route after connection.
   owner.routeState = { routeId: "chat" };
   await vi.dynamicImportSettled();
   await waitForSolid(() => {
@@ -458,7 +455,6 @@ it("keeps the mobile New Session action live across selection and access changes
   expect(navigate).toHaveBeenCalledExactlyOnceWith("new-session", { search: "?agent=reviewer" });
   navigate.mockClear();
 
-  // The synchronous permission owner wins even before the next render commits.
   context.gateway.stop();
   action.click();
   expect(navigate).not.toHaveBeenCalled();
@@ -491,7 +487,6 @@ it("floats the phone header on pages, with chat's notice carrying connection sta
   expect(query(".mobile-connection-status")).toBeNull();
   expect(query(".topbar .gateway-status-dot")).toBeNull();
 
-  // Chat keeps its own header.
   owner.routeState = { routeId: "chat" };
   await settle(true);
   expect(query(".shell--floating-header")).toBeNull();
@@ -503,7 +498,6 @@ it("clears navigation resize feedback when the drag ends or its divider disconne
   const divider = query<HTMLElementTagNameMap["resizable-divider"]>(".sidebar-resizer")!;
   divider.measureSize = () => 1000;
   await divider.updateComplete;
-  // The separator keeps its accessible name without a hover tooltip over the drag handle.
   expect(divider.getAttribute("aria-label")).toBe("Resize sidebar");
   expect(divider.hasAttribute("title")).toBe(false);
   const start = () =>
@@ -522,7 +516,6 @@ it("clears navigation resize feedback when the drag ends or its divider disconne
   flush();
   expect(shell.classList.contains("shell--nav-resizing")).toBe(true);
   divider.remove();
-  // The bridge retains a root through same-turn relocation, then ends the drag.
   await Promise.resolve();
   flush();
   expect(shell.classList.contains("shell--nav-resizing")).toBe(false);
@@ -716,7 +709,16 @@ it("briefly reveals collapsed status transitions without reserving footer space"
   const flag = () => query(".sidebar-connection-flag");
   const footer = () => query(".sidebar-shell__footer .gateway-status");
   await settle();
+  const anchor = query<HTMLElement>(".sidebar-identity-anchor")!;
+  const card = query<HTMLButtonElement>(".sidebar-identity-card")!;
+  anchor.dispatchEvent(new Event("pointerenter"));
+  card.focus();
+  await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(false);
+  expect(card.title).toBe("");
+  expect(card.getAttribute("aria-label")).toContain("Connected");
+  anchor.dispatchEvent(new Event("pointerleave"));
+  card.blur();
   expect(footer()).toBeNull();
   publish({ ...connected, phase: "offline", offlineStable: true });
   await settle();
@@ -737,6 +739,7 @@ it("briefly reveals collapsed status transitions without reserving footer space"
   await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(true);
   expect(flag()?.textContent).toContain("Reconnecting");
+  anchor.dispatchEvent(new Event("pointerenter"));
   publish(connected);
   await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(true);
@@ -824,7 +827,7 @@ it("checks writing-surface clearance only when the avatar flag would open", asyn
 });
 
 it("restores the delegated shell after a pending update and can select another workspace", async () => {
-  const { runtime, view, query, refresh, route } = await mountShell();
+  const { owner, runtime, view, query, refresh, route } = await mountShell();
   const shell = query(".shell");
   const sidebar = query("openclaw-app-sidebar");
   const expectShell = () => {
@@ -847,7 +850,6 @@ it("restores the delegated shell after a pending update and can select another w
     refresh();
   };
   const abort = new AbortController();
-  // This fixture delegates the built-in view without calling plugin services.
   const host = createInertViewHost(abort.signal);
   const replacement: ControlUiRegistration<ControlUiReplacement> = {
     key: "fixture/workspace",
@@ -877,7 +879,6 @@ it("restores the delegated shell after a pending update and can select another w
   expect(target?.querySelector(".shell")).toBe(shell);
   expect(target?.querySelector("openclaw-app-sidebar")).toBe(sidebar);
 
-  // A pending plugin update cannot remove the shell restored directly on Dashboard.
   plugin.props = { sessionKey: "agent:main:updated", routeId: "dashboard" };
   selectWorkspace();
   expectBuiltIn();
@@ -889,7 +890,6 @@ it("restores the delegated shell after a pending update and can select another w
   plugin = await delegatedWorkspace();
   expect(plugin.querySelector(".shell")).toBe(shell);
 
-  // Plugins restores the built-in shell while the delegated workspace remains selected.
   plugin.props = { sessionKey: "agent:main:updated", routeId: "dashboard" };
   route("plugins");
   expectBuiltIn();
@@ -928,6 +928,23 @@ it("restores the delegated shell after a pending update and can select another w
   route("plugins");
   await settleLitElement(customPlugin);
   expectBuiltIn();
+
+  for (const [routeId, search] of [
+    ["model-providers", "?firstRun=1"],
+    ["model-providers", "?firstRun=explicit"],
+    ["custodian", "?onboarding=true"],
+  ] as const) {
+    owner.routeState = {
+      routeId,
+      location: { pathname: pathForRoute(routeId), search, hash: "" },
+    };
+    refresh();
+    expect(query("openclaw-plugin-view")).toBeNull();
+    expect(query(".shell")).toBe(shell);
+    route(routeId);
+    await delegatedWorkspace();
+    expect(view.getByRole("heading", { name: "Custom workspace" })).toBeTruthy();
+  }
 
   selectWorkspace();
   route("dashboard");

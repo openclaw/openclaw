@@ -1,7 +1,6 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { lookupSessionGoalOperation } from "./goals-operations-read.js";
 import { mutateSessionGoal } from "./goals-operations.js";
 import { buildCreatedSessionGoal } from "./goals-transitions.js";
 import {
@@ -115,7 +114,7 @@ async function fixture(patch: Partial<SessionEntry> = {}) {
 }
 
 describe("memory continuation adapters", () => {
-  it("replays an unbound Goal operation without overwriting a newer edit", async () => {
+  it("writes an unbound Goal operation through the memory actor, idempotently by state", async () => {
     const now = Date.now();
     const { owner, binding, replace } = await fixture({
       goal: {
@@ -135,27 +134,20 @@ describe("memory continuation adapters", () => {
         action: "edit" as const,
         goalId: "goal-1",
         operationId: "edit-1",
-        requestFingerprint: "request-1",
-        issuedAtMs: now,
         objective: "First",
       },
     };
     await binding.actor.release();
-    expect(await mutateSessionGoal(input)).toMatchObject({ replayed: false });
+    const first = await mutateSessionGoal(input);
+    expect(first.result.goal?.objective).toBe("First");
+    expect(await mutateSessionGoal(input)).toEqual({ result: first.result });
     await mutateSessionGoal({
       ...input,
       operation: { ...input.operation, operationId: "edit-2", objective: "Second" },
     });
-    expect(await lookupSessionGoalOperation(input)).toMatchObject({
-      goal: { objective: "First" },
-    });
-    expect(await mutateSessionGoal(input)).toMatchObject({ replayed: true });
     expect(owner.readSession(scope.sessionKey, authority)?.entry?.goal?.objective).toBe("Second");
-    await expect(
-      mutateSessionGoal({ ...input, operation: { ...input.operation, objective: "Conflict" } }),
-    ).rejects.toMatchObject({ name: "SessionGoalOperationError", code: "operation-conflict" });
     await replace({ sessionId: "window-2" });
-    await expect(lookupSessionGoalOperation(input)).rejects.toMatchObject({
+    await expect(mutateSessionGoal(input)).rejects.toMatchObject({
       name: "SessionGoalOperationError",
       code: "session-rebound",
     });

@@ -107,6 +107,7 @@ struct OnboardingOpenClawIDSignInTests {
             #expect(query["state"] == "fixture-state")
             #expect(query["nonce"] == "fixture-nonce")
             #expect(query["code_challenge_method"] == "S256")
+            #expect(query["scope"] == "openid profile email offline_access")
             #expect(query["redirect_uri"] == MacOpenClawIDConfiguration.redirectURI)
         }
     }
@@ -119,7 +120,7 @@ struct OnboardingOpenClawIDSignInTests {
         environment.signIn = { fresh in
             attempts.append(fresh)
             if fresh { throw MacOpenClawIDSignInError.cancelled }
-            return "fixture-id-token"
+            return .init(idToken: "fixture-id-token")
         }
         let service = OnboardingOpenClawIDSignInService(
             configuration: Self.configuration,
@@ -286,6 +287,10 @@ struct OnboardingOpenClawIDSignInTests {
         }
 
         func observe(hostname _: String, state _: OpenClawIDNodeTrustState) {}
+        func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+            _ = try request.replacement(for: nil)
+        }
+
         func commit(_: OpenClawIDNodeTrustTarget) async {
             self.commits += 1
             if self.commits == 2 {
@@ -334,7 +339,7 @@ struct OnboardingOpenClawIDSignInTests {
 
     private static func environment(http: Discovery) -> OnboardingOpenClawIDSignInEnvironment {
         OnboardingOpenClawIDSignInEnvironment(
-            signIn: { _ in "fixture-id-token" },
+            signIn: { _ in .init(idToken: "fixture-id-token", refreshToken: "fixture-refresh") },
             discovery: { _ in http },
             describeNode: {
                 try OpenClawIDNodeEnrollmentDescription(

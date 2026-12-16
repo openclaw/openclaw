@@ -16,6 +16,7 @@ import {
   parseFiniteNumber as readFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveElevenLabsApiKeyWithProfileFallback } from "./config-api.js";
+import { ELEVENLABS_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 import { normalizeElevenLabsRealtimeBaseUrl } from "./shared.js";
 
 type ElevenLabsRealtimeTranscriptionEvent = {
@@ -29,9 +30,8 @@ type ElevenLabsRealtimeTranscriptionEvent = {
 const ELEVENLABS_REALTIME_DEFAULT_MODEL = "scribe_v2_realtime";
 const ELEVENLABS_REALTIME_DEFAULT_AUDIO_FORMAT = "ulaw_8000";
 const ELEVENLABS_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
-const ELEVENLABS_REALTIME_DEFAULT_COMMIT_STRATEGY: "manual" | "vad" = "vad";
+const ELEVENLABS_COMMIT_STRATEGIES = { "server-vad": "vad", manual: "manual" } as const;
 
-// Use audio duration rather than packet count or wall time: queued frames can arrive in a burst.
 const MANUAL_COMMIT_PAUSE_SECONDS = 0.8;
 const MANUAL_SPEECH_RMS = 0.01;
 
@@ -134,11 +134,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
     defaultModel: ELEVENLABS_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 40,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    // A key saved for ElevenLabs (the store voice notes read) counts when the Voice Call config
-    // and the environment have none, and only for the provider that config or the
-    // request names. Automatic selection ranks providers as it does without one.
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
       (ctx.selectedExplicitly === true &&
@@ -152,7 +148,9 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
       const directApiKey = resolveElevenLabsRealtimeApiKey(config);
       const baseUrl = normalizeElevenLabsRealtimeBaseUrl(config.baseUrl);
       const sampleRate = config.sampleRate ?? ELEVENLABS_REALTIME_DEFAULT_SAMPLE_RATE;
-      const commitStrategy = config.commitStrategy ?? ELEVENLABS_REALTIME_DEFAULT_COMMIT_STRATEGY;
+      const commitStrategy =
+        config.commitStrategy ??
+        ELEVENLABS_COMMIT_STRATEGIES[ELEVENLABS_REALTIME_TRANSCRIPTION_DEFAULTS.segmentation.mode];
       const audioFormat = config.audioFormat ?? ELEVENLABS_REALTIME_DEFAULT_AUDIO_FORMAT;
       const mulaw = audioFormat === "ulaw_8000";
       const pauseBytes = MANUAL_COMMIT_PAUSE_SECONDS * sampleRate * (mulaw ? 1 : 2);
@@ -191,7 +189,6 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           }
           return url.toString();
         },
-        // createSession stays synchronous; the saved key is read for each (re)connect.
         headers: async () => {
           const apiKey =
             directApiKey ||
@@ -261,7 +258,6 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
               return;
             case "committed_transcript":
             case "committed_transcript_with_timestamps": {
-              // A committed segment can have one matching timestamp companion, never another turn.
               const hasTimestamps = event.message_type !== "committed_transcript";
               const isEcho = hasTimestamps && pendingTimestampEcho === event.text;
               pendingTimestampEcho = hasTimestamps ? undefined : event.text;

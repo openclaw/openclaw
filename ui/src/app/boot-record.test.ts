@@ -164,7 +164,6 @@ describe("Control UI boot record", () => {
 
     await sessions.refresh({ agentId: "main", force: true });
     await vi.advanceTimersByTimeAsync(400);
-    // Navigation publishes Gateway state without changing the boot catalog.
     gateway.setSessionKey("agent:main:other");
     await sessions.refresh({ agentId: "main", force: true });
     await vi.advanceTimersByTimeAsync(100);
@@ -176,7 +175,6 @@ describe("Control UI boot record", () => {
       { name: "Work", position: 0, cwd: "/work", worktree: true },
     ]);
 
-    // Retain the same catalog references to isolate the readiness transition.
     groups = sessions.state.groupSettings;
     sectionOrder = sessions.state.sectionOrder;
     const savedAt = readBootRecord(scope, () => "")?.savedAt;
@@ -288,6 +286,8 @@ describe("Control UI boot record", () => {
     { name: "different account", previous: "account-a", next: "account-b", retires: true },
     { name: "removal", previous: "account-a", retires: true },
     { name: "other owner removal", previous: "account-b", pending: true },
+    { name: "other owner refresh", previous: "account-b", next: "account-b", pending: true },
+    { name: "other owner replacement", previous: "account-b", next: "account-c", pending: true },
     { name: "site clear", clearAll: true, pending: true, retires: true },
     {
       name: "pending new profile",
@@ -394,6 +394,7 @@ describe("Control UI boot record", () => {
           window.dispatchEvent(new Event("pagehide"));
         }
       }
+      storageChange(key, accountRecord(scope, "account-b"), accountRecord(scope, "account-b"));
       storageChange(key, { ...legacy, credential: "foreign-fingerprint" }, null);
       expect(gateway.snapshot.phase).toBe("connected");
       expect(rejected).not.toHaveBeenCalled();

@@ -158,7 +158,6 @@ it("settles batched usage commits in order while isolating refused authorization
   await updateExecApprovals({
     update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
   });
-  // The commit checked policy once; a later write does not refuse the admitted launch.
   guards.forEach((guard) => expect(guard).not.toThrow());
 });
 
@@ -306,7 +305,6 @@ it("keeps a prepared policy read on its admitted policy after a later policy wri
   await updateExecApprovals({
     update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
   });
-  // A started request finishes on the policy it was admitted with; the next one reads the write.
   expect(readCurrent()).toBe(initial);
   expect(matchCurrent()?.id).toBe("tool");
   const next = await prepareExecApprovalsCurrentRead(captureOpenClawStateWorkerContext({ env }));

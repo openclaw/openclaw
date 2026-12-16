@@ -14,3 +14,13 @@ export function isSessionRunStateActive(state: SessionRunState): boolean {
   }
   return state.status === "queued" || state.status === "running";
 }
+
+export function isUnfinishedSubagent(
+  row: SessionRunState & { hasActiveSubagentRun?: boolean; subagentRunState?: string },
+): boolean {
+  return (
+    isSessionRunStateActive(row) ||
+    row.hasActiveSubagentRun === true ||
+    row.subagentRunState === "paused"
+  );
+}

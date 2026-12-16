@@ -72,13 +72,9 @@ export type OpenClawStateReadSnapshotScope = RetainedReadScope & {
 
 export type StateReadScopeOptions = OpenClawStateDatabaseOptions & {
   admissionTimeoutMs?: number;
-  /** Only startup may inspect a hot journal privately before guarded canonical recovery. */
   allowStartupRollbackRecovery?: true;
-  /** Selected reports acquire shared bytes only when a reader actually needs them. */
   lazy?: boolean;
-  /** Read-only reports can use the canonical source when it has a verified live SQLite owner. */
   preferLiveOwner?: true;
-  /** Command owners may cancel preparation before the callback acquires its read scope. */
   signal?: AbortSignal;
 };
 
@@ -107,6 +103,15 @@ export type OpenClawStateReadCommand =
   | { type: "capture.readOnlyEvents"; sessionId: string; limit?: number }
   | { type: "capture.readOnlyBlob"; blobId: string }
   | { type: "deliveryQueue.outbound"; id?: string; mode: "pending" | "unfinished" }
+  | {
+      type: "deliveryQueue.pendingSessionIds";
+      sessionGeneration: { agentId: string; sessionKey: string };
+    }
+  | {
+      type: "deliveryQueue.pendingSessionEntries";
+      sessionGeneration: { agentId: string; sessionKey: string };
+      ids: readonly string[];
+    }
   | { type: "config.snapshot.read" }
   | { type: "templates.inventory" }
   | { type: "gatewayOwnerLease.read"; schemaMaintenance: boolean }
@@ -256,7 +261,6 @@ export type OpenClawStateReadRequest = {
   expectedIdentity?: string;
   snapshotRoot?: string;
   postgresSnapshot?: string;
-  /** Keep an admitted read worker's MVCC snapshot until the retained owner drains. */
   exportPostgresSnapshot?: true;
   command: OpenClawStateReadCommand;
 };
@@ -302,7 +306,6 @@ export type OpenClawStateReadReply = (
       error: OpenClawStateWorkerErrorPayload | undefined;
     }
 ) & {
-  /** Native cleanup requires worker exit, possibly after a successful read. */
   nativeCleanupFailure?: { error: OpenClawStateWorkerErrorPayload | undefined };
 };
 
@@ -313,28 +316,20 @@ export type OpenClawStateReadOutcome =
 type OpenClawStateReadPhase = "before-read" | "read" | "unobserved";
 export type OpenClawStateReadReceipt = { phase: OpenClawStateReadPhase };
 export type OpenClawStateReadOptions = {
-  /** Cancellation abandons delivery only after the accepted read and cleanup settle. */
   signal?: AbortSignal;
-  /** Reuse the caller's captured authority instead of admitting a newer lifecycle. */
   context?: OpenClawStateWorkerContext;
-  /** Publication and authority reads must not inherit an inspection snapshot. */
   current?: boolean;
-  /** Active writers may observe live rows; their lifecycle drains the retained reader. */
   live?: true;
-  /** Named committed-status readers may reopen the matching retained warm source. */
   preferIndependentWarmRead?: true;
-  /** Promise-only callers can retain their snapshot child without synchronous servicing. */
   snapshotPreparation?: "awaited";
   mapError?: (error: unknown, phase: OpenClawStateReadPhase) => unknown;
 } & (
   | {
-      /** Consume private streamed facts synchronously; final settlement owns publication. */
       onChunk?: (value: unknown) => void;
       onChunkAsync?: never;
     }
   | {
       onChunk?: never;
-      /** Hold backpressure and read custody until consumption settles, including cancellation. */
       onChunkAsync: (value: unknown, signal: AbortSignal) => Promise<void>;
     }
 );

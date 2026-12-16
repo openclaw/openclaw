@@ -1,4 +1,3 @@
-// CLI channel picker producer drives the real onboarding prompt in an isolated home.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";

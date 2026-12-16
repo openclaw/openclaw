@@ -12,28 +12,21 @@ export type ServiceChildStart = {
   command: string;
   args: string[];
   argv0?: string;
+  sandboxTransport?: true;
   cwd?: string;
   env?: Record<string, string>;
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   secretFd?: number;
   terminateOnHostLoss?: true;
+  detachedPayload?: true;
   controlFd?: number;
-  /** Host-owned lineage writer; absent for older hosts retained by update --no-restart. */
   lineageFd?: number;
-  /** Keeps an enclosing worker owned until this command's cleanup completes. */
   parentLineageFds?: number[];
-  /** Absent only for older Gateway hosts retained by update --no-restart. */
   acknowledgeClosing?: true;
   windowsShellCommand?: string;
-  /**
-   * Hand off processes still running after the root exits instead of stopping them.
-   * The host can also request this hand-off while the root runs.
-   */
   releaseOnRootExit?: true;
   treeOwnership?: "linux-subreaper";
-  /** Strict native scopes retain an outside-anchor subreaper until kernel extinction. */
   retainNativeCustody?: true;
-  /** Package-owned helper inherited by an admitted portable worker, never a remote command. */
   nativeProcessOwner?: string;
 } & (
   | { ownedWorker: true; cleanupBinding: NodeWorkerCleanupBinding }
@@ -88,11 +81,12 @@ export type ServiceChildAnchorPayload =
       type: "closing";
       reason: "cancel" | "lineage-closed" | "lineage-lost" | "parent-lost";
       descendantsReaped?: true;
+      forced?: true;
     }
   | {
-      /** The owner gave up custody without signalling; these processes keep running. */
       type: "released";
       survivors: ReleasedProcess[];
+      forced?: true;
     }
   | {
       type: "startup-error";
@@ -111,7 +105,6 @@ export type ServiceChildRelayMessage =
   | { type: "custody-closed"; generation: string }
   | { type: "relay-error"; generation: string; error: string };
 
-/** Host to relay: the anchor released its group; exit without joining group extinction. */
 export type ServiceChildRelayRelease = { type: "release"; generation: string };
 
 export function readServiceChildMessage(
@@ -121,7 +114,6 @@ export function readServiceChildMessage(
   return raw as ServiceChildRelayMessage | ServiceChildAnchorMessage;
 }
 
-/** The retained private IPC peer owns delivery acknowledgement for these frames. */
 export function sendServiceChildMessage(
   child: Pick<ChildProcess, "connected" | "send">,
   message: ServiceChildStart | ServiceChildControlMessage,

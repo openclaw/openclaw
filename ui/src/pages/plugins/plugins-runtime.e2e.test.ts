@@ -146,7 +146,6 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
       .toBeLessThanOrEqual(1);
     for (const control of [toggle, button("Uninstall Calendar Plus")]) {
       await control.waitFor({ state: "visible" });
-      // A resize can replace the control after a separate visibility check.
       await expect
         .poll(async () => {
           const box = await control.boundingBox();
