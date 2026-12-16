@@ -1,6 +1,8 @@
-import type { IconName } from "../../components/icon-data.ts";
+import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
+import type { ChatItem } from "../../lib/chat/chat-types.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -10,63 +12,263 @@ export type PendingInputStatus =
   | "waitingForWorkspaceSync"
   | "cancelled";
 
-type SystemNoticeKind = {
-  labelKey?: string;
-  icon?: IconName;
-  summaryKey?: string;
-  collapsedBody?: true;
-  showTimestamp?: true;
-  startsTurn?: false;
-};
+type Notice = Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">;
 
-const systemNoticeKinds: Readonly<Record<string, SystemNoticeKind>> = {
-  cron: {
-    labelKey: "chat.messages.forwardedAutomation",
-    collapsedBody: true,
-  },
-  cron_failure_repair: {
-    labelKey: "chat.systemNotice.automationRecovery.label",
-    summaryKey: "chat.systemNotice.automationRecovery.summary",
-  },
-  "restart-sentinel": {
-    labelKey: "chat.systemNotice.gatewayRestarted.label",
-  },
-  claude_cli_task_notification: {
-    labelKey: "chat.systemNotice.claudeCliTaskNotification.label",
-    collapsedBody: true,
-    startsTurn: false,
-  },
-};
-
-const pluginSteeringNotice: SystemNoticeKind = {
-  icon: "compass",
-  collapsedBody: true,
-  showTimestamp: true,
-  startsTurn: false,
-};
-
-export function resolveSystemNoticeKind(
-  sourceTool: string | undefined,
-): SystemNoticeKind | undefined {
-  if (sourceTool?.startsWith("plugin:") && sourceTool.length > "plugin:".length) {
-    return pluginSteeringNotice;
-  }
-  return sourceTool === undefined ? undefined : systemNoticeKinds[sourceTool];
+// These failures have no failed chat run to retry or retire.
+function failure(text: string, description: string): Notice {
+  return { failure: true, text, description };
 }
 
-export function projectSystemNoticeSummary(params: {
-  label: string;
-  text: string;
-  detailed: boolean;
-  statusOnly?: boolean;
-}) {
-  let { label, text, detailed: collapsedBody } = params;
-  if (params.statusOnly) {
-    const summary = label + ": " + text;
-    const short = summary.length <= 64 && !/[\r\n\u2028\u2029]/u.test(summary);
-    label = short ? summary : t("common.system");
-    text = short ? "" : text;
-    collapsedBody = !short;
+export function automationAlert(text: string, jobId?: unknown): Notice {
+  const first = text.split("\n", 1)[0] ?? "";
+  const match = /^Automation "(.+)" (failed|skipped|couldn’t complete these checks:)/u.exec(first);
+  if (!match) {
+    return { text };
   }
-  return { label, text, collapsedBody };
+  const name = match[1] !== jobId ? match[1] : undefined;
+  if (match[2] === "couldn’t complete these checks:") {
+    return failure(
+      name
+        ? t("chat.systemNotice.automationIncomplete", { name })
+        : t("chat.systemNotice.checksIncomplete"),
+      t("chat.systemNotice.incomplete"),
+    );
+  }
+  const title = name
+    ? first
+    : t(
+        match[2] === "skipped"
+          ? "chat.systemNotice.automationSkipped"
+          : "chat.systemNotice.automationFailed",
+      );
+  if (
+    text.includes("couldn’t sign in") ||
+    text.includes("Check the provider account under Models")
+  ) {
+    return failure(title, t("chat.systemNotice.modelSignIn"));
+  }
+  const next = text.includes("couldn't confirm whether a message")
+    ? "checkDelivery"
+    : text.includes("wasn't delivered") || text.includes("No message from this run reached")
+      ? "noDelivery"
+      : text.includes("This run sent a message")
+        ? "alreadyDelivered"
+        : "reviewAutomation";
+  return failure(title, t(`chat.systemNotice.${next}`));
+}
+
+export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {
+  const details = asRecord(raw.details);
+  switch (raw.customType) {
+    case "session-snooze-failed":
+      return details?.outcome === "failed" || text.startsWith("The requested snooze time")
+        ? failure(t("chat.systemNotice.snooze"), t("chat.systemNotice.snoozeAgain"))
+        : { text: t("chat.systemNotice.checkSnooze") };
+    case "session-archive-failed":
+      return { text: t("chat.systemNotice.checkArchive") };
+    case "cloud-workspace-history-note":
+      if (text.startsWith("These files exceed ")) {
+        return {
+          ...failure(t("chat.systemNotice.files"), t("chat.systemNotice.download")),
+          files: text.split("\n\n")[1],
+        };
+      }
+      if (text.startsWith("Cloud worker commits were not adopted")) {
+        return { text: t("chat.systemNotice.commits") };
+      }
+      break;
+    case "subagent-completion-notice": {
+      const title = text.split(/\. (?:Its |Their |Send a message)/u)[0] ?? text;
+      return failure(
+        title,
+        t(
+          text.includes("your input.")
+            ? "chat.systemNotice.continueTask"
+            : "chat.systemNotice.askHelper",
+        ),
+      );
+    }
+    case "openclaw.access-program-fallback": {
+      const level =
+        typeof details?.program === "string"
+          ? details.program.replace(/^daybreak_/u, "")
+          : /falling back to `([^`]+)`/u.exec(text)?.[1];
+      if (level) {
+        return { text: t("chat.systemNotice.accessChanged", { level }) };
+      }
+      break;
+    }
+    case "openclaw.system-note":
+      if (
+        details?.source === "prompt-image-hydration" ||
+        /^System note: \d+ image attachments? could not be loaded/u.test(text)
+      ) {
+        return failure(t("chat.systemNotice.images"), t("chat.systemNotice.resendImages"));
+      }
+      if (
+        (typeof key === "string" && key.startsWith("codex-undelivered:")) ||
+        text.startsWith("A Codex subagent finished with status ")
+      ) {
+        return failure(t("chat.systemNotice.helperResult"), t("chat.systemNotice.openHelper"));
+      }
+      if (
+        details?.source === "restart-completion-refused" ||
+        /^(?:OpenClaw|I) did not deliver a background task's result/u.test(text)
+      ) {
+        return failure(
+          t("chat.systemNotice.backgroundResult"),
+          t(
+            text.includes("sign-in")
+              ? "chat.systemNotice.requestAgain"
+              : "chat.systemNotice.restoreAccess",
+          ),
+        );
+      }
+      if (text.startsWith("System note: model ") && text.includes("reverted to ")) {
+        return { text: t("chat.systemNotice.modelReverted") };
+      }
+      return { text: text.replace(/^System note: /u, "") };
+  }
+  return { text };
+}
+
+export function liveNotice(text: string): Notice {
+  if (text.includes("Continuing with bounded recent context.")) {
+    return { text: t("chat.systemNotice.recent") };
+  }
+  if (text.startsWith("MCP tools are temporarily unavailable:")) {
+    return text.includes("shutdown")
+      ? failure(t("chat.systemNotice.tools"), t("chat.systemNotice.askAdmin"))
+      : { text: t("chat.systemNotice.busy") };
+  }
+  if (
+    text.startsWith("A separate read-only check confirmed") ||
+    text.startsWith("A separate check confirmed that Codex cannot start its workspace")
+  ) {
+    return failure(
+      t(text.includes("read-only") ? "chat.systemNotice.readFiles" : "chat.systemNotice.workspace"),
+      t("chat.systemNotice.askAdmin"),
+    );
+  }
+  if (text.startsWith("Ignoring unknown ") && text.includes("enterprise-managed requirements")) {
+    return { text: t("chat.systemNotice.managedRules") };
+  }
+  if (text.startsWith("Custom execution rules were not applied")) {
+    return { text: t("chat.systemNotice.rules") };
+  }
+  return { text };
+}
+
+export function restartNotice(text: string): Notice | undefined {
+  if (text.startsWith("Update failed.") || text.startsWith("Gateway restart update error")) {
+    return failure(t("chat.systemNotice.updateFailed"), t("chat.systemNotice.askAdmin"));
+  }
+  if (/^Gateway restart(?: [\w-]+)? error\b/u.test(text)) {
+    return failure(t("chat.systemNotice.restartFailed"), t("chat.systemNotice.askAdmin"));
+  }
+  if (text.startsWith("Gateway restart required")) {
+    return { text: t("chat.systemNotice.restartRequired") };
+  }
+  if (
+    text === "Gateway restarted. The conversation has been restored." ||
+    /^Gateway restart ok(?: \(.*\))?(?:\n|$)/u.test(text)
+  ) {
+    return undefined;
+  }
+  return { text: text.split(/\n(?:Reason:|Run .*openclaw )/u)[0] ?? text };
+}
+
+// Older saved events carry the source but only a text payload. Never classify ordinary chat by its wording.
+export function eventNotice(
+  source: string | undefined,
+  text: string,
+  itemId: string,
+): Notice | { activity: AgentActivityItem } | undefined {
+  switch (source) {
+    case "plugin-command-schedule":
+      return undefined;
+    case "restart-sentinel":
+      return restartNotice(text);
+    case "claude_cli_task_notification": {
+      const status = /<status>(.*?)<\/status>/u.exec(text)?.[1];
+      if (status === "failed" || status === "error") {
+        return failure(t("chat.systemNotice.taskFailed"), t("chat.systemNotice.taskRetry"));
+      }
+      const summary = /<summary>([^<]+)<\/summary>/u.exec(text)?.[1]?.trim();
+      if (status === "waiting" || status === "needs_input") {
+        return { text: summary || t("chat.systemNotice.taskInput") };
+      }
+      return summary && !/\b(?:finished|completed)(?: successfully)?\.?$/iu.test(summary)
+        ? { text: summary }
+        : undefined;
+    }
+    case "hook": {
+      const failed = /^Hook (.+) \((?:error|skipped)\):/u.exec(text);
+      if (failed) {
+        return failure(
+          t("chat.systemNotice.hookFailed", { name: failed[1]! }),
+          t("chat.systemNotice.checkService"),
+        );
+      }
+      if (/^(?:ping|wake|heartbeat)$/iu.test(text)) {
+        return undefined;
+      }
+      break;
+    }
+    case "plugin":
+      if (
+        /^(?:Slack (?:presence event|interaction):|Discord online-presence event:|PR preparation result:|\{)/u.test(
+          text,
+        ) ||
+        text.endsWith(" finished syncing its schedule.")
+      ) {
+        return undefined;
+      }
+      if (text.startsWith("Reef message ") && text.includes("has not been confirmed delivered")) {
+        return { text: t("chat.systemNotice.delayed") };
+      }
+      break;
+    case "device":
+      if (/^Notification (?:posted|removed) \(node=/u.test(text)) {
+        return undefined;
+      }
+      break;
+    case "node":
+      if (text.startsWith("Exec started (node=") || text.startsWith("Exec finished (node=")) {
+        return /^Exec finished \(node=.*?, (?:timeout|code -?[1-9]\d*)\)/u.test(text)
+          ? failure(t("chat.systemNotice.remote"), t("chat.systemNotice.checkDevice"))
+          : undefined;
+      }
+      break;
+    case "task": {
+      if (/^.{1,40} run failed[.:]/u.test(text)) {
+        return failure(t("chat.systemNotice.helperFailed"), t("chat.systemNotice.taskRetry"));
+      }
+      if (text.includes(" stream relay timed out after ")) {
+        return { text: t("chat.systemNotice.updatesStopped") };
+      }
+      if (text.includes(" session started but no prompt submission")) {
+        return { text: t("chat.systemNotice.helperStarting") };
+      }
+      if (text.includes(" prompt was submitted but no ACP runtime event")) {
+        return { text: t("chat.systemNotice.helperWaiting") };
+      }
+      if (text.endsWith(" resumed output.") || text.includes(" has produced no visible output ")) {
+        return undefined;
+      }
+      const done = / run completed(?: in \d+s)?\.$/u.test(text);
+      const snippet = /^.{1,40}?: (.+)$/u.exec(text)?.[1];
+      return {
+        activity: {
+          itemId,
+          kind: "task",
+          title: t("chat.systemNotice.helper"),
+          phase: done ? "end" : "update",
+          status: done ? "completed" : "running",
+          ...(snippet ? { progressText: snippet } : {}),
+        },
+      };
+    }
+  }
+  return { text };
 }

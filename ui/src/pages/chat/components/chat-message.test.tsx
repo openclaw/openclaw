@@ -715,10 +715,10 @@ describe("grouped chat rendering", () => {
       "notice",
     );
     renderNotices(host, "run-warning", "configuration-warning-render-test");
-    await waitForSolid(() => expect(elementText(".chat-divider__title")).toBe("System"));
-
-    expect(elementText(".chat-divider__title")).toBe("System");
-    expect(harness.view.textContent).toContain("Custom execution rules were not applied.");
+    await waitForSolid(() =>
+      expect(harness.view.textContent).toContain("couldn’t apply your custom rules"),
+    );
+    expect(harness.view.querySelector(".chat-divider__title")).toBeNull();
     expect(harness.view.textContent).not.toContain("Guardian warning");
   });
 
