@@ -62,7 +62,9 @@ function safeReason(reason: string): string {
   return match && (!match[1] || publicIds.has(match[1])) ? reason : REDACTED;
 }
 
-function projectSelection(input: Selection): Selection {
+// Persisted truncation flags may be malformed. A truthy string must not be
+// accepted as evidence that the original report was truncated.
+function projectSelection(input: Omit<Selection, "truncated"> & { truncated: unknown }): Selection {
   const origins: Selection["origins"] = [];
   for (const origin of input.origins.slice(0, MAX_ENTRIES)) {
     if (
