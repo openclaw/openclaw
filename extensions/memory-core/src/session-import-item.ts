@@ -3,7 +3,7 @@ import MarkdownIt from "markdown-it";
 const IMPORT_PREFIX = "<!-- openclaw:session-import:";
 const IMPORT_IDENTITY = /<!-- openclaw:session-import:([^:\s]+):([^:\s]+):([\w-]{43}) -->/gu;
 const STANDALONE_MARKER = new RegExp(`^${IMPORT_IDENTITY.source}\\s*$`, "u");
-export const IMPORT_CITATION = /\[([^/\s]+)\/sessions\/([^\]]+)#L\d+\]/gu;
+const IMPORT_CITATION = /\[([^/\s]+)\/sessions\/([^\]]+)#L\d+\]/gu;
 const markdown = new MarkdownIt("commonmark").disable("inline");
 
 type ImportItem = {

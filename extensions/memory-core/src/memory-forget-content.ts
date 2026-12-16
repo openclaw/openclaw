@@ -4,12 +4,12 @@ import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   assertSeparateSessionImports,
   hasSelectedSessionImport,
-  IMPORT_CITATION,
   removeSessionImports,
   type SessionImportSources,
 } from "./session-import-item.js";
 
 const SESSION_ID_REFERENCE = /\bSession ID:\s*([^;\s]+)/giu;
+const SESSION_PATH_REFERENCE = /(?:\[([^/\s\]]+)\/)?\bsessions\/([^\]#\r\n]+)#L\d+\b/gu;
 
 export function citesUnselectedSession(
   line: string,
@@ -22,12 +22,12 @@ export function citesUnselectedSession(
       return true;
     }
   }
-  if (!line.includes("/sessions/")) {
+  if (!line.includes("sessions/")) {
     return false;
   }
-  for (const [, owner, source] of line.matchAll(IMPORT_CITATION)) {
+  for (const [, owner, source] of line.matchAll(SESSION_PATH_REFERENCE)) {
     if (
-      owner !== agentId ||
+      (owner !== undefined && owner !== agentId) ||
       (source !== matchedSource &&
         (!source!.startsWith(`${agentId}/`) || !sessionIds.has(source!.slice(agentId.length + 1))))
     ) {

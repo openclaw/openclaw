@@ -446,7 +446,8 @@ describe("memory forget", () => {
       "~~~\nSession ID: target\nkeep this sample\n~~~\nHandwritten note.\n",
       `Unrelated example: ${example}`,
       example.replace("/target#", "/other#"),
-      `${example} See [main/sessions/main/other#L2].`,
+      `- ${example} See [main/sessions/main/other#L2-L4].\n` +
+        `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n`,
     ]) {
       expect(scrub(content)).toBe(content);
     }
