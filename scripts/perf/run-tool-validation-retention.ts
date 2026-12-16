@@ -3,6 +3,7 @@ import { AsyncResource } from "node:async_hooks";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { performance } from "node:perf_hooks";
+import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import {
   runWithToolExecutionValidation,

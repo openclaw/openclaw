@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { setImmediate, setTimeout } from "node:timers/promises";
+import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { WorkerWorkspaceManifestEntry } from "../../src/gateway/worker-environments/workspace-manifest.js";
 import { resolveWorkerPoolSize } from "../../src/infra/worker-pool-sizing.js";
