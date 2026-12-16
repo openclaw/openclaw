@@ -18,9 +18,10 @@ export async function prepareRunSessionPermissionPolicy(params: {
   /** Mode of the narrower session that sent this turn's request. */
   permissionCeiling?: SessionPermissionMode;
 }): Promise<PreparedSessionPermissionPolicy | undefined> {
-  const mode = params.permissionCeiling
-    ? intersectSessionPermissionModes(params.mode ?? "full", params.permissionCeiling)
-    : params.mode;
+  const mode =
+    params.permissionCeiling && (params.mode || (await configuredModeIsBroader(params)))
+      ? intersectSessionPermissionModes(params.mode ?? "full", params.permissionCeiling)
+      : params.mode;
   const consent =
     mode === "full" && params.fullAccessConsentSessionId
       ? { fullAccessConsentSessionId: params.fullAccessConsentSessionId }
@@ -48,4 +49,24 @@ export async function prepareRunSessionPermissionPolicy(params: {
       ...(exec.denyMisses ? { denyMisses: true } : {}),
     },
   };
+}
+
+// A target without a session mode follows its configured exec defaults. When those are already
+// at least as strict as the sender's ceiling, the configured base stays in force unchanged.
+async function configuredModeIsBroader(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  sandboxAvailable: boolean;
+  execOverrides?: ExecPolicyOverrides;
+  permissionCeiling?: SessionPermissionMode;
+}): Promise<boolean> {
+  const exec = await resolveExecDefaultsAsync({
+    cfg: params.config,
+    agentId: params.agentId,
+    sessionEntry: {},
+    sandboxAvailable: params.sandboxAvailable,
+    execOverrides: params.execOverrides,
+  });
+  const configured = SESSION_PERMISSION_BY_EXEC_MODE[exec.mode];
+  return intersectSessionPermissionModes(configured, params.permissionCeiling) !== configured;
 }

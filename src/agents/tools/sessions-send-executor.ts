@@ -468,8 +468,10 @@ export async function executeSessionsSend(
         dispatchMessage = `${formatSystemTurnPrompt(RESTART_RECOVERY_INTERRUPTION_NOTE)}\n\n${dispatchMessage}`;
       }
       // A restricted sender's request runs as its own turn in a broader target, never folded
-      // into a running turn. Own children are unchanged.
-      const senderMode = opts?.sessionPermissionPolicy?.mode;
+      // into a running turn. Own children are unchanged. Placed-worker sends carry no prepared
+      // policy, so they use the sender session's stored mode, as worker spawns do.
+      const senderMode =
+        opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
       // A child's report to its completion owner keeps its own delivery and carries no ceiling.
       const senderCeiling =
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
