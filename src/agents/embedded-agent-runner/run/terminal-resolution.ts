@@ -145,7 +145,10 @@ export async function resolveEmbeddedRunTerminal(input: {
   traceAttempts: TraceAttempt[];
   thinkLevel?: string;
   contextRecoveryState: EmbeddedRunContextRecoveryState;
-  carryAttempt?: (attempt: EmbeddedRunAttemptResult) => void;
+  carryAttempt?: (
+    attempt: EmbeddedRunAttemptResult,
+    earlierReplies?: NonNullable<EmbeddedAgentRunResult["payloads"]>,
+  ) => void;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
   const pendingToolName = retryState.pendingTextToolCallName;
@@ -397,7 +400,12 @@ export async function resolveEmbeddedRunTerminal(input: {
     !emptyAssistantReplyIsSilent
   ) {
     retryState.beforeFinalizeRevisionAttempts += 1;
-    input.carryAttempt?.(attempt);
+    input.carryAttempt?.(
+      attempt,
+      input.prepared.payloads?.filter(
+        (payload) => getReplyPayloadMetadata(payload)?.precedingInputAnswer === true,
+      ),
+    );
     sessionPromptState.activateInternalPrompt(
       `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
     );
