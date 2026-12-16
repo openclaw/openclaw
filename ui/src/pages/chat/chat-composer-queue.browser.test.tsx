@@ -84,6 +84,43 @@ it("keeps a focused draft independent of queued prompts while still announcing n
   expect(input.selectionStart).toBe(2);
 });
 
+it("uses the current composer send shortcut when editing a paused queued message", async () => {
+  const onEditSubmit = vi.fn();
+  const onEditChange = vi.fn();
+  const { container, props } = renderComposerFixture({
+    sendShortcut: "modifier-enter",
+    queuePaused: true,
+    queue: [{ id: "queued", text: "Queued follow-up", createdAt: 1 }],
+    queuedEdit: {
+      editingId: "queued",
+      editingText: "Queued follow-up",
+      onEditChange,
+      onEditSubmit,
+      onCancel: vi.fn(),
+    },
+  });
+  document.body.append(container);
+  onTestFinished(() => resetComposerFixture());
+  const editor = page.getByRole("textbox", { name: "Edit queued message", exact: true });
+  await expect.element(editor).toHaveFocus();
+  await userEvent.keyboard("{Enter}Second line");
+  await expect.element(editor).toHaveValue("Queued follow-up\nSecond line");
+  expect(onEditChange).toHaveBeenLastCalledWith("Queued follow-up\nSecond line");
+  expect(onEditSubmit).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  await expect.element(editor).toHaveValue("Queued follow-up\nSecond line\n");
+  expect(onEditSubmit).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(onEditSubmit).toHaveBeenCalledOnce();
+  await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+  expect(onEditSubmit).toHaveBeenCalledTimes(2);
+
+  renderComposerInto(container, { ...props, sendShortcut: "enter" });
+  await userEvent.keyboard("{Enter}");
+  expect(onEditSubmit).toHaveBeenCalledTimes(3);
+});
+
 describe("queued message action menu", () => {
   it.each(["pointer", "keyboard"] as const)(
     "starts editing with textarea focus through %s selection",

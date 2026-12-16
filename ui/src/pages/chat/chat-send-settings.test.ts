@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   createResolvedModelPatch,
   createSessionsListResult,
@@ -13,11 +14,16 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { isChatQueuePaused, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { resumeChatQueue, steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { switchChatModel } from "./chat-session.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
+import { queued } from "./chat-thread-fixtures.test-support.ts";
+import { admitInitialTurnHandoff } from "./initial-turn-handoff-admission.ts";
+import { prepareInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -32,6 +38,73 @@ function modelHost(
   onTestFinished(() => host.sessions.dispose());
   return host;
 }
+
+it.each(["unchanged", "stopped", "replaced"] as const)(
+  "keeps a confirmed first-turn retry bound to the original composer while settings settle (%s)",
+  async (outcome) => {
+    const patch = createDeferred<SessionsPatchResult>();
+    const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+    initial.sessions[0]!.sessionId = "main";
+    const host = modelHost({
+      currentSessionId: "main",
+      assistantAgentId: "main",
+      requestHandlers: {
+        "sessions.patch": () => patch.promise,
+        "sessions.list": initial,
+        "sessions.abort": { status: "aborted" },
+        "chat.history": idleChatHistory("main"),
+        "chat.send": { status: "started", runId: "retried" },
+      },
+    });
+    let present = true;
+    host.captureComposerRecoveryOwner = () => ({
+      resolveOwner: () => (present ? host : undefined),
+      retainedAttachmentIds: () => new Set(),
+    });
+    await host.sessions.refresh({ agentId: "main", force: true });
+    const selection = switchChatModel(host, `openai/${model}`);
+    const item = queued("first", "Retry my first message", 1, "failed", {
+      sessionKey: host.sessionKey,
+      sessionId: "main",
+      agentId: "main",
+      storageScope: outboxStorageScope(host),
+      sendAttempts: 1,
+      sendRunId: "rejected-initial",
+    });
+    onTestFinished(() => setChatQueuePaused(host, false));
+    prepareInitialTurnHandoff(host.sessionKey, item, Promise.resolve(true));
+    expect(admitInitialTurnHandoff(host, host.sessionKey)).toBe(true);
+    try {
+      await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+      if (outcome === "stopped") {
+        await handleAbortChat(host, { scope: "session", preserveDraft: true });
+      } else if (outcome === "replaced") {
+        present = false;
+      }
+    } finally {
+      patch.resolve(createResolvedModelPatch(model, "openai"));
+      await selection;
+    }
+    if (outcome === "replaced") {
+      await waitForFast(() => expect(host.chatQueue[0]?.sendState).not.toBe("waiting-model"));
+      expect(requestCalls(host.request, "chat.send")).toEqual([]);
+      expect(host.chatQueue[0]?.sendState).toBe("failed");
+      console.info("[proof:handoff/replaced]");
+      return;
+    }
+    if (outcome === "stopped") {
+      await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-idle"));
+      expect(requestCalls(host.request, "chat.send")).toEqual([]);
+      expect(isChatQueuePaused(host)).toBe(true);
+      resumeChatQueue(host);
+    }
+    await waitForFast(() =>
+      expectRpc(host.request, "chat.send", expect.objectContaining({ message: item.text })),
+    );
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    console.info("[proof:handoff/" + outcome + "]");
+  },
+);
 
 it("does not patch the model for a locked session", async () => {
   const sessionsResult = createSessionsListResult({ model: "gpt-5.5" });

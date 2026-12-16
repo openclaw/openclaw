@@ -711,7 +711,9 @@ stay under the maintenance policy above.
 Transient fetch failures, including an incomplete object transfer, retry once after one second within the original fetch timeout. Cancellation and expired workspace authority stop recovery; a second failure surfaces the Git error. See [Retry policy](/concepts/retry#managed-git-operations).
 
 If a fetch finds a ref tip in the commit graph but not in the object store,
-OpenClaw attempts one bounded repair before retrying. It prunes only origin
+OpenClaw attempts one bounded repair before retrying. For Git versions that
+report only the missing object ID, repair requires a physically missing commit
+that was explicitly requested or is named by a local ref or worktree HEAD. It prunes only origin
 tracking branches confirmed deleted upstream (unless the fetch explicitly uses
 `--no-prune`), preserving tracking refs required by local symbolic refs or
 worktree HEADs, then fetches missing ref and
@@ -724,6 +726,11 @@ are never deleted. Repair is
 limited to 50,000 refs, 4,096 missing tips, and five minutes; healthy fetches do
 not scan repository health. Managed project refresh retains its isolated,
 URL-pinned transport during recovery.
+
+Pinned project fetches also verify that the requested commit is present after
+Git reports success. A commit that still exists only in the commit graph enters
+the same bounded repair path. The requested commit stays in that repair plan
+even if local refs moved or are pruned.
 
 Repair may clear empty origin-tracking ref locks on supported local Linux
 filesystems when their unchanged inode timestamps prove they predate the current
@@ -830,7 +837,7 @@ Agents can also call `suggest_task` when they discover confirmed follow-up work 
 
 The TUI calls `taskSuggestions.accept` with `mode: "local"`. RPC clients can also request `worktree`, `session`, or `cloud` mode. Omitting the mode defaults to `worktree`.
 
-OpenClaw exposes `suggest_task` and `dismiss_task` only to operator sessions whose client supports task suggestions. Channel sessions and local/embedded TUI sessions do not receive them, because those surfaces have no portable typed task-action contract.
+Only a turn with a supported operator client can use `suggest_task` and `dismiss_task`. A shared session can still list these tools on a channel or automation turn to keep the prompt cache stable. Codex receives the current availability of each listed tool on every turn. Calls without a grant are refused.
 
 The resulting managed worktree is owned by the session, and every agent run in that session uses its checkout. When the workspace is a repository subdirectory, the worktree is anchored at the repository root and the session runs from the matching subdirectory inside it. Session worktree creation uses the method's `operator.write` scope. Repository checkout/ref hooks and filesystem monitors are always disabled. The `.openclaw/worktree-setup.sh` step runs only for an `operator.admin` caller; retries evaluate the current caller's scope rather than retaining the original caller's permission. `.worktreeinclude` provisioning still applies to every caller. Deleting the session attempts to snapshot and remove its managed worktree, including dirty worktrees and branches with unpushed commits. Hourly cleanup also snapshots session worktrees after 7 idle days, treating recent session activity as worktree activity. Removed worktrees remain restorable from their snapshots as described below.
 
@@ -1043,10 +1050,12 @@ An orphan retired without a snapshot no longer appears in `worktrees list` and c
 
 Run-end cleanup records its outcome on the worktree record: lossless removal, retention because the checkout is busy, dirty, unpushed, or has provisioned-file drift, or failure with an error reason. Inspect the recorded outcome with `openclaw worktrees list --json` or `worktrees.list`.
 
-Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. In the default state-owned worktree root, the Gateway’s startup and periodic garbage collection can resume deletion after a restart. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
+Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. The Gateway can resume interrupted deletion at startup or during periodic cleanup. In a custom location, OpenClaw keeps the linked checkout’s `.git` marker until the last deletion batch so cleanup can verify the directory even after `worktreeRoot` changes. Cleanup needs the removed worktree record and the marker. It leaves custom directories without that evidence alone, including older interrupted deletions whose marker is already gone. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
 
 On Linux, the cleanup worker uses `btrfs subvolume delete` for a retired checkout
 that is a Btrfs subvolume when the command and filesystem permissions allow it.
+This operation makes progress under I/O pressure, with an eight-second pause
+in the shared deletion queue after each pressured subvolume deletion.
 The checkout path disappears when the deletion succeeds. Btrfs reclaims its space
 asynchronously. This operation applies to the whole subvolume, including files
 with inode flags such as immutable. Managed worktree run leases protect active
@@ -1066,8 +1075,10 @@ root's btrfs metadata reservation counter: it pauses at 40 GiB and resumes below
 20 GiB, allowing delayed-reference work to drain even when commits remain fast.
 Missing or inaccessible counters leave ordinary pacing in place. A Linux pass
 that reaches its 30-second time budget rejoins the back of the deletion queue.
-When a pass sees I/O pressure, the deletion queue waits 30 seconds before any
-checkout can resume. A resumed pass initially uses the 20 GiB reservation watermark.
+If a recursive pass sees I/O pressure, a newly retired checkout waits 30 seconds
+outside the deletion queue before retrying. A checkout found by a sweep defers
+recursive deletion until the next sweep. A resumed pass in the same deletion attempt
+initially uses the 20 GiB reservation watermark.
 Each pass ignores completed commits from before its first sample. Pending ownership
 protects unfinished trees from orphan GC across passes. Each child retains a separate
 30-minute timeout for stalled operations; a single filesystem call can exceed the
@@ -1082,7 +1093,44 @@ directories, both totals are lower bounds and the receipt sets
 scan sets `bytesComplete` to false. Shared file extents can keep some of those bytes
 allocated after deletion.
 
-Orphan cleanup shares the serialized, paced deletion worker and leaves queued or active background deletions with their owner. Interrupted deletion can be reclaimed by a later orphan sweep. Orphan cleanup retries permission-denied deletion once after restoring owner write permission on directories owned by the Gateway user. It never changes file permissions or follows symlink targets. If deletion still fails, cleanup reports the orphan and warns once while continuing with other orphans. Automatic passes skip that directory until the Gateway restarts, the directory is replaced, or you run `openclaw worktrees gc --retry-deferred` after repairing access. Spawn broker unavailability instead pauses orphan cleanup until the next sweep, which retries automatically. Gateway orphan deletion shares the removal rate limit and host I/O backoff with checkout and template cleanup.
+The Gateway sweeps for retired artifacts at startup and every five minutes,
+independently of paced logical cleanup. The sweep handles already-retired
+directories first and stops taking more candidates after four minutes so other
+Gateway maintenance can run between sweeps. The next sweep continues with the
+remaining candidates before revisiting earlier skips. Other orphan removals
+still share the logical removal rate limit and host I/O backoff. The batch log
+reports deletions, the remaining count from the sweep's directory inventory,
+and reasons for skipped entries.
+The sweep skips queued or active deletions. Before claiming a directory, it
+rechecks registered and pending paths under the allocation lease. Activity on an
+unrelated checkout doesn't stop the sweep.
+
+In the default root, a retired directory with a worktree ID needs a matching
+removed record in the same parent, even when the worker already removed `.git`.
+Cleanup verifies the repository and checks that Git lists neither the original
+nor the retired path. If verification fails, the cleanup receipt identifies the
+preserved directory and what to inspect before retrying, such as the repository
+origin or Git worktree registrations. Cleanup preserves the directory while a restore is pending
+or the repository is unavailable. Automatic sweeps also respect a stored cleanup
+hold. If a retired sibling remains, the receipt includes both paths and the saved
+reason. After repairing the original checkout path, `--retry-deferred` rechecks
+the retirement and lets snapshot expiry verify the repair. If the record already
+expired, GC reports the preserved path in `retiredCheckoutPaths` for inspection,
+even on an explicit retry. Ordinary snapshot expiry waits while the matching
+directory remains. GC reports its path and retries expiry after cleanup without
+delaying unrelated snapshots.
+
+In a custom location, retries require the Git marker and stop when the removed
+record expires. If a process is using the directory or adds files during deletion,
+cleanup defers it to the next sweep. An unavailable spawn broker pauses the
+sweep until the next attempt. On permission
+denial, the worker retries once after restoring owner write permission on
+directories owned by the Gateway user. It never changes file permissions or
+follows symlink targets. Other deletion failures, including worker interruptions,
+produce a warning and leave siblings eligible for cleanup. After 30 minutes, a
+later sweep retries the same directory automatically. A replacement directory is
+checked independently. After repairing access, run
+`openclaw worktrees gc --retry-deferred` to retry immediately.
 
 Idle artifact sweeps skip the allocation lease when all observed checkout directories are already registered and no pending creation or expired snapshot needs work. Unknown paths still take the lease and receive the full cleanup checks. A checkout that becomes unregistered during this read-only inspection is reconsidered on a later sweep.
 

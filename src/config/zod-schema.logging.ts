@@ -53,6 +53,8 @@ export const LoggingConfigSchema = z
         enabled: z.boolean().optional(),
         executionIdentity: z.boolean().optional(),
         messages: z.union([z.literal("off"), z.literal("direct"), z.literal("all")]).optional(),
+        /** Record committed Gateway display-name changes in admin history. Default: false. */
+        profileChanges: z.boolean().optional(),
       })
       .optional(),
   })

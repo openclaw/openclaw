@@ -468,11 +468,23 @@ function buildRoutedModel(
   const providerPrefix = `${provider.id}/`;
   const modelLabel = id.startsWith(providerPrefix) ? id.slice(providerPrefix.length) : id;
   let thinkingLevelMap: ModelDefinitionConfig["thinkingLevelMap"];
+  let thinkingLevels: string[] | undefined;
   if (supportedReasoningEfforts) {
     thinkingLevelMap = {};
     const supported = new Set(supportedReasoningEfforts);
     for (const [effort, level] of CLAWROUTER_REASONING_EFFORT_LEVELS) {
       thinkingLevelMap[level] = supported.has(effort) ? effort : null;
+    }
+    if (
+      provider.id === "openai" &&
+      api === "openai-responses" &&
+      asOptionalRecord(asOptionalRecord(row?.requestParameters)?.responses)
+        ?.persistentReasoningDeadline === "24h"
+    ) {
+      thinkingLevels = Object.entries(thinkingLevelMap).flatMap(([level, effort]) =>
+        effort ? [level] : [],
+      );
+      thinkingLevels.push("persistent");
     }
   }
   const permittedTiers =
@@ -497,6 +509,7 @@ function buildRoutedModel(
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
   const compat = {
     ...nativeFacts?.compat,
+    ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"
       ? { ...MISTRAL_MODEL_TRANSPORT_PATCH, supportsReasoningEffort: false }
       : {}),
@@ -556,6 +569,7 @@ function buildRoutedModel(
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
+      ...(thinkingLevels ? { persistentReasoning: { api, baseUrl, deadline: "24h" } } : {}),
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,
