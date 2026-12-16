@@ -462,9 +462,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
   };
   const attemptSystemPrompt = await buildAttemptSystemPrompt(promptInputs);
-  const systemPromptText = params.isRawModelRun
-    ? attemptSystemPrompt.systemPrompt
-    : `${attemptSystemPrompt.systemPrompt}\n\n${buildPermissionNotice(attempt.permissionMode)}`;
   let currentTurnEnvironment = attemptSystemPrompt.turnEnvironment;
   assertPreparationCurrent();
   phases.mark("attempt.system-prompt.report");
@@ -484,7 +481,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       warning: params.bootstrap.bootstrapPromptWarning,
     }),
     sandbox: params.setup.sandboxReport,
-    systemPrompt: systemPromptText.trim(),
+    systemPrompt: attemptSystemPrompt.systemPrompt.trim(),
     injectedWorkspaceFiles: params.bootstrap.bootstrapInjectionStats,
     skillsPrompt: attemptSystemPrompt.skillsPrompt,
     tools: params.effectiveTools,
@@ -513,7 +510,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
     projectMemoryBudget,
-    systemPromptText,
+    systemPromptText: attemptSystemPrompt.systemPrompt,
+    get permissionNotice(): string | undefined {
+      return params.isRawModelRun ? undefined : buildPermissionNotice(attempt.permissionMode);
+    },
     registerSystemPromptTransform: (
       transform: (prompt: string) => string,
       options?: { replacesBase: boolean },

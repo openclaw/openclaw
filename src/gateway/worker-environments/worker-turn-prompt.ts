@@ -296,6 +296,7 @@ export async function prepareWorkerTurnPrompt(params: {
       state,
       routeKey,
       systemPrompt: systemPromptText,
+      permissionNotice: prompt.permissionNotice,
       entries,
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });

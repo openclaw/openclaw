@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   prependSystemPromptAdditionAfterCacheBoundary,
   splitSystemPromptRelocatableBoundary,
@@ -14,6 +14,7 @@ import { upsertSessionEntryCore } from "../../../config/sessions/session-accesso
 import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { entryFixture } from "../../../config/sessions/session-entry-fixture.test-support.js";
 import * as historyWorker from "../../../config/sessions/session-transcript-worker-runtime.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
 import {
   clearMemoryPluginState,
   registerMemoryCapability,
@@ -47,6 +48,11 @@ import {
   registerHeadlessToolSearchCatalog,
 } from "../../tool-search-catalog.js";
 import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
+import {
+  prepareSessionSystemPrompt,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
+import { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
@@ -779,20 +785,79 @@ describe("buildAttemptSystemPrompt", () => {
     expect(JSON.stringify(payload.system).match(/openclaw:attempt:/g)).toHaveLength(2);
   });
 
-  it("renders current permission guidance on independent turns", async () => {
-    for (const permissionMode of ["workspace", "guarded", undefined] as const) {
-      const options = { attemptOverrides: { permissionMode } };
-      const { prepared } = await preparePermissionPrompt(options);
-      expect(prepared.systemPromptText).toContain(
-        `permission mode is ${permissionMode ?? "configured defaults"}`,
-      );
-      expect(JSON.stringify(prepared.runtimeContextFragments)).not.toContain(
-        "## Workspace permissions",
-      );
-      const unchanged = await preparePermissionPrompt(options);
-      expect(unchanged.prepared.systemPromptText).toBe(prepared.systemPromptText);
-    }
-  });
+  it.each(["replace", "append"] as const)(
+    "keeps current permission guidance after %s hooks and across fresh turns",
+    async (kind) => {
+      using lease = retainEmbeddedSessionPromptState(randomUUID());
+      const hookRunner = createHookRunner({
+        hooks: [],
+        plugins: [],
+        typedHooks: [
+          {
+            pluginId: "permission-hook",
+            hookName: "before_prompt_build",
+            source: "test",
+            handler: async () =>
+              kind === "replace"
+                ? { systemPrompt: "Hook instructions" }
+                : { appendSystemContext: "Hook instructions" },
+          },
+        ],
+      });
+      const publish = (systemPrompt: string, permissionNotice: string | undefined) => {
+        const result = prepareSessionSystemPrompt({
+          state: lease.state,
+          routeKey: "permission-hooks",
+          entries: [],
+          systemPrompt,
+          permissionNotice,
+        });
+        result.commit();
+        return result.systemPrompt;
+      };
+      const fresh = async (permissionMode: EmbeddedRunAttemptParams["permissionMode"]) => {
+        const fixture = await preparePermissionPrompt({ attemptOverrides: { permissionMode } });
+        let systemPrompt = fixture.prepared.systemPromptText;
+        await prepareEmbeddedAttemptPromptAssembly({
+          attempt: { ...fixture.attempt, prompt: "Continue", runId: randomUUID() },
+          activeSession: { messages: [] },
+          sessionManager: { getLeafId: () => null },
+          hookRunner,
+          hookAgentId: "main",
+          sessionAgentId: "main",
+          diagnosticTrace: { traceId: "11111111111111111111111111111111" },
+          isRawModelRun: false,
+          systemPromptText: systemPrompt,
+          hasBaselineTools: () => true,
+          applyPromptBuildToolsAllow: () => fixture.effectiveTools.map((tool) => tool.name),
+          registerSystemPromptTransform: fixture.prepared.registerSystemPromptTransform,
+          prepareSystemPrompt: async (current) =>
+            (await fixture.prepared.prepareToolPrompt!(fixture.effectiveTools))(current),
+          setActiveSessionSystemPrompt: (value) => {
+            systemPrompt = value;
+          },
+        });
+        return { fixture, systemPrompt: publish(systemPrompt, fixture.prepared.permissionNotice) };
+      };
+      const first = await fresh("workspace");
+      expect(first.systemPrompt).toContain("Hook instructions");
+      expect(first.systemPrompt).toContain("permission mode is workspace");
+      const idle = await fresh("guarded");
+      expect(idle.systemPrompt).toContain("permission mode is guarded");
+      expect(idle.systemPrompt).not.toContain("permission mode is workspace");
+      idle.fixture.attempt.permissionMode = "workspace";
+      const refresh = await idle.fixture.prepared.prepareToolPrompt!(idle.fixture.effectiveTools, {
+        permissionChanged: true,
+      });
+      const live = publish(refresh(idle.systemPrompt), refresh.permissionNotice);
+      expect(live.match(/## Workspace permissions/g)).toHaveLength(1);
+      expect((await fresh("workspace")).systemPrompt).toBe(live);
+      const defaults = await fresh(undefined);
+      expect(defaults.systemPrompt).toContain("permission mode is configured defaults");
+      expect(defaults.systemPrompt).not.toContain("permission mode is workspace");
+      expect((await fresh(undefined)).systemPrompt).toBe(defaults.systemPrompt);
+    },
+  );
 
   it("replaces an intermediate permission prompt after later changes", async () => {
     const fixture = await preparePermissionPrompt();

@@ -822,7 +822,11 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
 export function prepareSessionSystemPrompt(
   params: SessionPromptSeriesInput & { systemPrompt: string; permissionNotice?: string },
 ) {
-  const { permissionNotice, systemPrompt } = params;
+  const { permissionNotice } = params;
+  const systemPrompt =
+    permissionNotice && !params.systemPrompt.endsWith(`\n\n${permissionNotice}`)
+      ? `${params.systemPrompt}\n\n${permissionNotice}`
+      : params.systemPrompt;
   const resolved = resolveSessionSystemPromptSeries(params);
   const { series, historyId } = resolved;
   const changed =
