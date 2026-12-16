@@ -7,14 +7,14 @@ title: "PR merge recovery"
 
 # PR merge recovery
 
-Investigate retained outcomes before acting. A failed command, open PR, or absent process does not prove that a remote write did not execute. For fresh admission rules, see [PR merge admission](/reference/scripts/merge-admission).
+Investigate retained outcomes before acting. A failed command, open PR, or absent process does not prove that a remote write did not execute. For fresh admission rules, see [PR merge admission](merge-admission.md).
 
 To leave opportunistic shared dependency-cache collection for a later invocation,
 set `OPENCLAW_PR_DEFER_CACHE_COLLECTION=1` on the recovery command only. This
 does not repair a cache, release another operation's holds, or bypass native
 recovery admission. Source authentication, dependency qualification, lifetime
 registration, locks, and task-owned cleanup still run. See
-[PR tooling](/reference/scripts/pr-tooling#defer-shared-cache-collection).
+[PR tooling](pr-tooling.md#defer-shared-cache-collection).
 
 Ordinary `merge-run` reconciliation checks the retained receipt head. It cannot validate a selected replacement head before its successor intent exists. If replacement admission refuses before the successor-intent CAS, that attempt does not consume the previous outcome. For a confirmed-cancelled auto request, do not cancel it again or reconcile the replacement as the retained head. Investigate the refusal before choosing another explicit same-scope recovery under the rules below. A local pre-dispatch refusal alone does not authorize a retry.
 
@@ -39,13 +39,13 @@ Ordinary `merge-run` reconciliation checks the retained receipt head. It cannot 
 - Worktree cleanup (including GC dry-run and stale-entry provisioning) preserves `.local/merge-output.log` at its original path unless the corresponding outcome passes local record and retained-object validation. Empty captures and dangling capture symlinks count. Preserve the worktree, metadata, and local branches for manual reconciliation; do not trash, rename, or manufacture a receipt. `CLOSED`/`MERGED` and an absent process do not resolve dispatch uncertainty. Valid retained outcomes remain available after eligible cleanup; cleanup does not reconcile them or change process-lock recovery.
 
 An externally merged PR with no native merge operation can use
-[explicit finalized-task closeout](/reference/scripts/pr-tooling#finalized-task-closeout)
+[explicit finalized-task closeout](pr-tooling.md#finalized-task-closeout)
 without manufacturing a merge receipt. Exact selections and finalization intent
 do not resolve any existing native intent, capture, transition, or pending completion.
 
 ## Delayed completion
 
-Select an absolute path to a qualified wrapper from the same repository before cleanup. Follow [wrapper qualification](/reference/scripts/pr-tooling). Qualify the invoking wrapper independently of the persistent working directory. An older bootstrap can create a legacy anchor that current lifetime guards refuse. Use the qualified source checkout's wrapper instead.
+Select an absolute path to a qualified wrapper from the same repository before cleanup. Follow [wrapper qualification](pr-tooling.md). Qualify the invoking wrapper independently of the persistent working directory. An older bootstrap can create a legacy anchor that current lifetime guards refuse. Use the qualified source checkout's wrapper instead.
 
 Preserve the retained workflow binding and its qualified dependency selection. Keep that source checkout available through completion.
 
@@ -70,4 +70,4 @@ For an explicit auto-delete setting, classic protection, or a same-repository ru
 
 `merge-complete <PR> <OUTCOME_OID> --confirmed-operator-completion` can finish or recheck that receipt without cleanup. It looks up the completion comment by its exact attempt marker. A `merged` receipt may post the first comment. After an attempted POST, even if the response was lost, a missing or ambiguous marker leaves completion pending; there is no second POST. The terminal phase is `retained`, not `complete`, and the binding stays active.
 
-Native GC and stale-worktree provisioning refuse a version-2 retention intent even when capture files are absent. Finalized-task cleanup still requires phase `complete`, so it also refuses retained outcomes. New version-1 fork receipts record the admitted repository IDs, name, URL, ref, and head so delayed completion can check the original source even after local cleanup. Delayed completion checks the PR source before the comment and checks it again before recording completion. A moved or absent live fork branch does not block completion; a mismatched PR source does. Historical readers and receipts can only check the source facts they support. Neither receipt version authorizes deleting a contributor fork branch. Fresh version-1 dispatch must pass [fork admission](/reference/scripts/merge-admission#retaining-merge-resources). Admin retention is unsupported; existing live and reconstructed admin parent audits remain on the default path.
+Native GC and stale-worktree provisioning refuse a version-2 retention intent even when capture files are absent. Finalized-task cleanup still requires phase `complete`, so it also refuses retained outcomes. New version-1 fork receipts record the admitted repository IDs, name, URL, ref, and head so delayed completion can check the original source even after local cleanup. Delayed completion checks the PR source before the comment and checks it again before recording completion. A moved or absent live fork branch does not block completion; a mismatched PR source does. Historical readers and receipts can only check the source facts they support. Neither receipt version authorizes deleting a contributor fork branch. Fresh version-1 dispatch must pass [fork admission](merge-admission.md#retaining-merge-resources). Admin retention is unsupported; existing live and reconstructed admin parent audits remain on the default path.

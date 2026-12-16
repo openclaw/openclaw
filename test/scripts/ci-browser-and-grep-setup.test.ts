@@ -41,12 +41,13 @@ it.each([
 
 describe.skipIf(process.platform === "win32")("CI browser and grep setup", () => {
   it.for([
-    ["recovers after a refused download", 1, false, 2, 0],
-    ["bounds persistent download refusals", 4, false, 4, 22],
-    ["rejects a corrupt downloaded archive", 0, true, 1, 1],
+    ["recovers after a refused download", 1, false, 2, 0, false],
+    ["recovers after a stalled download", 0, false, 2, 0, true],
+    ["bounds persistent download refusals", 4, false, 4, 22, false],
+    ["rejects a corrupt downloaded archive", 0, true, 1, 1, false],
   ] as const)(
     "%s with real curl",
-    async ([, failures, corrupt, attempts, status], { command, signal }) => {
+    async ([, failures, corrupt, attempts, status, stalled], { command, signal }) => {
       await command.lifetime.run(async () => {
         const root = command.createTempDir("openclaw-ripgrep-retry-");
         const directory = "ripgrep-15.2.0-x86_64-unknown-linux-musl";
@@ -84,6 +85,9 @@ describe.skipIf(process.platform === "win32")("CI browser and grep setup", () =>
           createListener: () =>
             createServer((_request, response) => {
               requests += 1;
+              if (stalled && requests === 1) {
+                return;
+              }
               const refused = requests <= failures;
               response
                 .writeHead(refused ? 403 : 200)
@@ -92,6 +96,7 @@ describe.skipIf(process.platform === "win32")("CI browser and grep setup", () =>
         });
         try {
           const script = ripgrep.runs.steps[0].run
+            .replace("--speed-time 15", "--speed-time 1")
             .replace(/checksum=[a-f0-9]{64}/gu, `checksum=${checksum}`)
             .replace(
               "https://github.com/BurntSushi/ripgrep/releases/download/",
@@ -99,6 +104,7 @@ describe.skipIf(process.platform === "win32")("CI browser and grep setup", () =>
             );
           const result = await command.run("/bin/bash", ["-euo", "pipefail", "-c", script], {
             cwd: root,
+            timeout: stalled ? 4_000 : undefined,
             env: {
               ...process.env,
               PATH: `${bin}${path.delimiter}${process.env.PATH}`,

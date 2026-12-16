@@ -39,6 +39,32 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
   return Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
+function mergeOpenRouterParams(
+  ...sources: (Record<string, unknown> | undefined)[]
+): Record<string, unknown> {
+  const merged = Object.fromEntries(sources.flatMap((source) => Object.entries(source ?? {})));
+  // Fusion reads config before host request preparation. Use the same layer order here
+  // and when adding provider/model defaults to the prepared transport parameters.
+  for (const [key, alias] of [
+    ["extra_body", "extraBody"],
+    ["chat_template_kwargs", "chatTemplateKwargs"],
+  ] as const) {
+    if (!Object.hasOwn(merged, alias)) {
+      continue;
+    }
+    const owner = sources.findLast((s) => s && (Object.hasOwn(s, key) || Object.hasOwn(s, alias)));
+    if (owner && !Object.hasOwn(owner, key)) {
+      merged[key] = owner[alias];
+    }
+    delete merged[alias];
+  }
+  const provider = mergeOpenRouterProviderRouting(...sources);
+  if (provider) {
+    merged.provider = provider;
+  }
+  return merged;
+}
+
 function mergeOpenRouterProviderRouting(
   ...sources: (Record<string, unknown> | undefined)[]
 ): Record<string, unknown> | undefined {
@@ -55,22 +81,10 @@ export function resolveOpenRouterExtraParamsForTransport(
 ): { patch?: Record<string, unknown> } | undefined {
   const providerConfigParams = readRecord(ctx.config?.models?.providers?.[ctx.provider]?.params);
   const modelParams = readRecord(ctx.model?.params);
-  const providerRouting = mergeOpenRouterProviderRouting(
-    providerConfigParams,
-    modelParams,
-    ctx.extraParams,
-  );
-  if (!providerConfigParams && !modelParams && !providerRouting) {
+  if (!providerConfigParams && !modelParams && !readRecord(ctx.extraParams?.provider)) {
     return undefined;
   }
-  return {
-    patch: {
-      ...providerConfigParams,
-      ...modelParams,
-      ...ctx.extraParams,
-      ...(providerRouting ? { provider: providerRouting } : {}),
-    },
-  };
+  return { patch: mergeOpenRouterParams(providerConfigParams, modelParams, ctx.extraParams) };
 }
 
 function openRouterModelConfigKey(modelId: string): string {
@@ -125,16 +139,11 @@ export function resolveOpenRouterConfiguredExtraParams(
   ctx: OpenRouterModelParamsContext,
 ): Record<string, unknown> | undefined {
   const agent = ctx.agentId ? resolveAgentConfig(ctx.config ?? {}, ctx.agentId) : undefined;
-  const sources = [
+  const merged = mergeOpenRouterParams(
     readRecord(ctx.config?.agents?.defaults?.params),
     findConfiguredOpenRouterModelParams(ctx),
     agent?.models ? findConfiguredOpenRouterModelParams(ctx, agent.models) : undefined,
     readRecord(agent?.params),
-  ];
-  const merged = Object.fromEntries(sources.flatMap((source) => Object.entries(source ?? {})));
-  const provider = mergeOpenRouterProviderRouting(...sources);
-  if (provider) {
-    merged.provider = provider;
-  }
+  );
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
