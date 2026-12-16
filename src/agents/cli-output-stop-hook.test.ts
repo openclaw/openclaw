@@ -49,6 +49,27 @@ function run(...frames: unknown[]) {
 }
 
 describe("Claude CLI Stop hook outcomes", () => {
+  it("retracts every native snapshot of a rejected mixed segment", () => {
+    const note = { type: "text", text: "Draft." };
+    const snapshot = (uuid: string, content: unknown[]) => ({
+      type: "assistant",
+      uuid,
+      message: { id: "mixed", stop_reason: null, content },
+    });
+    const { replies, output } = run(
+      snapshot("before-tool", [note]),
+      snapshot("after-tool", [
+        note,
+        { type: "tool_use", id: "read", name: "Read", input: {} },
+        { type: "text", text: "Rejected answer." },
+      ]),
+      ...end("end_turn"),
+      blockFeedback,
+    );
+    expect(replies).toEqual([]);
+    expect(output).toMatchObject({ text: "", partialOutputRejected: true });
+  });
+
   it("keeps repeated multi-block held answers distinct from pre-tool notes after a warning", () => {
     const replies = new Map<string, CliNativeReply>();
     const completed: string[] = [];

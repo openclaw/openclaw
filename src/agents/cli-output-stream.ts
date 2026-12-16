@@ -504,6 +504,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (!stoppedTurn || nextText) {
         settled.text = text;
         if (stoppedTurn) {
+          if (
+            result.terminalFailure?.reason === "turn_stopped" &&
+            (result.terminalFailure.terminalReason === "aborted_tools" ||
+              result.terminalFailure.terminalReason === "aborted_streaming")
+          ) {
+            settled.terminalInterruption = { reason: "aborted" };
+          }
           delete settled.errorText;
           delete settled.terminalFailure;
         }

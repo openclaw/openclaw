@@ -421,6 +421,65 @@ it.each([false, true])(
   },
 );
 
+it.each(["aborted_tools", "aborted_streaming"])(
+  "keeps native %s partial text out of hideable commentary",
+  async (terminalReason) => {
+    const { target, context } = await prepareHistoryRun("native-abort", "native-abort-run");
+    const replies = new Map<string, CliNativeReply>();
+    const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.set(reply.externalId, reply),
+    });
+    const notes = ["Checking the first file.", "Checking the second file."];
+    parser.push(
+      joinJsonlFrames({ type: "system", subtype: "init", session_id: "native-abort" }, ""),
+    );
+    for (const [index, text] of notes.entries()) {
+      parser.push(
+        joinJsonlFrames(
+          {
+            type: "assistant",
+            uuid: `note-${index}`,
+            message: {
+              id: `message-${index}`,
+              stop_reason: null,
+              content: [{ type: "text", text }],
+            },
+          },
+          {
+            type: "assistant",
+            uuid: `tool-${index}`,
+            message: {
+              id: `message-${index}`,
+              stop_reason: null,
+              content: [{ type: "tool_use", id: `read-${index}`, name: "Read", input: {} }],
+            },
+          },
+          "",
+        ),
+      );
+    }
+    parser.push(
+      joinJsonlFrames(
+        { type: "result", subtype: "success", result: "", terminal_reason: terminalReason },
+        "",
+      ),
+    );
+    parser.finish();
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      for (const reply of replies.values()) {
+        options?.onNativeReply?.(reply);
+      }
+      return parser.getOutput();
+    });
+    await runPreparedCliAgent(context);
+    const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+    expect(history).toMatchObject(notes.map((text) => ({ content: [{ type: "text", text }] })));
+    for (const message of history) {
+      expect(message).not.toHaveProperty("openclawStreamFallback");
+    }
+  },
+);
+
 it.each([
   { transformed: false, interrupted: false, yielded: false, emptyFinal: false },
   { transformed: true, interrupted: false, yielded: false, emptyFinal: false },

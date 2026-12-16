@@ -18,10 +18,12 @@ export function createClaudeNativeReplies(
   let textStart = 0;
   let rejectedAt: number | undefined;
   let hookEligible = false;
+  const ids = new Set<string>();
   const replies = new Map<string, { reply: CliNativeReply; sourceText: string }>();
   let segmentHasReplies = false;
   const startSegment = () => {
     hookEligible = false;
+    ids.clear();
     segmentHasReplies = false;
     textStart = textLength();
   };
@@ -99,7 +101,7 @@ export function createClaudeNativeReplies(
         hookEligible = isClaudeStopHookEligibleReason(reason);
       }
       if (hookEligible && isClaudeStopHookFeedbackRecord(record)) {
-        return segmentHasReplies || textLength() > textStart ? "refused" : "boundary";
+        return ids.size > 0 || textLength() > textStart ? "refused" : "boundary";
       }
       return isClaudeStopHookNotification(record) ? "boundary" : undefined;
     },
@@ -155,6 +157,9 @@ export function createClaudeNativeReplies(
         }),
       };
       callbacks.onNativeReply?.(reply);
+      if (callbacks.onNativeReplyRejected) {
+        ids.add(externalId);
+      }
       if (callbacks.onNativeReply || callbacks.onNativeReplyRejected) {
         if (!segmentHasReplies) {
           replies.clear();
@@ -171,11 +176,10 @@ export function createClaudeNativeReplies(
     reject(text: string) {
       rejectedAt = textStart;
       hookEligible = false;
-      if (segmentHasReplies) {
-        for (const id of replies.keys()) {
-          callbacks.onNativeReplyRejected?.(id);
-        }
+      for (const id of ids) {
+        callbacks.onNativeReplyRejected?.(id);
       }
+      ids.clear();
       replies.clear();
       segmentHasReplies = false;
       return text.slice(0, textStart);
