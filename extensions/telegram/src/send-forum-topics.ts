@@ -1,7 +1,11 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import type { TelegramThreadControl } from "./action-names.js";
-import { isSafeToRetrySendError, isTelegramClientRejection, isTelegramTopicNotModifiedError } from "./network-errors.js";
+import {
+  isSafeToRetrySendError,
+  isTelegramClientRejection,
+  isTelegramTopicNotModifiedError,
+} from "./network-errors.js";
 import {
   createTelegramNonIdempotentRequestWithDiag,
   withTelegramApiContext,
@@ -247,8 +251,11 @@ export async function deleteForumTopicTelegram(
         retry: opts.retry,
         verbose: opts.verbose,
       });
-      await requestTopicMutation(request, "deleteForumTopic", opts.assertPlatformSendAuthorized, () =>
-        api.deleteForumTopic(chatId, threadId),
+      await requestTopicMutation(
+        request,
+        "deleteForumTopic",
+        opts.assertPlatformSendAuthorized,
+        () => api.deleteForumTopic(chatId, threadId),
       );
       try {
         await progress.register(key, true);
@@ -347,8 +354,11 @@ export async function createForumTopicTelegram(
       }
 
       const hasExtra = Object.keys(extra).length > 0;
-      const result = await requestTopicMutation(requestWithDiag, "createForumTopic", assertPlatformSendAuthorized, () =>
-        api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined),
+      const result = await requestTopicMutation(
+        requestWithDiag,
+        "createForumTopic",
+        assertPlatformSendAuthorized,
+        () => api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined),
       );
 
       const topicId = result.message_thread_id;
