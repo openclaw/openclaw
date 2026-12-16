@@ -15,6 +15,8 @@ type ScriptFixture = Omit<
   script: string;
   state: unknown;
   toolsAllowExact?: true;
+  declarationKey?: string;
+  scribeReaders?: Extract<CronStoredJob["payload"], { kind: "agentTurn" }>["scribeReaders"];
   streamBatch?: string;
   timeoutSeconds?: number;
   toolBudget?: number;
@@ -30,6 +32,7 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
     ...makeCronJob({
       id: params.jobId,
       agentId: params.agentId,
+      declarationKey: params.declarationKey,
       payload: { ...payload, toolsAllow: toolGrantNames(params.toolsAllow) },
       state: { triggerState: params.state },
       ...(params.scheduledToolPolicy?.mode === "account"
@@ -54,6 +57,7 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
           kind: "agentTurn",
           message: "condition payload",
           toolsAllowExact: params.toolsAllowExact,
+          scribeReaders: params.scribeReaders,
         }),
         script: params.script,
         state: params.state,

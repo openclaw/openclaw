@@ -36,6 +36,18 @@ export function cronAgentTurnPayloadSchema<
     toolsAllow: Type.Optional(params.toolsAllow),
     toolsAllowIsDefault: Type.Optional(Type.Boolean()),
     toolsAllowExact: Type.Optional(Type.Boolean()),
+    scribeReaders: Type.Optional(
+      closedObject({
+        pluginId: Type.Optional(Type.String({ minLength: 1 })),
+        clawhub: Type.Optional(
+          closedObject({
+            slug: Type.String({ minLength: 1 }),
+            registry: Type.String({ minLength: 1 }),
+          }),
+        ),
+        skills: Type.Array(Type.String({ minLength: 1 }), { maxItems: 8 }),
+      }),
+    ),
   });
 }
 

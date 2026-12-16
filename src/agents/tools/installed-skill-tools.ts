@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
   bindAgentToolAvailability,
@@ -68,7 +69,7 @@ export function formatSkillInstructionsForModel(
 
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number },
+  options?: { modelContextWindowTokens?: number; scribeReaders?: unknown },
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
@@ -129,6 +130,37 @@ export function createInstalledSkillTools(
             required: params.relativePath !== undefined || params.relative_path !== undefined,
             trim: false,
           });
+          const readers = options?.scribeReaders;
+          if (readers !== undefined) {
+            const skill = skills.find((candidate) => candidate.name === name);
+            if (
+              !skill ||
+              !isRecord(readers) ||
+              !Array.isArray(readers.skills) ||
+              !readers.skills.includes(name)
+            ) {
+              throw new Error(
+                "This skill was not approved for the Scribe. Choose an approved skill.",
+              );
+            }
+            const source = await skill.resolveReaderSource?.();
+            if (isRecord(readers.clawhub)) {
+              if (
+                !source ||
+                !("clawhub" in source) ||
+                source.clawhub.slug !== readers.clawhub.slug ||
+                source.clawhub.registry !== readers.clawhub.registry
+              ) {
+                throw new Error(
+                  "This skill is no longer installed from the approved ClawHub source. Reinstall it from that source and review the Scribe’s permissions.",
+                );
+              }
+            } else if (!source || !("pluginId" in source) || readers.pluginId !== source.pluginId) {
+              throw new Error(
+                "This skill is no longer provided by the approved plugin. Restore the plugin and review the Scribe’s permissions.",
+              );
+            }
+          }
           const instructions = await readInstalledSkill(skills, name, signal, relativePath);
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,

@@ -4,6 +4,7 @@ import {
   validateCronAddParams,
   validateCronUpdateParams,
 } from "../../packages/gateway-protocol/src/index.js";
+import { scheduledKnowledgeScribeBindings } from "../agents/knowledge-scribe-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { cronJobReadView } from "./job-read-view.js";
 import { normalizeCronJobCreate } from "./normalize.js";
@@ -86,7 +87,20 @@ it("round-trips Access changes beside an existing job without rewriting its sele
         toolsAllowExact: true,
       };
       const exact = await cron.add({ ...input(), cyberAccessProgram: "standard", payload });
+      const scribeReaders = { pluginId: "notes", skills: ["notes"] };
+      const readerPayload = { ...payload, toolsAllow: ["skills_read"], scribeReaders };
+      const reader = await cron.add({ ...input(), payload: readerPayload });
+      await expect(
+        cron.update(reader.id, { payload: { kind: "agentTurn", toolsAllow: ["read"] } }),
+      ).rejects.toThrow(/reader/i);
       const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
+      expect(configJobs.find((row) => row.id === reader.id)?.payload).toMatchObject({
+        kind: "readerAgentTurn",
+      });
+      const reloaded = store.jobs.find((row) => row.id === reader.id);
+      assert(reloaded);
+      expect(reloaded.payload).toEqual(readerPayload);
+      expect(scheduledKnowledgeScribeBindings(reloaded)).toEqual({ scribeReaders });
       expect(configJobs.find((row) => row.id === exact.id)?.payload).toMatchObject({
         kind: "exactAgentTurn",
       });

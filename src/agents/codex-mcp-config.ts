@@ -17,13 +17,17 @@ import {
   normalizeBundleMcpServerConfig,
   normalizeMcpStringRecord,
 } from "./bundle-mcp-adapter.js";
-import { prepareOwnedBundleMcpDataDirs } from "./bundle-mcp-config.js";
+import {
+  mergeConfiguredBundleMcpServers,
+  prepareOwnedBundleMcpDataDirs,
+} from "./bundle-mcp-config.js";
 import type {
   CodexBundleMcpThreadConfig,
   CodexMcpServersConfig,
   LoadCodexBundleMcpThreadConfigParams,
 } from "./codex-mcp-config.types.js";
 import { shouldCreateBundleMcpRuntimeForAttempt } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { restrictScribeMcpToolOverrides } from "./knowledge-scribe-scope.js";
 import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
@@ -261,11 +265,17 @@ export async function loadCodexBundleMcpThreadConfigCore(
     manifestRegistry: params.manifestRegistry,
   });
   const configuredMcp = params.cfg?.mcp?.servers ?? {};
-  const serverOverrides = params.toolOverrides?.mcpServers;
+  const merged = mergeConfiguredBundleMcpServers(bundleMcp, params);
+  const toolOverrides = restrictScribeMcpToolOverrides(
+    params.toolBindings?.scribeReaders,
+    { ...merged.config, pluginIdsByServer: merged.pluginIdsByServer },
+    params.toolOverrides,
+  );
+  const serverOverrides = toolOverrides?.mcpServers;
   const effectiveConfig = selectCodexBundleMcpConfig(
     bundleMcp.config,
     configuredMcp,
-    params.toolOverrides,
+    toolOverrides,
   );
   const enabledConfiguredMcp = Object.fromEntries(
     Object.entries(configuredMcp).filter(([name, server]) => {

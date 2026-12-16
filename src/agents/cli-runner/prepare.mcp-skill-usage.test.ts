@@ -7,6 +7,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import * as mcp from "../../gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { waitForDiagnosticEventsDrained } from "../../infra/diagnostic-events.js";
@@ -21,10 +22,11 @@ import {
   createCliRunnerPrepareFixture,
   createWeatherSkillFixture,
 } from "../cli-runner.test-helpers.js";
+import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunContext } from "./prepare.js";
 
-it.each(["plain", "missing", "file URL", "@ reference"])(
+it.each(["plain", "missing", "file URL", "@ reference", "scheduled reader"])(
   "CLI MCP skill accounting: %s",
   async (file) => {
     const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
@@ -48,13 +50,40 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
     onTestFinished(closeMcpLoopbackServer);
     const stop = registerSkillUsageTracking();
     onTestFinished(stop);
+    const reader = file === "scheduled reader";
+    const weather = { ...snapshot.resolvedSkills[0]!, pluginId: "field" };
+    const job = {
+      payload: {
+        kind: "agentTurn" as const,
+        message: "Read the weather.",
+        toolsAllow: ["skills_read"],
+        toolsAllowExact: true,
+        scribeReaders: { pluginId: "field", skills: ["weather"] },
+      },
+    };
     const context = await fixture.prepare({
       config,
       agentId: "main",
       provider: "claude-cli",
       workspaceDir,
-      cliToolAvailability: { native: [], openClaw: ["read", "write"] },
-      skillsSnapshot: snapshot,
+      ...(reader
+        ? {
+            toolBindings: scheduledKnowledgeScribeBindings(job),
+            toolsAllow: resolveCronRunToolsAllow(job),
+            skillsSnapshot: {
+              prompt: "",
+              resolvedSkills: [],
+              discoverySkills: [
+                weather,
+                { ...weather, name: "calendar", readContent: "Other skill." },
+              ],
+              skills: [...snapshot.skills, { name: "calendar" }],
+            },
+          }
+        : {
+            cliToolAvailability: { native: [], openClaw: ["read", "write"] },
+            skillsSnapshot: snapshot,
+          }),
       sessionKey: sessionTarget.sessionKey,
     });
     onTestFinished(async () => {
@@ -81,6 +110,18 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
           captureKey,
         }),
       );
+    if (reader) {
+      expect(JSON.stringify(await call("skills_read", { name: "weather" }))).toContain(
+        "Read forecast data before replying.",
+      );
+      expect(await call("skills_read", { name: "calendar" })).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining("not approved") }] },
+      });
+      expect(await call("read", { path: skillFilePath })).toMatchObject({
+        result: { isError: true, content: [{ text: "Tool not available: read" }] },
+      });
+      return;
+    }
     if (file === "plain") {
       const sibling = join(dir, "skills", "other");
       mkdirSync(sibling);

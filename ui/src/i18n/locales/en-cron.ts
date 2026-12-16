@@ -70,6 +70,8 @@ const enCron = {
       invalidStaggerAmount: "Invalid stagger amount.",
       exactActionType:
         "This automation can only use the tools approved for its task. Create a new automation to send a timeline message.",
+      scribeCopy:
+        "This Scribe’s approved sources are missing. Set it up again in Knowledge before copying.",
       systemEventTextRequired: "System event text required.",
       agentMessageRequiredShort: "Agent message required.",
     },

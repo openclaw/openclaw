@@ -110,6 +110,9 @@ function mergePayloadFields(existing: CronPayload, patch: CronPayloadPatch): Cro
       next.toolBudget = patch.toolBudget;
     }
   } else if (patch.kind === "agentTurn" && next.kind === "agentTurn") {
+    if (patch.scribeReaders !== undefined) {
+      next.scribeReaders = patch.scribeReaders;
+    }
     if (typeof patch.message === "string") {
       next.message = patch.message;
     }

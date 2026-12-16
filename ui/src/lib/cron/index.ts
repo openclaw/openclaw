@@ -238,6 +238,14 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const editingJob = state.cronEditingJob;
     const sourceJob = editingJob ?? state.cronCloningJob;
     const sourcePayload = sourceJob?.payload ?? null;
+    if (
+      !editingJob &&
+      sourcePayload?.kind === "agentTurn" &&
+      sourceJob?.declarationKey?.startsWith("knowledge:scribe:knowledge:") &&
+      sourcePayload.scribeReaders === undefined
+    ) {
+      throw new Error(t("cron.errors.scribeCopy"));
+    }
     const schedule =
       sourceJob && hasUnchangedCronSchedule(form, sourceJob)
         ? editingJob

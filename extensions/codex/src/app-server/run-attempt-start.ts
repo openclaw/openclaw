@@ -131,7 +131,9 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
             connection.nativeHookRelayEvents.includes("pre_tool_use") &&
             hasBeforeToolCallPolicy())),
       bundleMcpThreadConfig,
-      configuredMcpDynamicSurface: attemptTools.configuredMcp !== undefined,
+      configuredMcpDynamicSurface:
+        attemptTools.configuredMcp !== undefined ||
+        params.toolBindings?.scribeReaders !== undefined,
       configuredMcpOwnershipVersion: attemptTools.configuredMcpOwnershipVersion,
       nativeToolSurfaceEnabled,
       directToolEndpoint: attemptTools.directToolEndpoint,

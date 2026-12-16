@@ -935,6 +935,20 @@ ineligible, and model-hidden skills are not added by search. Existing explicit
 user references remain separate. Search does not query ClawHub, install a
 skill, or grant permission to execute its commands.
 
+A run limited to a tool allowlist gets the installed skills when the list names
+`read` or `skills_read`. With `skills_read` alone, the run can read instructions
+without general file access. Only supported local skill directories also allow
+companion files. Sandboxes and remote workspaces provide instructions only.
+
+Scheduled Scribes and independent Automation copies can restrict reads to
+approved sources. Copy keeps the complete source and exact-tool restrictions
+under a new Automation admission without changing the original Scribe. A Scribe
+without its saved source approval must be set up again before copying. Older Gateways
+reject new approvals. Stored jobs with these restrictions use the
+`readerAgentTurn` payload kind so older versions quarantine them. Back up
+before downgrading. Restore the backup on a compatible version to recover
+quarantined jobs. Never remove the restrictions to make an older version accept a job.
+
 When Tool Search defers these tools in its default `tools` mode, call
 `dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}` or
 `{"id":"skills_search","args":{"query":"<query>"}}`. The Skills prompt selects

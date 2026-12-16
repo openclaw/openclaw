@@ -799,6 +799,7 @@ async function prepareCliRunContextWithinReadFence(
           ...scopedMcpTools,
           authProfileStore: mcpToolAuth?.store,
           authProfileStoreAgentDir: mcpToolAuth?.agentDir,
+          ...(params.skillsSnapshot ? { skillsSnapshot: params.skillsSnapshot } : {}),
         },
         forGrant: turnAudience.forGrant,
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
@@ -1020,7 +1021,9 @@ async function prepareCliRunContextWithinReadFence(
           token: mcpClientGrant.token,
           runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
-          ...(skillsSnapshot?.resolvedSkills?.length ? { skillsSnapshot } : {}),
+          ...(skillsSnapshot?.resolvedSkills?.length || skillsSnapshot?.discoverySkills?.length
+            ? { skillsSnapshot }
+            : {}),
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
@@ -1144,7 +1147,8 @@ async function prepareCliRunContextWithinReadFence(
     const loopbackServerConfig = managedLoopback
       ? applyClaudeManagedMcpTimeout(rawLoopbackServerConfig)
       : rawLoopbackServerConfig;
-    const exclusiveMcp = exclusiveTools || bridgeConfiguredMcp;
+    const exclusiveMcp =
+      exclusiveTools || bridgeConfiguredMcp || params.toolBindings?.scribeReaders !== undefined;
     const preparedBackend = await prepareCliBundleMcpConfig({
       enabled: bundleMcpEnabled || systemAgentMcpConfig !== undefined,
       mode: backendResolved.bundleMcpMode,

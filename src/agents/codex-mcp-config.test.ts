@@ -21,7 +21,7 @@ import { withMcpOAuthTempHome } from "./mcp-oauth.test-harness.js";
 import { saveMcpOAuthAccessTokenForTest } from "./mcp-oauth.test-support.js";
 
 const mocks = vi.hoisted(() => ({
-  bundleMcp: { config: { mcpServers: {} }, diagnostics: [] },
+  bundleMcp: { config: { mcpServers: {} }, diagnostics: [], pluginIdsByServer: {} },
 }));
 const tempDirs: string[] = [];
 function setServers(mcpServers: BundleMcpConfig["mcpServers"]) {
@@ -54,7 +54,7 @@ vi.mock("../plugins/bundle-mcp.js", () => ({
 }));
 
 beforeEach(() => {
-  mocks.bundleMcp = { config: { mcpServers: {} }, diagnostics: [] };
+  mocks.bundleMcp = { config: { mcpServers: {} }, diagnostics: [], pluginIdsByServer: {} };
 });
 
 afterEach(async () => {

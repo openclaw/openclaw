@@ -36,6 +36,7 @@ import {
 } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { scribeMcpToolAllowed } from "./knowledge-scribe-scope.js";
 import {
   formatMcpCodexApprovalRemedy,
   requiresMcpCodexToolApproval,
@@ -148,6 +149,7 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   metadata?: PluginMetadataSnapshot;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
+  toolBindings?: Readonly<Record<string, unknown>>;
   requesterSenderId?: string | null;
   agentAccountId?: string | null;
   messageChannel?: string | null;
@@ -187,6 +189,7 @@ function buildSenderlessConnectCatalog(
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
     toolOverrides: params.toolOverrides,
+    scribeReaders: params.toolBindings?.scribeReaders,
     logDiagnostics: false,
   });
   return buildConfiguredRequesterConnectCatalog({
@@ -219,9 +222,15 @@ function applyHarnessToolPolicy(
   if (tools.length === 0) {
     return tools;
   }
-  const allowed = applyEmbeddedAttemptToolsAllow(tools, params.toolsAllow, {
-    toolMeta: (tool) => getPluginToolMeta(tool),
-  });
+  const allowed = applyEmbeddedAttemptToolsAllow(
+    tools.filter((tool) =>
+      scribeMcpToolAllowed(params.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
+    ),
+    params.toolsAllow,
+    {
+      toolMeta: (tool) => getPluginToolMeta(tool),
+    },
+  );
   const profile = params.conversationCapabilityProfile;
   if (!profile) {
     return allowed;
@@ -255,6 +264,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
     toolOverrides: params.toolOverrides,
+    scribeReaders: params.toolBindings?.scribeReaders,
     toolDenylist: conversationCapabilityProfile?.policy.explicitToolDenylist,
   });
   const retireSnapshotRuntime = params.retireSessionRuntimeAfterDispose
@@ -375,6 +385,7 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
     toolOverrides: params.toolOverrides,
+    scribeReaders: params.toolBindings?.scribeReaders,
     requesterSenderId: params.requesterSenderId,
     agentAccountId: params.agentAccountId,
     messageChannel: params.messageChannel,

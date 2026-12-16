@@ -227,6 +227,15 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(isAgentToolExecutionAvailable(result.uncompactedEffectiveTools[0]!)).toBe(false);
   });
 
+  it("omits other sources even with a fixed tool listing", async () => {
+    const input = createInput();
+    input.preparedToolBase.fixedListing = true;
+    input.attempt.toolBindings = { scribeReaders: { pluginId: "notes", skills: [] } };
+    setAllow(input, ["server__read"]);
+    mockMcp([pluginTool("server__read", "bundle-mcp")]);
+    expect(toolNames((await prepare(input)).uncompactedEffectiveTools)).toEqual([]);
+  });
+
   it.each(["docs__*", "bundle-mcp", "group:plugins", "docs__search"])(
     "lists one MCP tool set for every sender of a group when %s is sender-denied, and refuses the denied call",
     async (deny) => {

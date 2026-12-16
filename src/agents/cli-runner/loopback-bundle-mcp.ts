@@ -16,6 +16,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { scribeMcpToolAllowed } from "../knowledge-scribe-scope.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { cliBackendLog } from "./log.js";
 import type { resolveCliNativeMcpPolicy } from "./prepare-mcp.js";
@@ -47,6 +48,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
     workspaceDir: params.workspaceDir,
     cfg: params.config,
     toolOverrides: run.toolOverrides,
+    scribeReaders: run.toolBindings?.scribeReaders,
     logDiagnostics: false,
   });
   if (Object.keys(configuredServers.loaded.mcpServers).length === 0) {
@@ -57,6 +59,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
     workspaceDir: params.workspaceDir,
     cfg: params.config,
     toolOverrides: run.toolOverrides,
+    scribeReaders: run.toolBindings?.scribeReaders,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
   };
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
@@ -108,6 +111,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
         workspaceDir: params.workspaceDir,
         cfg: params.config,
         toolOverrides: run.toolOverrides,
+        toolBindings: run.toolBindings,
         sessionId: run.sessionId,
         sessionKey: run.sessionKey,
         agentId: params.agentId,
@@ -153,7 +157,9 @@ export async function prepareCliLoopbackBundleMcp(params: {
     materialized.restrictAppTools(
       applyFinalEffectiveToolPolicy({
         bundledTools: applyEmbeddedAttemptToolsAllow(
-          materialized.appTools ?? materialized.tools,
+          (materialized.appTools ?? materialized.tools).filter((tool) =>
+            scribeMcpToolAllowed(run.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
+          ),
           toolsAllow,
           { toolMeta: (tool) => getPluginToolMeta(tool) },
         ),
@@ -169,7 +175,9 @@ export async function prepareCliLoopbackBundleMcp(params: {
     await Promise.all([materialized.dispose(), requesterScoped?.dispose()]);
   };
   return {
-    tools: [...materialized.tools, ...(requesterScoped?.tools ?? [])],
+    tools: [...materialized.tools, ...(requesterScoped?.tools ?? [])].filter((tool) =>
+      scribeMcpToolAllowed(run.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
+    ),
     takeCleanup: () => {
       owned = false;
       return dispose;
