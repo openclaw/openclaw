@@ -459,6 +459,41 @@ it("holds explicit listings during a shared cooldown without blocking cached too
   expect(listRequests).toBe(6);
 });
 
+it("shares the cooldown with a native view that stays acquired", async () => {
+  reachable = true;
+  const embedded = makeRuntime();
+  await embedded.getCatalog();
+  const native = makeRuntime();
+  const view = await acquireNativeMcpServer(native, "remote", {
+    capabilityContext: {},
+    capabilities: {},
+    roots: { roots: [] },
+    assertCurrent() {},
+  });
+  const options = { signal: new AbortController().signal, assertCurrent() {} };
+  try {
+    listRateLimit = "30";
+    await expect(view.listTools(undefined, options)).rejects.toThrow("HTTP 429");
+    listRateLimit = undefined;
+    await expect(embedded.listTools!("remote")).rejects.toThrow("server unavailable; retry after");
+    await expect(view.listTools(undefined, options)).rejects.toThrow(
+      "server unavailable; retry after",
+    );
+    await expect(view.callTool({ name: "probe", arguments: {} }, options)).resolves.toMatchObject({
+      kind: "complete",
+    });
+    expect(listRequests).toBe(3);
+    expect(initializes).toBe(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(view.listTools(undefined, options)).resolves.toMatchObject({
+      tools: [expect.objectContaining({ name: "probe" })],
+    });
+    expect(listRequests).toBe(4);
+  } finally {
+    await view.release();
+  }
+});
+
 it("holds connected catalog refreshes during a shared cooldown without blocking cached tools", async () => {
   reachable = true;
   const first = makeRuntime();

@@ -459,19 +459,22 @@ function createServerMcpRuntime(
               runtime.markUsed();
               return runtime.acquireLease!();
             },
-            runRequest: (signal, request) =>
+            runRequest: (signal, request, method) =>
               runWithSessionMcpRequestSignal(signal, () =>
                 runGuardedServerRequest(createdSession, () =>
                   requests.run(
                     createdSession,
-                    (requestSignal, holdForHumanInput) =>
-                      request(
-                        {
-                          signal: requestSignal,
-                          timeout: createdSession.requestTimeoutMs + MCP_ELICITATION_TIMEOUT_MS,
-                        },
-                        holdForHumanInput,
-                      ),
+                    (requestSignal, holdForHumanInput) => {
+                      const execute = () =>
+                        request(
+                          {
+                            signal: requestSignal,
+                            timeout: createdSession.requestTimeoutMs + MCP_ELICITATION_TIMEOUT_MS,
+                          },
+                          holdForHumanInput,
+                        );
+                      return method === "tools/list" ? runCatalogRequest(execute) : execute();
+                    },
                     signal,
                   ),
                 ),
