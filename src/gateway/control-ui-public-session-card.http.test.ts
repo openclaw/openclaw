@@ -14,6 +14,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { encodePngRgb } from "../media/png-encode.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { loadPublicSessionShareTokenCodec } from "./control-ui-public-session-token.js";
@@ -53,7 +54,8 @@ const FALLBACK = Buffer.from(
 
 it.for([false, true])("serves and revokes cards (custom: %s)", async (custom, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const publicCard = custom ? { backgroundColor: "#134256" } : undefined;
+    const icon = `data:image/png;base64,${encodePngRgb(Buffer.from([19, 110, 166]), 1, 1).toString("base64")}`;
+    const publicCard = custom ? { icon } : undefined;
     const cfg: OpenClawConfig = {
       agents: {
         entries: { main: { identity: { name: "Scout", avatar: "private.png" }, publicCard } },
@@ -170,15 +172,18 @@ it.for([false, true])("serves and revokes cards (custom: %s)", async (custom, { 
       expect(png).not.toEqual(FALLBACK);
       const { renderPublicSessionCardPng } =
         await import("./control-ui-public-session-card-render.js");
-      const expected = renderPublicSessionCardPng({
+      const facts = {
         title: "Synthetic public card",
         agentName: "Scout",
-        publicCard,
         quote: "Show the synthetic public card.",
         messageCount: 2,
         host: new URL(origin).host,
-      });
+      };
+      const expected = renderPublicSessionCardPng({ ...facts, publicCard });
       expect(png.equals(expected)).toBe(true);
+      if (custom) {
+        expect(png.equals(renderPublicSessionCardPng(facts))).toBe(false);
+      }
       const cached = await request(published.cardPath);
       expect(Buffer.from(await cached.arrayBuffer())).toEqual(png);
       expect(renderer.calls).toBe(1);

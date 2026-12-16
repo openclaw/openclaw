@@ -78,7 +78,9 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.publicCard":
     "Customize this agent’s public session link previews without publishing a session or using its private avatar.",
   "agents.entries.*.publicCard.backgroundColor":
-    "Background color for the public card in #RRGGBB format. Text switches between light and dark for contrast.",
+    "Optional solid background in #RRGGBB format instead of the default dark gradient. Text switches between light and dark for contrast.",
+  "agents.entries.*.publicCard.icon":
+    "Public agent icon for session previews. Supply a square PNG data URI up to 256 KiB and 2048 pixels per side. Otherwise the card uses the agent’s initial, never its private avatar.",
   "agents.entries.*.publicCard.artwork":
     "Public artwork for the right side of the card. Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side, not a path or URL.",
   "agents.entries.*.identity.avatar":

@@ -103,6 +103,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.recommendedPrompts": "Recommended Prompts",
   "agents.entries.*.publicCard": "Public Session Card",
   "agents.entries.*.publicCard.backgroundColor": "Card Background Color",
+  "agents.entries.*.publicCard.icon": "Public Card Icon",
   "agents.entries.*.publicCard.artwork": "Public Card Artwork",
   "agents.entries.*.identity.avatar": "Identity Avatar",
   "agents.entries.*.skills": "Agent Skill Filter",

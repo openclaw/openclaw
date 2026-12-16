@@ -87,7 +87,7 @@ describe("public session preview card", () => {
       quote: unspaced ? `${"W".repeat(2_000)}QUOTE_END` : CARD.quote,
     });
     const titles = [...document.querySelectorAll('text[font-size="56"]')];
-    const quotes = [...document.querySelectorAll('text[font-family="Instrument Serif"]')];
+    const quotes = [...document.querySelectorAll('text[font-size="33"]')];
     if (unspaced) {
       for (const lines of [titles, quotes]) {
         expect(lines).toHaveLength(3);
@@ -99,6 +99,13 @@ describe("public session preview card", () => {
     const gap = Number(quotes[0]?.getAttribute("y")) - Number(titles.at(-1)?.getAttribute("y"));
     expect(gap).toBeGreaterThan(50);
     expect(gap).toBeLessThan(80);
+  });
+
+  it("uses a dark default and the agent initial without exposing private avatar data", () => {
+    const { document } = render(CARD);
+    expect(document.querySelector("radialGradient")).not.toBeNull();
+    expect(document.querySelector("text")?.textContent).toBe("C");
+    expect(document.querySelector("image")).toBeNull();
   });
 
   it("styles the existing public facts without mixing PR state into the session status", () => {
@@ -136,6 +143,11 @@ describe("public session preview card", () => {
     const normal = await worker.render({ ...CARD, publicCard });
     const artwork =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8";
+    expect(
+      (await worker.render({ ...CARD, publicCard: { ...publicCard, icon: artwork } })).equals(
+        normal,
+      ),
+    ).toBe(true);
     expect(
       (await worker.render({ ...CARD, publicCard: { ...publicCard, artwork } })).equals(normal),
     ).toBe(true);

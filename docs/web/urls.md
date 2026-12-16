@@ -358,11 +358,16 @@ Cards preserve included text without secret masking and never fetch Git or GitHu
 data; missing facts are omitted. Unavailable sessions use the generic OpenClaw card.
 Preview images may remain cached by a recipient for five minutes after revocation.
 
-### Custom public session cards
+### Public session card appearance
 
-Set `agents.entries.<agentId>.publicCard` to customize that agent's public
-session previews. This does not publish a session or change private links,
-generic preview links, or the work receipt shown for recorded code changes.
+Public session previews use a dark background and show the agent’s name and
+initial. To replace the initial, set `agents.entries.<agentId>.publicCard.icon`
+to a public PNG data URI. If no name or icon is available, the preview uses the
+OpenClaw mark. It never publishes `identity.avatar` or fetches an avatar URL.
+
+You can also choose a solid `backgroundColor` in `#RRGGBB` format or add
+`artwork` in the lower right. All three settings are optional. The text switches
+between black and white on solid backgrounds. For example:
 
 ```json5
 {
@@ -377,25 +382,18 @@ generic preview links, or the work receipt shown for recorded code changes.
 }
 ```
 
-The card uses the existing public title, opening request, agent name
-(`identity.name` or OpenClaw), status, repository, message count and host.
-It adds no requester tracking or stored conversation data. The text switches
-between black and white for contrast. Use a six-digit `#RRGGBB` color. Remove
-`publicCard` for the standard layout.
-
-To add artwork, set `publicCard.artwork` to a PNG data URI. This field is
-**public**. Choose an image intended for everyone, up to 256 KiB and 2048 pixels
-per side. The renderer fits it in the lower right without cropping. If the image
-cannot be displayed, text uses the full width. The renderer does not
-read `identity.avatar`, local paths or external URLs. For example, copy the output
-of this command into the `artwork` string in your configuration.
+Both `icon` and `artwork` are **public**. Each must be a base64 PNG data URI
+up to 256 KiB and 2048 pixels per side. Use a square icon for the circular crop.
+The larger illustration fits without cropping. If an image cannot be displayed,
+the card falls back to the initial or full-width text. To create either value:
 
 ```sh
 node -e 'console.log("data:image/png;base64," + require("node:fs").readFileSync("card.png", "base64"))'
 ```
 
-If a platform still shows an earlier card, check the public page's `og:image`
-URL directly. Social platforms can keep their own cached copy.
+These settings do not publish a session or change private links, generic
+preview links, or the work receipt shown for recorded code changes. Social
+platforms can cache an earlier image after you change the card.
 
 Public reads wait for current sharing facts when a session changes during the
 request. If the page changes while it is being prepared, the reader can return a

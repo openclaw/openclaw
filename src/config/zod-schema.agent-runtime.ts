@@ -469,7 +469,7 @@ const PUBLIC_CARD_IMAGE_PREFIX = "data:image/png;base64,";
 const PUBLIC_CARD_IMAGE_BYTES = 256 * 1024;
 const PUBLIC_CARD_IMAGE_CHARS =
   PUBLIC_CARD_IMAGE_PREFIX.length + Math.ceil(PUBLIC_CARD_IMAGE_BYTES / 3) * 4;
-const PublicCardArtworkSchema = z
+const PublicCardImageSchema = z
   .string()
   .max(PUBLIC_CARD_IMAGE_CHARS)
   .refine((value) => {
@@ -507,8 +507,12 @@ export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   identity: IdentitySchema,
   publicCard: z
     .strictObject({
-      backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-      artwork: PublicCardArtworkSchema.optional(),
+      backgroundColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+      icon: PublicCardImageSchema.optional(),
+      artwork: PublicCardImageSchema.optional(),
     })
     .optional(),
   groupChat: GroupChatSchema.unwrap()
