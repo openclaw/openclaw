@@ -181,9 +181,9 @@ describe("telegram ingress supersede policy", () => {
     });
     groupAuth.cfg.commands = { allowFrom: { telegram: [OWNER_ID] } };
     const predicate = supersedeFor(groupAuth);
-    expect(
-      await predicate(candidate("/reset", OWNER_ID, group), pending(OWNER_ID, group)),
-    ).toBe(false);
+    expect(await predicate(candidate("/reset", OWNER_ID, group), pending(OWNER_ID, group))).toBe(
+      false,
+    );
     const admittedGroup = { ...group, chatId: -2002 };
     expect(
       await predicate(

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { User } from "grammy/types";
+import type { Message } from "grammy/types";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
 import { runWithTelegramSpooledReplayUpdate } from "./bot-processing-outcome.js";
@@ -62,10 +62,7 @@ function bufferedHarness(
     timer.mockRestore();
   });
   let updateId = 5000;
-  const dispatch = (
-    message: Omit<ReturnType<typeof groupCommand>, "from"> & { from: User },
-    spooled = false,
-  ) => {
+  const dispatch = (message: Message.TextMessage, spooled = false) => {
     const update = { update_id: ++updateId, message };
     const pending = spooled
       ? runWithTelegramSpooledReplayUpdate(update, () => bot.handleUpdate(update))
