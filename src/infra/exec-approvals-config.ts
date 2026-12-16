@@ -106,7 +106,7 @@ const authoredExecApprovalPolicySchema = z.strictObject({
 const authoredExecAllowlistEntrySchema = z
   .union([
     z.string().trim().min(1),
-    z.strictObject({
+    z.looseObject({
       pattern: z.string().refine((value) => value.trim().length > 0),
       id: z.string().min(1).optional(),
       source: z.literal("allow-always").optional(),
@@ -304,10 +304,7 @@ function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unkn
       }
       break;
     case "unrecognized_keys":
-      reason =
-        detail.keys.length > 0
-          ? `unrecognized key "${detail.keys[0]}"`
-          : "contains unrecognized keys";
+      reason = "contains unsupported fields";
       break;
     default:
       break;

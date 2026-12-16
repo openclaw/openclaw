@@ -650,12 +650,12 @@ describe("exec approvals CLI", () => {
     {
       label: "misspelled defaults field",
       payload: { defaults: { secuity: "deny" } },
-      expectedError: 'Invalid exec approvals JSON (defaults: unrecognized key "secuity").',
+      expectedError: "Invalid exec approvals JSON (defaults: contains unsupported fields).",
     },
     {
       label: "misspelled top-level field",
       payload: { defauts: { security: "deny" } },
-      expectedError: 'Invalid exec approvals JSON (document: unrecognized key "defauts").',
+      expectedError: "Invalid exec approvals JSON (document: contains unsupported fields).",
     },
   ])(
     "rejects $label in approvals set before saving or touching existing policy",
@@ -668,17 +668,27 @@ describe("exec approvals CLI", () => {
       );
 
       expect(runtimeErrors.join("\n")).toContain(expectedError);
+      expect(runtimeErrors.join("\n")).not.toContain("secuity");
+      expect(runtimeErrors.join("\n")).not.toContain("defauts");
       expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
       expect(updateExecApprovals).not.toHaveBeenCalled();
     },
   );
 
-  it("preserves supported authored normalizations (string rules, legacy commandText, padded enums) in approvals set", async () => {
+  it("preserves supported authored normalizations and extra rule metadata in approvals set", async () => {
     const filePath = policyFile({
       defaults: { security: " allowlist ", ask: " on-miss " },
       agents: {
         main: {
-          allowlist: ["/usr/bin/echo", { pattern: "/usr/bin/rg", commandText: "rg foo" }],
+          allowlist: [
+            "/usr/bin/echo",
+            {
+              id: "rule-1",
+              pattern: "/usr/bin/rg",
+              commandText: "rg foo",
+              note: "team-approved",
+            },
+          ],
         },
       },
     });
@@ -688,7 +698,7 @@ describe("exec approvals CLI", () => {
     expect(localSnapshot.file.defaults).toEqual({ security: "allowlist", ask: "on-miss" });
     expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
       expect.objectContaining({ pattern: "/usr/bin/echo" }),
-      expect.objectContaining({ pattern: "/usr/bin/rg" }),
+      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/rg", note: "team-approved" }),
     ]);
     expect(localSnapshot.file.agents?.main?.allowlist?.[1]).not.toHaveProperty("commandText");
   });
