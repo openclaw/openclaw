@@ -6,6 +6,7 @@ export type HandoffAnchor = {
   goalEntryIds: readonly string[];
   total: number;
   exchangeEntryId?: string;
+  checkpoint?: { firstKeptEntryId: string; timestamp: number };
   referenceIds?: readonly string[];
   reservedBytes?: number;
 };
@@ -30,10 +31,21 @@ export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
     Number.isSafeInteger(total) &&
     total >= ids.length
   ) {
+    const checkpoint = asOptionalRecord(anchor?.checkpoint);
     const referenceIds = anchor?.referenceIds;
     const reservedBytes = anchor?.reservedBytes;
     return {
       goalEntryIds: ids,
+      ...(typeof checkpoint?.firstKeptEntryId === "string" &&
+      typeof checkpoint.timestamp === "number" &&
+      Number.isFinite(checkpoint.timestamp)
+        ? {
+            checkpoint: {
+              firstKeptEntryId: checkpoint.firstKeptEntryId,
+              timestamp: checkpoint.timestamp,
+            },
+          }
+        : {}),
       ...(typeof anchor?.exchangeEntryId === "string"
         ? { exchangeEntryId: anchor.exchangeEntryId }
         : {}),

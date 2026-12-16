@@ -855,6 +855,11 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
   // Later turns on the switched model keep the same prefix.
   const next = [...history, ...exchange(B, 100)];
   expect(view(next).messages.slice(0, first.messages.length)).toEqual(first.messages);
+  for (const cap of [8, 9, 10, 11, 12]) {
+    const bounded = projectWindow(next, cap);
+    expect(view(bounded).messages.slice(0, first.messages.length)).toEqual(first.messages);
+    expect(viewOf(bounded, B)).toBeUndefined();
+  }
   // A summary that no longer names a turn in this history is not used.
   const unrelated = selectSwitchView({
     messages: history,

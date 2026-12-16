@@ -946,7 +946,7 @@ export function selectSwitchView(params: {
       : undefined;
   // A route that has read this context from its start, or a small history, replays it whole.
   const fitsWhole = bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes;
-  if (anchor === 0 || (fitsWhole && (!activeAnchor || activeAnchor.total <= historyEnd))) {
+  if (anchor === 0 || (fitsWhole && !activeAnchor)) {
     return undefined;
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
@@ -958,11 +958,11 @@ export function selectSwitchView(params: {
     lastAnswer < 0 ? undefined : turns.findLast((turn) => turn.start <= first + lastAnswer);
   const lastModel = exchange && messageRoute(messages[first + lastAnswer]!);
   const previousModel = lastModel === route ? undefined : lastModel;
-  const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
-  const pointerMessage = (text: string): AgentMessage => ({
+  const originalTime = Reflect.get(messages[first] ?? {}, "timestamp");
+  const pointerMessage = (text: string, timestamp: number): AgentMessage => ({
     role: "user",
     content: [{ type: "text", text }],
-    timestamp: typeof timestamp === "number" ? timestamp : 0,
+    timestamp,
   });
   const select = (
     checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
@@ -1003,13 +1003,18 @@ export function selectSwitchView(params: {
         ids: id ? [id] : [],
       });
     }
-    const replacing = checkpoint !== undefined && sourceStart > first;
+    const held =
+      kept >= 0 && activeAnchor?.checkpoint?.firstKeptEntryId === checkpoint?.firstKeptEntryId
+        ? activeAnchor?.checkpoint
+        : undefined;
+    const replacing = checkpoint !== undefined && (sourceStart > first || held !== undefined);
+    const timestamp = held?.timestamp ?? (typeof originalTime === "number" ? originalTime : 0);
     const summaryMessage: AgentMessage | undefined = replacing
       ? {
           role: "compactionSummary",
           summary: checkpoint.summary,
           tokensBefore: checkpoint.tokensBefore,
-          timestamp: typeof timestamp === "number" ? timestamp : 0,
+          timestamp,
         }
       : hasSummary
         ? messages[0]!
@@ -1027,23 +1032,27 @@ export function selectSwitchView(params: {
       pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,
       pointer: { ...pointerFacts, historyTool, elided, previousModel },
-      anchor: activeAnchor,
+      anchor: activeAnchor?.checkpoint && !held ? undefined : activeAnchor,
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.
-    return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
-      ? undefined
-      : selection;
+    if (replacing && !selection.values.some((value) => value.includes(summaryMessage!))) {
+      return undefined;
+    }
+    if (replacing && selection.anchor) {
+      selection.anchor.checkpoint = { firstKeptEntryId: checkpoint.firstKeptEntryId, timestamp };
+    }
+    return { ...selection, timestamp, held: held !== undefined };
   };
   const checkpoint = params.checkpoint?.();
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
-  if (fitsWhole && (!selection.anchor || selection.anchor.total <= historyEnd)) {
+  if (fitsWhole && !selection.held && (!selection.anchor || selection.anchor.total <= historyEnd)) {
     return undefined;
   }
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
   return {
     messages: [
-      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
+      ...(selection.pointer ? [pointerMessage(selection.pointer, selection.timestamp)] : []),
       ...selection.values.flat(),
       ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
       ...messages.slice(pendingStart),
