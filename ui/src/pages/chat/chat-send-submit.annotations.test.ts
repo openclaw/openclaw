@@ -322,7 +322,7 @@ describe("handleSendChat browser annotation context", () => {
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(
         "🔎 @Alex Use the marked area",
       );
-      await retryQueuedChatMessage(host, host.chatQueue[0]!.id);
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
       expect(sendRequest.mock.calls.map(([params]) => params.message)).toEqual([
         expected,
         expected,

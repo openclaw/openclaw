@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
@@ -189,31 +190,43 @@ export async function resolveTarget(params: {
       } else if (spec.startsWith(".") || path.isAbsolute(spec)) {
         spec = path.resolve(spec);
       }
-      const readTarget = async (cwd: string): Promise<UpdateTarget> => {
-        const packed = await packNpmSpecToArchive({
-          spec,
-          cwd,
-          timeoutMs,
-          workTimeoutMs: timeoutMs,
+      type Manifest = { name?: string; version?: string; engines?: { node?: string } };
+      const read = async (archivePath: string) => {
+        const entry = await readArchiveEntry(archivePath, "package/package.json", {
+          maxBytes: 1 << 20,
         });
-        if (!packed.ok) {
-          throw new Error(packed.error);
+        return { archivePath, manifest: JSON.parse(entry.toString("utf8")) as Manifest }; // SAFETY: name/version are checked below.
+      };
+      const readTarget = async (cwd: string): Promise<UpdateTarget> => {
+        const local = spec.replace(/^file:/u, "");
+        const staged = path.join(cwd, "openclaw.tgz");
+        let archive =
+          path.isAbsolute(local) && /\.(?:tgz|tar\.gz)$/iu.test(local)
+            ? await fs
+                .copyFile(local, staged)
+                .then(() => read(staged))
+                .catch(() => undefined)
+            : undefined;
+        if (!archive) {
+          const packed = await packNpmSpecToArchive({
+            spec,
+            cwd,
+            timeoutMs,
+            workTimeoutMs: timeoutMs,
+          });
+          if (!packed.ok) {
+            throw new Error(packed.error);
+          }
+          archive = await read(packed.archivePath);
         }
-        const manifest: { name?: string; version?: string; engines?: { node?: string } } =
-          JSON.parse(
-            (
-              await readArchiveEntry(packed.archivePath, "package/package.json", {
-                maxBytes: 1024 * 1024,
-              })
-            ).toString("utf8"),
-          );
+        const { archivePath, manifest } = archive;
         if (manifest.name !== "openclaw" || !manifest.version) {
           throw new Error("The update artifact must contain the openclaw package and a version.");
         }
         return {
           kind: "package",
           spec,
-          ...(params.staging ? { archivePath: packed.archivePath } : {}),
+          ...(params.staging ? { archivePath } : {}),
           version: manifest.version,
           engines: manifest.engines ?? {},
           schemaVersions: parsePackageOpenClawSchemaVersions(manifest),

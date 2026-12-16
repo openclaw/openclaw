@@ -56,7 +56,7 @@ import {
 
 registerEnglishCatalog(registerActivityEnglish);
 
-export function usePendingProfile(
+export function useActivityProfileViewer(
   reference: () => string | null,
   online: () => ReadonlyMap<string, PresenceViewer>,
 ) {

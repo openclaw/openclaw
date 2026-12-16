@@ -67,9 +67,13 @@ extension GatewayConnection {
             // binding identifies its selected credential, not merely saved config.
             method = binding.source == .sharedToken ? "token" : binding.source.rawValue
         }
-        guard let credential = Self.controlUiCredential(
-            method: method, source: binding.source, config: endpoint.config, token: deviceToken)
-        else { throw CancellationError() }
+        let credential: DashboardNativeGatewayAuth.Credential? = if lease.route.isOpenClawIDTunnel {
+            .ingress
+        } else {
+            Self.controlUiCredential(
+                method: method, source: binding.source, config: endpoint.config, token: deviceToken)
+        }
+        guard let credential else { throw CancellationError() }
         let client = [
             "id": "openclaw-macos", "mode": "ui",
             "displayName": InstanceIdentity.displayName,

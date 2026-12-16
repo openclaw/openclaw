@@ -42,6 +42,10 @@ export type ProviderCatalogContext = {
 export type ProviderCatalogResult =
   | {
       provider: ModelProviderConfig;
+      modelContextDefaults?: ReadonlyMap<
+        string,
+        { contextWindow?: number; contextTokens?: number }
+      >;
       outcomes?: readonly ProviderCatalogOutcome[];
     }
   | {

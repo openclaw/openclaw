@@ -61,13 +61,13 @@ function mountSetup() {
   });
   onTestFinished(() => setup.close());
   flush();
-  return { gateway, view: { ...view, ...getQueriesForElement(document.body) } };
+  return { gateway, setup, view: { ...view, ...getQueriesForElement(document.body) } };
 }
 
 describe("machine connection presentation", () => {
   it("keeps the modal cancellable while its body loads and displays the current request on reopen", async () => {
     onTestFinished(content.release);
-    const { gateway, view } = mountSetup();
+    const { gateway, setup, view } = mountSetup();
     const retired = createDeferred<DevicePairJoinSetup>();
     const current = createDeferred<DevicePairJoinSetup>();
     const request = vi
@@ -83,15 +83,63 @@ describe("machine connection presentation", () => {
     expect(view.container.querySelector("openclaw-modal-dialog")).toBeNull();
 
     view.getByRole<HTMLButtonElement>("button", { name: "Connect" }).click();
-    content.release();
     await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
     await waitForSolid(() =>
       expect(view.getByRole("status").textContent).toBe("Creating a secure connection link…"),
     );
+    const instruction = "Run this command on the device you want to connect.";
+    const modal = () =>
+      view.container.querySelector<HTMLElement & { description: string }>("openclaw-modal-dialog")!;
+    expect.soft(view.queryByText(instruction)).toBeNull();
+    expect.soft(modal().description).toBeFalsy();
     current.resolve(code("current"));
-    await waitForSolid(() => expect(view.getByText(code("current").command)).toBeDefined());
+    await waitForSolid(() => expect(setup.view(true, () => {}).setup).toEqual(code("current")));
+    expect(view.queryByText(code("current").command)).toBeNull();
+    expect.soft(view.queryByText(instruction)).toBeNull();
+    expect.soft(modal().description).toBeFalsy();
+    content.release();
+    await waitForSolid(() => {
+      expect(view.getByText(code("current").command)).toBeDefined();
+      expect(view.getByText(instruction)).toBeDefined();
+      expect(modal().description).toBe(instruction);
+    });
     retired.resolve(code("retired"));
     await waitForSolid(() => expect(view.queryByText(code("retired").command)).toBeNull());
+  });
+
+  it("explains a disconnected Gateway without offering an inert code action", async () => {
+    content.release();
+    const { gateway, view } = mountSetup();
+    gateway.connected = false;
+    const request = vi.spyOn(gateway.client, "request");
+    view.getByRole<HTMLButtonElement>("button", { name: "Connect" }).click();
+    await waitForSolid(() => expect(view.getByRole("alert")).toBeDefined());
+    expect.soft(view.queryByRole("button", { name: "Create new code" })).toBeNull();
+    expect
+      .soft(view.getByRole("alert").textContent)
+      .toBe("The Gateway is disconnected. Open Connect a device again once it reconnects.");
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Manage devices" }).disabled).toBe(
+      false,
+    );
+    expect(request).not.toHaveBeenCalled();
+
+    view.getByRole<HTMLButtonElement>("button", { name: "Close" }).click();
+    gateway.connected = true;
+    request.mockResolvedValueOnce({ setupCode: "SYNTHETIC" });
+    view.getByRole<HTMLButtonElement>("button", { name: "Connect" }).click();
+    await waitForSolid(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "The Gateway didn’t return a connection link. Select Create new code to try again.",
+      ),
+    );
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Create new code" }).disabled).toBe(
+      false,
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "device.pair.setupCode",
+      { includeQr: false, joinUrl: true },
+      expect.anything(),
+    );
   });
 
   it("opens while minting and retains the command and dialog through refresh failure and retry", async () => {

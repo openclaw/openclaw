@@ -44,6 +44,7 @@ import {
   type CatalogSource,
   type CatalogVisibilityOptions,
 } from "./tool-search-protocol.js";
+import { bindDispatchRepeatArguments } from "./tool-search-repeat-arguments.js";
 import { disposeToolSearchSchedule } from "./tool-search-scheduling.js";
 import {
   createToolSearchSelectionMatcher,
@@ -261,7 +262,7 @@ export function isDirectVisibleCatalogTool(
 const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 
 export function selectDirectMcpToolNames(
-  tools: readonly AnyAgentTool[],
+  tools: readonly CatalogTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
   selection?: ToolSearchSelection,
 ): Set<string> {
@@ -274,7 +275,9 @@ export function selectDirectMcpToolNames(
     const { source, mcp } = classifyAgentToolSource(tool);
     return (
       source === "mcp" &&
-      (explicitPlacement || !mcp?.instructions) &&
+      (explicitPlacement ||
+        !mcp?.instructions ||
+        (pinnedToolNames && getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined)) &&
       nameCounts.get(tool.name) === 1
     );
   });
@@ -757,6 +760,7 @@ export function applyToolCatalogCompaction(
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
   if (dispatcher) {
     dispatcher.repeatable = dispatchRepeatable(catalog);
+    bindDispatchRepeatArguments(dispatcher, catalogRef);
   }
   return {
     tools: visible,

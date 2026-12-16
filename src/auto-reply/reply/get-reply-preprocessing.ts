@@ -84,6 +84,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
 }
 
 export async function applyLinkUnderstandingIfNeeded(params: {
+  onPreparedLinks?: (select: (edited: string) => string) => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   signal?: AbortSignal;

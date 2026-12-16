@@ -22,6 +22,7 @@ import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispat
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-accessor.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
+import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { retainSessionHistoryWorkerDatabase } from "../../config/sessions/session-transcript-worker-runtime.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { getOwnedSessionTranscriptReader } from "../../config/sessions/transcript-write-context.js";
@@ -653,7 +654,9 @@ export function createChatSendReplyDispatch(params: {
       try {
         await appendWebchatAgentMediaTranscriptIfNeeded(input);
       } catch (error) {
-        logGateway.warn(`webchat media finalization failed: ${formatForLog(error)}`);
+        logGateway.warn(
+          describeTranscriptCorrectionFailure("webchat media finalization", error, formatForLog),
+        );
       }
     }
   };

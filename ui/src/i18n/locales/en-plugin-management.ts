@@ -21,6 +21,9 @@ const enPluginManagement = {
     customize: "Customize UI",
     selectionScope: "Choose views for this browser window. Built-in views are always available.",
     builtin: "Built-in view",
+    keepView: "Keep on reload",
+    keepViewFor: "Keep on reload for {surface}",
+    viewKept: "Your choice takes priority over plugin defaults on reload.",
     retryView: en.pluginUi.retryView,
     inlineLoading: en.pluginUi.inlineLoading,
     inlineUnavailable: en.pluginUi.inlineUnavailable,
@@ -83,8 +86,7 @@ const enPluginManagement = {
     thinking: "OpenClaw is thinking",
     earlier: "Earlier",
     requestFailed: "Couldn’t get a reply. Try again.",
-    sessionRestarted:
-      "{error} OpenClaw started a fresh session; earlier messages remain for context.",
+    sessionRestarted: "{error} Your next message will use a new session.",
     accessRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.",
     adminAccessRequired: "You need admin access to set up OpenClaw.",
@@ -121,7 +123,7 @@ const enPluginManagement = {
       loadMore: "Load more",
       loadingMore: "Loading more…",
       changedPaths: "Changed paths ({count})",
-      invalidEdit: "This manual edit did not pass configuration validation.",
+      invalidEdit: "OpenClaw couldn’t validate the settings at the time.",
       opaqueChange: "Formatting or comments changed without visible configuration path changes.",
       sources: {
         systemAgent: "system-agent",

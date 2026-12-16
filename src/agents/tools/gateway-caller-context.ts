@@ -54,6 +54,7 @@ import {
   type RequesterOrigin,
 } from "../requester-origin.js";
 import { readToolStringParam, type AnyAgentTool } from "./common.js";
+import { createGatewayToolCallerStorage } from "./gateway-caller-context-state.js";
 import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js";
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
@@ -73,6 +74,8 @@ type GatewayToolCallerIdentity = {
   sessionEventToolsAllow?: readonly string[];
   sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: true | (() => boolean);
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   sessionEventDelivery?: false;
   sessionEventModel?: ModelRef;
@@ -118,9 +121,7 @@ type GatewayToolCallerIdentity = {
   turnSourceThreadId?: string | number;
 };
 
-const gatewayToolCallerStorage = new AsyncContext<GatewayToolCallerIdentity>(
-  Symbol("gatewayToolCaller"),
-);
+const gatewayToolCallerStorage = createGatewayToolCallerStorage<GatewayToolCallerIdentity>();
 
 const receiptAdmissionStorage = new AsyncContext<
   ReadonlyMap<GatewayToolCallerReceiptAdmission, () => boolean>
@@ -213,6 +214,20 @@ export function createAdmittedGatewayToolCallerIdentity(
     turnSourceAccountId: params.turnSourceAccountId,
     turnSourceThreadId: params.turnSourceThreadId,
   };
+}
+
+export function resolveGatewayToolCallerSteerEligible(
+  caller?: Pick<GatewayToolCallerIdentity, "sessionEventSteerEligible">,
+): true | undefined {
+  const eligible = caller?.sessionEventSteerEligible;
+  return (typeof eligible === "function" ? eligible() : eligible) ? true : undefined;
+}
+
+export function resolveGatewayToolCallerSteerNarrowed(
+  caller?: Pick<GatewayToolCallerIdentity, "sessionEventSteerNarrowed">,
+): true | undefined {
+  const narrowed = caller?.sessionEventSteerNarrowed;
+  return (typeof narrowed === "function" ? narrowed() : narrowed) ? true : undefined;
 }
 
 export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
@@ -502,7 +517,16 @@ export async function withGatewayToolCallerIdentity<T>(
       readOnly: inheritedOwner?.readOnly === true || identity.readOnly === true ? true : undefined,
       sessionEventModel: inheritedValue("sessionEventModel"),
       sessionEventCwd: inheritedValue("sessionEventCwd"),
-      ...inheritSessionEventToolPolicy(identity, inheritedOwner),
+      ...inheritSessionEventToolPolicy(
+        { ...identity, sessionEventSteerEligible: resolveGatewayToolCallerSteerEligible(identity) },
+        inheritedOwner && {
+          ...inheritedOwner,
+          sessionEventSteerEligible: resolveGatewayToolCallerSteerEligible(inheritedOwner),
+        },
+      ),
+      sessionEventSteerNarrowed:
+        resolveGatewayToolCallerSteerNarrowed(identity) ??
+        resolveGatewayToolCallerSteerNarrowed(inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
       workspacePublicationRunId: inheritedValue("workspacePublicationRunId"),

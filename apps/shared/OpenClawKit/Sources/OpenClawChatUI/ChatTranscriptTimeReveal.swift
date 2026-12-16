@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct ChatMessageClock {
+    let dayStart: Date?
     let day: String?
     let time: String
     var spoken: String {
@@ -16,7 +17,8 @@ struct ChatMessageClock {
         calendar.timeZone = timeZone
         let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone)
         self.time = date.formatted(style.hour().minute())
-        self.day = calendar.isDate(date, inSameDayAs: now) ? nil : date.formatted(style.month(.abbreviated).day())
+        self.dayStart = calendar.isDate(date, inSameDayAs: now) ? nil : calendar.startOfDay(for: date)
+        self.day = self.dayStart.map { $0.formatted(style.month(.abbreviated).day()) }
     }
 }
 
@@ -63,28 +65,26 @@ struct ChatTranscriptTimeReveal: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var offset: CGFloat = 0
     @State private var stamps: [Stamp] = []
+    @State private var edges = Edges(top: 0, bottom: 0)
 
     fileprivate struct Stamp: Identifiable {
         let id: ObjectIdentifier
         let clock: ChatMessageClock
         let baseline: CGFloat
+        var showsDay = false
+    }
+
+    fileprivate struct Edges {
+        let top: CGFloat
+        let bottom: CGFloat
     }
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .topTrailing) {
-            ZStack(alignment: .topTrailing) {
+            StampColumn(edges: self.edges) {
                 ForEach(self.stamps) { stamp in
-                    VStack(alignment: .trailing, spacing: 0) {
-                        if let day = stamp.clock.day { Text(verbatim: day) }
-                        Text(verbatim: stamp.clock.time)
-                    }
-                    // A date belongs beside its own message, not in the preceding gap.
-                    .alignmentGuide(.top) { dimensions in
-                        if stamp.clock.day != nil { return dimensions[.firstTextBaseline] + dimensions.height / 4 }
-                        return dimensions[.firstTextBaseline]
-                    }
-                    .offset(y: stamp.baseline)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    Text(verbatim: stamp.clock.time).layoutValue(key: StampBaseline.self, value: stamp.baseline)
+                    if stamp.showsDay, let day = stamp.clock.day { Text(verbatim: day) }
                 }
             }
             .font(OpenClawChatTypography.caption2)
@@ -96,7 +96,10 @@ struct ChatTranscriptTimeReveal: ViewModifier {
         }
         .offset(x: -self.offset)
         .gesture(ClockPan(
-            began: { self.stamps = $0 },
+            began: { stamps, edges in
+                self.stamps = stamps
+                self.edges = edges
+            },
             changed: { translation in
                 let pull = max(0, translation)
                 let extra = max(0, pull - self.travel)
@@ -113,8 +116,50 @@ struct ChatTranscriptTimeReveal: ViewModifier {
         .scrollIndicators(self.offset == 0 ? .automatic : .hidden, axes: .vertical)
     }
 
+    private struct StampBaseline: LayoutValueKey {
+        static let defaultValue: CGFloat? = nil
+    }
+
+    /// Puts each time's first baseline on its message. A day goes above its time when that line clears the
+    /// transcript's top edge and the label before it, otherwise below when it clears the next time or the
+    /// transcript's bottom edge. With no clear side, it takes the side it overlaps least. Times never move.
+    private struct StampColumn: Layout {
+        let edges: Edges
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            proposal.replacingUnspecifiedDimensions()
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let times = subviews.indices.filter { subviews[$0][StampBaseline.self] != nil }
+            let tops = times.map { index in
+                bounds.minY + (subviews[index][StampBaseline.self] ?? 0)
+                    - subviews[index].dimensions(in: .unspecified)[.firstTextBaseline]
+            }
+            var taken = bounds.minY + self.edges.top
+            for (order, index) in times.enumerated() {
+                let time = subviews[index]
+                let timeTop = tops[order]
+                time.place(at: CGPoint(x: bounds.maxX, y: timeTop), anchor: .topTrailing, proposal: .unspecified)
+                var bottom = timeTop + time.sizeThatFits(.unspecified).height
+                let dayIndex = index + 1
+                if dayIndex < subviews.endIndex, subviews[dayIndex][StampBaseline.self] == nil {
+                    let day = subviews[dayIndex]
+                    let height = day.sizeThatFits(.unspecified).height
+                    let next = order + 1 < tops.count ? tops[order + 1] : bounds.minY + self.edges.bottom
+                    let overlapAbove = max(0, taken - (timeTop - height))
+                    let overlapBelow = max(0, bottom + height - next)
+                    let dayTop = overlapAbove == 0 || overlapAbove <= overlapBelow ? timeTop - height : bottom
+                    day.place(at: CGPoint(x: bounds.maxX, y: dayTop), anchor: .topTrailing, proposal: .unspecified)
+                    bottom = max(bottom, dayTop + height)
+                }
+                taken = max(taken, bottom)
+            }
+        }
+    }
+
     private struct ClockPan: UIGestureRecognizerRepresentable {
-        let began: ([Stamp]) -> Void
+        let began: ([Stamp], Edges) -> Void
         let changed: (CGFloat) -> Void
         let ended: () -> Void
 
@@ -133,9 +178,17 @@ struct ChatTranscriptTimeReveal: ViewModifier {
             switch pan.state {
             case .began:
                 var stamps: [Stamp] = []
+                var edges = Edges(top: 0, bottom: 0)
                 if let list = context.coordinator.list, let window = list.window {
+                    let visible = list.bounds.inset(by: list.adjustedContentInset)
+                    let edge = { (y: CGFloat) in
+                        context.converter.convert(globalPoint: list.convert(CGPoint(x: 0, y: y), to: window)).y
+                    }
+                    edges = Edges(top: edge(visible.minY), bottom: edge(visible.maxY))
                     func collect(_ view: UIView) {
                         if let marker = view as? ChatClockAnchor.Baseline, let clock = marker.clock {
+                            let y = marker.convert(.zero, to: list).y
+                            guard y >= visible.minY, y < visible.maxY else { return }
                             stamps.append(Stamp(
                                 id: ObjectIdentifier(marker),
                                 clock: clock,
@@ -146,7 +199,14 @@ struct ChatTranscriptTimeReveal: ViewModifier {
                     }
                     list.visibleCells.forEach(collect)
                 }
-                self.began(stamps)
+                stamps.sort { $0.baseline < $1.baseline }
+                var seen = Set<Date>()
+                for index in stamps.indices {
+                    if let day = stamps[index].clock.dayStart {
+                        stamps[index].showsDay = seen.insert(day).inserted
+                    }
+                }
+                self.began(stamps, edges)
                 self.changed(-pan.translation(in: nil).x)
             case .changed: self.changed(-pan.translation(in: nil).x)
             case .ended, .cancelled, .failed: self.ended()

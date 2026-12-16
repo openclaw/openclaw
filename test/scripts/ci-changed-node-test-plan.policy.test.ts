@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -15,6 +15,32 @@ import {
 } from "./ci-changed-node-test-plan.test-support.js";
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("selects smoke for the runtime transfer and its admission owners", () => {
+  const source = readFileSync("scripts/ci-qa-runtime.mts", "utf8");
+  const dependencies = [...source.matchAll(/from ["'](\.\/[^"']+)["']/gu)].flatMap((match) =>
+    match[1] ? [path.posix.join("scripts", match[1])] : [],
+  );
+  for (const file of [
+    "scripts/ci-qa-runtime.mts",
+    "scripts/lib/bundled-plugin-paths.mjs",
+    "scripts/lib/bundled-plugin-source-utils.mts",
+    "scripts/lib/dist-artifact-lock.mts",
+    "scripts/lib/javascript-statements.mjs",
+    "scripts/lib/managed-child-process.mts",
+    "scripts/lib/optional-bundled-clusters.mjs",
+    "scripts/lib/record-shared.mjs",
+    "scripts/lib/repo-root.mjs",
+    "scripts/lib/root-package-bundled-plugin-excludes.mjs",
+    "scripts/run-node-watch-paths.mts",
+    "scripts/runtime-postbuild-shared.mjs",
+    "src/shared/non-packaged-plugin-dirs.ts",
+    ...dependencies,
+  ]) {
+    expect(affectsQa([file]), file).toBe(true);
+    expect(affectsQa([file], { skipExtensionTests: true }), file).toBe(true);
+  }
+});
 function expectImpact(select: (paths: string[]) => boolean, expected: boolean, paths: string[]) {
   for (const file of paths) {
     expect(select([file]), file).toBe(expected);

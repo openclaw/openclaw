@@ -725,8 +725,11 @@ describe("mobile release CI tools", () => {
     const parityScript = parity?.run ?? "";
 
     const actionPath = ".github/actions/setup-android-toolchain/action.yml";
+    const installerPath = ".github/actions/setup-android-toolchain/install-packages.sh";
     const trustedAction = "name: fixture\nruns:\n  using: composite\n  steps: []\n";
-    const runParityGate = (candidate: "matching" | "modified" | "symlink") => {
+    const runParityGate = (
+      candidate: "matching" | "modified" | "symlink" | "helper-modified" | "helper-missing",
+    ) => {
       const root = tempRoots.make("openclaw-android-emulator-diagnostic-parity-");
       const trusted = path.join(root, ".mobile-release-tooling");
       const target = path.join(root, "candidate");
@@ -735,6 +738,17 @@ describe("mobile release CI tools", () => {
       fs.mkdirSync(runnerTemp);
       for (const repository of [trusted, target]) {
         initGit(repository, { name: "OpenClaw Test", email: "test@openclaw.invalid" });
+        git(repository, "config", "core.filemode", "true");
+        if (repository !== target || candidate !== "helper-missing") {
+          writeFile(
+            repository,
+            installerPath,
+            repository === target && candidate === "helper-modified"
+              ? "#!/bin/bash\nexit 1\n"
+              : "#!/bin/bash\nexit 0\n",
+          );
+          fs.chmodSync(path.join(repository, installerPath), 0o755);
+        }
       }
       writeFile(trusted, actionPath, trustedAction);
       if (candidate === "symlink") {
@@ -745,9 +759,9 @@ describe("mobile release CI tools", () => {
         writeFile(
           target,
           actionPath,
-          candidate === "matching"
-            ? trustedAction
-            : trustedAction.replace("fixture", "substituted"),
+          candidate === "modified"
+            ? trustedAction.replace("fixture", "substituted")
+            : trustedAction,
         );
       }
       commit(trusted, "trusted action");
@@ -767,7 +781,7 @@ describe("mobile release CI tools", () => {
     const matching = runParityGate("matching");
     expect(matching.result.status, matching.result.stderr).toBe(0);
     expect(readText(matching.sentinel)).toBe("setup\n");
-    for (const candidate of ["modified", "symlink"] as const) {
+    for (const candidate of ["modified", "symlink", "helper-modified", "helper-missing"] as const) {
       const rejected = runParityGate(candidate);
       expect(rejected.result.status).not.toBe(0);
       expect(fs.existsSync(rejected.sentinel)).toBe(false);

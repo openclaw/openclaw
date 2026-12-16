@@ -6,6 +6,7 @@ import { commonPrefixLength } from "@openclaw/normalization-core/string-normaliz
 import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-shared.js";
@@ -398,7 +399,11 @@ function buildOpenAICompatibleLiveModel(
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     ...(template?.api ? { api: template.api } : {}),
     ...discovered,
-    ...(template?.compat ? { compat: template.compat } : {}),
+    // A prefix match can supply transport defaults, but only the exact model
+    // owns the profile that supplied them.
+    ...(template?.compat
+      ? { compat: copyProfileDefaultOrigin(template.compat, exact?.compat) }
+      : {}),
     ...(template?.thinkingLevelMap ? { thinkingLevelMap: template.thinkingLevelMap } : {}),
   };
 }

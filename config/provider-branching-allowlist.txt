@@ -47,10 +47,10 @@ packages/ai/src/transports/openai-completions-transport.ts	5
 packages/ai/src/transports/openai-responses-client.ts	5
 packages/ai/src/transports/openai-responses-continuation.ts	3
 packages/ai/src/transports/openai-responses-contracts.ts	2
-packages/ai/src/transports/openai-responses-endpoint.ts	2
+packages/ai/src/transports/openai-responses-endpoint.ts	1
 packages/ai/src/transports/openai-responses-json-projection.ts	1
 packages/ai/src/transports/openai-responses-params-internal.ts	6
-packages/ai/src/transports/openai-responses-payload-policy.ts	35
+packages/ai/src/transports/openai-responses-payload-policy.ts	32
 packages/ai/src/transports/openai-responses-reasoning-state.ts	2
 packages/ai/src/transports/openai-responses-reasoning-update.ts	4
 packages/ai/src/transports/openai-responses-replay-internal.ts	7
@@ -74,7 +74,6 @@ src/agents/agent-auth-discovery.ts	1
 src/agents/agent-bundle-mcp-harness.ts	1
 src/agents/ai-transport-runtime-host.ts	1
 src/agents/anthropic-payload-log.ts	1
-src/agents/btw-runtime.ts	1
 src/agents/cli-auth-epoch.ts	2
 src/agents/codex-native-web-search-core.ts	6
 src/agents/codex-native-web-search.ts	2
