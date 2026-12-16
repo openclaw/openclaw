@@ -212,6 +212,10 @@ it.each<[UnknownRecord, UnknownRecord]>([
 
 it.each<[UnknownRecord, number, number | undefined]>([
   [{}, 5 * 60 * 1000, undefined],
+  [{ expr: "00 * * * *" }, 300_000, undefined],
+  [{ expr: "00 00 */2 * * *" }, 300_000, undefined],
+  [{ expr: "00 * * * *", staggerMs: 0 }, 0, 0],
+  [{ expr: "00 * * * *", staggerMs: 30_000 }, 30_000, 30_000],
   [{ staggerMs: "30000" }, 30_000, 30_000],
 ])("defaults only omitted create stagger: %j", (input, created, patched) => {
   const schedule = { kind: "cron", expr: "0 * * * *", tz: "UTC", ...input };

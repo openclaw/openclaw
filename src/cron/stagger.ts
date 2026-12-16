@@ -22,11 +22,10 @@ function hasRecurringWildcardHour(field: string): boolean {
   );
 }
 
-function isZeroCronField(field: string | undefined): boolean {
-  return field === "0" || field === "00";
-}
-
-function isRecurringTopOfHourCronExpr(expr: string) {
+function isRecurringTopOfHourCronExpr(expr: string, source: "new" | "stored") {
+  // New jobs persist their window. A missing window on older padded jobs meant exact timing.
+  const isZeroCronField = (field: string | undefined) =>
+    field === "0" || (source === "new" && field === "00");
   const fields = parseCronFields(expr);
   if (fields.length === 5) {
     const [minuteField, hourField] = fields;
@@ -60,8 +59,11 @@ export function normalizeCronStaggerMs(raw: unknown): number | undefined {
   return asSafeIntegerInRange(normalized, { max: MAX_DATE_TIMESTAMP_MS });
 }
 
-export function resolveDefaultCronStaggerMs(expr: string): number | undefined {
-  return isRecurringTopOfHourCronExpr(expr) ? DEFAULT_TOP_OF_HOUR_STAGGER_MS : undefined;
+export function resolveDefaultCronStaggerMs(
+  expr: string,
+  source: "new" | "stored" = "new",
+): number | undefined {
+  return isRecurringTopOfHourCronExpr(expr, source) ? DEFAULT_TOP_OF_HOUR_STAGGER_MS : undefined;
 }
 
 export function resolveCronStaggerMs(schedule: Extract<CronSchedule, { kind: "cron" }>): number {
@@ -71,5 +73,5 @@ export function resolveCronStaggerMs(schedule: Extract<CronSchedule, { kind: "cr
   }
   const expr = (schedule as { expr?: unknown }).expr;
   const cronExpr = typeof expr === "string" ? expr : "";
-  return resolveDefaultCronStaggerMs(cronExpr) ?? 0;
+  return resolveDefaultCronStaggerMs(cronExpr, "stored") ?? 0;
 }
