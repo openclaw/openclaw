@@ -22,6 +22,14 @@ it("keeps repo-backed scenarios YAML-only", () => {
   expect(listScenarioMarkdownPaths()).toStrictEqual([]);
 });
 
+it("routes the settled-owner scenario only through its admitted script producer", () => {
+  expect(readQaScenarioById("cloud-worker-settled-owner-answer").execution).toMatchObject({
+    kind: "script",
+    path: "scripts/qa/fresh-worker-answer/run-scenario.ts",
+    args: ["--repo-root", "${repoRoot}", "--artifact-base", "${outputDir}"],
+  });
+});
+
 it("contains the apply-patch parity probe to its QA workspace", () => {
   expect(readQaScenarioById("runtime-tool-apply-patch").gatewayConfigPatch).toMatchObject({
     tools: {

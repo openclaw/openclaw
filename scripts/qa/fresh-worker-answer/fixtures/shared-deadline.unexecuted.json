@@ -1,0 +1,77 @@
+{
+  "status": "UNEXECUTED",
+  "units": "Absolute CLOCK_MONOTONIC seconds on one boot. Each row is independent; workStart=1000 and workEnd=1900. This is source review data, not a runtime result.",
+  "rule": "effectiveEnd = min(workEnd + 45, first coordinator stop + 45 if any, all valid earlier supervisor cleanup ceilings observed). Stop and deadline are latched before signals. No event renews time.",
+  "cases": [
+    {
+      "id": "release-lost-no-clock",
+      "firstStop": 1100,
+      "events": [
+        "Release loss at 1100; record stop before TERM.",
+        "No supervisor clock or terminal is available."
+      ],
+      "expectedAbsoluteCutoff": 1145,
+      "expected": "Do not wait until 1945. Escalate/reap only inside 1145; retain wait statuses actually obtained. No proof for independent absence or disposal; closure unknown."
+    },
+    {
+      "id": "later-clock-arrives-after-stop",
+      "firstStop": 1100,
+      "events": [
+        "TERM after stop record at 1100.",
+        "At 1120, a valid delayed receipt reports supervisor cleanup start 1110, end 1155."
+      ],
+      "expectedAbsoluteCutoff": 1145,
+      "expected": "Receipt cannot move 1145 to 1155. All subsequent polls, final probe, seal and return frame use at most 1145."
+    },
+    {
+      "id": "earlier-supervisor-clock",
+      "firstStop": 1100,
+      "events": [
+        "Supervisor starts cleanup at 1092, end 1137.",
+        "Parent stops at 1100; clock receipt arrives at 1104."
+      ],
+      "expectedAbsoluteCutoff": 1137,
+      "expected": "Earlier 1137 wins over 1145 and 1945. If received after 1137, do not start a probe or infer absence."
+    },
+    {
+      "id": "repeated-stop-or-escalation",
+      "firstStop": 1100,
+      "events": [
+        "First TERM at 1100.",
+        "Repeated stop at 1120, then identity-bound escalation at 1144; no earlier supervisor ceiling."
+      ],
+      "expectedAbsoluteCutoff": 1145,
+      "expected": "firstStop stays 1100. Neither the repeat nor KILL starts another 45 seconds; no blocking reap past 1145."
+    },
+    {
+      "id": "normal-work-expiry",
+      "firstStop": 1900.06,
+      "events": [
+        "900-second work deadline reached at 1900; stop requested on the next poll at 1900.06.",
+        "Supervisor later announces cleanup end 1945."
+      ],
+      "expectedAbsoluteCutoff": 1945,
+      "expected": "workEnd+45 caps 1945.06. Missing final evidence at 1945 is unknown, not successful closure."
+    },
+    {
+      "id": "natural-earlier-bound",
+      "firstStop": null,
+      "events": [
+        "Launcher exits and supervisor starts cleanup at 1030; clock end 1075.",
+        "The earlier bound has been seen; its file later disappears."
+      ],
+      "expectedAbsoluteCutoff": 1075,
+      "expected": "Do not revert to 1945. Missing corroboration cannot authorize deletion or acceptance."
+    },
+    {
+      "id": "late-receipt-after-cutoff",
+      "firstStop": 1100,
+      "events": [
+        "No qualifying joined monitor receipt by 1145.",
+        "At 1146 a receipt would claim absence and a later cutoff."
+      ],
+      "expectedAbsoluteCutoff": 1145,
+      "expected": "No new query, blocking wait or success seal. Previously retained known wait evidence remains; unproved closure stays unknown."
+    }
+  ]
+}

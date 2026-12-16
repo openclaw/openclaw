@@ -1,0 +1,11 @@
+50e00be095f641bde4d328371fa3b5ba641253c16b71ac3d052050eed02a162d  docs/help/testing/qa-runners.md
+e07e1e50e13a23f62f098c159ff7f85c3c3d5f8de605067abe79eb0bc02799b6  extensions/qa-lab/src/scenario-catalog.test.ts
+a1942fe99645b4ca8dffca0e6000cc5524dcb6138697b1961d28f34b42cd2eed  qa/scenarios/runtime/cloud-worker-settled-owner-answer.yaml
+2f9b7561ab014e1b884af5615fbe698cf8aae84068a36a3cb6a4a6d829d80ec3  scripts/qa/fresh-worker-answer/checker.mjs
+828b7088cc480b725fee7f224663eb9f11d5fe1393620764d1dd63155f2a2fd2  scripts/qa/fresh-worker-answer/fixtures/synthetic-control.json
+2dae5d40e1adbc597dfe1bb2cbb972a386145881abafcd236b430b0bec2cdcde  scripts/qa/fresh-worker-answer/fixtures/synthetic-replacement.json
+9bf0fb0db3551a5a066fd740f9da76d94992a110a3537c6e916e5294d41baa94  scripts/qa/fresh-worker-answer/plan.json
+70bbff11de7cc3881f385592f7f46eae3e905ce4f13d5cd49a1546fcbaffbb89  scripts/qa/fresh-worker-answer/verify.d.mts
+312d520c3f23d071a7e11dd243080a02d52d7ea7fd0557baaaed4ffc7bc8994c  scripts/qa/fresh-worker-answer/verify.mjs
+031a03a56aa23868ecd1f8b2a77b1ebeef99711691fc0096c0d536140a9b8ae5  scripts/qa/fresh-worker-answer/verify.test.mjs
+74b5e2349330d4ac1db64e9a88030568e99307838b102e1fc30c25d4f6e8ed60  src/worker/worker.fresh-owner-settled-answer.test.ts

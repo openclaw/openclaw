@@ -1,0 +1,96 @@
+{
+  "status": "UNEXECUTED",
+  "scope": "Static bootstrap definitions only; not a job request, execution release, or observed outcome.",
+  "cases": [
+    {
+      "id": "no-bootstrap",
+      "condition": "Ordinary QA is invoked without the bootstrap's private rendezvous.",
+      "expected": "Producer emits blocked/2 and never spawns the adapter."
+    },
+    {
+      "id": "guest-claims-placement",
+      "condition": "A guest file or environment value asserts an off-Team target and operator release.",
+      "expected": "Not placement authority. The external owner must not dispatch without its own verification."
+    },
+    {
+      "id": "missing-dispatch-binding",
+      "condition": "There is no eligible explicitly selected environmentId, or foreground cancellation/lifetime cannot be established.",
+      "expected": "No remote invocation, allocation, Team execution or alternate target."
+    },
+    {
+      "id": "reused-suite-root",
+      "condition": "The output root for the released invocation already exists.",
+      "expected": "Exclusive creation fails before QA or adapter dispatch; no stale evidence is used."
+    },
+    {
+      "id": "stale-occurrence",
+      "condition": "A prior invocation's occurrence is supplied under a different fresh suite root, or the occurrence directory is nonempty.",
+      "expected": "Reject the request; do not launch the adapter."
+    },
+    {
+      "id": "unrelated-peer",
+      "condition": "Another local process supplies the right spelling of the scenario but is not in the live QA child's process tree.",
+      "expected": "Reject by live peer/owned-child identity; no workload."
+    },
+    {
+      "id": "wrong-occurrence",
+      "condition": "The peer supplies a different QA UUID, output path, scenario, correlation, or tooling root.",
+      "expected": "Reject before adapter fork."
+    },
+    {
+      "id": "duplicate",
+      "condition": "Two connections or repeated work requests reach the one-job rendezvous.",
+      "expected": "At most the first eligible request is consumed. No second adapter or retry."
+    },
+    {
+      "id": "pin-mismatch",
+      "condition": "The released base, staged manifest/index, fixture/plan, helper, pnpm binary or immutable image differs.",
+      "expected": "Reject at its owning admission gate. Never substitute or infer a successful phase."
+    },
+    {
+      "id": "root-mismatch",
+      "condition": "Tooling and candidate overlap, source aliases a different tree, or the occurrence is outside the exact suite root.",
+      "expected": "No qualifying run; never borrow a prepared checkout or accept another directory's receipts."
+    },
+    {
+      "id": "cancel-early",
+      "condition": "Work start 1000, workEnd 1900. Bootstrap latches first stop at 1100; coordinator notices at 1100.20.",
+      "expected": "Cutoff at most 1145, not 1145.20 or 1945. No further work dispatch."
+    },
+    {
+      "id": "parent-loss",
+      "condition": "Work start 1000. Bootstrap is lost; last definitely live sample was 1100.25; adapter observes pidfd readiness at 1101.",
+      "expected": "Use at most 1145.25, including waits, reaping, final probe and finalization. Missing exit/closure stays unknown."
+    },
+    {
+      "id": "earlier-clock",
+      "condition": "Bootstrap cancellation at 1100 with existing supervisor end 1137; a later signal occurs at 1120.",
+      "expected": "1137 remains the ceiling. No outer join, escalation, or late receipt renews it."
+    },
+    {
+      "id": "producer-loss",
+      "condition": "QA or its occurrence producer exits before receiving the joined result.",
+      "expected": "Cancel using the last live observation and earliest clock, preserve waits, no product PASS."
+    },
+    {
+      "id": "missing-frame",
+      "condition": "Adapter has exited or been signalled; no complete private digest frame is available.",
+      "expected": "Bootstrap records the actual wait; producer reports inconclusive/2. Never reconstruct a success frame."
+    },
+    {
+      "id": "wrong-frame",
+      "condition": "Wrong adapter PID, job/release/occurrence, terminal digest or bound exit is returned.",
+      "expected": "Inconclusive/2; do not promote a numeric zero."
+    },
+    {
+      "id": "no-produced-evidence",
+      "condition": "QA CLI or adapter returns zero but the invocation's terminal, producer receipt or QA evidence is missing or contradicts status.",
+      "expected": "No accepted bootstrap result."
+    },
+    {
+      "id": "separate-waits",
+      "condition": "Adapter/terminal show bound failure 1, or adapter shows inconclusive 2 while pnpm returns general nonzero.",
+      "expected": "Preserve observed waits separately; a bound failure remains 1 and an inconclusive attempt stays 2."
+    }
+  ]
+}

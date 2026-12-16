@@ -1,0 +1,31 @@
+{
+  "status": "UNEXECUTED",
+  "scope": "Bootstrap receipt I/O only. All numbers are hypothetical monotonic seconds. Assume workEnd=1900 and a previously latched firstStop=1100 unless stated; the latest possible cutoff is 1145, never a new duration measured from a read or write. Input waits are independently observed kernel results, not inferred from files.",
+  "cases": [
+    {
+      "id": "interrupted-wait-bundle",
+      "given": "Adapter was waited with exit 1; its independent wait record completed. The frame or adapter-wait.json write/close stalls at the cutoff.",
+      "expected": "The guard is armed before open and write. adapterWait stays 1, waitSaved stays false; a partial file is not retried or accepted. No joined reply; bootstrap outcome is inconclusive (2)."
+    },
+    {
+      "id": "wait-record-itself-expires",
+      "given": "waitpid returned nonzero before its independent observation-file write could finish.",
+      "expected": "The observed in-memory return code is unchanged, but this disk receipt is unconfirmed. Do not manufacture a durable record or attempt an untimed final write; no PASS."
+    },
+    {
+      "id": "terminal-hash-stalls",
+      "given": "The frame and both wait files were retained within time; a coordinator-terminal.json read during hashing blocks with an effective end of 1145.",
+      "expected": "Interrupt the hash at or before 1145. Keep the prior frame and actual wait; do not mark joined, deliver a qualifying digest, or publish success."
+    },
+    {
+      "id": "final-readback-expires",
+      "given": "The adapter and QA waits were collected as 0. An earlier supervisor end of 1137 was latched. Placement-receipt or qa-evidence open/read/close/parse/hash stalls.",
+      "expected": "1137 governs the readback, not 1145 or a fresh allowance. Both observed zeros remain zero. No confirmed evidence digest or closure and no successful job result."
+    },
+    {
+      "id": "dispatch-loss-during-read",
+      "given": "During a receipt read under a later work ceiling, the last definitely live dispatch-parent sample was 1100. The parent dies while the bootstrap cannot poll that pidfd.",
+      "expected": "The in-flight guard already ends no later than 1145 (or an earlier existing cutoff). A signal cancellation interrupts the active receipt path. A later liveness check cannot extend the end or turn interrupted readback into success."
+    }
+  ]
+}
