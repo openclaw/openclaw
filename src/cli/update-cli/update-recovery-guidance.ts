@@ -9,7 +9,6 @@ import {
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import {
   formatUpdateActivationTimeoutGuidance,
-  formatUpdateRecoverySteps,
   UPDATE_ACTIVATION_TIMEOUT_REASON,
   UPDATE_INSTALL_SKIP_GUIDANCE,
   UPDATE_ENVIRONMENT_FAILURE_REASONS,
@@ -170,13 +169,6 @@ export function resolveUpdateResultNextAction(params: {
       (step) => step.name === "gateway migration recovery" && step.exitCode !== 0,
     )?.stderrTail;
     const failedStep = result.failedStep;
-    if (
-      result.reason === "database-migration-owner-live" &&
-      !reason &&
-      failedStep?.recoverySteps?.length
-    ) {
-      return formatUpdateRecoverySteps(failedStep.recoverySteps);
-    }
     const detail =
       result.reason && UPDATE_ENVIRONMENT_FAILURE_REASONS.has(result.reason)
         ? failedStep?.stderrTail

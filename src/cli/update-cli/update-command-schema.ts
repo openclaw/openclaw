@@ -43,7 +43,6 @@ import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
-import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { printResult } from "./progress.js";
 import {
   assertReadableGitMetadata,
@@ -59,7 +58,6 @@ import {
   type UpdateCommandOptions,
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
-import { resolveUpdateReleaseRoute } from "./update-command-release-route.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -82,7 +80,6 @@ export async function previewUpdateCommand(params: {
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
     | "shouldRestart"
     | "installKind"
-    | "discoveredRoot"
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
@@ -100,8 +97,6 @@ export async function previewUpdateCommand(params: {
     params.preflight ??
     (await preflightUpdateCommandSchemas({
       ...target,
-      discoveredRoot: prepared.discoveredRoot,
-      resumeHistoricalDev: Boolean(prepared.controlPlaneUpdateSentinelMeta?.historicalDev),
       shouldRestart: prepared.shouldRestart,
       updateStepTimeoutMs: params.updateStepTimeoutMs,
       invocationCwd: params.invocationCwd,
@@ -348,10 +343,8 @@ export async function previewUpdateCommand(params: {
 
 export async function preflightUpdateCommandSchemas(params: {
   root: string;
-  discoveredRoot?: string;
   updateInstallKind: "git" | "package" | "unknown";
   switchToGit: boolean;
-  switchToPackage?: boolean;
   shouldRestart: boolean;
   updateStepTimeoutMs: number;
   invocationCwd?: string;
@@ -371,25 +364,9 @@ export async function preflightUpdateCommandSchemas(params: {
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
   malformedConfig?: ConfigFileSnapshot;
-  storedChannel?: UpdateChannel | null;
-  resumeHistoricalDev?: boolean;
   opts: Pick<
     UpdateCommandOptions,
-    | "dryRun"
-    | "json"
-    | "run"
-    | "runtimeRecoveryEnv"
-    | "tag"
-    | "sha"
-    | "channel"
-    | "restart"
-    | "yes"
-    | "admission"
-    | "fullIntegrityCheck"
-    | "reapplyLocalOverrides"
-    | "acceptCapabilities"
-    | "timeout"
-    | "drainTimeout"
+    "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "tag" | "sha"
   >;
   refuseUpdate: RefuseUpdate;
 }): Promise<
@@ -407,7 +384,6 @@ export async function preflightUpdateCommandSchemas(params: {
     root,
     updateInstallKind,
     switchToGit,
-    switchToPackage,
     shouldRestart,
     updateStepTimeoutMs,
     invocationCwd,
@@ -520,38 +496,6 @@ export async function preflightUpdateCommandSchemas(params: {
         target.schemaVersions,
         installedContexts,
       );
-      if (
-        updateInstallKind === "package" &&
-        !params.packageAlreadyCurrent &&
-        !hasSchemaRefusal(packageSchemaPreflight)
-      ) {
-        const context = admission.contexts.at(-1);
-        if (context) {
-          const route =
-            opts.dryRun === true
-              ? await resolveUpdateReleaseRoute({
-                  installKind: switchToPackage
-                    ? "git"
-                    : switchToGit
-                      ? "package"
-                      : updateInstallKind,
-                  root: params.discoveredRoot ?? root,
-                  requestedChannel: params.requestedChannel,
-                  storedChannel: params.storedChannel,
-                  tag: opts.tag,
-                  env: context.env,
-                  resumeHistoricalDev: params.resumeHistoricalDev,
-                })
-              : undefined;
-          if (!opts.dryRun || route?.kind === "in-place") {
-            await assertNodeServiceReleasesUpdateState({
-              env: context.env,
-              timeoutMs: updateStepTimeoutMs,
-              opts,
-            });
-          }
-        }
-      }
       if (opts.dryRun && updateInstallKind === "git") {
         if ("nodeEngine" in target && target.nodeEngine) {
           preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);
@@ -639,10 +583,7 @@ export async function preflightUpdateCommandSchemas(params: {
       if (!(error instanceof UpdatePreMutationError)) {
         throw error;
       }
-      if (error.reason === "database-migration-owner-live") {
-        preflightFailures.push({ reason: error.reason, message: error.message });
-        preflightNotes.push(`Would refuse update: ${error.message}`);
-      } else if (
+      if (
         error.reason === "database-schema-preflight" ||
         error.reason === "target-metadata-preflight" ||
         error.reason === "invalid-config" ||
@@ -763,26 +704,9 @@ export async function assertPendingMigrationsAdmitted(params: {
   );
 }
 
-type UpdateRetryOptions = Pick<
-  UpdateCommandOptions,
-  | "tag"
-  | "channel"
-  | "sha"
-  | "restart"
-  | "yes"
-  | "admission"
-  | "fullIntegrityCheck"
-  | "reapplyLocalOverrides"
-  | "acceptCapabilities"
-  | "timeout"
-  | "drainTimeout"
-  | "json"
->;
-
 export async function assertNodeServiceReleasesUpdateState(params: {
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
-  opts: UpdateRetryOptions;
 }): Promise<void> {
   const service = resolveNodeService();
   const options = { timeoutMs: params.timeoutMs };
@@ -801,53 +725,8 @@ export async function assertNodeServiceReleasesUpdateState(params: {
     return;
   }
   const pid = runtime.pid ? ` (PID ${runtime.pid})` : "";
-  const retryCommand = formatUpdateRetryCommand(params.opts, params.env);
-  const instruction = `Run ${formatCliCommand("openclaw node stop", params.env)}, repeat the original update with the same options (${retryCommand}), then ${formatCliCommand("openclaw node start", params.env)}.`;
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `Node host${pid} keeps the state open and does not stop for updates. ${instruction} Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
-    { recoverySteps: [{ kind: "continue-update", instruction }] },
+    `Node host${pid} keeps the state open and does not stop for updates. Run ${formatCliCommand("openclaw node stop", params.env)}, ${formatCliCommand("openclaw update", params.env)}, then ${formatCliCommand("openclaw node start", params.env)}. Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
   );
-}
-
-function formatUpdateRetryCommand(opts: UpdateRetryOptions, env: NodeJS.ProcessEnv): string {
-  const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
-  const args = ["openclaw", "update"];
-  if (opts.channel) {
-    args.push("--channel", quote(opts.channel));
-  }
-  if (opts.tag) {
-    args.push("--tag", quote(opts.tag));
-  }
-  if (opts.sha) {
-    args.push("--sha", quote(opts.sha));
-  }
-  if (opts.timeout !== undefined) {
-    args.push("--timeout", quote(String(opts.timeout)));
-  }
-  if (opts.drainTimeout !== undefined) {
-    args.push("--drain-timeout", quote(String(opts.drainTimeout)));
-  }
-  if (opts.restart === false) {
-    args.push("--no-restart");
-  }
-  if (opts.yes) {
-    args.push("--yes");
-  }
-  if (opts.admission === "installed") {
-    args.push("--admission", "installed");
-  }
-  if (opts.fullIntegrityCheck) {
-    args.push("--full-integrity-check");
-  }
-  if (opts.reapplyLocalOverrides) {
-    args.push("--reapply-local-overrides");
-  }
-  if (opts.acceptCapabilities) {
-    args.push("--accept-capabilities");
-  }
-  if (opts.json) {
-    args.push("--json");
-  }
-  return formatCliCommand(args.join(" "), env);
 }

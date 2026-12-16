@@ -442,11 +442,6 @@ export async function executeMutableUpdate(
       timeoutMs: params.updateStepTimeoutMs,
     });
     ({ previousSchemaVersions, schemaVersions } = activationSchemas);
-    await assertNodeServiceReleasesUpdateState({
-      env,
-      timeoutMs: params.updateStepTimeoutMs,
-      opts,
-    });
     if (
       preManagedServiceStop?.running &&
       !servicePrepared &&
@@ -571,6 +566,11 @@ export async function executeMutableUpdate(
       ...databaseContextOptions,
       roots: [params.root],
       expectedForeground: opts.run?.completionOwner === "gateway-restart" || undefined,
+    });
+    // Checked once before preparation; a node host started during the install is not rechecked.
+    await assertNodeServiceReleasesUpdateState({
+      env: admission.managedEnv ?? opts.run?.env ?? process.env,
+      timeoutMs: updateStepTimeoutMs,
     });
     deferredFamilyPreparation = familyAdmission.selectContexts(
       admission.contexts,
