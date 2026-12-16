@@ -626,10 +626,11 @@ describe("resolveTelegramFetch", () => {
   });
 
   it.each(["ECONNRESET", "EPIPE", "ECONNREFUSED"] as const)(
-    "moves getFile to the next route on %s",
+    "moves getFile to the next route on %s without changing the sticky route",
     async (code) => {
       undiciFetch
         .mockRejectedValueOnce(buildFetchFallbackError(code))
+        .mockResolvedValueOnce({ ok: true } as Response)
         .mockResolvedValueOnce({ ok: true } as Response);
 
       const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
@@ -637,12 +638,17 @@ describe("resolveTelegramFetch", () => {
         await expect(transport.fetch("https://api.telegram.org/botx/getFile")).resolves.toEqual({
           ok: true,
         });
-        expect(undiciFetch).toHaveBeenCalledTimes(2);
-        expectStickyAutoSelectDispatcher(getDispatcherFromUndiciCall(1));
+        await expect(transport.fetch("https://api.telegram.org/botx/getMe")).resolves.toEqual({
+          ok: true,
+        });
+        expect(undiciFetch).toHaveBeenCalledTimes(3);
+        const primary = getDispatcherFromUndiciCall(1);
+        expectStickyAutoSelectDispatcher(primary);
         expect(getDispatcherFromUndiciCall(2).options?.connect).toMatchObject({
           family: 4,
           autoSelectFamily: false,
         });
+        expect(getDispatcherFromUndiciCall(3)).toBe(primary);
       } finally {
         await transport.close();
       }

@@ -365,7 +365,7 @@ export async function startTelegramTestApiProxy({
             // Models a server that accepts the request and never answers: only the
             // client's own timeout ends it (or proxy shutdown).
             rejectionEvents.push({
-              method,
+              method: loggedMethod,
               ordinal,
               rejectedAt: Date.now(),
               upstreamForwarded: false,
@@ -409,7 +409,7 @@ export async function startTelegramTestApiProxy({
           const flood = rejection.retryAfter !== undefined;
           const errorCode = flood ? 429 : 400;
           rejectionEvents.push({
-            method,
+            method: loggedMethod,
             ordinal,
             rejectedAt: Date.now(),
             upstreamForwarded: false,
@@ -457,7 +457,7 @@ export async function startTelegramTestApiProxy({
         // connection reset before its response reached the Gateway (read ECONNRESET).
         await result.arrayBuffer();
         rejectionEvents.push({
-          method,
+          method: loggedMethod,
           ordinal,
           rejectedAt: Date.now(),
           upstreamForwarded: true,

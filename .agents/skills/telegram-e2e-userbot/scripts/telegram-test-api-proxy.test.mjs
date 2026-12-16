@@ -300,6 +300,7 @@ test("logs only nonempty getUpdates counts and preserves response bytes", async 
   assert.deepEqual(Object.keys(rows[0]).toSorted(), [
     "at",
     "doneAt",
+    "family",
     "method",
     "status",
     "updates",
