@@ -35,6 +35,7 @@ import { throwIfAborted } from "./abort.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import {
   createChannelActionContext,
+  isDirectMessageOperator,
   type MessageActionInput,
   type MessageActionResult,
   type ResolvedActionContext,
@@ -247,9 +248,9 @@ export async function executeGatewayAction(
     };
     const runtime = await loadMessageGatewayRuntime();
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
-    const asOwner = conversationReadOrigin === "direct-operator" &&
+    const asOwner = isDirectMessageOperator(ctx.input) &&
       gateway.mode === "cli" && gateway.clientName === "cli" &&
-      !ctx.input.toolContext && !agentRuntimeIdentityToken &&
+      !agentRuntimeIdentityToken &&
       ctx.input.senderIsOwner === true && channelPlugin.actions?.requiresDirectOperatorOwner?.(params.action);
     const timeoutMs =
       actionParams.action === "send"
