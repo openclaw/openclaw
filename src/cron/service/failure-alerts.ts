@@ -615,6 +615,7 @@ function recordErrorStreak(
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
+    repairPending: boolean;
     job: CronJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
@@ -722,8 +723,6 @@ function maybeEmitFailureAlert(
     !plainOnly &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const repairPending =
-    params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
@@ -731,7 +730,7 @@ function maybeEmitFailureAlert(
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
-  if (terminal || (repairPending && !repair)) {
+  if (terminal || (params.repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
     const notification = requestFailureNotification(
@@ -842,11 +841,13 @@ export function finalizeCronFailureNotifications(
   if (params.replay) {
     return;
   }
+  const repairPending = incident.signature?.split("~")[0] === REPAIR_SIGNATURE;
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
-    !params.pendingTransientRetry
+    (!params.pendingTransientRetry || repairPending)
   ) {
     maybeEmitFailureAlert(state, {
+      repairPending,
       job: params.job,
       alertConfig: params.alertConfig,
       status: params.result.status,

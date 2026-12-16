@@ -412,6 +412,24 @@ describe("CronService failure repair", () => {
       await cron.run(jobId, "due");
     };
 
+    it(
+      "alerts immediately when setup times out after an owner repair request",
+      repairCase(async (f) => {
+        const job = await f.addJob("owned sync", { ...owned, ...hourly });
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 1, 0);
+        f.runIsolatedAgentJob.mockResolvedValueOnce({
+          status: "error",
+          error: "cron: agent setup timed out before runner start",
+          errorClassification: { kind: "reason", reason: "timeout" },
+          failureNotificationDetail: { kind: "scheduler-setup-timeout" },
+        });
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 1, 1);
+        expectAlertTextContaining(f.sendCronFailureAlert, "before the agent started");
+      }),
+    );
+
     it.each<[string, boolean, number, number, number, Partial<CronJob>?]>([
       ["owned hourly", true, 3_600_000, 1, 0],
       ["unowned hourly", false, 3_600_000, 0, 1],
