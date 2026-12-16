@@ -69,6 +69,18 @@ describe("telegram thread bindings", () => {
     createForumTopicMock.mockReset();
   });
 
+  it("honors the account's topic creation switch for child placement", async () => {
+    const accountId = "default";
+    await createManager({
+      accountId,
+      cfg:{channels:{telegram:{botToken:"123456:fixture",actions:{createForumTopic:false}}}},
+    });
+    await expect(bind(accountId,"agent:main:subagent:disabled",{
+      conversation:conversationFor(accountId,"-100200300"),placement:"child",
+    })).rejects.toThrow(/createForumTopic/);
+    expect(createForumTopicMock).not.toHaveBeenCalled();
+  });
+
   it("approves, refreshes, reloads, and detaches an opaque plugin target without an agent owner", async () => {
     const { createInteractiveConversationBindingHelpers } =
       await import("openclaw/plugin-sdk/plugin-runtime");

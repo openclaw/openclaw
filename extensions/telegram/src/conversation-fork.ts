@@ -3,29 +3,37 @@ import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
-import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import { createTelegramActionGate, listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
 import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
-import { parseTelegramTopicConversation } from "./topic-conversation.js";
+import { buildTelegramConversationId, parseTelegramTopicConversation } from "./topic-conversation.js";
+import { parseTelegramTarget } from "./targets.js";
+import { telegramForumLinkId } from "./topic-links.js";
 
 type PrepareFork = NonNullable<NonNullable<ChannelPlugin["conversationBindings"]>["prepareFork"]>;
 
 function topicUrl(chatId: string, topicId: number): string | undefined {
-  const internalId = /^-100([1-9]\d*)$/.exec(chatId)?.[1];
+  const internalId = telegramForumLinkId(chatId);
   return internalId ? "https://t.me/c/" + internalId + "/" + topicId : undefined;
 }
 
 export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   const topic = parseTelegramTopicConversation(params.source);
+  const thread = params.source.threadId?.trim();
+  const explicit = thread ? parseTelegramTarget(thread) : undefined;
   if (
-    !params.isGroup ||
     !topic ||
-    topic.thread.scope !== "forum" ||
-    !/^-100[1-9]\d*$/.test(topic.chatId)
+    !topic.thread.id ||
+    (params.source.parentConversationId && params.source.parentConversationId !== topic.chatId) ||
+    (thread && thread !== String(topic.thread.id) &&
+      (explicit?.chatId !== topic.chatId || explicit.messageThreadId !== topic.thread.id)) ||
+    (params.isGroup
+      ? topic.thread.scope !== "forum" || !telegramForumLinkId(topic.chatId)
+      : topic.thread.scope !== "dm" || params.senderId !== topic.chatId)
   ) {
     return {
       ok: false,
-      reason: "/fork requires a Telegram forum topic, not a DM or an unthreaded group.",
+      reason: "Use /fork in a Telegram forum topic or your own private bot topic.",
     };
   }
   const title = params.title ?? "Forked conversation";
@@ -35,6 +43,9 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   const readConfig = createRuntimeConfigReader(params.cfg);
   const cfg = readConfig();
   const accountConfig = mergeTelegramAccountConfig(cfg, params.accountId);
+  if (!createTelegramActionGate({ cfg, accountId: params.accountId })("createForumTopic")) {
+    return { ok: false, reason: "Enable actions.createForumTopic for this Telegram account before using /fork." };
+  }
   const assertCurrent = () => {
     params.assertCurrent();
     params.signal?.throwIfAborted();
@@ -81,7 +92,12 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
         accountId: params.accountId,
         assertPlatformSendAuthorized: assertCurrent,
       });
-      const conversationId = created.chatId + ":topic:" + created.topicId;
+      if (created.chatId !== topic.chatId) {
+        throw new Error("Telegram returned a different chat. Check the created topic before trying /fork again.");
+      }
+      const conversationId = buildTelegramConversationId({
+        chatId: created.chatId, thread: { scope: topic.thread.scope, id: created.topicId },
+      });
       const url = topicUrl(created.chatId, created.topicId);
       try {
         params.signal?.throwIfAborted();

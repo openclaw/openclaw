@@ -15,7 +15,7 @@ const params = () => ({
     channels: { telegram: { accounts: { work: { botToken: "123456:telegram-fork-fixture" } } } },
   },
   accountId: "work",
-  source: { conversationId: "-100123:topic:7", parentConversationId: "-100123", threadId: "7" },
+  source: { conversationId: "-1012345678901:topic:7", parentConversationId: "-1012345678901", threadId: "7" },
   isGroup: true,
   senderId: "42",
   assertCurrent: vi.fn(),
@@ -24,7 +24,7 @@ const params = () => ({
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.capabilities.mockReturnValue({ bindSupported: true, placements: ["current"] });
-  mocks.create.mockResolvedValue({ chatId: "-100123", topicId: 89 });
+  mocks.create.mockResolvedValue({ chatId: "-1012345678901", topicId: 89 });
   mocks.bind.mockImplementation(async (input) => ({
     ...input,
     status: "active",
@@ -43,7 +43,7 @@ describe("Telegram conversation fork", () => {
     }
     const created = await prepared.create("agent:main:fork:child");
     expect(mocks.create).toHaveBeenCalledWith(
-      "-100123",
+      "-1012345678901",
       "Branch",
       expect.objectContaining({
         accountId: "work",
@@ -58,20 +58,61 @@ describe("Telegram conversation fork", () => {
         conversation: {
           channel: "telegram",
           accountId: "work",
-          conversationId: "-100123:topic:89",
-          parentConversationId: "-100123",
+          conversationId: "-1012345678901:topic:89",
+          parentConversationId: "-1012345678901",
         },
         assertCurrent: expect.any(Function),
       }),
     );
-    expect(created.url).toBe("https://t.me/c/123/89");
+    expect(created.url).toBe("https://t.me/c/12345678901/89");
   });
 
-  it("rejects DMs, channel-direct topics, unthreaded groups and overlong titles before creation", async () => {
+  it("binds a private fork only to the sender's own bot topic and never constructs a group URL", async () => {
+    const input = { ...params(), isGroup:false, source:{conversationId:"42:topic:7",parentConversationId:"42",threadId:"7"} };
+    for (const invalid of [
+      {...input,senderId:"43"},
+      {...input,source:{...input.source,parentConversationId:"43"}},
+      {...input,source:{...input.source,threadId:"43:topic:7"}},
+      {...input,source:{...input.source,threadId:"8"}},
+      {...input,source:{conversationId:"42"}},
+    ]) {
+      expect((await prepareTelegramConversationFork(invalid)).ok).toBe(false);
+    }
+    expect(mocks.create).not.toHaveBeenCalled();
+    mocks.create.mockResolvedValue({chatId:"42",topicId:89});
+    const prepared = await prepareTelegramConversationFork(input);
+    if (!prepared.ok) {
+      throw new Error(prepared.reason);
+    }
+    const result=await prepared.create("agent:main:fork:private");
+    expect(result.url).toBeUndefined();
+    expect(mocks.bind).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionKey:"agent:main:fork:private",
+      conversation:{channel:"telegram",accountId:"work",conversationId:"42:topic:89",parentConversationId:"42"},
+    }));
+  });
+
+  it("honors the topic creation switch and never binds a different chat", async () => {
+    const request=params();
+    const disabled=await prepareTelegramConversationFork({
+      ...request,
+      cfg:{channels:{telegram:{accounts:{work:{...request.cfg.channels.telegram.accounts.work,actions:{createForumTopic:false}}}}}},
+    });
+    expect(disabled).toMatchObject({ok:false,reason:expect.stringContaining("createForumTopic")});
+    const prepared=await prepareTelegramConversationFork(request);
+    if (!prepared.ok) {
+      throw new Error(prepared.reason);
+    }
+    mocks.create.mockResolvedValue({chatId:"-100999",topicId:89});
+    await expect(prepared.create("agent:main:fork:unexpected")).rejects.toThrow(/different chat/);
+    expect(mocks.bind).not.toHaveBeenCalled();
+  });
+
+  it("rejects mismatched or missing topics, channel inboxes and overlong titles before creation", async () => {
     for (const source of [
       { conversationId: "42:topic:7" },
-      { conversationId: "-100123:direct-topic:7" },
-      { conversationId: "-100123" },
+      { conversationId: "-1012345678901:direct-topic:7" },
+      { conversationId: "-1012345678901" },
     ]) {
       expect((await prepareTelegramConversationFork({ ...params(), source })).ok).toBe(false);
     }
@@ -98,7 +139,7 @@ describe("Telegram conversation fork", () => {
     request.assertCurrent.mockReset();
     mocks.bind.mockRejectedValue(new Error("disk write failed"));
     await expect(prepared.create("child")).rejects.toThrow(
-      "https://t.me/c/123/89 was created, but its session binding was not confirmed",
+      "https://t.me/c/12345678901/89 was created, but its session binding was not confirmed",
     );
     expect(mocks.create).toHaveBeenCalledTimes(1);
   });

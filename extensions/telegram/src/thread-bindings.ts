@@ -15,6 +15,7 @@ import {
   resolveThreadBindingTargetKind,
   warnPluginSdkDeprecation,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+import { createTelegramActionGate } from "./accounts.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
@@ -336,6 +337,9 @@ async function initializeThreadBindingManager(
         let nativeTopicCreated = false;
 
         if (placement === "child") {
+          if (!createTelegramActionGate({cfg:params.cfg,accountId})("createForumTopic")) {
+            throw new Error("Enable actions.createForumTopic for this Telegram account before creating a child topic.");
+          }
           const rawConversationId = prepared.conversation.conversationId?.trim() ?? "";
           const rawParent = prepared.conversation.parentConversationId?.trim() ?? "";
           const chatId = rawParent || rawConversationId;

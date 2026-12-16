@@ -33,15 +33,17 @@ afterEach(() => {
   rollbackStagedPluginRegistry(previousRegistry);
 });
 
-it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
+it.each(["unchanged", "private", "admission", "native", "binding", "recap"] as const)(
   "rechecks real nonowner command admission before %s fork effects",
   async (stage) => {
     await withOpenClawTestState({ label: "fork-command-authority" }, async (state) => {
-      const key = "agent:main:telegram:group:-100123:topic:7";
+      const direct = stage === "private";
+      const parent = direct ? "42" : "-100123";
+      const key = direct ? "agent:main:telegram:direct:42:thread:7" : "agent:main:telegram:group:-100123:topic:7";
       const cfg = {
         agents: { defaults: { workspace: state.workspaceDir } },
         commands: { allowFrom: { telegram: ["42"] } },
-        messages: { groupChat: { visibleReplies: "automatic" as const } },
+        messages: { groupChat: { visibleReplies: direct ? "message_tool" as const : "automatic" as const } },
       };
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
@@ -55,7 +57,7 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
       const plugin: ChannelPlugin = {
         ...createChannelTestPluginBase({
           id: "telegram",
-          capabilities: { chatTypes: ["group"], threads: true },
+          capabilities: { chatTypes: ["group","direct"], threads: true },
         }),
         conversationBindings: {
           prepareFork: async (input) => ({
@@ -81,8 +83,8 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
                 conversation: {
                   channel: "telegram",
                   accountId: "default",
-                  conversationId: "-100123:topic:89",
-                  parentConversationId: "-100123",
+                  conversationId: `${parent}:topic:89`,
+                  parentConversationId: parent,
                 },
                 assertCurrent: input.assertCurrent,
               });
@@ -90,10 +92,12 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
             },
           }),
         },
-        messaging: { resolveDeliveryTarget: () => ({ to: "-100123", threadId: "89" }) },
+        messaging: { resolveDeliveryTarget: () => ({ to: parent, threadId: "89" }) },
         outbound: {
           deliveryMode: "direct",
-          sendText: async () => {
+          sendText: async ({to, threadId}) => {
+            expect(to).toBe(parent);
+            expect(String(threadId)).toBe("89");
             effects.push("recap");
             return { channel: "telegram", messageId: "recap" };
           },
@@ -155,17 +159,17 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
       const params = buildCommandTestParams("/fork", cfg, {
         Provider: "telegram",
         Surface: "telegram",
-        ChatType: "group",
+        ChatType: direct ? "direct" : "group",
         SenderId: "42",
-        From: "telegram:group:-100123",
-        To: "-100123",
-        OriginatingTo: "-100123",
+        From: direct ? "telegram:42" : "telegram:group:-100123",
+        To: parent,
+        OriginatingTo: parent,
         MessageThreadId: "7",
         SessionKey: key,
         MessageSid: "fork-authority",
         CommandSource: "native",
       });
-      params.isGroup = true;
+      params.isGroup = !direct;
       params.sessionKey = key;
       params.workspaceDir = state.workspaceDir;
       const auth = await resolveCommandAuthorizationAsync({
@@ -175,7 +179,7 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
       });
       expect(auth).toMatchObject({ isAuthorizedSender: true, senderIsOwner: false });
       params.command = buildCommandContext(
-        { cfg, ctx: params.ctx, isGroup: true, triggerBodyNormalized: "/fork" },
+        { cfg, ctx: params.ctx, isGroup: !direct, triggerBodyNormalized: "/fork" },
         auth,
       );
       if (stage === "admission") {
@@ -183,7 +187,7 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
       }
       const result = await handleForkCommand(params, true);
       expect(effects).toEqual(
-        stage === "unchanged"
+        stage === "unchanged" || direct
           ? ["native", "binding", "recap"]
           : stage === "recap"
             ? ["native", "binding"]
@@ -192,7 +196,7 @@ it.each(["unchanged", "admission", "native", "binding", "recap"] as const)(
               : [],
       );
       expect(result?.reply?.text).toMatch(
-        stage === "unchanged"
+        stage === "unchanged" || direct
           ? /Fork created/
           : stage === "recap"
             ? /recap was not delivered/
