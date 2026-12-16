@@ -943,7 +943,7 @@ it("starts the first configured capture and resumes it on re-enable", async ({ s
       const config: OpenClawConfig = {
         ...fixture.getConfig(),
         transcripts: {
-          autoStart: [transcriptSource("sibling-capture", "room")],
+          autoStart: [{ ...transcriptSource("sibling-capture", "room"), title: "Weekly sync" }],
         },
       };
       await fixture.reload(config, [], ["transcripts.autoStart"]);
@@ -969,9 +969,14 @@ it("starts the first configured capture and resumes it on re-enable", async ({ s
       await fixture.reload(config, [], ["transcripts.enabled"]);
       const resumed = await provider.waitForActiveCapture(2, signal);
       expect(provider.watches).toHaveLength(2);
-      expect(resumed.session.sessionId).toBe(original.session.sessionId);
+      expect(resumed.session).toMatchObject({
+        sessionId: original.session.sessionId,
+        startedAt: original.session.startedAt,
+        title: "Weekly sync",
+      });
       await original.onUtterance({ text: "Retired callback", final: true });
-      await original.onStatus?.({ active: false, sessionId: original.session.sessionId });
+      assert(original.onStatus);
+      await original.onStatus({ active: false, sessionId: original.session.sessionId });
       await resumed.onUtterance({ text: "After re-enable", final: true });
       const lines = await store.readUtterancesForSession(resumed.session);
       expect(lines.map((line) => line.text)).toEqual(["Before disable", "After re-enable"]);
