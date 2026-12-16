@@ -151,9 +151,10 @@ export function resolveActionContextTarget(
   );
   const to = target ?? currentTarget;
   const threadTarget = resolveActionThreadTarget(action, threading);
-  const effective = to && (threadTarget === "delivery" || threadTarget === "explicit")
-    ? resolveThreadContextTarget(to, args.threadId, threading)
-    : target;
+  const effective =
+    to && (threadTarget === "delivery" || threadTarget === "explicit")
+      ? resolveThreadContextTarget(to, args.threadId, threading)
+      : target;
   return { target: effective, parentTarget: effective !== to ? to : undefined };
 }
 
@@ -199,7 +200,12 @@ export function enforceCrossContextPolicy(params: {
   }
 
   const threading = (params.plugin ?? getChannelPlugin(params.channel))?.threading;
-  const { target } = resolveActionContextTarget(params.action, params.args, threading, currentTarget);
+  const { target } = resolveActionContextTarget(
+    params.action,
+    params.args,
+    threading,
+    currentTarget,
+  );
   if (
     !target ||
     !isCrossContextTarget(
