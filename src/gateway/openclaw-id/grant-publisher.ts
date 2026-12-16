@@ -4,6 +4,8 @@ import {
   MAX_OWNER_DEVICE_PEER_KEYS,
   nativeMlDsa87,
   prepareGrantSnapshot,
+  prepareClawBinding,
+  type BindingRequest,
   signDiscoveryProjection,
   signDiscoveryRoute,
   signGrantPublication,
@@ -19,6 +21,7 @@ import {
 import type { ClientRecoveryTrustSource, ClientTrust } from "./client-recovery-operations.js";
 import { matchesInventory } from "./joint-binding.js";
 
+type SetupRequest = Extract<BindingRequest, { kind: "setup" }>;
 type Peers = readonly IrohEndpointKey[];
 type Listing = {
   membershipRevision: number;
@@ -38,13 +41,19 @@ type Evidence =
   | { route: string; publication?: never };
 export type GrantDelivery = {
   accepted: Head | null;
-  pending: { target: Head; evidence: Evidence; receipt?: string } | null;
+  pending: { target: Head; evidence: Evidence; receipt?: string; request?: SetupRequest } | null;
 };
 export type GrantPublisher = {
   inputs(binding: ClientTrust["binding"]): Listing | null;
   sign(bindingDigest: string, message: Bytes): Promise<Bytes>;
   read(clawId: string, signal: AbortSignal): Promise<Head | null>;
-  send(clawId: string, evidence: Evidence, signal: AbortSignal, receipt?: string): Promise<Head>;
+  send(
+    clawId: string,
+    evidence: Evidence,
+    signal: AbortSignal,
+    receipt?: string,
+    request?: SetupRequest,
+  ): Promise<Head>;
 };
 function check(value: unknown): asserts value {
   if (!value) {
@@ -86,6 +95,7 @@ export async function planDelivery(
   trust: ClientTrust,
   source: ClientRecoveryTrustSource,
   receipt?: string,
+  request?: SetupRequest,
 ) {
   const publisher = source.publication;
   const binding = trust.publicBinding;
@@ -141,6 +151,7 @@ export async function planDelivery(
     target: { checkpoint, route: routeHead, serverKey },
     evidence,
     ...(receipt ? { receipt } : {}),
+    ...(request ? { request } : {}),
   };
   return {
     pending,
@@ -176,6 +187,13 @@ export async function deliver(
     return target;
   }
   check(equal(remote, previous));
+  if (!previous) {
+    check(pending.request?.kind === "setup" && pending.receipt);
+    const setup = await prepareClawBinding(pending.request);
+    check(
+      setup.bindingDigest === bindingDigest && (await setup.verify(pending.receipt, nativeMlDsa87)),
+    );
+  }
   assertRegistered();
   const input = structuredClone(publisher.inputs(trust.binding));
   check(input);
@@ -225,7 +243,16 @@ export async function deliver(
   );
   assertRegistered();
   check(
-    equal(await publisher.send(clawId, structuredClone(evidence), signal, pending.receipt), target),
+    equal(
+      await publisher.send(
+        clawId,
+        structuredClone(evidence),
+        signal,
+        pending.receipt,
+        structuredClone(pending.request),
+      ),
+      target,
+    ),
   );
   return target;
 }

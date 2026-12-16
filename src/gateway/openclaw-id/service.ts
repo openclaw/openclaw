@@ -20,6 +20,7 @@ import { createEndpointKeyPin } from "./endpoint-key-pin.js";
 import type { TunnelApiHandler } from "./ingress-listener.js";
 import type { InviteRegistration } from "./invite-profile.js";
 import { linkSummaryOf } from "./link-summary.js";
+import type { createLiveAuthority, LiveAuthorityInputs } from "./live-authority.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
 import { createMemberRolePresetActivation } from "./member-role-presets.js";
@@ -86,14 +87,19 @@ export function createOpenClawIdService(params: {
   scheduledWorkImpact?: ScheduledWorkImpact;
   resetScheduler?: () => import("./client-recovery-operations.js").ResetScheduler | undefined;
   createAuthority?: () => Promise<OpenClawIdAuthority>;
+  v2?: LiveAuthorityInputs;
   onOwnerAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void;
 }) {
+  if (params.v2 && params.createAuthority) {
+    throw new Error("Conflicting OpenClaw ID authority providers");
+  }
   let status: OpenClawIdStatus = { state: "off" };
   const memberRolePresets =
     params.memberRolePresets ?? createMemberRolePresetActivation(params.log);
   let appliedKey: string | undefined;
   let runtime: TunnelRuntime | undefined;
   let authority: OpenClawIdAuthority | undefined;
+  let live: Awaited<ReturnType<typeof createLiveAuthority>>["api"] | undefined;
   let loadingAuthority: Promise<OpenClawIdAuthority> | undefined;
   let lastPublish: PublishOutcome | undefined;
   const endpointKeyPin = createEndpointKeyPin();
@@ -154,16 +160,31 @@ export function createOpenClawIdService(params: {
   const getEffects = () => (effectsPromise ??= loadEffects?.());
 
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
+    if (authority) {
+      return authority;
+    }
+    const v2 = params.v2;
+    const onReduced = async (profileId: string) => {
+      await (await getEffects())?.cancelProfileWork?.(profileId);
+    };
+    const scheduler = () => (closed ? undefined : params.resetScheduler?.());
     loadingAuthority ??=
       params.createAuthority?.() ??
-      import("./authority.js").then(({ createOpenClawIdAuthority }) =>
-        createOpenClawIdAuthority(
-          undefined,
-          enabled,
-          async (profileId) => (await getEffects())?.cancelProfileWork?.(profileId),
-          () => (closed ? undefined : params.resetScheduler?.()),
-        ),
-      );
+      (v2
+        ? import("./live-authority.js").then(async ({ createLiveAuthority }) => {
+            const owner = await createLiveAuthority(
+              v2,
+              params.getStateDir(),
+              enabled,
+              onReduced,
+              scheduler,
+            );
+            live = owner.api;
+            return owner.authority;
+          })
+        : import("./authority.js").then(({ createOpenClawIdAuthority }) =>
+            createOpenClawIdAuthority(undefined, enabled, onReduced, scheduler),
+          ));
     return (authority ??= await loadingAuthority);
   };
 
@@ -646,6 +667,13 @@ export function createOpenClawIdService(params: {
   localPrincipals.publish();
 
   return {
+    async liveAuthority() {
+      if (!params.v2 || !enabled()) {
+        return null;
+      }
+      await getAuthority();
+      return enabled() ? (live ?? null) : null;
+    },
     onPeopleChanged: (listener: () => void) => registerListener(peopleListeners, listener),
     ...connectionAccess,
     async recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {

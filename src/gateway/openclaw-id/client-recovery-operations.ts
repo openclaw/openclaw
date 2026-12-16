@@ -129,18 +129,23 @@ function validRegistration(r: Registration) {
   );
 }
 
-async function advance(
-  previous: ClientTrust | undefined,
-  binding: Binding,
-  subjects: Subject[],
-): Promise<ClientTrust> {
-  const revision = (previous?.revision ?? 0) + 1;
+export async function recoveryMembership(binding: Binding, revision: number, subjects: Subject[]) {
   const membership = subjects.map(({ registration, devices }) => ({ registration, devices }));
   const digest = bytesToBase64url(
     await sha256(
       utf8("openclaw/client-recovery/state/v2\0" + canonicalize({ binding, revision, membership })),
     ),
   );
+  return { membership, digest };
+}
+
+async function advance(
+  previous: ClientTrust | undefined,
+  binding: Binding,
+  subjects: Subject[],
+): Promise<ClientTrust> {
+  const revision = (previous?.revision ?? 0) + 1;
+  const { membership, digest } = await recoveryMembership(binding, revision, subjects);
   return {
     binding,
     ...(previous?.delivery ? { delivery: previous.delivery } : {}),
@@ -331,7 +336,12 @@ export function createClientRecoveryOperations(owner: {
             return { trust, guard };
           }
           guard();
-          const plan = await planDelivery(trust, source, replace?.pending?.receipt);
+          const plan = await planDelivery(
+            trust,
+            source,
+            replace?.pending?.receipt,
+            replace?.pending?.request,
+          );
           const next = { ...trust, delivery: { ...trust.delivery, pending: plan.pending } };
           await commit({ ...current, client_trust: next }, () => {
             guard();
@@ -408,7 +418,15 @@ export function createClientRecoveryOperations(owner: {
         if (publisher && !trust) {
           next.delivery = { accepted: null, pending: null };
         }
-        const plan = publisher && source ? await planDelivery(next, source, proof) : undefined;
+        const plan =
+          publisher && source
+            ? await planDelivery(
+                next,
+                source,
+                proof,
+                approval.request.kind === "setup" ? approval.request : undefined,
+              )
+            : undefined;
         if (plan && next.delivery) {
           next.delivery = { ...next.delivery, pending: plan.pending };
         }
@@ -445,6 +463,10 @@ export function createClientRecoveryOperations(owner: {
         ) {
           return false;
         }
+        const registered = registrationFor(trust.binding);
+        if (!registered) {
+          return false;
+        }
         const binding = bindingOf(registration);
         const subjects = trust.subjects;
         const previous = subjects.find((s) => s.registration.accountId === accountId);
@@ -474,6 +496,7 @@ export function createClientRecoveryOperations(owner: {
         await commit({ ...current, client_trust: next }, () => {
           assertSame(source?.approvedRegistration(accountId), registration);
           assertSame(currentGrant(), true);
+          assertSame(registered(), true);
         });
         return true;
       });
@@ -491,6 +514,10 @@ export function createClientRecoveryOperations(owner: {
         ) {
           return null;
         }
+        const registered = registrationFor(trust.binding);
+        if (!registered) {
+          return null;
+        }
         const id = source?.authenticatedAccount(connection);
         const subject = trust.subjects.find((s) => s.registration.accountId === id);
         if (!subject) {
@@ -505,6 +532,7 @@ export function createClientRecoveryOperations(owner: {
         }
         const subjects = trust.subjects.map((s) => (s === subject ? { ...subject, pending } : s));
         await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
+          assertSame(registered(), true);
           const { authority } = readAttempt(trust, connection, subject);
           assertSame(authority.authenticatedAccountId, pending.accountId);
           assertSame(authority.liveGrant, {
@@ -534,6 +562,10 @@ export function createClientRecoveryOperations(owner: {
         ) {
           return false;
         }
+        const registered = registrationFor(trust.binding);
+        if (!registered) {
+          return false;
+        }
         const read = () => readAttempt(trust, connection, subject);
         return completeClientRecovery(read(), proof, async (decide) => {
           const request = decide(read());
@@ -554,9 +586,10 @@ export function createClientRecoveryOperations(owner: {
             ...next.notices,
             { type: "notify_owners", event: "kit_used", ref: operationId },
           ];
-          await commit({ ...current, client_trust: next }, () =>
-            assertSame(decide(read()), request),
-          );
+          await commit({ ...current, client_trust: next }, () => {
+            assertSame(registered(), true);
+            assertSame(decide(read()), request);
+          });
           return true;
         });
       });

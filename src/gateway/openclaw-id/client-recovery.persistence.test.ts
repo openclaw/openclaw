@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual as equal } from "node:util";
 import { expect, vi } from "vitest";
 import {
   bytesToBase64url,
@@ -47,13 +49,17 @@ import { createLazyGatewayCronState } from "../server-cron-lazy.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
+import { fullClaw } from "./claw-store.test-support.js";
 import {
   scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
+import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
+import type { LiveAuthorityInputs } from "./live-authority.js";
 import { createOpenClawIdService } from "./service.js";
+import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
 
 const it = stateTest("openclaw-id-client-recovery");
@@ -460,6 +466,29 @@ it("keeps a committed reset closed across restart until exact successor publicat
     cron.stop();
     await scheduler.stop();
   }
+});
+
+it("requires the active registration through device enrollment admission", async ({ state }) => {
+  state.applyEnv();
+  const { recovery, connection, request, registration } = await setup();
+  const { pending, proof } = await request();
+  const before = await readStoredClaw();
+  registration.holder = null;
+  expect(await recovery.complete(connection, pending.operationId, proof)).toBe(false);
+  expect(await recovery.prepare(connection, pending.keys)).toBeNull();
+  registration.holder = Symbol("reacquired");
+  const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
+    if (command.type === "pluginState.replace") {
+      registration.holder = null;
+    }
+    return scope.execute(command, args);
+  });
+  try {
+    await expect(recovery.complete(connection, pending.operationId, proof)).rejects.toThrow();
+  } finally {
+    dispatch.mockRestore();
+  }
+  expect(await readStoredClaw()).toEqual(before);
 });
 
 it("keeps the pending request and installs no device or notice on grant loss at writer admission", async ({
@@ -1620,5 +1649,199 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
   } finally {
     cron.stop();
     await cron.waitForIdle();
+  }
+});
+
+function liveFixture(stateDir: string) {
+  const connection = {};
+  const identity = { accountId: "owner", clawId: "example", generation: "g1" };
+  const context = {
+    ...identity,
+    hostname: "example.test",
+    grantId: "grant-1",
+    audience: "local.test",
+  };
+  let approved: BindingApproval | undefined;
+  const run = Symbol("run");
+  const instance = Symbol("instance");
+  let remote: Awaited<ReturnType<LiveAuthorityInputs["publication"]["read"]>> = null;
+  let authorized = false;
+  let accepted = 0;
+  let sends = 0;
+  const inputs: LiveAuthorityInputs = {
+    localSetup: (c) => (c === connection ? context : null),
+    authenticatedAccount: (c) => (c === connection ? identity.accountId : null),
+    approvesSetup: (c, a) => c === connection && equal(a, approved),
+    exclusiveRegistration: {
+      run,
+      current: ({ clawId, bindingDigest }) =>
+        remote?.checkpoint.bindingDigest === bindingDigest
+          ? { run, instance, clawId, bindingDigest }
+          : null,
+    },
+    serverKey: () => `iroh:${"12".repeat(32)}`,
+    ownerPeers: () => [],
+    notifyOwners: async () => false,
+    publication: {
+      read: async () => remote,
+      async send(_, evidence, _signal, receipt, request) {
+        sends++;
+        if (!authorized) {
+          throw new Error("fresh authorization required");
+        }
+        if (
+          !approved ||
+          !equal(request, approved.request) ||
+          !request ||
+          !receipt ||
+          !evidence.publication ||
+          !evidence.route
+        ) {
+          throw new Error("missing setup evidence");
+        }
+        const plan = await prepareClawBinding(request);
+        if (!(await plan.verify(receipt, nativeMlDsa87))) {
+          throw new Error("invalid receipt");
+        }
+        const state = { binding: plan.binding, bindingDigest: plan.bindingDigest, previous: null };
+        const verified = await verifyDiscoveryProjection(
+          state,
+          evidence.publication,
+          evidence.projection,
+          nativeMlDsa87,
+        );
+        const route = await verifyDiscoveryRoute(state, evidence.route, nativeMlDsa87);
+        if (!verified || !route) {
+          throw new Error("invalid listing");
+        }
+        remote = {
+          checkpoint: verified.checkpoint,
+          route: route.checkpoint,
+          serverKey: route.serverKey,
+        };
+        accepted++;
+        throw new Error("lost reply");
+      },
+    },
+  };
+  const open = () =>
+    createOpenClawIdService({
+      v2: inputs,
+      getStateDir: () => stateDir,
+      getGatewayServer: () => undefined,
+      getConfig: () => ({ enabled: true, discoveryUrl: "https://example.test" }),
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+  return {
+    open,
+    connection,
+    identity,
+    approve: (a: BindingApproval) => {
+      approved = a;
+    },
+    authorize: () => {
+      authorized = true;
+    },
+    counts: () => ({ accepted, sends }),
+  };
+}
+it("restores unsent setup, reconciles a lost reply, then restores enrollment without replacing custody", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const f = liveFixture(state.stateDir);
+  const { connection, open } = f;
+  const legacy = gatewayKeyPath(state.stateDir);
+  const v1 = await loadOrCreateEndpointKey(legacy);
+  const keyPath = path.join(state.stateDir, "openclaw-id", "gateway-v2.key");
+  let service = open();
+  const restart = async () => {
+    await service.stop();
+    await closeOpenClawStateDatabaseAsync();
+    service = open();
+    return service.liveAuthority();
+  };
+  try {
+    const api = (await service.liveAuthority())!;
+    expect(await api.setupKey({})).toBeNull();
+    const key = (await api.setupKey(connection))!;
+    expect(await fs.readFile(legacy)).toEqual(v1.key);
+    expect(await fs.readFile(keyPath)).not.toEqual(v1.key);
+    const issued = await issueOwnerKit(f.identity, key.gatewayKeyId, nativeRecoveryMlDsa87);
+    const keys = {
+      ownerKey: issued.publicKey,
+      rootPin: issued.context.rootPin,
+      recoveryKey: await clientRecoveryPublicKey(issued.kit, issued.context, nativeRecoveryMlDsa87),
+    };
+    const approval = (await api.prepareSetup(connection, keys))!;
+    const plan = await prepareClawBinding(approval.request);
+    const proof = {
+      bindingDigest: plan.bindingDigest,
+      ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
+    };
+    expect(await api.commitSetup(connection, proof)).toBe(false);
+    f.approve(approval);
+    expect(await api.commitSetup({}, proof)).toBe(false);
+    expect(await api.commitSetup(connection, proof)).toBe(true);
+    const before = (await readStoredClaw())!;
+    expect(before.client_trust?.delivery?.pending?.request).toEqual(approval.request);
+    expect(JSON.stringify(before)).not.toContain(issued.kit);
+    expect(f.counts().sends).toBe(0);
+    const reopened = (await restart())!;
+    expect(await reopened.setupKey(connection)).toBeNull();
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    expect(await reopened.prepareDevice(connection, signer.keys)).toBeNull();
+    expect(await service.publish()).toMatchObject({ state: "failed" });
+    expect(f.counts()).toEqual({ accepted: 0, sends: 1 });
+    expect(await readStoredClaw()).toEqual(before);
+    f.authorize();
+    expect(await service.publish()).toMatchObject({ state: "failed" });
+    expect(f.counts().accepted).toBe(1);
+    const recovered = (await restart())!;
+    expect(await service.publish()).toMatchObject({ state: "published" });
+    expect(f.counts()).toEqual({ accepted: 1, sends: 2 });
+    expect((await readStoredClaw())?.client_trust?.delivery?.pending).toBeNull();
+    const request = (await recovered.prepareDevice(connection, signer.keys))!;
+    const response = await proveClientRecoveryEnrollment(
+      issued.kit,
+      await clientRecoveryEnrollmentForRequest(request),
+      signer,
+      nativeRecoveryMlDsa87,
+    );
+    const held = (await restart())!;
+    expect(await held.commitDevice(connection, request.operationId, response)).toBe(true);
+    expect(await held.commitDevice(connection, request.operationId, response)).toBe(false);
+    expect((await restart())?.status()?.revision).toBe(2);
+    const stored = (await readStoredClaw())!;
+    expect(stored.client_trust?.subjects[0]?.devices[0]?.keys).toEqual(signer.keys);
+    await fs.rename(keyPath, keyPath + ".saved");
+    await expect(restart()).rejects.toThrow(/missing/);
+    await expect(fs.stat(keyPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await loadOrCreateEndpointKey(keyPath);
+    await expect(restart()).rejects.toThrow(/mismatch/);
+    await fs.rename(keyPath + ".saved", keyPath);
+    const subject = stored.client_trust!.subjects[0]!;
+    subject.registration = { ...subject.registration, grantId: "changed" };
+    await writeStoredClaw(stored);
+    await expect(restart()).rejects.toThrow(/membership changed/);
+  } finally {
+    await service.stop();
+  }
+});
+it("does not bootstrap a v2 signer from a v1 installation", async ({ state }) => {
+  state.applyEnv();
+  const f = liveFixture(state.stateDir);
+  await writeStoredClaw(fullClaw());
+  const legacy = await readStoredClaw();
+  const service = f.open();
+  try {
+    await expect(service.liveAuthority()).rejects.toThrow(/v2 installation/);
+    await expect(service.publish()).rejects.toThrow(/v2 installation/);
+    expect(await readStoredClaw()).toEqual(legacy);
+    await expect(
+      fs.stat(path.join(state.stateDir, "openclaw-id", "gateway-v2.key")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await service.stop();
   }
 });
