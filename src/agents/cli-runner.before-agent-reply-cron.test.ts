@@ -1,4 +1,19 @@
+import fs from "node:fs/promises";
 import path from "node:path";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { createPluginRuntimeMock } from "../plugin-sdk/plugin-test-runtime.js";
+import { createPluginStateKeyedStoreForTests } from "../plugin-sdk/plugin-state-test-runtime.js";
+import type { OpenClawPluginApi } from "../plugins/types.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createHookRunnerWithRegistry } from "../plugins/hooks.test-fixtures.js";
+import { buildScheduledExecutionContext } from "../cron/execution-context.js";
+import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
+import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
+import { resolveCronAgentErrorClassification } from "../cron/run-error-reason.js";
+import { resolveTransientCronRetryDecision } from "../cron/service/timer-trigger.js";
+import { buildAgentRunTerminalOutcome } from "./agent-run-terminal-outcome.js";
+import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
@@ -207,6 +222,59 @@ afterEach(() => {
 });
 
 describe("runCliAgent before_agent_reply seam", () => {
+  it.each([
+    ["auth", Object.assign(new Error("No key at /private/other-agent/auth.sqlite"), { code: "missing-provider-auth" }), "auth"],
+    ["timeout", new Error("request timed out at /private/other-agent/auth.sqlite"), "unknown"],
+    ["429", new Error("HTTP 429 rate limit at /private/other-agent/auth.sqlite"), "unknown"],
+  ] as const)("keeps real Dreaming %s failures out of model and cron retries", async (label, error, reason) => {
+    await withOpenClawTestState({ label: `dreaming-${label}` }, async (state) => {
+      const day = new Date().toISOString().slice(0, 10);
+      await fs.mkdir(path.join(state.workspaceDir, "memory"), { recursive: true });
+      await fs.writeFile(path.join(state.workspaceDir, "memory", `${day}.md`), "# Memory\n\n- Keep archive backups in encrypted cold storage.\n");
+      const config = {
+        agents: { defaults: { workspace: state.workspaceDir }, entries: { main: { workspace: state.workspaceDir } } },
+        plugins: { entries: { "memory-core": { config: { dreaming: {
+          enabled: true, timezone: "UTC",
+          phases: { light: { enabled: true, lookbackDays: 2 }, rem: { enabled: false }, deep: { minScore: 1, minRecallCount: 100 } },
+        } } } } },
+      };
+      const runtime = createPluginRuntimeMock();
+      const complete = vi.fn(async () => { throw error; });
+      const on = vi.fn();
+      const plugin = await loadBundledPluginFacade<{ default: { register(api: OpenClawPluginApi): void } }>({ pluginId: "memory-core", artifactBasename: "index.js" });
+      plugin.default.register(createTestPluginApi({ id: "memory-core", config, on, runtime: {
+        ...runtime,
+        state: { ...runtime.state, openKeyedStore: options => createPluginStateKeyedStoreForTests("memory-core", options) },
+        subagent: { ...runtime.subagent, complete },
+      } }));
+      const handler = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1];
+      expect(handler).toBeTypeOf("function");
+      const { runner } = createHookRunnerWithRegistry([{ hookName: "before_agent_reply", handler }]);
+      hasHooksMock.mockImplementation((name) => name === "before_agent_reply");
+      replyMock.mockImplementation(runner.runBeforeAgentReply);
+      const runId = `dreaming-${label}`;
+      const admission = prepareSystemAgentRunAdmission(config, runId, "main", "dreaming-test");
+      const scheduled = buildScheduledExecutionContext({ id: "dreaming", declarationKey: "memory-core:memory-dreaming-promotion", sessionTarget: "isolated", payload: { kind: "agentTurn", message: runParams.prompt } }, {
+        trigger: "cron", occurrence: { runId, executionRevision: "1" }, agentId: "main", runSessionKey: "agent:main:cron:dreaming", agentMainSessionKey: "agent:main:main", agentSandboxMode: "off",
+      });
+      if (scheduled.status !== "ready") { throw new Error("fixture admission failed"); }
+      const unbind = bindScheduledExecutionContext(admission.operationalRunInstance, { ...scheduled.facts, assertCurrent: () => admission.assertCurrent() });
+      try {
+        const { runCliAgent: run } = await import("./cli-runner.js");
+        const result = await run({ ...runParams, runId, config, workspaceDir: state.workspaceDir, trigger: "cron", jobId: "dreaming", preparedRunAdmission: admission });
+        const outcome = resolveCronPayloadOutcome({ payloads: result.payloads ?? [], runLevelError: result.meta.error });
+        expect(outcome.hasFatalErrorPayload).toBe(true);
+        expect(JSON.stringify(result)).not.toContain("/private/other-agent");
+        expect(complete).toHaveBeenCalledOnce();
+        expect(classifyEmbeddedAgentRunResultForModelFallback({ result, provider: runParams.provider, model: runParams.model })).toBeNull();
+        const terminal = buildAgentRunTerminalOutcome({ status: outcome.hasFatalErrorPayload ? "error" : "ok", error: outcome.embeddedRunError, providerStarted: result.meta.providerStarted });
+        const classification = resolveCronAgentErrorClassification(terminal, result.meta.error?.reason);
+        expect(resolveTransientCronRetryDecision({ error: outcome.embeddedRunError, errorClassification: classification, consecutiveErrors: 1 })).toMatchObject({ retryable: false });
+        expect(classification).toEqual({ kind: "reason", reason });
+      } finally { unbind(); admission.close(); }
+    });
+  });
+
   it.each(["run abort", "caller revocation"] as const)(
     "stops an in-flight reply hook from admitting work after %s",
     async (reason) => {
