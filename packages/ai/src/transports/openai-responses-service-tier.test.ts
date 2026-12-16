@@ -223,16 +223,18 @@ it("does not replay unrelated failures", () => {
 it.each(["http", "stream"])(
   "keeps recorded input for a definitive %s tier rejection",
   async (kind) => {
-    const routed = makeProviderModel(
-      "openai-responses",
-      kind === "stream" ? "openai" : "clawrouter",
-      "audio-fixture",
-      {
-        ...(kind === "stream" ? { baseUrl: model.baseUrl } : {}),
-        catalogInput: ["text", "audio"],
-        compat: { retryOnServiceTierNotAllowed: true },
-      },
-    );
+    const routed = {
+      ...makeProviderModel(
+        "openai-responses",
+        kind === "stream" ? "openai" : "clawrouter",
+        "audio-fixture",
+        {
+          ...(kind === "stream" ? { baseUrl: model.baseUrl } : {}),
+          compat: { retryOnServiceTierNotAllowed: true },
+        },
+      ),
+      catalogInput: ["text", "audio"],
+    };
     const bodies: Record<string, unknown>[] = [];
     const client = new OpenAI({
       apiKey: "synthetic-key",

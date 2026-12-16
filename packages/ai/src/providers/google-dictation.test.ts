@@ -9,8 +9,7 @@ import { prepareGoogleDictation } from "./google-dictation.js";
 import { projectGoogleMessages } from "./google-messages.js";
 import { makeModel } from "./google-shared.test-helpers.js";
 
-const model = makeModel("gemini-test");
-model.catalogInput = ["text", "audio"];
+const model = { ...makeModel("gemini-test"), catalogInput: ["text", "audio"] };
 const inlineData = { mimeType: "audio/wav", data: "YQ==" };
 function fixture() {
   const source = { role: "user" as const, content: "hello", timestamp: 1 };

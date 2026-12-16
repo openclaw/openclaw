@@ -576,7 +576,6 @@ export interface Model<TApi extends Api = Api> {
   thinkingLevelMap?: ThinkingLevelMap;
   catalogReasoningEfforts?: boolean;
   input: ("text" | "image")[];
-  catalogInput?: ("text" | "image" | "audio" | "video" | "document")[];
   cost: RawModelCostConfig;
   contextWindow?: number;
   contextTokens?: number;

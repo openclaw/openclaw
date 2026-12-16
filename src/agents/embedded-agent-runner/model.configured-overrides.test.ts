@@ -83,13 +83,13 @@ describe("configured model proxy routing", () => {
 it.each(["provider", "model"] as const)(
   "honors an explicit %s GenerateContent override over Flash's catalog route",
   (scope) => {
-    const model: ProviderRuntimeModel = {
+    const model = {
       ...catalogModel,
       provider: "google",
       id: "gemini-3.8-flash",
       name: "Gemini Flash",
-      api: "google-interactions",
-      catalogInput: ["text", "audio"],
+      api: "google-interactions" as const,
+      catalogInput: ["text" as const, "audio" as const],
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     };
     const resolved = applyConfiguredProviderOverrides({

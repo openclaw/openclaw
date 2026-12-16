@@ -12,6 +12,7 @@ import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-t
 import { makeCompletionsChunk, makeCompletionsModel } from "./openai-completions.test-support.js";
 
 const audio = "UklGRlc=";
+const audioCatalog = { catalogInput: ["text", "audio"] };
 function fixture(onPayload?: SimpleStreamOptions["onPayload"]) {
   const source = { role: "user" as const, content: "same", timestamp: 2 };
   const context = { messages: [{ ...source, timestamp: 1 }, source] };
@@ -45,7 +46,7 @@ describe.each([
       async (baseUrl) => {
         const model = makeCompletionsModel({
           baseUrl,
-          catalogInput: ["text", "audio"],
+          ...audioCatalog,
           compat: { supportsStore: true },
         });
         expect((await collectStream(run(model, context, options))).result.stopReason).toBe("stop");
@@ -87,7 +88,7 @@ describe.each([
       async (baseUrl) => {
         const model = makeCompletionsModel({
           baseUrl,
-          catalogInput: ["text", "audio"],
+          ...audioCatalog,
           compat: { supportsStore: false },
         });
         const { result } = await collectStream(run(model, context, options));
@@ -108,7 +109,7 @@ describe.each([
         res.end();
       },
       async (baseUrl) => {
-        const model = makeCompletionsModel({ baseUrl, catalogInput: ["text", "audio"] });
+        const model = makeCompletionsModel({ baseUrl, ...audioCatalog });
         for (let i = 0; i < 2; i++) {
           expect((await collectStream(run(model, context, options))).result.stopReason).toBe(
             "error",
@@ -138,7 +139,7 @@ describe.each([
       });
       const model = makeCompletionsModel({
         baseUrl: "http://127.0.0.1:1",
-        catalogInput: ["text", "audio"],
+        ...audioCatalog,
       });
       const { result } = await collectStream(run(model, context, options));
       expect(result.errorMessage).toContain("ambiguous dictation input");

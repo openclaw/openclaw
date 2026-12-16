@@ -83,7 +83,7 @@ it("retires recorded input after a successful text response before the next stee
   };
   const recorder = createUserTurnTranscriptRecorder({ message: user, target: () => undefined });
   recorder.markRuntimePersisted(user);
-  const model: typeof testModel = { ...testModel, catalogInput: ["text", "audio"] };
+  const model = { ...testModel, catalogInput: ["text", "audio"] };
   const messages: Context["messages"] = [user, userMessage("dictated", 2, "correction")];
   const requests: boolean[] = [];
   const dictationRecording: { take?: () => string } = { take: () => "YQ==" };
@@ -138,7 +138,7 @@ it.each(["toolUse", "unconfirmed", "error"] as const)(
       });
       await recorder.persistApproved();
       const { activeSession } = createSession();
-      const model: typeof testModel = { ...testModel, catalogInput: ["text", "audio"] };
+      const model = { ...testModel, catalogInput: ["text", "audio"] };
       activeSession.agent.streamFn = (_, _context, options) => {
         const recording = modelDictationRecording.get(options);
         expect(recording).toBeDefined();

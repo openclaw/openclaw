@@ -952,7 +952,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     "delivers dictation over managed HTTP but not an unguarded %s socket",
     async (mode) => {
       const source = user("dictated", 1);
-      const selected: Model<"openai-responses"> = { ...model, catalogInput: ["text", "audio"] };
+      const selected = { ...model, catalogInput: ["text", "audio"] };
       const options = { model: selected, transport: mode };
       const take = vi.fn(() => "YQ==");
       modelDictationRecording.set(options, {

@@ -30,6 +30,7 @@ import {
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
+import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
@@ -214,8 +215,10 @@ export function resolveConfiguredProviderConfig(
   return selected && projectOmlxModelDefaults(provider, selected, cfg?.models?.mode !== "replace");
 }
 
+type CatalogRuntimeModel = ProviderRuntimeModel & { catalogInput?: ModelCatalogEntry["input"] };
+
 export function mergeCatalogInlineModel(
-  catalogModel: ProviderRuntimeModel | undefined,
+  catalogModel: CatalogRuntimeModel | undefined,
   inlineModel: Model,
 ): Model {
   if (!catalogModel) {
@@ -277,7 +280,7 @@ function clampModelMaxTokensToContextWindow(
 
 export function applyConfiguredProviderOverrides(params: {
   provider: string;
-  discoveredModel?: ProviderRuntimeModel;
+  discoveredModel?: CatalogRuntimeModel;
   providerConfig?: InlineProviderConfig;
   modelId: string;
   cfg?: OpenClawConfig;
@@ -286,17 +289,17 @@ export function applyConfiguredProviderOverrides(params: {
   runtimeHooks?: ProviderRuntimeHooks;
   preferDiscoveredModelMetadata?: boolean;
   preferDiscoveredTransport?: boolean;
-  inlineRegistryModel?: ProviderRuntimeModel;
-  staticCatalogModel?: ProviderRuntimeModel;
-  getStaticCatalogModel?: () => ProviderRuntimeModel | undefined;
+  inlineRegistryModel?: CatalogRuntimeModel;
+  staticCatalogModel?: CatalogRuntimeModel;
+  getStaticCatalogModel?: () => CatalogRuntimeModel | undefined;
   workspaceDir?: string;
-}): ProviderRuntimeModel | undefined {
+}): CatalogRuntimeModel | undefined {
   const { modelId, discoveredModel: source } = params;
   const providerConfig =
     params.providerConfig ??
     (source ? undefined : resolveConfiguredProviderConfig(params.cfg, params.provider));
   const discoveredModel = source
-    ? attachModelProviderRequestRouteFacts<ProviderRuntimeModel>(
+    ? attachModelProviderRequestRouteFacts<CatalogRuntimeModel>(
         source.maxTokens === undefined || source.maxTokensSource !== undefined
           ? source
           : { ...source, maxTokensSource: "discovered" },

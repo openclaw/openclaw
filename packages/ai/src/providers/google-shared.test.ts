@@ -110,12 +110,8 @@ it.each(["stop", "error", "length"] as const)(
         reason === "length" ? finished([], FinishReason.MAX_TOKENS) : finished([textPart("ok")]),
       );
     });
-    const send = () =>
-      streamGoogle(
-        { ...model, catalogInput: ["text", "audio"] },
-        { messages: [source] },
-        options,
-      ).result();
+    const recordedModel = { ...model, catalogInput: ["text", "audio"] };
+    const send = () => streamGoogle(recordedModel, { messages: [source] }, options).result();
     expect((await send()).stopReason).toBe(reason);
     expect(onCompleted).toHaveBeenCalledTimes(reason === "stop" ? 1 : 0);
     expect(options.onPayload.mock.calls[0]?.[0]).not.toHaveProperty("contents.0.parts.1");

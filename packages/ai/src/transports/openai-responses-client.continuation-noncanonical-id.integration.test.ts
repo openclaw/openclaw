@@ -122,8 +122,10 @@ describe("HTTP continuation on a custom Responses endpoint (loopback server, no 
     const server = new ScriptedResponsesServer(
       [1, 2, 3, 4].map((n) => textCompletedFrame(`resp_${n}`, `answer ${n}`)),
     );
-    const model = customEndpointModel(await server.listen());
-    model.catalogInput = ["text", "audio"];
+    const model = {
+      ...customEndpointModel(await server.listen()),
+      catalogInput: ["text", "audio"],
+    };
     const sessionId = "recorded-continuation";
     const stream = createOpenAIResponsesTransportStreamFn();
     const messages: Context["messages"] = [];
