@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
@@ -21,6 +22,7 @@ import {
 } from "./provider-run-failure-shape.js";
 import {
   formatRunFailurePresentationText,
+  RUN_FAILURE_FALLBACK_SUMMARY,
   type RunFailurePresentation,
   type RunFailureRecovery,
 } from "./run-failure-notice.js";
@@ -38,6 +40,35 @@ type RequestFailureCopy = ProviderRunFailurePresentation & {
 export const ERROR_DETAILS_HINT =
   "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
 export const ERROR_DETAILS_SEPARATOR = "\n\nError details: ";
+export function isProviderErrorDetailsEnabled(
+  config: OpenClawConfig | undefined,
+  audience: "direct" | "group" | "history" | "cronWebhooks",
+): boolean {
+  return (
+    config?.messages?.providerErrorDetails?.[audience] ??
+    (audience === "group" ? (config?.messages?.groupChat?.providerErrorDetails ?? false) : true)
+  );
+}
+
+export function stripProviderErrorDetails(text: string): string {
+  return text.replace(/\n\nError details: [^\r\n]*/gu, "");
+}
+
+export function renderProviderErrorWithoutDetails(text: string, observation?: unknown): string {
+  const summary = stripProviderErrorDetails(text);
+  if (summary !== text) {
+    return summary;
+  }
+  const facts = asOptionalRecord(observation);
+  return (
+    renderClassifiedAssistantRequestFailureCopy({
+      reason: facts?.failoverReason,
+      status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
+      code: facts?.providerErrorCode,
+    }) ?? RUN_FAILURE_FALLBACK_SUMMARY
+  );
+}
+
 export { API_KEY_EXPIRED_ERROR_CODE } from "./provider-run-failure-shape.js";
 
 export const HARNESS_UPDATE_PRESENTATION = {

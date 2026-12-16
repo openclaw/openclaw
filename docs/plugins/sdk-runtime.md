@@ -403,7 +403,7 @@ const deploy = usage.get("/home/me/.openclaw/workspace/skills/deploy/SKILL.md");
 Synchronous storage compatibility calls retain their synchronous return contract.
 Managed commits install their available facts before public change notifications;
 a notification failure does not roll back the stored change. The private
-[receipt/completeness contract](/reference/database-schemas/worker-access#committed-facts-and-completeness)
+[receipt/completeness contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md#committed-facts-and-completeness)
 adds no public capability or deprecation. Plugins must still use the owning
 runtime operation and its live authority checks: a prior receipt or cached row
 does not certify raw-handle writers, foreign changes, or a later effect.
