@@ -264,6 +264,7 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
     const media = dictationProviders(snapshot, cfg, "media");
     const allow = cfg.plugins?.allow;
     return [
+      cfg.env,
       cfg.plugins?.enabled,
       allow?.length ? allow.filter(relevantPlugin).toSorted() : undefined,
       (cfg.plugins?.deny ?? []).filter(relevantPlugin).toSorted(),

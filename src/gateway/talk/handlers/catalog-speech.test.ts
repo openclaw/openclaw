@@ -479,6 +479,58 @@ it.each([
   },
 );
 
+it.each(["endpoint", "key"])(
+  "refreshes the first dictation read after an environment %s edit with speech blocked",
+  async (change) => {
+    const configFor = (vars: Record<string, string>): OpenClawConfig => ({
+      talk: { transcription: { provider: "deepgram" } },
+      env: { vars },
+    });
+    let cfg = configFor({ DEEPGRAM_API_KEY: "fixture" });
+    const context = { getRuntimeConfig: () => cfg };
+    const read = () =>
+      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const pending = createDeferred<boolean>();
+    const speech = vi.fn(async () => true);
+    registry.providers = [speechProvider(speech)];
+    registry.transcription = [
+      {
+        id: "deepgram",
+        label: "Deepgram",
+        local: false,
+        resolveConfig: ({ cfg: current }) => ({ baseUrl: current?.env?.vars?.DEEPGRAM_BASE_URL }),
+        isConfigured: ({ cfg: current }) => Boolean(current?.env?.vars?.DEEPGRAM_API_KEY),
+        createSession: unexpectedSession,
+      },
+    ];
+    expectCatalog(await read(), "transcription", {
+      ready: true,
+      providers: [{ id: "deepgram", local: false }],
+    });
+    speech.mockReturnValueOnce(pending.promise);
+    cfg = configFor(
+      change === "endpoint"
+        ? { DEEPGRAM_API_KEY: "fixture", DEEPGRAM_BASE_URL: "https://custom.example/v1" }
+        : {},
+    );
+    try {
+      const next = read();
+      await vi.advanceTimersByTimeAsync(5001);
+      const result = await next;
+      expectCatalog(result, "transcription", {
+        ready: change === "endpoint",
+        providers: [{ id: "deepgram", configured: change === "endpoint" }],
+      });
+      if (change === "endpoint") {
+        expect(result.response).not.toHaveProperty("transcription.providers.0.local");
+      }
+    } finally {
+      pending.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  },
+);
+
 it("reflects local plugin settings on the first read even when speech is blocked", async () => {
   const configFor = (installed: boolean): OpenClawConfig => ({
     talk: { transcription: { provider: "local" } },
