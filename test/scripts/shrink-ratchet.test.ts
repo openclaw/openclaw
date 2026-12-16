@@ -1,19 +1,123 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as ratchet from "../../scripts/lib/shrink-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-function gitRepo(prefix: string) {
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+});
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
+
+function gitRepo(prefix: string, format?: string) {
   const root = tempDirs.make(prefix);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
-  git("init");
+  git("init", ...(format ? [`--object-format=${format}`] : []));
   return { root, git };
 }
 
 describe("shrink-ratchet", () => {
+  it.each(["sha1", "sha256"])(
+    "requires an exact %s commit and benchmarks the selected checkout",
+    (format) => {
+      const { root, git } = gitRepo("openclaw-ratchet-benchmark-", format);
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src/value.ts"), "export const value = 1;\n");
+      git("add", ".");
+      git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base");
+      const resolve = (ref: string) =>
+        execFileSync("git", ["rev-parse", ref], { cwd: root, encoding: "utf8" }).trim();
+      const run = (base: string) =>
+        execFileSync(
+          process.execPath,
+          [
+            "--import",
+            path.resolve("scripts/tsx.mjs"),
+            path.resolve("scripts/perf/ci-ratchet-source-read-measure.mts"),
+            "--base",
+            base,
+          ],
+          { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        );
+      expect(() => run(resolve("HEAD^{tree}"))).toThrow(/exact commit SHA/u);
+      expect(JSON.parse(run(resolve("HEAD")))).toMatchObject({
+        files: 1,
+        identical: 1,
+        changedBytes: 0,
+      });
+    },
+  );
+
+  it.each([undefined, "refs/ratchet-test-replace/"])(
+    "preserves replacement objects in %s",
+    (namespace) => {
+      vi.stubEnv("GIT_NO_REPLACE_OBJECTS", undefined);
+      vi.stubEnv("GIT_REPLACE_REF_BASE", namespace);
+      const { root, git } = gitRepo("openclaw-ratchet-replace-");
+      const original = "original\n";
+      const replacement = "replaced\n";
+      fs.writeFileSync(path.join(root, "source.ts"), original);
+      git("add", ".");
+      git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base");
+      fs.writeFileSync(path.join(root, "replacement"), replacement);
+      const resolve = (...args: string[]) =>
+        execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git(
+        "replace",
+        resolve("rev-parse", "HEAD:source.ts"),
+        resolve("hash-object", "-w", "replacement"),
+      );
+      expect(ratchet.loadRatchetSources(root, ["source.ts"], "HEAD").get("source.ts")).toBe(
+        replacement,
+      );
+      expect(
+        ratchet
+          .loadRatchetSources(root, ["source.ts"], "HEAD", new Map([["source.ts", original]]))
+          .get("source.ts"),
+      ).toBe(replacement);
+    },
+  );
+
+  it.each(["sha1", "sha256"])("reuses captured text only for identical %s blobs", (format) => {
+    vi.stubEnv("GIT_REPLACE_REF_BASE", undefined);
+    vi.stubEnv("GIT_NAMESPACE", undefined);
+    const { root, git } = gitRepo("openclaw-ratchet-reuse-", format);
+    git("config", "core.autocrlf", "false");
+    const texts = new Map([
+      ["changed.ts", "original\n"],
+      ["unicode name.ts", "export const text = '☃';\r\n"],
+      ["empty.ts", ""],
+    ]);
+    for (const [file, text] of texts) {
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base");
+    const captured = new Map(texts).set("changed.ts", "modified\n");
+    vi.mocked(execFileSync).mockClear();
+    expect([...ratchet.loadRatchetSources(root, [...texts.keys()], "HEAD", captured)]).toEqual([
+      ...texts,
+    ]);
+    const reads = vi
+      .mocked(execFileSync)
+      .mock.calls.filter(([, args]) => args?.includes("--batch"));
+    expect(reads).toHaveLength(1);
+    expect(reads[0]![2]).toMatchObject({ input: "HEAD:changed.ts\0" });
+    vi.mocked(execFileSync).mockClear();
+    expect([...ratchet.loadRatchetSources(root, [...texts.keys()], "HEAD", texts)]).toEqual([
+      ...texts,
+    ]);
+    expect(
+      vi.mocked(execFileSync).mock.calls.filter(([, args]) => args?.includes("--batch")),
+    ).toEqual([]);
+  });
+
   it("requires an explicit base when the caller supplies prepared ancestry", () => {
     expect(() => ratchet.parseRatchetArgs(["--no-merge-base"])).toThrow(/requires --base/u);
     expect(ratchet.parseRatchetArgs(["--base", "HEAD", "--no-merge-base"])).toMatchObject({
@@ -23,12 +127,16 @@ describe("shrink-ratchet", () => {
     expect(ratchet.parseRatchetArgs(["--base", "HEAD"]).mergeBase).toBe(true);
   });
 
-  it("rejects missing paths whose names resemble successful batch headers", () => {
-    const { root } = gitRepo("openclaw-shrink-ratchet-missing-");
-    expect(() => ratchet.loadRatchetSources(root, ["src/missing blob 0\n\n.ts"])).toThrow(
-      /Could not read staged source/u,
-    );
-  });
+  it.each([false, true])(
+    "rejects missing paths resembling batch headers with captured=%s",
+    (captured) => {
+      const { root } = gitRepo("openclaw-shrink-ratchet-missing-");
+      const file = "src/missing blob 0\n\n.ts";
+      expect(() =>
+        ratchet.loadRatchetSources(root, [file], "", captured ? new Map([[file, ""]]) : undefined),
+      ).toThrow(/Could not read staged source/u);
+    },
+  );
 
   it("parses commented count baselines without sorting them", () => {
     expect([...ratchet.parseRatchetCounts("# baseline\nb\t2\na\t1\n", "counts.txt")]).toEqual([
