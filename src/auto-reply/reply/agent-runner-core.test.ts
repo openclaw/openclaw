@@ -203,6 +203,11 @@ it.each([
   },
   { label: "skip and attempted overload", attempts: [skipped, overload], summary: unconfirmed },
   {
+    label: "529 mixed with ambiguous overload",
+    attempts: [overload, { ...overload, status: 503, error: "503 Service unavailable" }],
+    summary: unconfirmed,
+  },
+  {
     label: "overload and timeout",
     attempts: [overload, { ...selected, reason: "timeout", error: "Timed out" }],
     summary: unconfirmed,
@@ -233,7 +238,7 @@ it.each([
     summary: unconfirmed,
   },
   {
-    label: "confirmed unusable response",
+    label: "provider format diagnostic",
     attempts: [
       recordSelectedAttempt(
         new FailoverError("Invalid provider response format", {
@@ -243,7 +248,20 @@ it.each([
         }),
       ),
     ],
-    summary: "openai/primary-model responded without a usable reply.",
+    summary: unconfirmed,
+  },
+  {
+    label: "empty output with diagnostic text",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Run returned no content", {
+          ...selected,
+          reason: "empty_response",
+          rawError: "Run returned no content",
+        }),
+      ),
+    ],
+    summary: unconfirmed,
   },
 ] as const)("reports missing backup output after $label", ({ attempts, summary }) => {
   const payload = fallbackPayload(true, attempts);

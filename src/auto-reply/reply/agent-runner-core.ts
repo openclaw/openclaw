@@ -113,22 +113,17 @@ export function buildSilentFallbackFailurePayload(params: {
       config: params.cfg,
     }),
   );
-  const hasProviderResponseEvidence =
+  // A raw diagnostic can be local, and 503 can be synthesized from the overload reason.
+  const hasConfirmedOverload =
     selectedAttempts.length > 0 &&
-    selectedAttempts.every((attempt) => attempt.errorIsProviderDiagnostic === true) &&
+    selectedAttempts.every(
+      ({ reason, status, errorIsProviderDiagnostic }) =>
+        reason === "overloaded" && status === 529 && errorIsProviderDiagnostic === true,
+    ) &&
     attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim());
-  let primary = `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
-  if (
-    hasProviderResponseEvidence &&
-    selectedAttempts.every(({ reason }) => reason === "overloaded")
-  ) {
-    primary = renderOverloadCause(selected);
-  } else if (
-    hasProviderResponseEvidence &&
-    selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response")
-  ) {
-    primary = `${selected} responded without a usable reply.`;
-  }
+  const primary = hasConfirmedOverload
+    ? renderOverloadCause(selected)
+    : `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
   return markReplyPayloadForSourceSuppressionDelivery({
     text: `⚠️ ${primary} The backup model ${active} returned no visible reply.`,
     isError: true,

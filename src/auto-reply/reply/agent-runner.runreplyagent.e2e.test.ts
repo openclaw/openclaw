@@ -7,9 +7,10 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "../../agents/embedded-agent-runner/result-fallback-classifier.js";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
-import { coerceToFailoverError } from "../../agents/failover-error.js";
+import { coerceToFailoverError, resolveFailoverStatus } from "../../agents/failover-error.js";
 import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   FailoverError,
@@ -3432,6 +3433,27 @@ describe("runReplyAgent typing", () => {
       selectedFailure: "localMemory" as const,
     },
     {
+      label: "Claude synthetic output",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "cliSynthetic" as const,
+    },
+    {
+      label: "generic external failure",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "genericExternal" as const,
+    },
+    {
+      label: "ambiguous overload",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "ambiguousOverload" as const,
+    },
+    {
       label: "NO_REPLY",
       payload: { text: "NO_REPLY" },
       opts: undefined,
@@ -3485,14 +3507,52 @@ describe("runReplyAgent typing", () => {
     let attempts: FallbackAttempt[] | undefined;
     if (testCase.selectedFailure) {
       const candidate = { provider: "lmstudio", model: "gemma-4-e4b-it" };
-      const failure =
-        testCase.selectedFailure === "providerOverload"
-          ? Object.assign(new Error("529 Overloaded"), { status: 529 })
-          : new FailoverError("Host memory is too low for another CLI live session.", {
-              ...candidate,
-              reason: "overloaded",
-              code: CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
-            });
+      let failure: Error;
+      switch (testCase.selectedFailure) {
+        case "providerOverload":
+          failure = Object.assign(new Error("529 Overloaded"), { status: 529 });
+          break;
+        case "localMemory":
+          failure = new FailoverError("Host memory is too low for another CLI live session.", {
+            ...candidate,
+            reason: "overloaded",
+            code: CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+          });
+          break;
+        case "cliSynthetic":
+          failure = new FailoverError("Claude CLI returned a synthetic no-response result.", {
+            ...candidate,
+            reason: "format",
+            status: resolveFailoverStatus("format"),
+            code: "cli_synthetic_no_response",
+            rawError: "Claude CLI returned a synthetic no-response result.",
+          });
+          break;
+        case "genericExternal": {
+          const classification = classifyEmbeddedAgentRunResultForModelFallback({
+            ...candidate,
+            result: { payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
+          });
+          if (!classification || "error" in classification || !classification.reason) {
+            throw new Error("Expected the external failure payload to produce fallback facts");
+          }
+          failure = new FailoverError(classification.message, {
+            ...candidate,
+            reason: classification.reason,
+            code: classification.code,
+            rawError: classification.rawError,
+          });
+          break;
+        }
+        case "ambiguousOverload":
+          failure = new FailoverError("CLI reported service unavailable.", {
+            ...candidate,
+            reason: "overloaded",
+            status: resolveFailoverStatus("overloaded"),
+            rawError: "Service unavailable",
+          });
+          break;
+      }
       const { appendFailedCandidateAttempt } = await vi.importActual<
         typeof import("../../agents/model-fallback-attempt.js")
       >("../../agents/model-fallback-attempt.js");
@@ -3534,13 +3594,13 @@ describe("runReplyAgent typing", () => {
         expect(onAgentRunTerminalOutcome).not.toHaveBeenCalledWith("failed");
       } else {
         expect(payload?.isError).toBe(true);
-        expect(payload?.text).toContain(
+        const primary =
           testCase.selectedFailure === "providerOverload"
             ? "The provider reported that lmstudio/gemma-4-e4b-it was too busy to respond."
-            : "a usable reply from lmstudio/gemma-4-e4b-it",
+            : "OpenClaw couldn’t confirm a usable reply from lmstudio/gemma-4-e4b-it.";
+        expect(payload?.text).toBe(
+          `⚠️ ${primary} The backup model openai/gpt-5.5 returned no visible reply.`,
         );
-        expect(payload?.text).toContain("The backup model openai/gpt-5.5");
-        expect(payload?.text).toContain("no visible reply");
         expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
       }
     } finally {
