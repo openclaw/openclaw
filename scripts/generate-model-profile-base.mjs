@@ -119,6 +119,7 @@ const profileSources = /** @type {const} */ ([
   ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
+  ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
