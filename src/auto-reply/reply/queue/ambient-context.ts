@@ -188,7 +188,10 @@ function readHistoryBlocks(source: InternalFollowupRun) {
             quoteEdit = {
               replacement: replacement.quote,
               rowIndex: offset + i,
-              historyWithoutCaption: editable.format(replacement.historyWithoutCaption, true),
+              historyWithoutCaption:
+                replacement.historyWithoutCaption === undefined
+                  ? undefined
+                  : editable.format(replacement.historyWithoutCaption, true),
             };
           }
         }

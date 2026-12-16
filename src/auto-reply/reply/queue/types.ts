@@ -72,7 +72,7 @@ export type QueuedGroupHistory = Pick<
     retainedEntry?: HistoryEntry;
     snapshot?: () => GroupHistorySnapshot["replyTarget"];
     original: string;
-    renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
+    renderEdit: () => { quote: string; historyWithoutCaption?: string } | undefined;
   };
   active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
