@@ -315,13 +315,15 @@ function ProviderAccess(props: ModelProvidersViewProps) {
           >
             {t("modelProviders.viewUsage")}
           </a>
-          <RefreshButton
-            class="model-providers__refresh-button"
-            label={t("common.refresh")}
-            tooltip={refreshTooltip()}
-            disabled={props.refreshing}
-            onClick={() => props.onRefresh()}
-          />
+          {props.providerReadDenied ? undefined : (
+            <RefreshButton
+              class="model-providers__refresh-button"
+              label={t("common.refresh")}
+              tooltip={refreshTooltip()}
+              disabled={props.refreshing}
+              onClick={() => props.onRefresh()}
+            />
+          )}
         </>
       }
     >
@@ -341,14 +343,16 @@ function ProviderAccess(props: ModelProvidersViewProps) {
           {(error) => (
             <SettingsGroup>
               {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
-              <button
-                type="button"
-                class="btn btn--sm"
-                disabled={props.refreshing}
-                onClick={() => props.onRefresh()}
-              >
-                {t("common.retry")}
-              </button>
+              {props.providerReadDenied ? undefined : (
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={props.refreshing}
+                  onClick={() => props.onRefresh()}
+                >
+                  {t("common.retry")}
+                </button>
+              )}
             </SettingsGroup>
           )}
         </Show>

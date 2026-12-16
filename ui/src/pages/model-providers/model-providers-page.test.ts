@@ -1254,6 +1254,12 @@ it("shows a missing read-access notice instead of a forever skeleton for session
   await page.updateComplete;
   expect(page.view.props.loading).toBe(false);
   expect(page.view.props.error).toContain("read access to model providers");
+  expect(page.view.props.providerReadDenied).toBe(true);
   expect(page.renderRoot.textContent).toContain("read access to model providers");
   expect(page.renderRoot.querySelector(".settings-loading-skeleton")).toBeNull();
+  expect(page.renderRoot.querySelector(".model-providers__refresh-button")).toBeNull();
+  const retryButton = [...page.renderRoot.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("Retry"),
+  );
+  expect(retryButton).toBeUndefined();
 });

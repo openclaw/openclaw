@@ -661,6 +661,8 @@ export function createModelProviders(
       loading: state.data === null && !rosterError && !noSelectableAgents,
       refreshing: core.loading,
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
+      providerReadDenied:
+        !readAccess && gatewaySnapshot.phase === "connected" && !rosterError && !noSelectableAgents,
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
