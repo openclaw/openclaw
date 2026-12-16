@@ -8,7 +8,7 @@ import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { chatBranchConversationIdentity, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { sendSessionObserverVisibility } from "./chat-observer.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
@@ -54,7 +54,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     return state
       ? JSON.stringify([
           gatewayPresentationScope(this.context.gateway).key,
-          resolveUiConversationIdentity(state, state.sessionKey),
+          chatBranchConversationIdentity(state),
         ])
       : undefined;
   }

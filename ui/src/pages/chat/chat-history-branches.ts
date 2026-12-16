@@ -4,13 +4,23 @@ import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveUiConversationIdentity,
+  resolveUiDefaultAgentId,
+} from "../../lib/sessions/session-key.ts";
 import { chatHistoryRequests, type ChatBranchesQueryState } from "./chat-history-state.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import {
   resolveChatSnapshotScopeKey,
   resolveChatSnapshotSourceId,
 } from "./session-snapshot-key.ts";
+
+export function chatBranchConversationIdentity(state: ChatState) {
+  const identity = resolveUiConversationIdentity(state, state.sessionKey);
+  // Bare keys omit a canonical agent; bind their advertised default owner so
+  // same-epoch changes retire reads and presentation, independent of the picker.
+  return { ...identity, agentId: identity.agentId ?? resolveUiDefaultAgentId(state) };
+}
 
 function branchDataScope(state: ChatState): string | undefined {
   if (!state.client) {
@@ -21,7 +31,7 @@ function branchDataScope(state: ChatState): string | undefined {
   return JSON.stringify([
     resolveChatSnapshotSourceId(state),
     resolveChatSnapshotScopeKey(state),
-    resolveUiConversationIdentity(state, state.sessionKey),
+    chatBranchConversationIdentity(state),
   ]);
 }
 

@@ -14,7 +14,7 @@ import {
   retireChatBranchRequests,
 } from "./chat-history-branches.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -56,6 +56,53 @@ function persistedMessage(
 }
 
 describe("chat branch freshness", () => {
+  it.each([false, true])(
+    "retires a bare-key default owner with an old pending read=%s",
+    async (pending) => {
+      const client = createTestGatewayClient(vi.fn());
+      const state = makeChatHost({ sessionKey: "foo", client });
+      const roster = {
+        defaultId: "first",
+        mainKey: "main",
+        agents: [{ id: "first" }, { id: "second" }, { id: "research" }],
+      };
+      applyChatAgentsList(state, roster, client);
+      state.assistantAgentId = "research";
+      const oldRows = [branch("first-owner", true)];
+      const newRows = [branch("second-owner", true)];
+      const first = createDeferred<SessionBranch[]>();
+      const list = vi
+        .spyOn(state.sessions, "listBranches")
+        .mockReturnValueOnce(pending ? first.promise : Promise.resolve(oldRows))
+        .mockResolvedValue(newRows);
+      const initial = loadChatBranches(state);
+      if (!pending) {
+        await initial;
+      }
+      const scope = chatBranchesScopeKey(state);
+      const epoch = state.connectionEpoch;
+      state.assistantAgentId = "second";
+      expect(chatBranchesScopeKey(state)).toBe(scope);
+      const sameOwner = loadChatBranches(state);
+      expect(list).toHaveBeenCalledOnce();
+
+      applyChatAgentsList(state, { ...roster, defaultId: "second" }, client);
+      expect(state.connectionEpoch).toBe(epoch);
+      expect(chatBranchesScopeKey(state)).not.toBe(scope);
+      expect(getChatBranchesQueryState(state).status).toBe("idle");
+      expect(displayedChatSessionBranches(state)).toEqual([]);
+      await refreshChatBranches(state);
+      expect(list).toHaveBeenCalledOnce();
+      await loadChatBranches(state);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenLastCalledWith("foo", {});
+      first.resolve(oldRows);
+      await Promise.all([initial, sameOwner]);
+      expect(displayedChatSessionBranches(state)).toEqual(newRows);
+      expect(getChatBranchesQueryState(state).status).toBe("ready");
+    },
+  );
+
   it.each([false, true])(
     "reuses branch demand across configured-global aliases, pending=%s",
     async (pending) => {
