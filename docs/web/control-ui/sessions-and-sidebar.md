@@ -226,7 +226,8 @@ per machine, sessions by machine, and offline machines. Choose **15m**, **1h**, 
 **6h** to change the chart range. A machine page shows hardware facts and charts
 for load, memory, free disk per volume, and network throughput. The Gateway keeps
 six hours of readings in memory. Unavailable measurements show "—"; if earlier
-readings fail to load, choose **Retry**.
+readings fail to load, choose **Retry**. A connected machine that stops reporting
+keeps its last readings with a stale notice.
 
 Choose **View screen** on a desktop-capable machine to open the Desktop viewer, and
 **Hide screen** to close it. Pairing and access permissions still apply. Backup
@@ -267,10 +268,10 @@ Escape closes the picker and then the popover.
 
 **Zones.** With **Custom groups**, the list has **Pinned**, custom groups (the
 session `category`), **Other** (ungrouped chats), **Groups** (group and room
-conversations), and **Coding** (worktree or exec-node sessions, ACP harness
-sessions, and external CLI catalogs). Coding starts collapsed. **Project** buckets
-by repository or workspace checkout, **Person** by owner, and **None** shows one
-flat list. The main session is represented by Home.
+conversations), and **Coding** (worktree or exec-node sessions, which show a
+`repo · branch` line and the node host, ACP harness sessions, and external CLI
+catalogs). Coding starts collapsed. **Project** buckets by repository or workspace
+checkout, **Person** by owner, and **None** shows one flat list. The main session is represented by Home.
 
 Custom group names, order, and New Session defaults are stored in the Gateway
 (`sessions.groups.*`). Each group header has a **+** that starts a session in that
@@ -280,8 +281,9 @@ group moves its sessions to Other. Creating a Worktree requires an initial commi
 
 **Nested sessions.** Persistent child sessions and forks appear indented under their
 parent with a child count. Drag a child onto **Move to top level**, or choose **Move
-to top level** from its menu, to promote it. Subagent runs never appear as rows; open
-a parent and select **Subagents**, or use `/subagents list`,
+to top level** from its menu, to promote it. Promotion keeps the conversation URL,
+transcript, and workspace; promote a child before pinning it. Subagent runs never
+appear as rows; open a parent and select **Subagents**, or use `/subagents list`,
 `/subagents info <id|#>`, or `/subagents log <id|#>`. See
 [Sub-agent slash command](/tools/subagents/slash-command).
 
@@ -492,7 +494,9 @@ Effort menu. Search the model picker by name, ID, provider, or runtime.
 the Gateway restarts and skips the automatic memory flush. The model provider still
 processes messages, and tools can still write files. On multi-user gateways, only
 admin-scope connections can create or view incognito threads. Incognito does not
-protect against the Gateway operator.
+protect against the Gateway operator. If an app update needs a page reload while an
+unsent Incognito draft exists, sending pauses; choose **Refresh**, then **Review
+private draft** to copy the text or download staged files before you discard it.
 
 **Execution permission.** An explicit choice is saved with the browser draft.
 **Default** uses the agent's configured default. **Full access** requires admin.
@@ -598,16 +602,16 @@ Gateway execution clones it into the Gateway-managed projects area. Search requi
 `operator.read`, cloning requires `operator.write`, and deleting a clone requires
 `operator.admin`.
 
-| Setting                                  | Purpose                                                                  |
-| ---------------------------------------- | ------------------------------------------------------------------------ |
-| `gateway.controlUi.github.token`         | SecretRef for picker search of affiliated and private repositories.      |
-| `gateway.controlUi.github.host`          | Enterprise host for that credential. Default `github.com`.               |
-| `gateway.projects.nativeGitHubSearch`    | `true` uses the host's native GitHub identity for search.                |
-| `gateway.github.host`                    | GitHub Enterprise host.                                                  |
-| `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`.                  |
-| `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice. |
-| `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                        |
-| `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                   |
+| Setting                                  | Purpose                                                                                      |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `gateway.controlUi.github.token`         | SecretRef for picker search of affiliated and private repositories.                          |
+| `gateway.controlUi.github.host`          | Enterprise host for that credential. Default `github.com`.                                   |
+| `gateway.projects.nativeGitHubSearch`    | `true` uses the host's native GitHub identity for search.                                    |
+| `gateway.github.host`                    | GitHub Enterprise host.                                                                      |
+| `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`. GraphQL requests use `/api/graphql`. |
+| `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice.                     |
+| `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                                            |
+| `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                                       |
 
 Public search and cloning work anonymously. Private remote checkout uses the shared
 `tools.github` identity. Without a SecretRef, `GH_TOKEN` then `GITHUB_TOKEN` apply
