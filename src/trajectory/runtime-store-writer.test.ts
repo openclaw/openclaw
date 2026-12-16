@@ -197,6 +197,38 @@ it("keeps the native global budget when migrating a UTF-16 session", async () =>
   });
 });
 
+it("counts a concurrent flush that puts an otherwise idle sweep over budget", async () => {
+  await withTrajectoryState("current", async ({ target }) => {
+    const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+    await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
+    const recent = createTrajectoryEvent({
+      ...history,
+      type: "recent",
+      ts: new Date().toISOString(),
+    });
+    appendSqliteTrajectoryRuntimeEvents(history, [recent]);
+    setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryMaxBytes: "2kb" } } });
+    const recorder = await createRecorder(target);
+    const file = logs.trajectoryLogPath(target.storePath, target.sessionId);
+    const visit = logs.visitTrajectoryLog;
+    let appended = false;
+    vi.spyOn(logs, "visitTrajectoryLog").mockImplementation(async (path, onRecord) => {
+      const log = await visit(path, onRecord);
+      if (path === file && !appended) {
+        appended = true;
+        recorder.recordEvent("growth", { text: "x".repeat(2200) });
+        await recorder.flush();
+      }
+      return log;
+    });
+    recorder.recordEvent("trigger");
+    await recorder.flush();
+    await retention.accepted;
+    expect(await eventTypes(target)).toEqual(["trigger", "growth"]);
+    expect(await eventTypes(history)).toEqual([]);
+  });
+});
+
 it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s", async (change) => {
   await withTrajectoryState("current", async ({ target }) => {
     const sessionId = "growing";

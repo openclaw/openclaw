@@ -38,7 +38,7 @@ import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js"
 const MAX_BATCHES_PER_SWEEP = 128;
 const DELETE_RUN_BATCH_SIZE = 16;
 const BATCH_PAUSE_MS = 100;
-const currentBudgetScans = new Map<string, string>();
+const currentBudgetScans = new Map<string, { encoding: string; changed: Set<string> }>();
 
 sessionChanges.subscribeFacts((change) => {
   if ("sessionKey" in change && change.facts?.kind === "removed" && change.storePath) {
@@ -254,6 +254,7 @@ export async function appendTrajectoryLog(
         input.events.map((event, index) => encodeLogRecord(event, known.nextSeq + index, now)),
       );
       await appendLogBatch(file, additions, assertCurrent);
+      currentBudgetScans.get(database)?.changed.add(input.sessionId);
       return { nextSeq: known.nextSeq + additions.length, retainedBytes };
     }
   }
@@ -290,7 +291,7 @@ export async function appendTrajectoryLog(
   const invalidateBudget = () => {
     if (
       trimmed &&
-      (currentBudgetScans.get(database) !== "UTF-8" ||
+      (currentBudgetScans.get(database)?.encoding !== "UTF-8" ||
         retainedBytes < (known?.retainedBytes ?? Infinity))
     ) {
       currentBudgetScans.delete(database);
@@ -309,6 +310,7 @@ export async function appendTrajectoryLog(
     await publishTrajectoryLog(file, log, assertPolicy);
     invalidateBudget();
   }
+  currentBudgetScans.get(database)?.changed.add(input.sessionId);
   return {
     nextSeq: (log.records.at(-1)?.seq ?? -1) + 1,
     retainedBytes,
@@ -410,8 +412,9 @@ async function maintainLogs(
     };
   }
   const { encoding } = source;
+  const changed = new Set<string>();
   if (cleanup) {
-    currentBudgetScans.set(database, encoding);
+    currentBudgetScans.set(database, { encoding, changed });
   }
   const runs = await scanTrajectoryLogs(database, encoding);
   const acknowledged = source.acknowledgedThrough;
@@ -482,7 +485,19 @@ async function maintainLogs(
       registeredThrough = status.registeredThrough;
     }
   }
-  let totalBytes = runs.reduce((sum, run) => sum + run.logicalBytes, 0);
+  let totalBytes = runs.reduce(
+    (sum, run) => sum + (changed.has(run.sessionId) ? 0 : run.logicalBytes),
+    0,
+  );
+  if (changed.size) {
+    const pending = [...changed];
+    changed.clear();
+    for (const id of pending) {
+      assertCurrent();
+      const current = await scanTrajectoryLog(trajectoryLogPath(database, id), encoding);
+      totalBytes += current.reduce((sum, run) => sum + run.logicalBytes, 0);
+    }
+  }
   const maxBytes = Math.max(1, Math.floor(policy.maxGlobalRuntimeBytes ?? GLOBAL_MAX_BYTES));
   let deleted = 0;
   let deletedBytes = 0;
@@ -597,6 +612,7 @@ async function maintainLogs(
       count++;
     }
     await applyBatch();
+    refresh ||= changed.size > 0;
   }
   return {
     deleted,
