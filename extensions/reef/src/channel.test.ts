@@ -85,6 +85,7 @@ describe("Reef inbound dispatch content", () => {
 });
 
 it("requires the root envelope separately from any quoted message for thread replies", () => {
+  expect(reefPlugin.threading?.threadAddressing).toBe("address");
   const reply=reefPlugin.threading!.operations!.reply!;
   const root="01JZ0000000000000000000198";
   const quote="01JZ0000000000000000000199";

@@ -142,7 +142,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
   },
   threading: {
     operations:{reply:{action:"send",resolveTarget:resolveReefThreadTarget}},
-    threadAddressing: "message",
+    threadAddressing: "address",
     matchesToolContextTarget: ({ target, toolContext }) =>
       matchesReefToolTarget(target, toolContext),
     resolveReplyToMode: () => "all",

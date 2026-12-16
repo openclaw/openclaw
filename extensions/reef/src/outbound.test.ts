@@ -38,6 +38,16 @@ describe("reefOutboundAdapter", () => {
     expect(sanitize(fenced)).toBe(fenced);
   });
 
+  it("keeps a quoted envelope at the top level when the root is absent",async()=>{
+    const send=createDispatchingFlowSend(()=>messageId);
+    createReefRuntimeAuthority().activate({flow:{send},friends:{},reviews:{}} as never);
+    const result=await reefMessageAdapter.send.text({...message,accountId:"default",replyToId,preparedMessageId:messageId});
+    expect(result).toMatchObject({receipt:{replyToId}});
+    expect(result).not.toHaveProperty('receipt.threadId', replyToId);
+    expect(send.mock.calls[0]?.[2]).toMatchObject({replyTo:replyToId});
+    expect(send.mock.calls[0]?.[2]).not.toHaveProperty("thread");
+  });
+
   it.each(["outbound", "message"] as const)(
     "normalizes and marks %s dispatch before I/O",
     async (adapter) => {
