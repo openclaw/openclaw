@@ -1,19 +1,51 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { API } from "typescript/sync";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   findChannelAgnosticBoundaryViolations as scanBoundary,
   findAcpUserFacingChannelNameViolations as scanUserText,
   findChannelCoreReverseDependencyViolations as scanReverseDeps,
   findSystemMarkLiteralViolations as scanSystemMark,
   findTopicGrammarViolations as scanTopic,
+  main,
 } from "../../scripts/check-channel-agnostic-boundaries.mts";
 import {
   createNativeTypeScriptParser,
   resolveInstalledNativeTypeScriptCompiler,
 } from "../../scripts/lib/native-typescript.mts";
+import * as guardUtils from "../../scripts/lib/ts-guard-utils.mts";
 
 const parser = createNativeTypeScriptParser();
 afterAll(() => parser.close());
+
+it.each([
+  ['const value = ":topic:";', true],
+  ['const value = ":ToPiC:";', true],
+  [String.raw`const value = "\x3atopic:";`, true],
+  ["const value = `\\u003atopic:`;", true],
+  ["const value = /:topic:/;", true],
+  ['const value = "ordinary text";', false],
+  ["// :topic: is only a comment", false],
+])("retains topic diagnostics through the command scan (%s)", async (content, expected) => {
+  const file = path.resolve("channel-topic-fixture.ts");
+  const previousExitCode = process.exitCode;
+  const collect = vi.spyOn(guardUtils, "collectTypeScriptFilesFromRoots").mockResolvedValue([file]);
+  const read = vi.spyOn(fs, "readFile").mockResolvedValue(content);
+  const output = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await main();
+    expect(
+      output.mock.calls.flat().some((line) => String(line).startsWith("- core-topic-grammar ")),
+    ).toBe(expected);
+    expect(process.exitCode).toBe(expected ? 1 : previousExitCode);
+  } finally {
+    process.exitCode = previousExitCode;
+    output.mockRestore();
+    read.mockRestore();
+    collect.mockRestore();
+  }
+});
 
 function parseFixture(content: string) {
   return parser.parseSourceFile("source.ts", content);

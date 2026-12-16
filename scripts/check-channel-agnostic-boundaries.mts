@@ -307,6 +307,14 @@ export async function main() {
         continue;
       }
       const content = await fs.readFile(filePath, "utf8");
+      // Escapes can decode into the token in string and template literals.
+      if (
+        ruleSet.id === "core-topic-grammar" &&
+        !/:topic:/i.test(content) &&
+        !content.includes("\\")
+      ) {
+        continue;
+      }
       using source = (parser.api ??= new API({
         cwd: repoRoot,
         tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
