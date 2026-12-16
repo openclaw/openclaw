@@ -101,7 +101,11 @@ it("matches the private topic peer after a reply uses a topic-qualified address"
   expect(replied?.topicName).toBe("Saved");
   expect(sessionDeliveryOrigin(replied ?? undefined)?.to).toBe(target);
   await recordInboundSessionMeta(
-    { ...scope, createIfMissing: false, ctx: { ...ctx, ThreadLabel: "Renamed", ThreadLabelSource: "explicit" } },
+    {
+      ...scope,
+      createIfMissing: false,
+      ctx: { ...ctx, ThreadLabel: "Renamed", ThreadLabelSource: "explicit" },
+    },
     { keepDeliveryRoute: true },
   );
   expect(loadSessionEntry(scope)).toMatchObject({

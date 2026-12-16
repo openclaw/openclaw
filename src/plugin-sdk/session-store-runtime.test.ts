@@ -343,11 +343,19 @@ describe("session-store-runtime", () => {
         },
       }),
     });
-    const threadTitleFor = { channel: "telegram", accountId: "default", to: "telegram:456", threadId: "77" };
+    const threadTitleFor = {
+      channel: "telegram",
+      accountId: "default",
+      to: "telegram:456",
+      threadId: "77",
+    };
     const scope = { sessionKey, storePath, threadTitleFor };
     expect((await getSessionEntryAsync(scope))?.topicName).toBe("Saved");
     for (const other of [{ accountId: "work" }, { to: "telegram:457" }, { threadId: "78" }]) {
-      const entry = await getSessionEntryAsync({ ...scope, threadTitleFor: { ...threadTitleFor, ...other } });
+      const entry = await getSessionEntryAsync({
+        ...scope,
+        threadTitleFor: { ...threadTitleFor, ...other },
+      });
       expect(entry?.sessionId).toBe("outbound-topic");
       expect(entry?.topicName).toBeUndefined();
       expect(entry?.displayName).toBeUndefined();

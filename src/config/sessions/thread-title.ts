@@ -6,7 +6,10 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import type { SessionEntry } from "./types.js";
 
-export function directThreadTitleRef(route: DeliveryContext | undefined, nativeDirectUserId?: string) {
+export function directThreadTitleRef(
+  route: DeliveryContext | undefined,
+  nativeDirectUserId?: string,
+) {
   if (route?.threadId == null) {
     return undefined;
   }
