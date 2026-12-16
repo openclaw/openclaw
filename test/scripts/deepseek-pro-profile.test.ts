@@ -129,14 +129,15 @@ async function verifySelection(provider: ProviderPlugin, model: ProviderRuntimeM
       supported: true,
       ...(explicit === undefined ? { requestedProfileDefault: true } : {}),
     });
-    const initial = resolveInitialThinkLevel({
+    const run = {
       provider: provider.id,
       modelId,
       model,
       agentRuntime: "openclaw",
       preparedModelProfile,
-      requested: explicit,
-    });
+    };
+    expect(resolveInitialThinkLevel({ ...run, requested: explicit })).toBe(explicit ?? "medium");
+    const initial = resolveInitialThinkLevel({ ...run, requested: selection.level });
     expect(initial).toBe(level);
     const thinkingLevel = mapThinkingLevelForProvider(initial, model);
     const wrapped = expectDefined(
