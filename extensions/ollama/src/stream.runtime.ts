@@ -453,7 +453,7 @@ function createRawOllamaStreamFn(
           ? { availableToolNames }
           : {};
         const ollamaMessages = convertToOllamaMessages(
-          transformMessages(context.messages, model),
+          transformMessages(context.messages, model, { preserveUnsignedThinkingForApi: "ollama" }),
           context.systemPrompt,
           toolCallNameOptions,
         );
