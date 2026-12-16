@@ -317,8 +317,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     return true;
   };
 
-  const resetReplySegment = () => {
-    nativeReplies.start(undefined);
+  const resetReplySegment = (preserveNativeReplies = false) => {
+    if (preserveNativeReplies) {
+      nativeReplies.startSegment(true);
+    } else {
+      nativeReplies.start(undefined);
+    }
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
     preserveFrom = segmentStart;
@@ -425,7 +429,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
-      resetReplySegment();
+      resetReplySegment(stopHook === "boundary");
     }
 
     const result = parseClaudeCliJsonlResult({ backend, providerId, parsed, sessionId, usage });
@@ -482,6 +486,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preToolText = undefined;
       const finalMessageText = result.text || finalStreamedMessageText();
       const completedInterim = interim && completedText;
+      const visibleInterim =
+        interim &&
+        prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply.disposition ===
+          "visible";
+      if (visibleInterim && !stoppedTurn) {
+        nativeReplies.acceptHeldAnswer();
+      }
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
@@ -498,11 +509,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (textParts.length > 1 || output?.textParts || interim) {
           settled.textParts = textParts;
           const answers = output?.answerTextParts ?? [];
-          if (
-            completedInterim &&
-            prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply
-              .disposition === "visible"
-          ) {
+          if (completedInterim && visibleInterim) {
             settled.answerTextParts = [...answers, partIndex];
           } else if (answers.length) {
             settled.answerTextParts = answers;

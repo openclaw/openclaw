@@ -116,7 +116,10 @@ it("saves missing narration outside model context and gives transcript hooks eac
   const expectedDraft = { content: [{ text: "Reading the file." }] };
   const expectedFinal = { content: [{ text: "Two colors." }] };
   expect(await transcriptMessages(target)).toMatchObject([
-    expectedDraft,
+    {
+      ...expectedDraft,
+      openclawStreamFallback: { source: "segment", replacementText: "Reading the file." },
+    },
     {
       ...expectedDraft,
       endTurn: false,

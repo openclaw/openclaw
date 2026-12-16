@@ -261,6 +261,7 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
+  heldAnswer?: true;
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   /** The switch view this run's reseed was served; the final reply records it. */
@@ -322,6 +323,7 @@ export async function persistCliAssistantTranscript(params: {
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
+              heldAnswer: reply.heldAnswer,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -353,6 +355,8 @@ export async function persistCliAssistantTranscript(params: {
         : cliAssistantItemId(runParams.runId);
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
+  const commentary =
+    !usageOnly && params.interim && !params.heldAnswer && params.stopReason === "stop";
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
@@ -380,11 +384,15 @@ export async function persistCliAssistantTranscript(params: {
           }),
           prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
         });
-        if (message && narration) {
+        if (message && (narration || commentary)) {
           const replacementText = extractAssistantTranscriptSourceText(message);
           const fallback =
-            replacementText && replacementText !== params.text
-              ? { source: "segment", itemId: idempotencyKey, replacementText }
+            commentary || (replacementText && replacementText !== params.text)
+              ? {
+                  source: "segment",
+                  itemId: idempotencyKey,
+                  ...(replacementText !== undefined && { replacementText }),
+                }
               : undefined;
           message = Object.assign(
             {},
@@ -423,12 +431,12 @@ export async function persistCliAssistantTranscript(params: {
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
         }),
-        ...(!usageOnly && (params.yielded || params.interim) && params.stopReason === "stop"
+        ...(!usageOnly && params.yielded && params.stopReason === "stop"
           ? {
               openclawStreamFallback: {
                 replacementText: params.text,
                 source: "segment",
-                itemId: params.interim ? idempotencyKey : runParams.runId,
+                itemId: runParams.runId,
               },
             }
           : {}),

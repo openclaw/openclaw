@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CliStreamingDelta } from "./cli-output-contracts.js";
+import type { CliNativeReply, CliStreamingDelta } from "./cli-output-contracts.js";
 import {
   claudeBlockStart,
   claudeBlockStop,
@@ -49,6 +49,48 @@ function run(...frames: unknown[]) {
 }
 
 describe("Claude CLI Stop hook outcomes", () => {
+  it("keeps repeated multi-block held answers distinct from pre-tool notes after a warning", () => {
+    const replies = new Map<string, CliNativeReply>();
+    const completed: string[] = [];
+    const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.set(reply.externalId, reply),
+      onCompletedReply: (text) => completed.push(text),
+      onCommentaryText: () => {},
+    });
+    for (const id of ["first", "repeat"]) {
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "native" },
+          claudeStreamEvent({ type: "message_start", message: { id } }),
+          ...textBlock(id, "Ready now.", `${id}-note`, 0),
+          claudeBlockStart(
+            { type: "server_tool_use", id: `${id}-tool`, name: "web_search", input: {} },
+            1,
+          ),
+          claudeBlockStop(1),
+          ...textBlock(id, "Ready ", `${id}-answer-start`, 2),
+          ...textBlock(id, "now.", `${id}-answer-end`, 3),
+          ...end("end_turn"),
+          notification,
+          { ...result("Ready now."), openclaw_interim_result: true },
+          "",
+        ),
+      );
+    }
+    parser.finish();
+    expect(completed).toEqual(["Ready now."]);
+    expect(
+      [...replies.values()].map(({ externalId, heldAnswer }) => [externalId, heldAnswer === true]),
+    ).toEqual([
+      ["first-note", false],
+      ["first-answer-start", true],
+      ["first-answer-end", true],
+      ["repeat-note", false],
+      ["repeat-answer-start", true],
+      ["repeat-answer-end", true],
+    ]);
+  });
+
   it.each([
     ["before the result", [result("Fixture draft.")]],
     ["when stopped before the result", []],

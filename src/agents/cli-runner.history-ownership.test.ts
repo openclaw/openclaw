@@ -263,6 +263,7 @@ it.each([
     const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
     expect(history).toHaveLength(2);
     for (const [i, text] of texts.entries()) {
+      expect(history[i]).not.toHaveProperty("openclawStreamFallback");
       expect(history[i]).toMatchObject({
         content: [{ type: "text", text }],
         __openclaw: {
