@@ -284,6 +284,13 @@
   line-height: 1.25;
 }
 
+.chat-queue__states {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
 .chat-queue__state {
   color: var(--muted);
   font-size: 10px;

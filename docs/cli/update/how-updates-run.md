@@ -38,6 +38,10 @@ skipped so an older compatible commit can still be selected. Local rebases and
 reference build inputs can change the manifest; their resulting Node requirements
 are checked before installation and building.
 
+When Bun runs a Git update, the updater selects a compatible Node for pnpm and
+build scripts. If the first Node on the updater's `PATH` is incompatible, it
+checks later entries and system installations. This leaves the Gateway on Bun.
+
 Git `--dry-run` reports the selected target's Node requirement when its manifest
 is available locally, or explains why compatibility could not be checked. It does
 not fetch missing objects or predict the result of local rebases and build-tested
@@ -120,7 +124,9 @@ A package install's managed service that still starts the old package is staged
 onto the release launcher without starting or restarting the Gateway. Linux reloads
 systemd's unit metadata without restarting the unit; macOS reloads the staged plist
 on the next OpenClaw restart or login; Windows runs the updated task script on its
-next start. If staging fails, update history records the service-definition refresh
+next start. On Linux, if the main user unit has a description or directives OpenClaw does
+not manage, staging changes only `ExecStart` and keeps every other setting; the update
+warning lists them, including any directive it does not recognize. If staging fails, update history records the service-definition refresh
 as owed. A package service that keeps the old package's `openclaw.mjs` (a system-level
 unit, or one that was not staged) starts the release launcher through the package's
 `.openclaw-launcher` marker. The Gateway, `openclaw gateway status` and Doctor treat it
@@ -961,6 +967,10 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+Plugin convergence also runs each updated plugin's settings migration. A plugin
+whose migration fails keeps its settings and gets a warning; run
+`openclaw doctor --fix` to retry.
+
 When plugin convergence newly installs a plugin that the config activates but
 whose required settings are missing, it records the plugin disabled, as
 `openclaw plugins install` does, so the restarted Gateway still accepts the
@@ -1634,7 +1644,9 @@ the new release stays pending and the next Gateway run selects it. A service tha
 source checkout (the first update to releases) gets a definition that starts the launcher, written
 without starting or restarting the Gateway, so its next start selects the release too. Only if that
 write fails does the update record an owed `service-definition` step. The trial ends once the
-Gateway on the new release is ready.
+Gateway on the new release is ready. If an update is killed while it prepares a release, its
+`.staging-*` directory stays under `releases/`. On an install that already runs from a release, the
+first Gateway start after 24 hours removes it.
 
 The launcher knows only its own state directory. A Gateway run for another profile started
 through the same `openclaw` on PATH (`openclaw --profile work gateway`) also counts as a start of
@@ -1863,6 +1875,15 @@ attempt tries to remove only its own staging prefix; leftover cleanup does not
 reclaim these stages. If an interrupted update leaves one behind, confirm that
 no updater is still using it before removing that exact directory. This separation
 does not make simultaneous package swaps safe.
+
+When the updater builds a separate release, it runs an interrupted npm download
+once more. If npm stops with `ECONNRESET`, `EIDLETIMEOUT` or `read ETIMEDOUT`, the
+updater clears the partial install and runs the same npm command for the same
+version, within the original update deadline. npm reuses the downloads it already
+finished. Other npm failures, such as a missing package or a failed integrity check,
+are not repeated. This covers the OpenClaw package from the npm registry and the
+dependencies npm installs, not a package given by URL or dependencies installed by
+Bun. The current version keeps running throughout.
 
 ### Replacing the package directory
 
