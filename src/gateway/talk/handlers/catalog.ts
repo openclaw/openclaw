@@ -198,6 +198,7 @@ function watchDictationProfiles(
               profileId,
               profile.provider,
               profile.type,
+              profile.type === "oauth" ? profile.authFlow : undefined,
               resolveAuthProfileEligibility({
                 cfg: config,
                 now,
@@ -302,7 +303,6 @@ function readTalkCatalog(
     lifetime?.addEventListener("abort", () => ownedEntries.clear(), { once: true });
   }
   const key = JSON.stringify([agentId, params.provider?.trim(), params.model?.trim()]);
-  // Keep warm results across unrelated saves, never across dictation routes.
   let entry = entries.get(key);
   const owners = entry?.ownerConfig === config ? entry.owners : dictationOwners(config, agentId);
   const route = [
@@ -322,7 +322,6 @@ function readTalkCatalog(
     entry.profileChange?.()
   ) {
     if (entry?.pending) {
-      // Keep the admission slot until every hook settles, even past the deadline.
       entry.superseded = true;
       entry.snapshot = undefined;
       return entry;

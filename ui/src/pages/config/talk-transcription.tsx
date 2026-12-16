@@ -94,7 +94,6 @@ function canonicalChoice(
   if (!normalized || normalized === MEDIA_UNDERSTANDING) {
     return id;
   }
-  // Only the saved Talk route has been resolved by the Gateway. A draft may differ.
   if (id === committed && catalog?.source === "talk" && catalog.activeProvider) {
     const active = providers?.find((item) => item.id === catalog.activeProvider);
     if (active?.aliases?.some((alias) => alias.trim().toLowerCase() === normalized)) {
@@ -121,7 +120,6 @@ function transcriptionOptions(
   const media = catalog?.source === MEDIA_UNDERSTANDING;
   const providers = media ? catalog.streamingProviders : catalog?.providers;
   const selected = canonicalChoice(catalog, saved, committed);
-  // The catalog describes the saved route, not edits in the voice notes form.
   const voiceNotesDescription =
     !media || catalog.ready === undefined
       ? t("talkPage.transcription.voiceNotesHint")
@@ -257,7 +255,6 @@ function TalkProviderPicker(props: {
   );
   const selected = () => options()[0]!;
   const changeProvider = (next: string) => {
-    // Confirming a displayed alias must preserve its provider-specific config.
     if (next && next === selected().value) {
       return;
     }

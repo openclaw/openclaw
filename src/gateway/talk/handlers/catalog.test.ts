@@ -313,7 +313,6 @@ describe("talk.catalog handler", () => {
       await check(false);
       config = { ...config, auth: undefined };
       await check(true);
-      // An order-only change excludes then restores the saved profile without rotating a key.
       keySelected = false;
       revision.mockReturnValue(3);
       await check(false);

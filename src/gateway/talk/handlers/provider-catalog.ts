@@ -106,8 +106,6 @@ export async function buildTalkTranscriptionCatalog(
         rawConfigWithModel;
       if (!configured) {
         try {
-          // The picker lists explicit choices, including providers with a saved key
-          // that are intentionally excluded from automatic discovery.
           const choice = { cfg: config, providerConfig, selectedExplicitly: true };
           configured = await (provider.isConfiguredAsync?.(choice) ??
             provider.isConfigured?.({ cfg: config, providerConfig }) ??
@@ -130,7 +128,6 @@ export async function buildTalkTranscriptionCatalog(
       ) {
         entry.local = provider.local;
       }
-      // Preserve the exact config entry used to evaluate this choice.
       if (
         provider.id === streamingProviderId &&
         streamingConfig.provider &&
@@ -146,7 +143,6 @@ export async function buildTalkTranscriptionCatalog(
         entry.selectionId = streamingConfig.provider;
       }
       if (provider.apiKeyRequired === true) {
-        // apiKeyRequired is an actionable signal for the chat mic, not a capability.
         entry.authRoute = "api-key";
       }
       if (provider.models?.length) {
