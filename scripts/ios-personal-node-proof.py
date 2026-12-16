@@ -141,19 +141,20 @@ def stop_preparation_observer(observer, log):
     except Exception as error:
         preparation_observer_status(log, "unavailable", stage="pipe", errorType=type(error).__name__)
     try:
-        if observer.returncode is None:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if observer.poll() is None:
+                try:
+                    os.killpg(observer.pid, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError as error:
+                    preparation_observer_status(log, "unavailable", stage="signal", errorType=type(error).__name__)
             try:
-                os.killpg(observer.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        try:
-            observer.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(observer.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            observer.wait()
+                observer.wait(timeout=2)
+                break
+            except subprocess.TimeoutExpired:
+                if sig == signal.SIGKILL:
+                    raise
         preparation_observer_status(log, "stopped", exitCode=observer.returncode)
     except Exception as error:
         preparation_observer_status(log, "unavailable", stage="stop", errorType=type(error).__name__)
@@ -246,10 +247,19 @@ def observe_preparation(directory):
         compiler_path = str(Path(__file__).resolve().parent / "lib/vitest-worker-compiler.mts")
         record({"event": "start", "pid": root_pid, "intervalSeconds": 10,
                 "stackAtSeconds": [240, 280], "stackDurationSeconds": 1})
-        while time.monotonic() - started < 300:
-            if select.select([sys.stdin], [], [], 0)[0]:
+        delay = 0
+        while (remaining := 300 - (time.monotonic() - started)) > 0:
+            if select.select([sys.stdin], [], [], min(delay, remaining))[0] or time.monotonic() - started >= 300:
                 break
-            rows = preparation_processes(root_pid)
+            delay = 10
+            try:
+                rows = preparation_processes(root_pid)
+            except subprocess.TimeoutExpired as error:
+                record({"event": "unavailable", "stage": "processes", "errorType": type(error).__name__,
+                        "elapsedSeconds": round(time.monotonic() - started, 3)})
+                if root_identity is None:
+                    break
+                continue
             root = next((row for row in rows if row["pid"] == root_pid), None)
             if root is None:
                 break
@@ -310,9 +320,6 @@ def observe_preparation(directory):
                 except Exception as error:
                     result["errorType"] = type(error).__name__
                 record(result)
-            remaining = 300 - (time.monotonic() - started)
-            if remaining <= 0 or select.select([sys.stdin], [], [], min(10, remaining))[0]:
-                break
         record({"event": "stop", "elapsedSeconds": round(time.monotonic() - started, 3)})
     except Exception as error:
         record({"event": "unavailable", "errorType": type(error).__name__})

@@ -416,6 +416,8 @@ describe.skipIf(process.platform === "win32")("preparation diagnostic ownership"
     "kill",
     "observer-unavailable",
     "observer-exit",
+    "group-denied",
+    "kill-denied",
     "spawn-failed",
   ])("preserves the preparation outcome and cleanup: %s", (mode) => {
     const result = spawnSync(
@@ -455,6 +457,8 @@ class Child:
     def wait(self, timeout=None):
         events.append(["observer-wait" if self.observer else "primary-wait", timeout])
         if self.observer:
+            if mode == "group-denied" or (mode == "kill-denied" and ["observer-signal", 9] in events):
+                self.returncode = 0
             if self.returncode is None: raise proof.subprocess.TimeoutExpired("observer", timeout)
         elif self.returncode is None:
             if mode in ("timeout", "kill"):
@@ -471,7 +475,9 @@ class Child:
 def killpg(pid, sig):
     assert pid == 100
     events.append(["observer-signal", int(sig)])
-    if mode != "kill" or sig == signal.SIGKILL: observer.returncode = -int(sig)
+    if mode == "group-denied" or (mode == "kill-denied" and sig == signal.SIGKILL):
+        raise PermissionError("PRIVATE_SENTINEL")
+    if mode not in ("kill", "kill-denied") or sig == signal.SIGKILL: observer.returncode = -int(sig)
 proof.subprocess.Popen = Child
 proof.os.killpg = killpg
 environment = {"PRIVATE_SENTINEL": "credential-value", "NODE_OPTIONS": "--max-old-space-size=4096",
@@ -555,7 +561,10 @@ with tempfile.TemporaryDirectory() as scratch:
       const observedWaits = observed.events
         .filter((entry) => entry[0] === "observer-wait")
         .map((entry) => entry[1]);
-      expect(observedWaits).toEqual(mode === "kill" ? [2, null] : [2]);
+      if (mode === "group-denied" || mode === "kill-denied") {
+        expect(observed.log).toContain('"status": "stopped", "exitCode": 0');
+      }
+      expect(observedWaits).toEqual(["kill", "kill-denied"].includes(mode) ? [2, 2] : [2]);
     }
     if (mode === "timeout" || mode === "kill") {
       expect(observed.events.findIndex((entry) => entry[0] === "primary-terminate")).toBeLessThan(
@@ -579,6 +588,8 @@ with tempfile.TemporaryDirectory() as scratch:
     "bad-version",
     "oversize",
     "sample-timeout",
+    "snapshot-timeout",
+    "root-replaced-after-timeout",
     "identity-transient",
     "reparented",
   ])("bounds and sanitizes owned-process observations: %s", (mode) => {
@@ -618,12 +629,16 @@ with tempfile.TemporaryDirectory() as scratch:
         assert kwargs["timeout"] <= 3
         output = ""
         if args[:2] == ["/bin/ps", "-axo"]:
+            if mode in ("snapshot-timeout", "root-replaced-after-timeout") and clock == 90:
+                raise subprocess.TimeoutExpired(args, 2, output="PRIVATE_SENTINEL")
             if mode == "ps-unavailable":
                 raise subprocess.CalledProcessError(1, args, output="PRIVATE_SENTINEL", stderr="PRIVATE_SENTINEL")
             output = "303 999\n" if mode == "ended" and clock >= 230 else "101 9000\n202 101\n303 999\n" + ("404 202\n" if mode == "reparented" else "")
         elif args[0] == "/bin/ps" and args[-1] == "pid=,ppid=,lstart=,stat=,pcpu=,rss=,comm=":
             output = "101 9000 Tue Dec 15 23:00:00 2026 S 1.0 1200 /tool/node\n" + "202 101 Tue Dec 15 23:00:01 2026 R 45.0 1800 /tool/node\n" + "303 999 Tue Dec 15 23:00:02 2026 S 1.0 10 PRIVATE_SENTINEL\n404 202 Tue Dec 15 23:00:03 2026 S 1.0 10 /tool/node\n"
             if mode == "reparented": output = output.replace("202 101", "202 999")
+            if mode == "root-replaced-after-timeout" and clock > 90:
+                output = output.replace("23:00:00", "23:01:40")
         elif args[0] == "/bin/ps" and args[-1] == "args=":
             assert args[2] in ("101", "202")
             output = str(pathlib.Path(sys.argv[1]).resolve().parent / "lib/vitest-worker-compiler.mts") + " --PRIVATE_SENTINEL"
@@ -692,6 +707,11 @@ with tempfile.TemporaryDirectory() as scratch:
       expect(signature()).toBe(before);
     }
     expect(observed.elapsed).toBeLessThanOrEqual(300);
+    if (mode === "snapshot-timeout" || mode === "root-replaced-after-timeout") {
+      expect(observed.events).toContain("unavailable");
+      expect(observed.events.at(-1)).toBe("stop");
+      expect(observed.elapsed).toBe(mode === "snapshot-timeout" ? 300 : 100);
+    }
     if (mode === "ps-unavailable") {
       expect(observed.events).toContain("unavailable");
       expect(observed.sampleTimes).toEqual([]);
@@ -712,7 +732,9 @@ with tempfile.TemporaryDirectory() as scratch:
         expect(observed.nodeHashes).toEqual([observed.expectedHash]);
       }
       expect(observed.sampleTimes).toEqual(
-        ["eof", "ended", "bad-version", "reparented"].includes(mode) ? [] : [240, 280],
+        ["eof", "ended", "bad-version", "reparented", "root-replaced-after-timeout"].includes(mode)
+          ? []
+          : [240, 280],
       );
       if (mode === "oversize") {
         expect(observed.stacks.map((sample) => [sample.truncated, sample.bytes])).toEqual([
