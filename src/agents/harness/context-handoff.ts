@@ -424,10 +424,16 @@ function selectHandoff<T>(input: {
     ) + String(total).length;
   const fits = (ids: readonly string[]) => widest(ids) <= input.maxBytes;
   const fitsPointer = total > 0 && fits([]);
-  const candidates = replay?.lookupIds ?? allIds.slice(-MAX_POINTER_IDS);
+  const outside =
+    replay?.lookupIds?.filter((id) => !allIds.includes(id)).slice(available - total) ?? [];
+  const candidates = [...outside, ...allIds.slice(-MAX_POINTER_IDS)].slice(-MAX_POINTER_IDS);
   const idLimit = fitsPointer && fits(candidates) ? MAX_POINTER_IDS : 0;
   const pointerIds = idLimit ? candidates : [];
-  const reservedBytes = Math.max(widest(pointerIds), replay?.reservedBytes ?? 0);
+  const originalReserve = replay?.reservedBytes ?? 0;
+  const reservedBytes = Math.max(
+    widest(pointerIds),
+    originalReserve <= input.maxBytes ? originalReserve : 0,
+  );
   let bytes = fitsPointer ? input.maxBytes - reservedBytes : -1;
   const take = (item: HandoffItem<T>) => {
     if (item.bytes > bytes) {
@@ -473,7 +479,7 @@ function selectHandoff<T>(input: {
   const omitted = total - included;
   const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
   const lookupIds =
-    pointer.historyTool && idLimit ? (replay?.lookupIds ?? omittedIds.slice(-idLimit)) : [];
+    pointer.historyTool && idLimit ? [...outside, ...omittedIds].slice(-idLimit) : [];
   return {
     values,
     omitted,

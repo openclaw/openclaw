@@ -370,6 +370,43 @@ it("keeps the preceding exchange when a mixed fallback uses the last four slots"
   expect(JSON.stringify(viewOf(reloaded, B)?.messages[0])).toContain("[OpenClaw context handoff]");
 });
 
+it.each([
+  [20000, 32000, 1],
+  [32000, 20000, 3],
+])("lists only omitted lookup IDs when the cap changes from %i to %i", (before, after, omitted) => {
+  const entryId = (message: AgentMessage) => `id-${Reflect.get(message, "timestamp")}`;
+  const history = [
+    userTurn("goal"),
+    reply(A, "x".repeat(50000)),
+    ...exchange(A, 1, 25000),
+    ...exchange(A, 2, 20),
+  ];
+  const view = (messages: AgentMessage[], maxBytes: number) =>
+    selectView({
+      messages,
+      pendingStart: messages.length,
+      route: B,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      entryId,
+      maxBytes,
+      pointer: () => ({ sessionKey: "s", historyTool: true }),
+    });
+  const first = view(history, before)!;
+  const reloaded = projectWindow(
+    [...history, userTurn("switch"), withContextHandoff(reply(B, "answer"), first.record!)],
+    7,
+  );
+  const replay = view(reloaded, after)!;
+  expect(replay.omitted).toBe(omitted);
+  expect(JSON.stringify(replay.messages[0])).toContain(
+    `Newest omitted messageIds: ${history
+      .slice(1, 1 + omitted)
+      .map(entryId)
+      .join(", ")}.`,
+  );
+});
+
 it("keeps the packing allowance when fewer lookup IDs are rendered than reserved", () => {
   const entryId = (message: AgentMessage) =>
     String(Reflect.get(message, "timestamp")).padStart(36, "0");
