@@ -37,6 +37,7 @@ import {
 import { log } from "../logger.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
 import {
+  composeSessionPermissionNotice,
   createToolResultPromptProjectionState,
   type ToolResultPromptProjectionState,
 } from "../session-prompt-state.js";
@@ -95,6 +96,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   sessionAgentId: string;
   runtimeModel?: string;
   systemPromptText: string;
+  permissionNotice?: string;
   runAbortSignal?: AbortSignal;
   getPluginToolRoutes?: () => ReadonlyMap<string, PluginHookToolRoute> | undefined;
   workspaceMemoryPath?: string;
@@ -330,7 +332,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         });
   };
   input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
-  const composedSystemPrompt = compose(systemPromptText);
+  const composedSystemPrompt = composeSessionPermissionNotice(
+    compose(systemPromptText),
+    preserveExactPrompt ? undefined : input.permissionNotice,
+  );
   if (composedSystemPrompt !== systemPromptText) {
     setSystemPrompt(composedSystemPrompt);
   }

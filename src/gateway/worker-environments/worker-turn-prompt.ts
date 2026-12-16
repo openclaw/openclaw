@@ -234,6 +234,7 @@ export async function prepareWorkerTurnPrompt(params: {
     sessionAgentId: agentId,
     runtimeModel: `${model.provider}/${model.id}`,
     systemPromptText,
+    permissionNotice: prompt.permissionNotice,
     runAbortSignal: turn.abortSignal,
     projectMemoryBudget: prompt.projectMemoryBudget,
     hasBaselineTools: () => projection.tools.length > 0,
@@ -302,6 +303,7 @@ export async function prepareWorkerTurnPrompt(params: {
     });
     params.history = retirePromptUpdates(params.history, pinned.restart);
     systemPromptText = pinned.systemPrompt;
+    prompt.recordPublishedSystemPrompt?.(systemPromptText);
     commitSystemPrompt = async (manager, write) => {
       pinned.commit();
       await persistSessionSystemPrompt(state, (customType, data) =>

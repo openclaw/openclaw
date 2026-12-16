@@ -829,6 +829,7 @@ describe("buildAttemptSystemPrompt", () => {
           diagnosticTrace: { traceId: "11111111111111111111111111111111" },
           isRawModelRun: false,
           systemPromptText: systemPrompt,
+          permissionNotice: fixture.prepared.permissionNotice,
           hasBaselineTools: () => true,
           applyPromptBuildToolsAllow: (names) => {
             effectiveTools = fixture.effectiveTools.filter(
@@ -847,6 +848,9 @@ describe("buildAttemptSystemPrompt", () => {
             systemPrompt = value;
           },
         });
+        expect(systemPrompt).toContain(
+          `permission mode is ${permissionMode ?? "configured defaults"}`,
+        );
         return {
           fixture,
           effectiveTools,
