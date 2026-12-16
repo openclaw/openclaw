@@ -136,6 +136,46 @@ describe("elevenlabs speech provider", () => {
     expect(result).toMatchObject({ fileExtension: ".opus", voiceCompatible: true });
   });
 
+  it("uses the generated speed across delivery modes unless overridden", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+      return {
+        ...actual,
+        ELEVENLABS_SPEECH_DEFAULTS: { ...actual.ELEVENLABS_SPEECH_DEFAULTS, speed: 1.1 },
+      };
+    });
+    try {
+      const factory = await import("./speech-provider-factory.js");
+      const profiled = factory.buildElevenLabsSpeechProvider({ formatErrorMessage });
+      const providerConfig = { ...request.providerConfig, voiceSettings: { speed: 0.9 } };
+      const providerOverrides = { voiceSettings: { speed: 0.8 } };
+      for (const [method, target, settings, expected] of [
+        ["synthesize", "audio-file", {}, 1.1],
+        ["synthesize", "voice-note", {}, 1.1],
+        ["streamSynthesize", "audio-file", {}, 1.1],
+        ["synthesizeTelephony", "telephony", {}, 1.1],
+        ["synthesize", "audio-file", { providerConfig }, 0.9],
+        ["streamSynthesize", "audio-file", { providerConfig, providerOverrides }, 0.8],
+      ] as const) {
+        fetchMock.mockClear();
+        mockResponse(new Response(new Uint8Array([1, 2, 3])));
+        const synthesize = expectDefined(profiled[method], method);
+        const result = await synthesize({ ...request, target, ...settings });
+        if ("release" in result) {
+          await result.release?.();
+        }
+        expect(sentRequest().body, `${method} ${target}`).toHaveProperty(
+          "voice_settings.speed",
+          expected,
+        );
+      }
+    } finally {
+      vi.doUnmock("./model-profiles/speech.generated.js");
+      vi.resetModules();
+    }
+  });
+
   it("keeps general speech playable when a raw output format is saved", async () => {
     const config = provider.resolveConfig?.({
       cfg: {},

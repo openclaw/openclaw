@@ -519,7 +519,9 @@ extension OpenClawChatView {
                         self.messageListRows(transcript: transcript)
                             .environment(\.openClawToolRepeats, transcript.repeats)
                         if self.showsComposer {
-                            ChatSubagentWaitRow(viewModel: self.viewModel, sheet: self.$activitySheet)
+                            ChatSubagentWaitRow(viewModel: self.viewModel) {
+                                self.activitySheet = .subagents
+                            }
                         }
                         if self.usesInlineProgressCard { self.progressCard }
                     }

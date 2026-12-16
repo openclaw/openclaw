@@ -125,16 +125,37 @@ suite.define(() => {
     const otherKey = "agent:research:rate-proof";
     const foreignKey = "agent:main:foreign-owner-rate-proof";
     try {
+      let inactiveId: string | undefined;
       for (const [agentId, sessionKey] of [
         ["main", key],
         ["research", otherKey],
       ] as const) {
         await emitter.request("sessions.create", { agentId, key: `agent:${agentId}:main` });
-        await emitter.request("sessions.create", {
+        const { sessionId } = await emitter.request<{ sessionId: string }>("sessions.create", {
           agentId,
           key: sessionKey,
           label: "Initial rate proof",
         });
+        if (sessionKey === otherKey) {
+          inactiveId = sessionId;
+        }
+      }
+      const scopeParent = `agent:main:dashboard:${randomUUID()}`;
+      await emitter.request("sessions.create", { agentId: "main", key: scopeParent });
+      for (const child of ["active", "archived"]) {
+        const childKey = `agent:main:dashboard:${randomUUID()}`;
+        const { sessionId } = await emitter.request<{ sessionId: string }>("sessions.create", {
+          key: childKey,
+          agentId: "main",
+          parentSessionKey: scopeParent,
+        });
+        if (child === "archived") {
+          await emitter.request("sessions.patch", {
+            key: childKey,
+            expectedSessionId: sessionId,
+            archived: true,
+          });
+        }
       }
       for (const sessionKey of [foreignKey, foreignKey + "-second"]) {
         await emitter.request("sessions.create", {
@@ -191,6 +212,57 @@ suite.define(() => {
           .toEqual({
             allOwners: { present: true, acknowledged: true },
           });
+        const rosterReads = () =>
+          lists.filter(({ params }) => params.source === "agent-roster").length;
+        await expect.poll(() => rosterReads()).toBeGreaterThan(0);
+        const start = rosterReads();
+        const activity = await evaluateControlUiContext(
+          page,
+          async ({ sessions }, parent) => {
+            const query = {
+              source: "agent-roster",
+              archivedFilter: "all",
+              rowMode: "sidebar",
+              limit: 300,
+              backgroundOnly: true,
+              excludeDock: true,
+              force: true,
+            } as const;
+            const current = () => sessions.state.result?.sessions.find((row) => row.key === parent);
+            await sessions.refreshList(query);
+            const initial = current();
+            let published = 0;
+            const stop = sessions.subscribe(() => published++);
+            const samples = [];
+            for (let i = 0; i < 5; i++) {
+              await sessions.refreshList(query);
+              const all = sessions
+                .listSnapshot(query)
+                .result?.sessions.find((row) => row.key === parent);
+              samples.push([
+                initial === current(),
+                current()?.childSessions?.length,
+                all?.childSessions?.length,
+              ]);
+            }
+            stop();
+            return { published, samples };
+          },
+          scopeParent,
+        );
+        expect(activity).toEqual({
+          published: 0,
+          samples: Array.from({ length: 5 }, () => [true, 1, 2]),
+        });
+        expect(rosterReads() - start).toBe(6);
+        const badge = sidebar.locator(".sidebar-agent-card__menu-unread");
+        expect(await badge.count()).toBe(0);
+        await emitter.request("sessions.patch", {
+          key: otherKey,
+          expectedSessionId: inactiveId,
+          unread: true,
+        });
+        await badge.first().waitFor();
         await chooseSidebarOwner(page, "owner:" + viewerId);
         await expect
           .poll(() =>
