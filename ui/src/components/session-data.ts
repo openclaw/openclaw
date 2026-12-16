@@ -87,6 +87,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionsLoading = false;
   sessionsStartupPending = false;
   childSessionRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>> = {};
+  /**
+   * Last accepted Involving me child rows per parent. Lineage never writes here,
+   * and rows survive filter flips and failed refreshes until the next accepted
+   * filtered result (including an empty one) replaces them.
+   */
+  involvedChildRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>> = {};
   loadedChildSessionKeys: ReadonlySet<string> = new Set();
   childSessionErrorsByParent: ReadonlyMap<string, string> = new Map();
   loadingChildSessionKeys: ReadonlySet<string> = new Set();
@@ -373,6 +379,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
     this.ownerCounts.dispose();
     this.resetChildSessionState();
+    this.involvedChildRowsByParent = {};
     this.retireFilteredSessions();
     this.sessionsSource = null;
     this.inputs.dismissTransientMenus();
@@ -622,6 +629,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionsStartupPending = false;
     this.sessionResultsByAgent = {};
     this.resetChildSessionState();
+    this.involvedChildRowsByParent = {};
     this.visibleSessionLimits = new Map();
     this.requestSessionDataUpdate();
   }
@@ -712,9 +720,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       await existing.hydration;
       return;
     }
+    // The owner filter resets all child queries when involvingMe flips, so one
+    // query scope per parent follows the sidebar filter.
+    const involvingMe = this.inputs.sidebarSessionOwnerFilter().involvingMe || undefined;
     const scope = {
       ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
       source: "sidebar" as const,
+      ...(involvingMe ? { involvingMe } : {}),
     };
     const query: SidebarChildSessionQuery = {};
     this.childSessionQueries.set(parentKey, query);
@@ -729,6 +741,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         sessions,
         parentKey,
         query,
+        involvingMe,
         retry,
         isCurrent,
         captureChildRead: () => this.lineage.captureChildRead(scope),

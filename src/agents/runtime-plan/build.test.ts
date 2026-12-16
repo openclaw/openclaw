@@ -23,6 +23,7 @@ import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { PreparedModelProfile } from "../model-profile.types.js";
 import * as modelProfiles from "../model-profiles/built-in.js";
+import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { buildAgentRuntimePlan } from "./build.js";
 
 const resolveProviderIdForAuth = vi.hoisted(() => vi.fn((provider: string) => provider));
@@ -178,6 +179,21 @@ describe("AgentRuntimePlan", () => {
       void plan.transport.extraParams;
       expect(plan.modelProfile).toBe(prepared.modelProfile);
       expect(contribution?.stablePrefix).toContain("<persona_latch>");
+      const report = buildSystemPromptReport({
+        source: "run",
+        generatedAt: 0,
+        modelProfile: plan.modelProfile,
+        bootstrapMaxChars: 100,
+        injectedWorkspaceFiles: [],
+        systemPrompt: contribution?.stablePrefix ?? "",
+        skillsPrompt: "",
+        tools: [],
+      });
+      expect(report.modelProfile).toMatchObject({
+        profileId: "openclaw/gpt-5",
+        selectionSource: "class",
+      });
+      expect(JSON.stringify(report)).not.toContain("<persona_latch>");
       expect(resolve).not.toHaveBeenCalled();
     } finally {
       resolve.mockRestore();
