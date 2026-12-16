@@ -1233,7 +1233,7 @@ describe("paged supervised history", () => {
     });
     const projection = project(result, "frozen");
     expect(projection.transcriptMessages).toHaveLength(200);
-    expect(projection.responseItems).toEqual(project(turns, "frozen").responseItems);
+    expect(projection).toEqual(project(turns, "frozen"));
     expect(projection.transcriptMessages.at(-2)).toMatchObject({
       stopReason: "error",
       errorMessage: "no reply",
@@ -1267,7 +1267,8 @@ describe("paged supervised history", () => {
         throughTurnId: frozen.id,
       },
     );
-    expect(project(result, frozen.id).responseItems).toEqual(project([frozen]).responseItems);
+    const entire = turn(frozen.id, [userItem("early", "older"), ...newest]);
+    expect(project(result, frozen.id)).toEqual(project([entire]));
     expect(listItemPage).toHaveBeenCalledOnce();
   });
 
@@ -1477,6 +1478,44 @@ describe("paged supervised history", () => {
     expect(project(thread, failed.id)).toEqual(project([failed]));
   });
 
+  it("anchors a byte-clipped history after an older page and an initial synthetic failure", async () => {
+    const large = "x".repeat(65_536);
+    const turns = [
+      exchange("unread", "earliest"),
+      turn("over", [userItem("over", large)]),
+      turn("failed", [], {
+        status: "failed",
+        completedAt: 1_700_000_000,
+        error: { message: "failed" },
+      }),
+      turn(
+        "refused",
+        [
+          userItem("question", "hello"),
+          historyItem("command", "not visible", { type: "commandExecution" }),
+          historyItem("answer", "no", { phase: "final_answer" }),
+        ],
+        {
+          status: "failed",
+          startedAt: 1_700_000_001,
+          completedAt: 1_700_000_002,
+          error: refusal("Try a different prompt."),
+        },
+      ),
+      ...Array.from({ length: 7 }, (_, i) => turn(String(i), [userItem(String(i), large)])),
+    ];
+    const source = fromTurns(turns);
+    const { thread } = await readCodexSupervisionHistory(source, threadId, "continue");
+    const projection = project(thread, "6");
+    expect(projection).toEqual(project(turns));
+    expect(projection.transcriptMessages.slice(0, 3)).toMatchObject([
+      { timestamp: 1_700_000_000_000, errorMessage: "failed" },
+      { timestamp: 1_700_000_001_000 },
+      { timestamp: 1_700_000_002_002, diagnostics: [{ timestamp: 1_700_000_002_002 }] },
+    ]);
+    expect(source.listItemPage).toHaveBeenCalledTimes(turns.length - 1);
+  });
+
   it("stops at the projected byte budget and keeps the newest messages", async () => {
     const turns = Array.from({ length: 10 }, (_, i) =>
       turn(String(i), [userItem(String(i), "y".repeat(65536))]),
@@ -1484,7 +1523,7 @@ describe("paged supervised history", () => {
     const source = fromTurns(turns);
     const { thread: result } = await readCodexSupervisionHistory(source, threadId, "continue");
     expect(source.listItemPage).toHaveBeenCalledTimes(8);
-    expect(project(result, "9").responseItems).toEqual(project(turns).responseItems);
+    expect(project(result, "9")).toEqual(project(turns));
     expect(result.turns?.map((t) => t.id)).toEqual(turns.slice(2).map((t) => t.id));
   });
 

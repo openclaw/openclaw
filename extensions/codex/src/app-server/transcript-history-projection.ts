@@ -35,13 +35,14 @@ type BoundedCodexThreadHistoryProjection = {
 };
 
 type ProjectedCodexHistoryMessage = {
-  message: AgentMessage;
+  message: Extract<AgentMessage, { role: "user" | "assistant" }>;
+  nativeOffset?: number;
   responseItem: JsonValue;
   messageBytes: number;
 };
 
 function projectCodexHistoryMessage(
-  message: Extract<AgentMessage, { role: "user" | "assistant" }>,
+  message: ProjectedCodexHistoryMessage["message"],
   text: string,
 ): ProjectedCodexHistoryMessage {
   const phase =
@@ -140,7 +141,7 @@ function selectTurnsThroughBoundary(
 // Their payloads are unnecessary, but their positions affect timestamps and fallback IDs.
 const omittedItems = Symbol("omitted history items");
 type HistoryTurn = CodexTurn & {
-  [omittedItems]?: { gaps: number[]; hasAnswer: boolean };
+  [omittedItems]?: { gaps: number[]; hasAnswer: boolean; capped: boolean };
 };
 
 function isTerminalHistoryAnswer(item: CodexThreadItem) {
@@ -187,6 +188,7 @@ function projectCodexThreadHistory(params: {
     itemOffset += omitted?.gaps[0] ?? 0;
     let hasAssistantMessage = omitted?.hasAnswer ?? false;
     for (const [index, item] of turn.items.entries()) {
+      const nativeOffset = itemOffset;
       const itemId = normalizeOptionalString(item.id);
       const identity = `${turn.id}:${itemId ?? itemOffset}`;
       const timestampSeconds =
@@ -248,7 +250,7 @@ function projectCodexThreadHistory(params: {
               identity,
             )
           : attachCodexMirrorIdentity({ role, content: text, timestamp }, identity);
-      projected.push(projectCodexHistoryMessage(message, text));
+      projected.push({ ...projectCodexHistoryMessage(message, text), nativeOffset });
     }
     if (
       !params.partialTurn &&
@@ -294,9 +296,7 @@ function createHistoryTailBudget() {
   };
 }
 
-function selectBoundedCodexHistoryTail(
-  projected: ProjectedCodexHistoryMessage[],
-): ProjectedCodexHistoryMessage[] {
+function selectBoundedCodexHistoryTail(projected: ProjectedCodexHistoryMessage[]) {
   const budget = createHistoryTailBudget();
   let start = projected.length;
   while (start) {
@@ -306,7 +306,7 @@ function selectBoundedCodexHistoryTail(
     }
     start--;
   }
-  return projected.slice(start);
+  return { selected: projected.slice(start), capped: start > 0 || budget.full };
 }
 
 function compactHistoryItem(item: CodexThreadItem): CodexThreadItem | undefined {
@@ -411,9 +411,9 @@ export function createCodexHistoryTailReader(thread: CodexThread) {
       more = Boolean(failure && budget.take(failure) && !budget.full);
     }
     const selected: HistoryTurn = { ...turn, items: items.toReversed() };
-    if (skipped || gaps.some(Boolean)) {
+    if (!more || skipped || gaps.some(Boolean)) {
       gaps.push(skipped);
-      selected[omittedItems] = { gaps: gaps.toReversed(), hasAnswer };
+      selected[omittedItems] = { gaps: gaps.toReversed(), hasAnswer, capped: !more };
     }
     return { selected, userMessageCount, more };
   };
@@ -425,13 +425,31 @@ export function projectBoundedCodexThreadHistory(params: {
   importedAt: number;
   modelProvider?: string | null;
 }): BoundedCodexThreadHistoryProjection {
+  const turns: HistoryTurn[] = selectTurnsThroughBoundary(params.thread, params.throughTurnId);
   const projected = projectCodexThreadHistory({
     thread: params.thread,
-    turns: selectTurnsThroughBoundary(params.thread, params.throughTurnId),
+    turns,
     importedAt: params.importedAt,
     ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
   });
-  const selected = selectBoundedCodexHistoryTail(projected);
+  const { selected, capped } = selectBoundedCodexHistoryTail(projected);
+  // Page cursors don't expose an absolute position. When a budget binds,
+  // both readers count from the first retained native item. Synthetic errors
+  // use the turn timestamp directly and do not contribute an item offset.
+  if (capped || turns[0]?.[omittedItems]?.capped) {
+    const origin = selected.find((row) => row.nativeOffset !== undefined)?.nativeOffset ?? 0;
+    for (const { message, nativeOffset } of selected) {
+      if (nativeOffset === undefined) {
+        continue;
+      }
+      message.timestamp -= origin;
+      if (message.role === "assistant") {
+        for (const diagnostic of message.diagnostics ?? []) {
+          diagnostic.timestamp = message.timestamp;
+        }
+      }
+    }
+  }
   return {
     responseItems: selected
       .filter(
@@ -485,5 +503,5 @@ export function projectBoundedCodexVisibleSessionHistory(
     }
     projected.push(projectCodexHistoryMessage(message, text));
   }
-  return selectBoundedCodexHistoryTail(projected).map(({ responseItem }) => responseItem);
+  return selectBoundedCodexHistoryTail(projected).selected.map(({ responseItem }) => responseItem);
 }
