@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { requireGit } from "../agents/worktrees/git.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
-  CarryCheckoutRefusedError,
+  CarryWorkRefusedError,
   importCarriedWork,
   listCarryCheckouts,
 } from "./session-workspace-carry.js";
@@ -34,9 +34,9 @@ it("refuses an unrelated branch even when its clone has the project tip", async 
         assertCurrent() {},
       });
     const unrelated = carry("checkout");
-    await expect(unrelated).rejects.toBeInstanceOf(CarryCheckoutRefusedError);
+    await expect(unrelated).rejects.toBeInstanceOf(CarryWorkRefusedError);
     await expect(unrelated).rejects.toThrow("shares no history");
-    await expect(carry("../project")).rejects.toBeInstanceOf(CarryCheckoutRefusedError);
+    await expect(carry("../project")).rejects.toBeInstanceOf(CarryWorkRefusedError);
     expect(await requireGit(project, ["for-each-ref", "--format=%(refname)", refName])).toBe("");
   });
 });
@@ -89,7 +89,7 @@ it.each(routes)(
           refName: "refs/openclaw/carry/review",
           assertCurrent() {},
         });
-        await expect(refused).rejects.toBeInstanceOf(CarryCheckoutRefusedError);
+        await expect(refused).rejects.toBeInstanceOf(CarryWorkRefusedError);
         await expect(refused).rejects.toThrow("outside this conversation's workspace");
         await expect(
           requireGit(project, ["cat-file", "-e", `${secret}^{commit}`]),

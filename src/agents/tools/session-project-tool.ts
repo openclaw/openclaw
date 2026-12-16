@@ -202,6 +202,9 @@ export function createSessionProjectTool(
             if (workError.reason === "project-unavailable") {
               return "This conversation didn’t move because that project isn’t available. Choose another project, or ask whoever manages this one to make it available.";
             }
+            if (workError.reason === "carry-destination") {
+              return "This conversation didn’t move. The destination project has no branch to compare your edits against. Ask whoever manages that project to create a branch at its checked-out commit before asking to move again.";
+            }
             if (workError.reason === "carry-checkout") {
               return "This conversation didn’t move. Name a valid clone of this project in this chat’s workspace, or ask to move without carrying edits if you don’t want to bring them.";
             }

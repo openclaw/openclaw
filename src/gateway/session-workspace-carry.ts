@@ -11,8 +11,15 @@ export type CarrySource =
   | { kind: "sandbox"; sandbox: SandboxContext }
   | { kind: "host"; workspaceDir: string };
 
-// The checkout validator refused a known input before transferring any work.
-export class CarryCheckoutRefusedError extends Error {}
+// An explicit carry validation refusal before transferring any work.
+export class CarryWorkRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "carry-checkout" | "carry-destination" = "carry-checkout",
+  ) {
+    super(message);
+  }
+}
 
 type ImportedWork = {
   refName: string;
@@ -59,7 +66,7 @@ printf '%s\n' "$exclusions" | git bundle create - ${TRANSFER_REF} --stdin
 `;
 
 const notCheckout = (checkout: string) =>
-  new CarryCheckoutRefusedError(
+  new CarryWorkRefusedError(
     `${checkout} is not a Git checkout with a commit in this conversation's workspace; nothing was moved.`,
   );
 const unrelated = (checkout: string) =>
@@ -75,7 +82,7 @@ function checkoutRelativePath(checkout: string): string {
     normalized === ".." ||
     normalized.startsWith("../")
   ) {
-    throw new CarryCheckoutRefusedError(
+    throw new CarryWorkRefusedError(
       `Checkout ${JSON.stringify(checkout)} must be a folder inside this conversation's workspace; nothing was moved.`,
     );
   }
@@ -151,7 +158,7 @@ async function bundleOnHost(
     throw notCheckout(checkout);
   }
   if (!(await ownsGitData(directory, root, guard))) {
-    throw new CarryCheckoutRefusedError(
+    throw new CarryWorkRefusedError(
       `${checkout} keeps Git data outside this conversation's workspace, or too large or unreadable to check; nothing was moved.`,
     );
   }
@@ -211,15 +218,16 @@ export async function importCarriedWork(params: {
   const { projectRoot, refName, signal, source } = params;
   const checkout = checkoutRelativePath(params.checkout);
   const guard = { signal, beforeRun: params.assertCurrent };
-  const bases = (
-    await requireGit(
-      projectRoot,
-      ["for-each-ref", "--count=200", "--format=%(objectname)", "refs/heads", "refs/remotes"],
-      guard,
-    )
-  )
-    .split(/\r?\n/u)
-    .filter((base) => COMMIT_PATTERN.test(base));
+  const branchTips = await requireGit(
+    projectRoot,
+    ["for-each-ref", "--count=200", "--format=%(objectname)", "refs/heads", "refs/remotes"],
+    guard,
+  );
+  // Registration also accepts a detached committed HEAD. Carry requires branch history.
+  if (!branchTips) {
+    throw new CarryWorkRefusedError(unrelated(checkout), "carry-destination");
+  }
+  const bases = branchTips.split(/\r?\n/u).filter((base) => COMMIT_PATTERN.test(base));
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-carry-"));
   try {
     const bundlePath = path.join(temporary, "work.bundle");
@@ -240,7 +248,7 @@ export async function importCarriedWork(params: {
         terminateOnOutputLimit: true,
       });
       if (!(await bundle(history))) {
-        throw new CarryCheckoutRefusedError(unrelated(checkout));
+        throw new CarryWorkRefusedError(unrelated(checkout));
       }
     }
     params.assertCurrent();

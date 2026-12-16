@@ -155,6 +155,32 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         { path: repository, name: "Sample project" },
         { signal },
       );
+      const detached = path.join(state.root, "destination-project");
+      const validClone = path.join(state.workspaceDir, "valid-clone");
+      await requireGit(state.root, ["clone", "--quiet", repository, detached]);
+      await requireGit(detached, ["remote", "remove", "origin"]);
+      await requireGit(detached, ["tag", "fixture-tag"]);
+      await requireGit(detached, ["switch", "--detach", "fixture-tag"]);
+      await requireGit(detached, ["branch", "-D", "main"]);
+      const destinationHead = await requireGit(detached, ["rev-parse", "HEAD"]);
+      const branchRefs = () =>
+        requireGit(detached, [
+          "for-each-ref",
+          "--format=%(refname)",
+          "refs/heads",
+          "refs/remotes",
+          "refs/openclaw/carry",
+        ]);
+      expect(await branchRefs()).toBe("");
+      const destination = await sender.request<{ id: string }>(
+        "projects.register",
+        { path: detached, name: "Destination project" },
+        { signal },
+      );
+      await requireGit(state.workspaceDir, ["clone", "--quiet", repository, validClone]);
+      const draft = path.join(validClone, "draft.txt");
+      const draftText = "Synthetic edits stay intact\n";
+      await fs.writeFile(draft, draftText);
       const continuationDiagnostic = "Fixture could not enqueue the continuation";
       const terminalDetail = "a terminal is still open for this conversation";
       const terminalDiagnostic = `This conversation still has background work, a child or a terminal: ${terminalDetail}.`;
@@ -177,6 +203,7 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         "unknown",
         "terminal",
         "missing-clone",
+        "destination-no-branches",
         "missing-checkout",
       ] as const) {
         continuation.mockClear();
@@ -214,14 +241,22 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
                 { signal },
               )
             : undefined;
-        const projectId = outcome === "declined" ? "unavailable-project" : project.id;
+        const projectId =
+          outcome === "declined"
+            ? "unavailable-project"
+            : outcome === "destination-no-branches"
+              ? destination.id
+              : project.id;
         const missingCheckout =
           outcome === "missing-checkout" ? await fs.realpath(repository) : undefined;
         if (missingCheckout) {
           // Keep the registration; make only the registered checkout path unavailable.
           await fs.rename(repository, path.join(state.root, "relocated-project"));
         }
-        const prompt = `Move this conversation into the sample project (${outcome}).`;
+        const prompt =
+          outcome === "destination-no-branches"
+            ? "Move this conversation to Destination project and carry my draft."
+            : `Move this conversation into the sample project (${outcome}).`;
         let moveRequests = 0;
         providerReplies.reply = (body, response) => {
           const request = JSON.parse(body) as { tools?: Array<{ name: string }> };
@@ -233,7 +268,11 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
             writeToolCall(response, "session_project", {
               action: "move",
               projectId,
-              ...(outcome === "missing-clone" ? { checkout: "missing-clone" } : {}),
+              ...(outcome === "missing-clone"
+                ? { checkout: "missing-clone" }
+                : outcome === "destination-no-branches"
+                  ? { checkout: "valid-clone" }
+                  : {}),
             });
           } else {
             writeOpenAiResponsesText(response, {
@@ -321,9 +360,17 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
                       ? `project ${project.id} is unavailable (project path does not exist: ${missingCheckout}); update the agent workspace path or re-register the project`
                       : outcome === "missing-clone"
                         ? "missing-clone is not a Git checkout with a commit in this conversation's workspace; nothing was moved."
-                        : terminalDiagnostic,
+                        : outcome === "destination-no-branches"
+                          ? "valid-clone shares no history with this project; nothing was moved."
+                          : terminalDiagnostic,
             }),
           );
+        }
+        if (outcome === "destination-no-branches") {
+          expect(await branchRefs()).toBe("");
+          expect(await requireGit(detached, ["rev-parse", "HEAD"])).toBe(destinationHead);
+          expect(await requireGit(validClone, ["rev-parse", "HEAD"])).toBe(destinationHead);
+          expect(await fs.readFile(draft, "utf8")).toBe(draftText);
         }
       }
       expect(notices).toEqual([
@@ -339,6 +386,9 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         ["This conversation didn’t move. Close its open terminal before asking to move again."],
         [
           "This conversation didn’t move. Name a valid clone of this project in this chat’s workspace, or ask to move without carrying edits if you don’t want to bring them.",
+        ],
+        [
+          "This conversation didn’t move. The destination project has no branch to compare your edits against. Ask whoever manages that project to create a branch at its checked-out commit before asking to move again.",
         ],
         [
           "This conversation didn’t move because that project isn’t available. Choose another project, or ask whoever manages this one to make it available.",

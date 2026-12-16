@@ -30,7 +30,7 @@ import {
 } from "./session-work-blocker.js";
 import {
   applyUnsavedWork,
-  CarryCheckoutRefusedError,
+  CarryWorkRefusedError,
   deleteCarryRef,
   importCarriedWork,
   type CarrySource,
@@ -49,7 +49,7 @@ export class ProjectMoveDeclinedError extends Error {
     message: string,
     readonly reason?:
       | "project-unavailable"
-      | "carry-checkout"
+      | CarryWorkRefusedError["reason"]
       | SessionWorkspaceBlocker["kind"]
       | WorktreeCapacityRefusal,
   ) {
@@ -201,8 +201,8 @@ export async function moveSessionIntoProject(params: {
             signal,
             assertCurrent,
           }).catch((error: unknown) => {
-            if (error instanceof CarryCheckoutRefusedError) {
-              throw new ProjectMoveDeclinedError(error.message, "carry-checkout");
+            if (error instanceof CarryWorkRefusedError) {
+              throw new ProjectMoveDeclinedError(error.message, error.reason);
             }
             throw error;
           })
