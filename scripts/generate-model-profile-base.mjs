@@ -163,7 +163,9 @@ for (const { profilePath, manifestPath, provider, model } of manifestDefaultSour
   const [row] = rows;
   if (row.compat?.defaultThinkingLevel !== defaultThinkingLevel) {
     if (process.argv.includes("--check")) {
-      console.error(`Regenerate ${manifestPath} with node scripts/generate-model-profile-base.mjs.`);
+      console.error(
+        `Regenerate ${manifestPath} with node scripts/generate-model-profile-base.mjs.`,
+      );
       process.exitCode = 1;
     } else {
       row.compat = { ...row.compat, defaultThinkingLevel };

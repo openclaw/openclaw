@@ -573,9 +573,9 @@ async function serveAuthorizedSessionHistory(
       .then(() => (isStreamClosed() ? undefined : work()))
       .catch((error: unknown) => {
         // Surface the underlying error so operators can distinguish transient
-      // infrastructure failures (for example a `getRuntimeConfig()` read error
-      // inside the reauth path) from deliberate revocation, then fail closed.
-      log.warn("session history SSE stream work failed; closing stream", { error });
+        // infrastructure failures (for example a `getRuntimeConfig()` read error
+        // inside the reauth path) from deliberate revocation, then fail closed.
+        log.warn("session history SSE stream work failed; closing stream", { error });
         closeStream();
       });
   };
