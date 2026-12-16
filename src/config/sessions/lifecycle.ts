@@ -6,7 +6,7 @@ import type { SessionLifecycleTimestamps } from "./lifecycle.types.js";
 import { canonicalizeMainSessionAlias } from "./main-session.js";
 import { loadTranscriptHeaderSync } from "./session-accessor.js";
 import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "./session-work-start.js";
-import { isTerminalSessionStatus, type SessionEntry, type SessionScope } from "./types.js";
+import { isTerminalSessionStatus, type InternalSessionEntry, type SessionScope } from "./types.js";
 export {
   createSessionWorkStartChangedError,
   isSessionWorkStartInvalidatedError,
@@ -33,7 +33,7 @@ export function isSessionLifecycleChangedGatewayError(error: unknown): boolean {
 }
 
 type TerminalMainSessionTranscriptRegistryParams = {
-  entry: SessionEntry | undefined;
+  entry: InternalSessionEntry | undefined;
   sessionScope?: SessionScope;
   sessionKey?: string;
   agentId: string;
@@ -91,6 +91,14 @@ export function resolveTerminalMainSessionTranscriptRegistryCheck(
     return undefined;
   }
   if (params.entry.status === "failed") {
+    return undefined;
+  }
+  if (
+    params.entry.status === "killed" &&
+    params.entry.abortedLastRun &&
+    params.entry.lastRunId &&
+    !params.entry.resumeAfterRestart
+  ) {
     return undefined;
   }
   const registryTimestampMs = resolvePositiveTimestamp(params.entry.updatedAt);

@@ -64,6 +64,18 @@ it("uses the physical SQLite mutation watermark instead of event timestamps", as
   expect(sql.queries).toEqual([]);
 });
 
+it("still checks a killed main session without a settled run or with restart recovery pending", async () => {
+  const { entry, sessionKey } = await createEntry("killed");
+  const aborted = { ...entry, abortedLastRun: true };
+  expect(await check(aborted, sessionKey)).toBe(true);
+  const restarting = {
+    ...aborted,
+    lastRunId: "previous-run",
+    resumeAfterRestart: { sourceRunId: "previous-run" },
+  };
+  expect(await check(restarting, sessionKey)).toBe(true);
+});
+
 it.each(["done", "failed"] as const)("uses the correct %s transcript freshness", async (kind) => {
   const { entry, sessionKey } = await createEntry(kind);
   expect(await check(entry, sessionKey)).toBe(false);
