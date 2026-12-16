@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { DurableMessageBatchSendResult } from "../channels/message/runtime.js";
+import type { OpenClawConfig } from "../config/config.js";
 import {
   getCurrentActiveNodeContext,
   setActiveNodeContexts,

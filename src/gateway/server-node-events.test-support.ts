@@ -58,7 +58,7 @@ const runtimeMocks = vi.hoisted(() => ({
     }),
   })),
   formatForLog: vi.fn((err: unknown) => (err instanceof Error ? err.message : String(err))),
-  getRuntimeConfig: vi.fn(() => ({ session: { mainKey: "main" } })),
+  getRuntimeConfig: vi.fn((): OpenClawConfig => ({ session: { mainKey: "main" } })),
   INLINE_IMAGE_DURABLE_OMISSION_MARKER:
     "[image attachment omitted: durable managed media claim unavailable]",
   loadOrCreateProcessDeviceIdentity: vi.fn(() => ({ deviceId: "gateway-device-1" })),
