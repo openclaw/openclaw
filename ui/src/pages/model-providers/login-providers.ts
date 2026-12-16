@@ -31,11 +31,13 @@ export function buildLoginProviders({
   pluginId,
   authStatus,
   allowQuickApiKey,
+  oauthOnly,
 }: {
   providers?: string[];
   pluginId?: string;
   authStatus?: ModelAuthStatusResult | null;
   allowQuickApiKey: boolean;
+  oauthOnly?: boolean;
 }): LoginProvider[] {
   const groups = new Map<string, LoginProvider>();
   const labels = new Map<string, Set<string>>();
@@ -65,7 +67,7 @@ export function buildLoginProviders({
     const groupId = capability.groupId?.trim();
     const loginOptions = capability.loginOptions ?? [];
     for (const option of loginOptions) {
-      if (pluginId && option.pluginId !== pluginId) {
+      if ((pluginId && option.pluginId !== pluginId) || (oauthOnly && option.kind === "secret")) {
         continue;
       }
       const group = ensureGroup(groupId || option.brandId, capability.provider, option.groupLabel);
@@ -79,7 +81,7 @@ export function buildLoginProviders({
         ? loginOptions.map((option) => option.brandId)
         : [groupId || capability.provider],
     );
-    if (!pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
+    if (!oauthOnly && !pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
       for (const id of brands) {
         const group = ensureGroup(id, capability.provider, capability.quickApiKeyGroupLabel);
         if (!group.apiKeyProviders.includes(capability.provider)) {

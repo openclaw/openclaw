@@ -76,7 +76,8 @@ export const OPENAI_REALTIME_MODELS = [
   "gpt-realtime-2",
   ...OPENAI_GPT_LIVE_MODELS,
 ] as const;
-export const OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe";
+export const OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL =
+  OPENAI_REALTIME_CONVERSATION_DEFAULTS.inputTranscriptionModel;
 export const OPENAI_REALTIME_CAPABILITIES: InternalRealtimeVoiceProviderCapabilities & {
   voicesByModel: Record<string, readonly string[]>;
 } = {
@@ -358,6 +359,19 @@ export function normalizeOpenAIRealtimeTools(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+export function resolveOpenAIRealtimeInputInterruption(
+  params: {
+    autoRespondToAudio?: boolean;
+    interruptResponseOnInputAudio?: boolean;
+  } = {},
+) {
+  return (
+    params.interruptResponseOnInputAudio ??
+    params.autoRespondToAudio ??
+    OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.interruptResponse
+  );
+}
+
 export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   autoRespondToAudio?: boolean;
   createResponse?: boolean;
@@ -368,16 +382,15 @@ export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   vadThreshold?: number;
 }) {
   const defaults = OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection;
-  const configuredAutoResponse = params.autoRespondToAudio ?? true;
   return {
     type: "server_vad" as const,
     threshold: params.vadThreshold ?? defaults.threshold,
     prefix_padding_ms: params.prefixPaddingMs ?? defaults.prefixPaddingMs,
     silence_duration_ms: params.silenceDurationMs ?? defaults.silenceDurationMs,
-    create_response: params.createResponse ?? configuredAutoResponse,
+    create_response: params.createResponse ?? params.autoRespondToAudio ?? true,
     ...(params.includeInterruptResponse
       ? {
-          interrupt_response: params.interruptResponseOnInputAudio ?? configuredAutoResponse,
+          interrupt_response: resolveOpenAIRealtimeInputInterruption(params),
         }
       : {}),
   };

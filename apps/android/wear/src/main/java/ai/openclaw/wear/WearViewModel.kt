@@ -875,6 +875,7 @@ internal class WearViewModel(
   ): Boolean {
     val normalized = text.trim()
     if (target == null || normalized.isEmpty()) return false
+    val original = (recoveryDraft ?: drafts.value[target]?.takeIf { it.text.isEmpty() })?.attempt?.takeIf { it.message != normalized }
     if (recoveryDraft == null) {
       // Input returning from the keyboard belongs to the chat that opened it.
       editDraft(target, text)
@@ -903,7 +904,6 @@ internal class WearViewModel(
     val tracker = if (session == null) WearSendAttemptTracker() else sendAttemptTracker
     val restored = drafts.value[target]?.attempt?.takeIf { it.message == normalized }
     val pending = current.pendingReply.takeIf { session != null }
-    val original = recoveryDraft?.attempt?.takeIf { it.message != normalized }
     val sendNewMessage = original != null && original.idempotencyKey == pending?.runId
     val attempt =
       if (pending == null || sendNewMessage) {

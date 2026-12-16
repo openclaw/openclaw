@@ -117,10 +117,10 @@ describe("host-prepared embedded tool authority", () => {
       // Only an inherited requester origin carries these; attempt params have no such facts.
       const absentRequesterKeys: Extract<
         keyof AgentHarnessAttemptParamsV2,
-        "delegatedCreatorProfileId" | "senderAliases"
+        "delegatedCreatorProfileId" | "groupParentId" | "senderAliases"
       > extends never
-        ? readonly ["delegatedCreatorProfileId", "senderAliases"]
-        : never = ["delegatedCreatorProfileId", "senderAliases"];
+        ? readonly ["delegatedCreatorProfileId", "groupParentId", "senderAliases"]
+        : never = ["delegatedCreatorProfileId", "groupParentId", "senderAliases"];
       const capture = requesterOrigin.captureRequesterOrigin;
       const originSpy = vi
         .spyOn(requesterOrigin, "captureRequesterOrigin")

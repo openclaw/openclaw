@@ -338,6 +338,12 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu layout", 
         return { names: [], groups: [], sectionOrder: [] };
       }
       if (method === "sessions.list") {
+        if (args?.unreadAgentsOnly) {
+          return {
+            ...sessionsResult([]),
+            unreadAgentIds: [...rows.values()].flatMap((row) => (row.unread ? [row.agentId] : [])),
+          };
+        }
         const agentId = typeof args?.agentId === "string" ? args.agentId : undefined;
         return sessionsResult(
           [...rows.values()].filter((row) => !agentId || row.agentId === agentId),

@@ -292,6 +292,18 @@ extension OpenClawChatView {
                     .disabled(self.interactionsDisabled)
             }
         })
+        .overlayPreferenceValue(ChatSlashPanelAnchor.self) { panel in
+            if let panel {
+                GeometryReader { proxy in
+                    let editor = proxy[panel.editor]
+                    panel.composer.slashCommandPanel
+                        .frame(width: editor.width, height: max(0, editor.minY - 8), alignment: .bottom)
+                        .offset(x: editor.minX)
+                        .disabled(self.interactionsDisabled)
+                }
+                .transition(.opacity)
+            }
+        }
         .modifier(ChatSafeAreaBar(edge: .top) {
             self.floatingHeader?.padding(.top, self.statusBarInset)
         })
@@ -519,7 +531,9 @@ extension OpenClawChatView {
                         self.messageListRows(transcript: transcript)
                             .environment(\.openClawToolRepeats, transcript.repeats)
                         if self.showsComposer {
-                            ChatSubagentWaitRow(viewModel: self.viewModel, sheet: self.$activitySheet)
+                            ChatSubagentWaitRow(viewModel: self.viewModel) {
+                                self.activitySheet = .subagents
+                            }
                         }
                         if self.usesInlineProgressCard { self.progressCard }
                     }

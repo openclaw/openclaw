@@ -230,6 +230,10 @@ export function normalizeXaiRealtimeTranscriptionProviderConfig(
   };
 }
 
+export function resolveXaiTranscriptionLocality(): false | undefined {
+  return normalizeOptionalString(process.env.XAI_BASE_URL) ? undefined : false;
+}
+
 export function createXaiRealtimeTranscriptionProviderMetadata(
   context: Pick<
     PluginCapabilityCatalogHostContext,

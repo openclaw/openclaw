@@ -1,3 +1,4 @@
+import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { canonicalizeRealtimeTranscriptionProviderId } from "../../../realtime-transcription/provider-registry.js";
 import { getVoiceProviderConfig } from "../../../tts/voice-models.js";
@@ -79,27 +80,31 @@ export async function buildTalkTranscriptionCatalog(
     streamingConfig.provider,
     config,
   );
+  const registered = listTalkTranscriptionProviders(config, [
+    streamingConfig.provider,
+    ...Object.keys(streamingConfig.providers),
+  ]);
   const streamingProviders = await settleTalkCatalogTasks(
-    listTalkTranscriptionProviders(config, [
-      streamingConfig.provider,
-      ...Object.keys(streamingConfig.providers),
-    ]).map(async (provider) => {
+    registered.map(async (provider) => {
+      const rawConfig = getVoiceProviderConfig({
+        providerConfigs: streamingConfig.providers,
+        provider,
+        configuredProviderId:
+          provider.id === streamingProviderId ? streamingConfig.provider : undefined,
+      });
       let configured =
         !useMedia && transcriptionSelection.ready && provider.id === activeTranscriptionProvider;
+      const rawConfigWithModel =
+        streamingConfig.model && rawConfig.model === undefined
+          ? { ...rawConfig, model: streamingConfig.model }
+          : rawConfig;
+      const providerConfig =
+        (configured && "resolved" in transcriptionSelection
+          ? transcriptionSelection.resolved?.providerConfig
+          : undefined) ??
+        provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
+        rawConfigWithModel;
       if (!configured) {
-        const rawConfig = getVoiceProviderConfig({
-          providerConfigs: streamingConfig.providers,
-          provider,
-          configuredProviderId:
-            provider.id === streamingProviderId ? streamingConfig.provider : undefined,
-        });
-        const rawConfigWithModel =
-          streamingConfig.model && rawConfig.model === undefined
-            ? { ...rawConfig, model: streamingConfig.model }
-            : rawConfig;
-        const providerConfig =
-          provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
-          rawConfigWithModel;
         try {
           configured = await (provider.isConfiguredAsync?.({ cfg: config, providerConfig }) ??
             provider.isConfigured?.({ cfg: config, providerConfig }) ??
@@ -116,6 +121,29 @@ export async function buildTalkTranscriptionCatalog(
         transports: ["gateway-relay"],
         brains: ["none"],
       };
+      if (
+        provider.local === true ||
+        (provider.local === false && !providerConfig.baseUrl && !rawConfig.baseUrl)
+      ) {
+        entry.local = provider.local;
+      }
+      if (
+        provider.id === streamingProviderId &&
+        streamingConfig.provider &&
+        streamingConfig.provider !== provider.id &&
+        Object.values(streamingConfig.providers).includes(rawConfig) &&
+        rawConfig !==
+          getVoiceProviderConfig({
+            providerConfigs: streamingConfig.providers,
+            provider,
+            configuredProviderId: provider.id,
+          })
+      ) {
+        entry.selectionId = streamingConfig.provider;
+      }
+      if (provider.apiKeyRequired === true) {
+        entry.authRoute = "api-key";
+      }
       if (provider.models?.length) {
         entry.models = [...provider.models];
       }
@@ -130,6 +158,8 @@ export async function buildTalkTranscriptionCatalog(
   );
   return {
     source: transcriptionConfig.source,
+    ...(mediaConfig?.providers.length ? { mediaOwnerAgentId: mediaConfig.agentId } : {}),
+    ...(registered.length > 0 ? { keyOwnerAgentId: tryResolveAmbientOwnerAgentId(config) } : {}),
     ...(useMedia ? { streamingProviders } : {}),
     ...(!useMedia && mediaConfig
       ? {

@@ -2315,7 +2315,7 @@ const canonicalNodeTestOwners = fullSuiteVitestShards.map((shard) => ({
   ...shard,
   projects: [...shard.projects],
 }));
-const canonicalMetadataConfigs = new Map<string, ReadonlySet<string>>();
+const canonicalMetadataRequirements = new Map<string, boolean>();
 type CanonicalTargetInventory = {
   configsByFile: Map<string, Set<string>>;
   configs: Set<string>;
@@ -2487,23 +2487,23 @@ export function nodeTestConfigRequiresCanonicalMetadata(config: string): boolean
   ) {
     return false;
   }
-  return owners.some((owner) => {
-    let configs = canonicalMetadataConfigs.get(owner.name);
-    if (!configs) {
-      configs = new Set(
-        createNodeTestShardsForOwners([owner], { includeReleaseOnlyPluginShards: false })
-          .filter(
-            (shard) =>
-              shard.env ||
-              shard.shardName.startsWith("core-tooling") ||
-              shard.configs.some(isExclusiveCiTestConfig),
-          )
-          .flatMap((shard) => shard.configs),
-      );
-      canonicalMetadataConfigs.set(owner.name, configs);
-    }
-    return configs.has(config);
-  });
+  const cached = canonicalMetadataRequirements.get(config);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const required = owners.some((owner) =>
+    createNodeTestShardsForOwners([owner], {
+      requestedConfig: config,
+      includeReleaseOnlyPluginShards: false,
+    }).some(
+      (shard) =>
+        shard.env ||
+        shard.shardName.startsWith("core-tooling") ||
+        shard.configs.some(isExclusiveCiTestConfig),
+    ),
+  );
+  canonicalMetadataRequirements.set(config, required);
+  return required;
 }
 
 function formatNodeTestShardCheckName(shardName: string): string {

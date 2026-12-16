@@ -123,13 +123,14 @@ export function finalizeUpdatedJob(params: {
   }
 
   const deferred = nextJob.state.admissionDeferred;
+  const activeHoursEligibilityChanged =
+    !isDeepStrictEqual(job.activeHours, nextJob.activeHours) || job.enabled !== nextJob.enabled;
   if (
     deferred &&
     nextJob.schedule.kind === "at" &&
-    (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
-      (job.idleOnly && !nextJob.idleOnly))
+    (activeHoursEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
   ) {
-    if (!isDeepStrictEqual(job.activeHours, nextJob.activeHours)) {
+    if (activeHoursEligibilityChanged) {
       deferred.activeHoursEligibleAtMs =
         firstCronActiveTimeInRange(
           job.activeHours,
@@ -164,7 +165,9 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.oneShotEnded = true;
   }
   if (schedulingInputsChanged) {
-    delete nextJob.state.admissionDeferred;
+    if (!enablementOnly || nextJob.schedule.kind !== "at") {
+      delete nextJob.state.admissionDeferred;
+    }
     nextJob.state.scheduleActivatedAtMs = now;
     delete nextJob.state.restartRetryConsumed;
     nextJob.state.startupCatchupAtMs = undefined;
