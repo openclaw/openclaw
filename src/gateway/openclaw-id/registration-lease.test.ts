@@ -281,4 +281,35 @@ describe("registration lease", () => {
     await lease.stop();
     expect(requests.map((r) => r.op)).toEqual(["acquire", "release"]);
   });
+
+  it("renews under a fractional monotonic clock", async () => {
+    let drift = 0.25;
+    const ops: string[] = [];
+    const changes = vi.fn();
+    const lease = createRegistrationLease({
+      transport: {
+        challenge: async () => "c".repeat(43),
+        lease: async (_clawId, statement) => {
+          ops.push(JSON.parse(statement).op);
+          return { status: "granted", holder, validForMs: 3_000, current: "head" };
+        },
+      },
+      signer: {
+        pin: () => pin,
+        sign: async (request) => JSON.stringify({ op: request.op }),
+        matches: () => true,
+      },
+      audience: "https://discovery.test",
+      retryMs: 500,
+      now: () => Date.now() + (drift += 0.37),
+    });
+    lease.subscribe(changes);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(ops.filter((op) => op === "renew").length).toBeGreaterThanOrEqual(5);
+    expect(lease.current(binding)).not.toBeNull();
+    expect(changes).toHaveBeenCalledTimes(1);
+    await lease.stop();
+  });
 });

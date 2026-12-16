@@ -128,7 +128,7 @@ export function createRegistrationLease(params: {
     const signal = AbortSignal.any([
       lifecycle.signal,
       inflight.signal,
-      AbortSignal.timeout(Math.max(1, Math.min(requestTimeoutMs, deadline - now()))),
+      AbortSignal.timeout(Math.max(1, Math.floor(Math.min(requestTimeoutMs, deadline - now())))),
     ]);
     const sentAt = now();
     const challenge = await params.transport.challenge(pin.clawId, signal);
