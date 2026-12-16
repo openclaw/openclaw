@@ -97,6 +97,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     onDeliberateSilentTerminalReply?: () => void;
   };
   messageId?: string;
+  messageIdChannel?: string | null;
   summaryLine?: string;
   toolsAllow?: string[];
   disableTools?: boolean;

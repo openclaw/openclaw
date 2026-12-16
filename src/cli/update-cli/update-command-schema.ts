@@ -37,6 +37,9 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { checkGatewayReleasePin } from "../../update/preflight.js";
+import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -111,6 +114,10 @@ export async function previewUpdateCommand(params: {
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
+    const reportRefusal = (failure: UpdateDryRunFailure) => {
+      preflight.preflightFailures.push(failure);
+      preflight.preflightNotes.push(`Would refuse update: ${failure.message}`);
+    };
     if (
       target.packageInstallTarget &&
       !target.previewFrontend &&
@@ -123,7 +130,7 @@ export async function previewUpdateCommand(params: {
           DEFAULT_PACKAGE_NAME,
       );
       if (admission?.stderrTail) {
-        preflight.preflightFailures.push({
+        reportRefusal({
           reason:
             admission.name === "package-permissions"
               ? UPDATE_GLOBAL_PERMISSION_REASON
@@ -131,8 +138,25 @@ export async function previewUpdateCommand(params: {
           message: admission.stderrTail,
           failureFacts: admission.failureFacts,
         });
-        preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
+    }
+    const env = opts.run?.env ?? process.env;
+    const pin =
+      target.previewFrontend && !target.packageAlreadyCurrent
+        ? await checkGatewayReleasePin(resolvePrefix(env), env)
+        : undefined;
+    if (pin) {
+      reportRefusal(pin);
+    } else if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
+      await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
+        (error: unknown) => {
+          if (!(error instanceof UpdatePreMutationError)) {
+            throw error;
+          }
+          const { reason, message, failureFacts } = error;
+          reportRefusal({ reason, message, failureFacts });
+        },
+      );
     }
     const mode = target.mode;
 
@@ -149,8 +173,8 @@ export async function previewUpdateCommand(params: {
       );
     } else if (target.updateInstallKind === "git") {
       actions.push(
-        preflight.releaseTag
-          ? `Select Git release ${preflight.releaseTag}`
+        preflight.gitPin
+          ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin}`
           : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {
@@ -184,7 +208,7 @@ export async function previewUpdateCommand(params: {
     );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
-    if (opts.tag && target.updateInstallKind === "git" && !preflight.releaseTag) {
+    if (opts.tag && target.updateInstallKind === "git" && !preflight.gitPin) {
       notes.push("Git updates use --tag only with an exact release version.");
     }
     if (target.fallbackToLatest) {
@@ -212,15 +236,17 @@ export async function previewUpdateCommand(params: {
 
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
-    const serving = preflight.releaseTag
+    const serving = preflight.gitPin
       ? await readGitPinInstallation(target.root, opts.run?.env)
       : null;
-    const currentVersion = preflight.releaseTag
+    const currentVersion = preflight.gitPin
       ? serving
         ? serving.version
         : VERSION
       : (run?.before?.version ?? target.currentVersion);
-    const targetVersion = preflight.releaseVersion ?? target.targetVersion;
+    const targetVersion = preflight.gitPin
+      ? (preflight.releaseVersion ?? null)
+      : target.targetVersion;
     const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
@@ -246,10 +272,10 @@ export async function previewUpdateCommand(params: {
       currentVersion,
       targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
-      downgradeRisk: preflight.releaseTag
+      downgradeRisk: preflight.gitPin
         ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
         : target.downgradeRisk,
-      actions,
+      actions: pin ? [] : actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
     };
@@ -264,7 +290,7 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
       defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
       defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preflight.releaseTag && !preview.currentVersion) {
+      if (preflight.gitPin && !preview.currentVersion) {
         defaultRuntime.log("  Current version: unknown");
       } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
@@ -285,6 +311,9 @@ export async function previewUpdateCommand(params: {
       }
 
       const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
+        if (lines.length === 0) {
+          return;
+        }
         defaultRuntime.log("");
         defaultRuntime.log(theme.heading(heading));
         for (const line of lines) {
@@ -292,9 +321,7 @@ export async function previewUpdateCommand(params: {
         }
       };
       printSection("Planned actions:", preview.actions);
-      if (preview.notes.length > 0) {
-        printSection("Notes:", preview.notes, theme.muted);
-      }
+      printSection("Notes:", preview.notes, theme.muted);
       await printResult(
         {
           runId: params.runId,
@@ -347,7 +374,7 @@ export async function preflightUpdateCommandSchemas(params: {
       packageSchemaPreflight: OpenClawDatabaseSchemaPreflight;
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
-      releaseTag?: string;
+      gitPin?: string;
       releaseVersion?: string;
       service?: PreManagedServiceStop;
     }
@@ -367,10 +394,18 @@ export async function preflightUpdateCommandSchemas(params: {
     opts,
     refuseUpdate,
   } = params;
-  const releaseTag =
-    opts.dryRun && updateInstallKind === "git" && !switchToGit
-      ? (await import("../../update/target.js")).resolveGitReleaseTag(opts)
-      : undefined;
+  let releaseTag: string | undefined;
+  let sha: string | undefined;
+  if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
+    const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
+    releaseTag = resolveGitReleaseTag(opts);
+    sha = localGitCommit({
+      restart: shouldRestart,
+      channel: params.requestedChannel,
+      sha: opts.sha,
+    });
+  }
+  const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
@@ -433,8 +468,8 @@ export async function preflightUpdateCommandSchemas(params: {
           ? await inspectGitDryRunTargetSchemaVersions({
               root: switchToGit ? resolveGitInstallDir() : root,
               timeoutMs: updateStepTimeoutMs,
-              channel,
-              devTarget,
+              channel: sha ? "dev" : channel,
+              devTarget: sha ? { mode: "detached", ref: sha } : devTarget,
               releaseTag,
             })
           : {
@@ -442,7 +477,7 @@ export async function preflightUpdateCommandSchemas(params: {
                 ? undefined
                 : packageTargetSchemaVersions,
             };
-      if (releaseTag && "version" in target) {
+      if (gitPin && "version" in target) {
         releaseVersion = target.version;
       }
       if ("metadataUnreadable" in target && target.metadataUnreadable) {
@@ -580,7 +615,7 @@ export async function preflightUpdateCommandSchemas(params: {
     preflightNotes,
     preflightFailures,
     service,
-    releaseTag,
+    gitPin,
     releaseVersion,
   };
 }

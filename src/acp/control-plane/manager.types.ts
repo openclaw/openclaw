@@ -36,10 +36,10 @@ import {
   upsertAcpSessionMetaForControl,
 } from "../runtime/session-meta.js";
 import type { AcpTurnApprovalBinder } from "../turn-approvals.js";
+import type { AcpTurnToolLoopbackBinder } from "../turn-tool-loopback.js";
 
 export type AcpSessionTarget = { agentId: string; sessionKey: string };
 
-/** Result of resolving persisted ACP metadata for a session key. */
 export type AcpSessionResolution =
   | {
       kind: "none";
@@ -60,9 +60,7 @@ export type AcpSessionResolution =
       entry?: SessionEntry;
     };
 
-/** Input required to create or resume an ACP runtime session. */
 export type AcpInitializeSessionInput = {
-  /** Ephemeral source authority; rechecked after queued work and before publication. */
   assertActive?: () => void;
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -70,7 +68,6 @@ export type AcpInitializeSessionInput = {
   agent: string;
   mode: AcpRuntimeSessionMode;
   resumeSessionId?: string;
-  /** Re-read caller-owned resume authority after preparation and return its synchronous initialization guard. */
   revalidateResume?: () => Promise<() => void>;
   runtimeOptions?: Partial<AcpSessionRuntimeOptions>;
   modelExplicit?: boolean;
@@ -81,9 +78,7 @@ export type AcpInitializeSessionInput = {
 
 export type AcpTurnAttachment = AcpRuntimeTurnAttachment;
 
-/** Input for one ACP prompt turn routed through the manager. */
 export type AcpRunTurnInput = {
-  /** Private admitted execution context supplied by the owning host ingress. */
   admittedRunContext: import("../../agents/admitted-run-context.js").AdmittedRunContext;
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -96,7 +91,7 @@ export type AcpRunTurnInput = {
   signal?: AbortSignal;
   onElicitation?: AcpElicitationHandler;
   approvals?: AcpTurnApprovalBinder;
-  /** Throwable host admission fence immediately before runtime prompt submission. */
+  toolLoopback?: AcpTurnToolLoopbackBinder;
   onBeforePrompt?: () => Promise<void> | void;
   onLifecycle?: (event: AcpTurnLifecycleEvent) => Promise<void> | void;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
@@ -107,7 +102,6 @@ type AcpTurnLifecycleEvent = {
   at: number;
 };
 
-/** Input for cancelling captured ACP invocations or an idle persistent runtime. */
 export type AcpCancelSessionInput = {
   assertActive?: () => void;
   cfg: OpenClawConfig;
@@ -119,10 +113,8 @@ export type AcpCancelSessionInput = {
   expectedOwnerKey?: string;
 };
 
-/** Input for closing, resetting, or cleaning up an ACP session. */
 export type AcpCloseSessionInput = {
   expectedControlBinding?: AcpSessionControlBinding;
-  /** Source authority for new backend effects, independent of accepted-write settlement. */
   assertActive?: () => void;
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -140,7 +132,6 @@ export type AcpCloseSessionResult = {
   metaCleared: boolean;
 };
 
-/** User-facing session status assembled from persisted metadata and runtime status. */
 export type AcpSessionStatus = {
   sessionKey: string;
   agentId?: string;
@@ -156,7 +147,6 @@ export type AcpSessionStatus = {
   lastError?: string;
 };
 
-/** Process-local ACP manager counters exposed for diagnostics. */
 export type AcpManagerObservabilitySnapshot = {
   runtimeCache: {
     activeSessions: number;

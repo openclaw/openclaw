@@ -23,10 +23,6 @@ type AttemptPromptPreflightState = {
   skipPromptSubmission: boolean;
 };
 
-/**
- * Prices the prompt before submission for the context budget status. Diagnostic only:
- * compaction belongs to the request boundary and provider-overflow recovery.
- */
 export async function prepareEmbeddedAttemptPromptPreflight(input: {
   attempt: AttemptPromptPreflightParams;
   contextEnginePromptAuthority: NonNullable<AssembleResult["promptAuthority"]>;
@@ -68,6 +64,7 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
     contextTokenBudget: input.contextTokenBudget,
     reserveTokens: input.reserveTokens,
     toolResultMaxChars: input.toolResultMaxChars,
+    route: { provider: attempt.provider, id: attempt.modelId },
     ...(typeof input.toolSchemaTokens === "number"
       ? { toolSchemaTokens: input.toolSchemaTokens }
       : {}),
@@ -84,7 +81,6 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
   };
   const contextBudgetStatus = buildPrePromptContextBudgetStatus(precheckSummary);
   if (preemptiveCompaction.route !== "fits") {
-    // This pressure estimate never compacts or discards history.
     log.info(
       `[context-pressure-diagnostic] admitted provider attempt for ` +
         `${attempt.provider}/${attempt.modelId} route=${preemptiveCompaction.route} ` +

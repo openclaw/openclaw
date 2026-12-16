@@ -286,13 +286,10 @@ describe("sidebar session sort modes", () => {
 
   it("orders Updated mode by activity, ignoring metadata writes and stored pins", () => {
     const rows = [
-      // Renamed, pinned/unpinned, or marked unread after its last message.
       { ...row("metadata-touched", 100, 900), lastActivityAt: 200, pinned: true, pinnedAt: 900 },
       { ...row("replied", 100, 500), lastActivityAt: 400, pinned: true, pinnedAt: 100 },
       { ...row("tied", 100, 700), lastActivityAt: 400, pinned: true, pinnedAt: 1_000 },
-      // A just-sent message counts before the reply lands.
       { ...row("sent", 100, 600), lastActivityAt: 100, lastInteractionAt: 600 },
-      // Rows without activity clocks keep their recorded updatedAt.
       { ...row("legacy", 100, 300), pinned: false, pinnedAt: 2_000 },
     ];
     const observed = new Map(rows.map((entry, index) => [entry.key, index]));
@@ -708,7 +705,7 @@ describe("sidebar navigation lineage ownership", () => {
     expect(lineage).toMatchObject({
       rowsByParent: { [navigationParent.key]: [child] },
       topmostRow: navigationParent,
-      lookupFailed: false,
+      lookupFailure: undefined,
     });
   });
 
@@ -743,7 +740,7 @@ describe("sidebar navigation lineage ownership", () => {
     expect(lineage).toMatchObject({
       rowsByParent: { [controlParent.key]: [childWithBlankParent] },
       topmostRow: controlParent,
-      lookupFailed: false,
+      lookupFailure: undefined,
     });
   });
 });

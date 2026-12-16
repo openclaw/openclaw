@@ -46,7 +46,6 @@ it.each(["EACCES", undefined])("reports spawned npm diagnostics (%s)", async (co
     "npm ERR! install failed while preparing package",
     "npm ERR! path /home/example/private directory/package",
     `npm ERR! token=${token}`,
-    // Assembled at runtime so secret scanners do not flag the synthetic credential URL.
     ["npm ERR! registry https://example-user", "synthetic-password@registry.example.test/pkg"].join(
       ":",
     ),
@@ -67,7 +66,6 @@ it.each(["EACCES", undefined])("reports spawned npm diagnostics (%s)", async (co
   expect(step.failureFacts?.[0]).toMatchObject({ check: "npm", code: code ?? "unknown" });
   const report = await failureReport(step);
   expect(report.body).toContain(`npm failure code: ${code ?? "unknown"}`);
-  // npm's own lines stay in the local record; the public report has the code and remedy only.
   expect(report.body).not.toContain("npm ERR!");
   expect([report.body, JSON.stringify(step.failureFacts)].join("\n")).not.toMatch(
     /npm_synthetic|\/home\/example|private directory|example-user|synthetic-password|unrelated warning/u,
@@ -98,7 +96,6 @@ it.each([
   const longCause = `${cause}${"🦞".repeat(200)}`;
   const exactLimit = `npm error ${"x".repeat(190)}`;
   const fifth = "npm error retained fifth diagnostic";
-  // 50 ASCII bytes + 33 four-byte characters + the 15-byte marker fit in 200 bytes.
   const truncated = `${cause}${"🦞".repeat(33)} …[truncated]`;
   const diagnostics = [
     `npm error code ${code}`,
@@ -162,7 +159,6 @@ it.each([
   const report = await failureReport({ ...step, name });
   expect(report.body).toContain("npm cache verify");
   expect(report.body).toContain("registry/mirror");
-  // Only OpenClaw's own package, at a release version or channel, is known public.
   expect(report.body).toContain(
     `Failed phase package-install: exit 1 (${code}${shown ? ` ${shown}` : ""})`,
   );

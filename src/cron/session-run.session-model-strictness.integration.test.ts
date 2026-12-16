@@ -36,7 +36,10 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import { closeSessionControllerAdmission } from "../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  closeSessionControllerAdmission,
+} from "../sessions/session-controller.lifecycle.js";
 import { resetSessionControllerStateForTest } from "../sessions/session-lifecycle-admission.test-support.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -174,6 +177,9 @@ afterEach(async () => {
 });
 
 describe("stored session model selections in scheduled session turns", () => {
+  const invalidApiKeyMessage =
+    "The model provider rejected your API key. Check or replace the key OpenClaw uses.";
+
   const userSelection = { modelOverrideSource: "user" } as const;
   const pinned = { provider: "pinned", model: "model-x" };
   const primary = { provider: "primary", model: "model-a" };
@@ -601,7 +607,11 @@ describe("stored session model selections in scheduled session turns", () => {
           cfg,
           entry,
           patch: { key: sessionKey, model: pin ? `${pin.provider}/${pin.model}` : null },
-          sessionKey,
+          target: captureSessionTarget({
+            sessionKey,
+            storeScope: resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" }),
+            agentId: "main",
+          }),
           agentId: "main",
         });
         if (params.retargetWhileAdmitting?.blocked) {
@@ -664,7 +674,7 @@ describe("stored session model selections in scheduled session turns", () => {
       });
       expect(requests).toEqual(["pinned/model-x"]);
       expect(result?.status).toBe("error");
-      expect(result?.error).toContain("Couldn't sign in to the AI service");
+      expect(result?.error).toBe(invalidApiKeyMessage);
     },
   );
 
@@ -758,7 +768,7 @@ describe("stored session model selections in scheduled session turns", () => {
         });
         expect(requests).toEqual(["primary/model-a", "pinned/model-x"]);
         expect(result?.status).toBe("error");
-        expect(result?.error).toContain("Couldn't sign in to the AI service");
+        expect(result?.error).toBe(invalidApiKeyMessage);
       },
     );
   });

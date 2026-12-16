@@ -35,7 +35,6 @@ type RetainedIdentityWork = {
 
 const retainedIdentityWork = new WeakMap<ApplicationContext, RetainedIdentityWork>();
 
-/** Owns private editor drafts across the selected target's presentation lifetime. */
 export function createAgentSelectionDrafts(
   host: AgentFilesState & {
     agentsSelectedId: string | null;
@@ -144,7 +143,6 @@ export function createAgentSelectionDrafts(
       host.agentFileEditors = files.editors;
       host.agentFileActive = files.active;
       host.agentFileConflict = files.conflict;
-      // Loaded bases stay empty: returning must read disk while retaining the draft's ancestry.
     }
     return restoredIdentity;
   }

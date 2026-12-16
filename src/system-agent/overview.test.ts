@@ -67,7 +67,7 @@ it("summarizes config, agents, model, tools, and gateway", async () => {
   const startup = formatSystemAgentStartupMessage(overview);
   expect(startup).toContain("Hi, I'm OpenClaw — caretaker");
   expect(startup).toContain("Model: openai/gpt-5.2");
-  expect(startup).toContain("Gateway: not reachable");
+  expect(startup.split("\n")).toContain("Gateway: not reachable at ws://127.0.0.1:19001.");
   expect(startup).not.toContain("`gateway status`");
   expect(startup).not.toContain("Codex:");
   expect(startup).not.toContain("Claude Code:");

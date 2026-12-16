@@ -43,7 +43,6 @@ import type { TranscriptsViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerTranscriptsEnglish);
 registerEnglishCatalog(registerMeetingsEnglish);
 
-// Matches the phone breakpoint of the shared page header and meetings.css.
 const PHONE_LAYOUT_QUERY =
   "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
 
@@ -120,7 +119,7 @@ function ReadBoundary(props: {
 }) {
   return (
     <Show when={props.scope} keyed>
-      {/* A value-taking child lets keyed Show replace the error scope. */}
+      {}
       {(_scope) => (
         <Errored
           fallback={(error, reset) =>

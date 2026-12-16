@@ -133,15 +133,16 @@ function dispatchSessionDrag(
   return event;
 }
 
+function pageElement(page: ParentNode, selector: string) {
+  return expectDefined(page.querySelector<HTMLElement>(selector), selector);
+}
+
 function stubDropBounds(page: HTMLElementTagNameMap["openclaw-chat-page"]) {
   const pane = expectDefined(
     panesIn(page).find((candidate) => candidate.paneId === "p1"),
     "drop pane",
   );
-  const container = expectDefined(
-    page.querySelector<HTMLElement>(".chat-split-view__drop-container"),
-    ".chat-split-view__drop-container",
-  );
+  const container = pageElement(page, ".chat-split-view__drop-container");
   mockBounds(pane, 100, 50, 200, 100);
   mockBounds(container, 100, 50, 400, 100);
   return pane;
@@ -362,7 +363,6 @@ describe("chat page split layout host", () => {
       command: { kind: "split", direction: "right", sessionKey: WORK_SESSION_KEY },
       sessionKey: "main",
     });
-    // Unhandled so the app host falls back to navigating to the session.
     expect(split.defaultPrevented).toBe(false);
     expect(loadSettings().chatSplitLayout).toBeUndefined();
   });
@@ -408,8 +408,6 @@ describe("chat page split layout host", () => {
 
   it("replaces into the canonical face namespace without adding history", async () => {
     window.history.replaceState({}, "", "/chat");
-    // The loader resolved this session to its stored dashboard face while the route was
-    // matched under /chat, so the replacement has to be routed by the resolved face.
     const { navigation } = await mountPage({
       sessionKey: WORK_SESSION_KEY,
       face: "dashboard",
@@ -497,8 +495,6 @@ describe("chat page split layout host", () => {
   });
 
   it("passes an empty session key while route data is still unresolved", async () => {
-    // Regression: a fabricated fallback key here made the pane canonicalize
-    // against it and skip gateway startup entirely (chat.startup never sent).
     const page = document.createElement("openclaw-chat-page");
     setNavigationContext(page);
     document.body.append(page);
@@ -643,18 +639,9 @@ describe("chat page split layout host", () => {
   it("does not reuse a sibling's drop indicator over an unbound target", async () => {
     const layout = setPaneSession(createSplitLayout("main"), "p1", "global");
     const { page } = await mountPage(undefined, layout);
-    const bound = expectDefined(
-      page.querySelector<RenderedPane>("openclaw-chat-pane.chat-pane-cache__pane--visible"),
-      "openclaw-chat-pane.chat-pane-cache__pane--visible",
-    );
-    const unbound = expectDefined(
-      page.querySelector<HTMLElement>("[data-unbound-pane-id]"),
-      "[data-unbound-pane-id]",
-    );
-    const container = expectDefined(
-      page.querySelector<HTMLElement>(".chat-split-view__drop-container"),
-      ".chat-split-view__drop-container",
-    );
+    const bound = pageElement(page, "openclaw-chat-pane.chat-pane-cache__pane--visible");
+    const unbound = pageElement(page, "[data-unbound-pane-id]");
+    const container = pageElement(page, ".chat-split-view__drop-container");
     mockBounds(bound, 200, 0, 200, 200);
     mockBounds(unbound, 0, 0, 200, 200);
     mockBounds(container, 0, 0, 400, 200);
@@ -669,7 +656,6 @@ describe("chat page split layout host", () => {
     const overlay = () => page.querySelector(".chat-split-view__drop-indicator");
     await vi.waitFor(() => expect(overlay()).not.toBeNull());
     const target = unbound;
-    // Safari 26.2 reports no relatedTarget when the drag crosses pane children.
     dispatchSessionDrag(target, "dragenter", 100);
     dispatchSessionDrag(bound, "dragleave", 100);
     await settleChatPage(page);
@@ -702,8 +688,6 @@ describe("chat page split layout host", () => {
       const { page, navigation } = await mountPage(undefined, layout);
 
       const pane = stubDropBounds(page);
-      // This host test stubs the stateful chat pane; mirror its exact light-DOM
-      // header ownership while the E2E test proves the real component output.
       const header = document.createElement("div");
       header.className = "chat-pane__header";
       pane.prepend(header);
@@ -719,10 +703,7 @@ describe("chat page split layout host", () => {
       frame?.(0);
       await settleChatPage(page);
       const indicator = await vi.waitFor(() =>
-        expectDefined(
-          page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
-          ".chat-split-view__drop-indicator--center",
-        ),
+        pageElement(page, ".chat-split-view__drop-indicator--center"),
       );
       expect(indicator.style.transform).toBe("translate(0px, 0px)");
 
@@ -736,7 +717,6 @@ describe("chat page split layout host", () => {
         page.remove();
       }
       await settleChatPage(page);
-      // The hiding edge clears in updated(), scheduling one more render.
       await settleChatPage(page);
       expect(cancelFrame).toHaveBeenCalledWith(1);
       expect(page.querySelector(".chat-split-view__drop-indicator")).toBeNull();

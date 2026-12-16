@@ -74,20 +74,58 @@ struct ChatDelayedLoadingIndicator: View {
 }
 #endif
 
+/// An empty chat's notice. On iPhone it is the app's empty state (`OpenClawEmptyState`, as on the app's other empty
+/// pages), with the chat's type and a larger touch area around its capsule.
 struct ChatNoticeCard: View {
     let systemImage: String
     let title: String
-    let message: String
+    let message: String?
     let actionTitle: String?
     let action: (() -> Void)?
 
+    #if os(iOS)
+    /// The capsule keeps the app's size, and its touch area reaches this far around it, at least as large as the
+    /// large button it replaced.
+    private static let touchOutset: CGFloat = 10
+    private static let touchSideOutset: CGFloat = 8
+
+    var body: some View {
+        OpenClawEmptyState(
+            systemImage: self.systemImage,
+            title: self.title,
+            message: self.message,
+            typography: .chat,
+            actionsInset: Self.touchOutset)
+        {
+            if let actionTitle, let action {
+                ZStack {
+                    // The touch area around the capsule, for the same action; VoiceOver reads the capsule only.
+                    Button(action: action) {
+                        Color.clear.contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+                    Button(action: action) {
+                        OpenClawEmptyStateActionTitle(actionTitle, typography: .chat)
+                    }
+                    .openClawEmptyStateCapsule()
+                    .padding(.vertical, Self.touchOutset)
+                    .padding(.horizontal, Self.touchSideOutset)
+                }
+                .fixedSize()
+            }
+        }
+    }
+    #else
     var body: some View {
         ContentUnavailableView {
             Label(self.title, systemImage: self.systemImage)
                 .font(OpenClawChatTypography.headline)
         } description: {
-            Text(self.message)
-                .font(OpenClawChatTypography.body)
+            if let message {
+                Text(message)
+                    .font(OpenClawChatTypography.body)
+            }
         } actions: {
             if let actionTitle, let action {
                 Button(action: action) {
@@ -95,16 +133,12 @@ struct ChatNoticeCard: View {
                         .font(OpenClawChatTypography.body(size: 15, weight: .semibold, relativeTo: .subheadline))
                 }
                 .buttonStyle(.borderedProminent)
-                #if os(iOS)
-                .tint(OpenClawChatTheme.prominentFill)
-                .foregroundStyle(OpenClawChatTheme.prominentForeground)
-                #else
                 .tint(OpenClawChatTheme.accent)
-                #endif
                 .controlSize(.large)
             }
         }
     }
+    #endif
 }
 
 struct ChatNoticeBanner: View {

@@ -15,7 +15,6 @@ export function repositorySessionNeedsWorker(row: GatewaySessionRow | undefined)
   return Boolean(row?.repositoryWorkspaceId && (!row.placement || row.placement.state === "local"));
 }
 
-/** Draining failures can retry the Gateway's exact durable intent; other states retain their recovery owner. */
 export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
   return row?.sessionId &&
     !row.archived &&
@@ -25,7 +24,6 @@ export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
     : undefined;
 }
 
-/** Presentation eligibility; the Gateway remains the authority at dispatch/move admission. */
 export function sessionPlacementAction(
   row: GatewaySessionRow | undefined,
 ): "move" | "dispatch" | "retry" | undefined {
@@ -49,7 +47,6 @@ export function sessionMenuPlacementAction(
     : action;
 }
 
-/** Translate the shared required-profile contract into a UI reason. */
 export function sessionPlacementTargetReason(
   requiredProfile: string | undefined,
   target: SessionMoveTarget,
@@ -113,7 +110,6 @@ export function sessionPlacementActionReason(
   return undefined;
 }
 
-/** Menu hosts supply their live row owner, never the stale menu projection. */
 export async function moveSessionFromMenu(params: {
   context: ApplicationContext;
   row: GatewaySessionRow;

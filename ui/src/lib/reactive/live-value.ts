@@ -1,6 +1,5 @@
 import { createEffect } from "@solidjs/signals";
 
-/** Apply committed values to native fields while preserving unchanged text selection. */
 export function liveValue<T extends HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
   value: () => string,
   onValueChange?: (field: T) => void,

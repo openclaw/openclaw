@@ -49,7 +49,7 @@ describe("authenticated Talk permission parity", () => {
   const client = sharingPolicyClient({ deviceId: "parity-caller", scopes: ["operator.admin"] });
 
   function createRunner(
-    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]> = {},
+    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]>,
   ) {
     return createTalkClientAgentConsultRunner({
       config,

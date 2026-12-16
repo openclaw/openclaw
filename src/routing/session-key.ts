@@ -39,7 +39,6 @@ export {
 } from "./account-id.js";
 export { isValidAgentId, normalizeAgentId, normalizeAgentIdStrict };
 
-/** Legacy on-disk identity used only by doctor/migration and their fixtures. */
 export const LEGACY_IMPLICIT_AGENT_ID = "main";
 /** @deprecated legacy implicit agent id; use roster default resolution. Removal: next major SDK cut. */
 export const DEFAULT_AGENT_ID = LEGACY_IMPLICIT_AGENT_ID;
@@ -55,8 +54,6 @@ export function resolveEventSessionKey(
   if (!parsed || !isCronRunSessionKey(sessionKey)) {
     return sessionKey;
   }
-  // Global-scope agents enqueue/drain via the literal "global" queue; agent-main
-  // would strand the event in a queue the heartbeat never peeks.
   if (scope === "global") {
     return "global";
   }
@@ -184,7 +181,6 @@ export function buildAgentPeerSessionKey(params: {
   peerKind?: ChatType | null;
   peerId?: string | null;
   identityLinks?: Record<string, string[]>;
-  /** DM session scope. */
   dmScope?: "main" | "per-peer" | "per-channel-peer" | "per-account-channel-peer";
   groupScope?: "main" | "per-group";
 }): string {

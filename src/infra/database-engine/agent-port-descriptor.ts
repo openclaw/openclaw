@@ -59,6 +59,7 @@ import {
 import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentPostgresToolUsage,
@@ -99,6 +100,7 @@ import {
   DatabasePortDataError,
   pendingSqliteColumns,
   type PortDescriptor,
+  type PortEndpoint,
   type PortTable,
 } from "./port-descriptor.js";
 import { withLegacyPostgresIndexOrdering } from "./postgres-index-ordering.js";
@@ -138,9 +140,9 @@ function hasRetiredRecoveryColumn(db: DatabaseSync): boolean {
   });
 }
 
-const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostData"]> = async (
-  source,
-) => {
+async function admitAgentSourceSearchSchemas(
+  source: Extract<PortEndpoint, { engine: "postgres" }>,
+): Promise<{ version: number; schemas: SearchSchema[] } | undefined> {
   const row = (
     await source.db.query<{ metadata: { version: number; search_extensions?: string | null } }>(
       `SELECT to_jsonb(meta) AS metadata
@@ -189,6 +191,28 @@ const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostD
   if (!schemas.length) {
     return undefined;
   }
+  return { version: row!.metadata.version, schemas };
+}
+
+const agentRebuildableRelations: NonNullable<
+  PortDescriptor["postgresRebuildableRelations"]
+> = async (source) => {
+  const admitted = await admitAgentSourceSearchSchemas(source);
+  return (
+    admitted?.schemas.flatMap((schema) =>
+      Object.values(schema.vector ?? {}).map((index) => index.table),
+    ) ?? []
+  );
+};
+
+const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostData"]> = async (
+  source,
+) => {
+  const admitted = await admitAgentSourceSearchSchemas(source);
+  if (!admitted) {
+    return undefined;
+  }
+  const { version, schemas } = admitted;
   return (namespace) => {
     const shared = { text: true, vector: false };
     return schemas
@@ -197,9 +221,9 @@ const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostD
           schema,
           namespace,
           shared,
-          row!.metadata.version >= AGENT_VECTOR_DECODER_SCHEMA_VERSION ? 2 : 1,
-          row!.metadata.version >= AGENT_VECTOR_SEARCH_SCHEMA_VERSION ? 2 : 1,
-          postgresTextSearchVersion(row!.metadata.version),
+          version >= AGENT_VECTOR_DECODER_SCHEMA_VERSION ? 2 : 1,
+          version >= AGENT_VECTOR_SEARCH_SCHEMA_VERSION ? 2 : 1,
+          postgresTextSearchVersion(version),
         );
         shared.vector ||= Object.keys(schema.vector ?? {}).length > 0;
         return sql;
@@ -352,6 +376,7 @@ export async function loadAgentPortDescriptor(
       ),
     postgresSourcePostData: agentSourceSearchPostData,
     postgresDerivedTables: ["session_transcript_fts"],
+    postgresRebuildableRelations: agentRebuildableRelations,
     postgresDerivedViews:
       sourceVersion >= AGENT_SEARCH_CASE_SCHEMA_VERSION ? ["openclaw_search_case_map"] : [],
     expectedCatalog: catalog,
@@ -359,6 +384,7 @@ export async function loadAgentPortDescriptor(
       {
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
+          SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
           ...metadata.sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
             [

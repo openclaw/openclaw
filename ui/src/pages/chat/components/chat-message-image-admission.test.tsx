@@ -207,7 +207,6 @@ it.each(["render", "click"] as const)(
     await vi.advanceTimersByTimeAsync(0);
     expect(fetch).toHaveBeenCalledTimes(1);
     if (trigger === "render") {
-      // Claim the elapsed retry before its queued timer runs.
       vi.setSystemTime(Date.now() + 5_000);
       onMediaChange();
     } else {
@@ -429,8 +428,6 @@ it("keeps an artifact-only viewer rendition alive when its inline tile rerenders
   expect(signal.aborted).toBe(false);
 
   draw([{ ...image }], { ...options });
-  // Reopening reacquires the inline rendition with the same pane subscriber
-  // while the earlier viewer request is still pending.
   imageButton().click();
   await vi.advanceTimersByTimeAsync(0);
   expect(signal.aborted).toBe(false);
@@ -742,8 +739,6 @@ describe("message attachment availability", () => {
       "mediaTicket=original",
     );
 
-    // A background tab resumes after its scheduled refresh, then a second pane
-    // mounts after expiry while that late renewal is still in flight.
     vi.setSystemTime(startedAt + 59_000);
     first.draw();
     expect(fetchMock).toHaveBeenCalledTimes(2);

@@ -26,7 +26,6 @@ import {
 } from "./command/session.js";
 import type { AgentRunSessionTarget } from "./run-session-target.types.js";
 
-/** Canonical SQLite target resolved from the storage-neutral run identity. */
 type ResolvedAgentRunSessionTarget = SessionTranscriptRuntimeTarget;
 
 class AgentRunSessionTargetResolutionError extends Error {
@@ -264,7 +263,6 @@ export async function resolveAgentRunSessionTarget(
     storePath,
     ...(sessionTarget?.threadId !== undefined ? { threadId: sessionTarget.threadId } : {}),
   };
-  // Detached runs own their identity in memory; persisted rows cannot select it.
   if (detached) {
     return {
       ...scope,
@@ -278,7 +276,6 @@ export async function resolveAgentRunSessionTarget(
   return target;
 }
 
-/** Applies identity fields from the explicit target before legacy backfills run. */
 export function applyAgentRunSessionTargetIdentity<
   T extends {
     agentId?: string;

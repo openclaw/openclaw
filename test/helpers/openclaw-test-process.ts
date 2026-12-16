@@ -8,7 +8,6 @@ import type { ProcessExtinctionResult } from "../../src/process/supervisor/types
 import { scheduleAbsoluteDeadline } from "../../src/utils/absolute-deadline.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
 
-/** Observable command facts; the custody adapter, not this view, owns termination. */
 export type OpenClawTestProcess = EventEmitter & {
   readonly pid?: number;
   readonly memoryRootPid?: number;
@@ -63,7 +62,6 @@ export async function createOpenClawTestProcess(params: {
     },
   }).catch(async (error: unknown) => {
     cancelDeadline?.();
-    // Construction publishes custody before readiness can fail.
     return await runQaGatewayFixture(
       async (): Promise<never> => {
         throw startupFailure(error);
@@ -74,7 +72,6 @@ export async function createOpenClawTestProcess(params: {
   const { adapter, ready } = startup;
   const started = ready
     .then(() => {
-      // Admission and IPC readiness spend the same budget as the HTTP probe.
       if (params.startDeadline !== undefined && Date.now() >= params.startDeadline) {
         startupExpired();
       }
@@ -101,7 +98,6 @@ export async function createOpenClawTestProcess(params: {
         if (child.exitCode !== null || child.signalCode !== null || !adapter.pid) {
           return false;
         }
-        // Let the Gateway drain its own workers before the custody owner cancels the tree.
         if (!shutdownTimer) {
           process.kill(adapter.pid, signal);
           shutdownTimer = setTimeout(
@@ -116,7 +112,6 @@ export async function createOpenClawTestProcess(params: {
       return true;
     },
   });
-  // Command admission may assign its PID later; sampling retains the separate custody root.
   Object.defineProperty(child, "pid", { get: () => adapter.pid });
   Object.defineProperty(child, "memoryRootPid", { get: () => adapter.memoryRootPid });
   child.on("error", params.onError);
@@ -181,8 +176,6 @@ export async function createOpenClawTestProcess(params: {
 }
 
 function requireProcessExtinction(result: ProcessExtinctionResult): void {
-  // A settled receipt can release custody without proving descendant exit.
-  // Keep the fixture owner and its state until the adapter confirms extinction.
   if (result && result.status !== "confirmed") {
     throw new Error(`Gateway process extinction was not confirmed (${result.status})`, {
       cause: result,

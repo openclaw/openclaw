@@ -237,7 +237,6 @@ describe("auth.test boot call", () => {
   });
 
   describe("stalled startup auth", () => {
-    // Schema setup belongs to the fixture, outside the transport's deadline proof.
     beforeEach(() => void openOpenClawStateDatabase());
 
     it("settles and closes a real stalled startup auth request before degraded startup", async (context) => {
@@ -250,11 +249,9 @@ describe("auth.test boot call", () => {
         const finished = new AbortController();
         const signal = AbortSignal.any([context.signal, finished.signal]);
         const aborted = waitForAbortSignal(signal).then(() => signal.throwIfAborted());
-        // Cancellation can precede the first request wait during setup.
         void aborted.catch(() => {});
         const deadlines: AbortController[] = [];
         const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-        // The SDK uses AbortSignal.timeout, which Vitest's timer clock cannot advance.
         const timeoutClock = vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
           if (delay !== SLACK_TEST_STARTUP_AUTH_TIMEOUT_MS) {
             return nativeTimeout(delay);
@@ -552,7 +549,6 @@ describe("connected identity health", () => {
       expect(client.auth.test).toHaveBeenCalledTimes(2);
       expect(() => assertSlackDetachedTargetAllowed("default")).not.toThrow();
     } finally {
-      // Aborting the monitor cannot settle a test-owned auth request after an assertion fails.
       recoveredAuth.resolve(workspaceAuth);
       await stopSlackMonitor(monitor);
     }
@@ -816,7 +812,6 @@ describe("slack startup user allowlist resolution", () => {
       });
       replyMock.mockResolvedValue({ text: "Release is ready." });
       await withMonitor(async (handler) => {
-        // Core dedupe survives monitor replacement; each case uses distinct Slack messages.
         const timestampPrefix = revokedPolicy === "allowBots" ? "202" : "203";
         const receive = (botId: string, sequence: string) =>
           runSlackHandlerWithDispatch(handler, {

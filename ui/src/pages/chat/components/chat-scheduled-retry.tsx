@@ -1,9 +1,55 @@
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, onSettled } from "solid-js";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
+import type { ChatPageHost } from "../chat-state-host.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "../chat-state-route.ts";
 import type { ChatProps } from "../chat-view-frame.ts";
-import { chatFailureRunId } from "../run-lifecycle.ts";
+import { chatFailureRunId, hasDirectSessionRun } from "../run-lifecycle.ts";
 
-export function createChatRetryTimer(
+export function createChatPaneRetryTimer(
+  state: ChatPageHost | undefined,
+  readState: () => ChatPageHost | undefined,
+  readComposer: () => {
+    draft: string;
+    draftRevision: number;
+    ownsComposer: boolean;
+    addingCollaborator: boolean;
+  },
+  connection: () => unknown,
+) {
+  const timer = createChatRetryTimer(() => {
+    const current = readState();
+    if (!current) {
+      return undefined;
+    }
+    const { draft, draftRevision, ownsComposer, addingCollaborator } = readComposer();
+    return {
+      connected: current.connected,
+      sessionKey: current.sessionKey,
+      currentSessionId: current.currentSessionId,
+      currentAgentId: resolveChatAgentId(current),
+      draft,
+      draftRevision,
+      ownsComposer,
+      modelSwitching: Boolean(current.chatModelSwitchPromises[current.sessionKey]),
+      selectedSession: selectedChatSessionRow(current),
+      runActive: hasDirectSessionRun(current),
+      sending: current.chatSending || addingCollaborator,
+      runError: current.chatRunError,
+    };
+  }, connection);
+  onSettled(() => {
+    if (!state) {
+      return undefined;
+    }
+    state.cancelScheduledRetry = timer.cancel;
+    return () => {
+      state.cancelScheduledRetry = undefined;
+    };
+  });
+  return timer;
+}
+
+function createChatRetryTimer(
   read: () =>
     | (Pick<
         ChatProps,

@@ -1,10 +1,11 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 
 function resolveCaseInsensitiveAllowedToolName(
   rawName: string,
-  allowedToolNames: Set<string>,
+  allowedToolNames: Iterable<string>,
 ): string | null {
   const folded = normalizeLowercaseStringOrEmpty(rawName);
   let caseInsensitiveMatch: string | null = null;
@@ -18,6 +19,36 @@ function resolveCaseInsensitiveAllowedToolName(
     caseInsensitiveMatch = name;
   }
   return caseInsensitiveMatch;
+}
+
+export type ToolCallGuard = {
+  reservedToolNames?: readonly string[];
+  isCallable?: (name: string) => boolean | undefined;
+};
+
+export function findDeclaredTool(
+  name: string,
+  tools?: readonly { name: string }[],
+  guard?: ToolCallGuard,
+) {
+  if (!name || !tools?.length) {
+    return undefined;
+  }
+  let declared = tools.find((tool) => tool.name === name);
+  if (!declared) {
+    const match = resolveCaseInsensitiveAllowedToolName(
+      name,
+      tools.map((tool) => tool.name),
+    );
+    declared = match ? tools.find((tool) => tool.name === match) : undefined;
+  }
+  if (!declared) {
+    return undefined;
+  }
+  return {
+    name: declared.name,
+    callable: guard?.isCallable?.(declared.name) ?? isAgentToolExecutionAvailable(declared),
+  };
 }
 
 function resolveExactAllowedToolName(
@@ -167,8 +198,27 @@ export function resolveToolCallName(
   allowedToolNames?: Set<string>,
   rawToolCallId?: string,
   requireAllowed = false,
+  reservedToolNames?: readonly string[],
 ): string | null {
   const trimmed = rawName.trim();
+  const candidate = trimmed || rawToolCallId?.trim();
+  if (candidate && reservedToolNames?.length) {
+    if (trimmed && allowedToolNames) {
+      const fullName = allowedToolNames.has(trimmed)
+        ? trimmed
+        : resolveCaseInsensitiveAllowedToolName(trimmed, allowedToolNames);
+      if (fullName) {
+        return fullName;
+      }
+    }
+    const reserved = new Set(reservedToolNames.map(normalizeToolPolicyName));
+    if (
+      resolveStructuredAllowedToolName(candidate, reserved) ||
+      inferToolNameFromToolCallId(candidate, reserved)
+    ) {
+      return requireAllowed ? null : trimmed;
+    }
+  }
   if (!trimmed) {
     return (
       inferToolNameFromToolCallId(rawToolCallId, allowedToolNames) ??

@@ -22,12 +22,11 @@ registerChatMessageMetadataEnglish();
 
 export const MAX_STORED_SESSIONS = 20;
 export const MAX_STORED_QUEUE_ITEMS = 50;
-// Shipped v1 state could hold one full queue under each of 20 alias keys.
-// Alias consolidation may exceed today's admission cap, but must retain every
-// existing input while the canonical queue drains back below 50.
 const MAX_RETAINED_QUEUE_ITEMS = MAX_STORED_SESSIONS * MAX_STORED_QUEUE_ITEMS;
 export const INTERRUPTED_SETTINGS_WAIT_ERROR =
   "Couldn’t update session settings. The update was interrupted. Review the settings before trying again.";
+
+export type StoredFailureRetirement = string | { runId: string; inline: true };
 
 export type StoredComposerState = {
   version: 4;
@@ -36,6 +35,7 @@ export type StoredComposerState = {
   recovery: Record<string, StoredComposerRecovery>;
   legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
   recoveryBlocked?: true;
+  retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
 export type StoredComposerRecovery = {
@@ -66,6 +66,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
+    left.supersededFailureRunId === right.supersededFailureRunId &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
     left.agentId === right.agentId &&
@@ -185,7 +186,6 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   if (entry.intent !== undefined) {
     const intent = entry.intent;
     const expected = isRecord(intent) ? intent.expectedCompletedGoal : undefined;
-    // Never restore a structured admission as ordinary text after losing its intent.
     if (
       !isRecord(intent) ||
       Object.keys(intent).length !== (expected === undefined ? 3 : 4) ||
@@ -272,8 +272,7 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  // Keep this before sendAttempts: queue admission compares canonical JSON bytes.
-  for (const key of ["sendError", "sendRunId"] as const) {
+  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;
@@ -300,14 +299,12 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     !item.localCommandName &&
     !item.intent
   ) {
-    // Unsettled attempts need a physical target before automatic replay.
     item.sendState = "held";
   }
   if (
     entry.mentions !== undefined &&
     (!Array.isArray(entry.mentions) || entry.mentions.length !== (mentions?.length ?? 0))
   ) {
-    // A reconnect must not send a different recipient selection after losing its binding.
     item.sendState = item.sendState === "held" ? "held" : "failed";
     item.sendError = t("chat.mentions.restoreFailed");
   }
@@ -334,7 +331,6 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     return null;
   }
   const replyTarget = entry.replyTarget;
-  // Reject oversize input as a whole; migration keeps its source bytes intact.
   if (Array.isArray(entry.queue) && entry.queue.length > MAX_RETAINED_QUEUE_ITEMS) {
     return null;
   }
@@ -343,8 +339,6 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
         .map(normalizeStoredQueueItem)
         .filter((item): item is ChatQueueItem => item !== null)
     : undefined;
-  // v1 writers used bounded tombstones. Consume them while reading legacy
-  // state, but never copy them into the item-level outbox representation.
   const removedQueueItemIds = Array.isArray(entry.removedQueueItemIds)
     ? entry.removedQueueItemIds
         .map(normalizeOptionalString)
@@ -357,8 +351,6 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     typeof entry.draftRevision === "number" && Number.isSafeInteger(entry.draftRevision)
       ? entry.draftRevision
       : undefined;
-  // Legacy rows did not version drafts, so their row timestamp is the best
-  // available ordering signal. Queue-only rows must not claim draft ownership.
   const draftRevision = storedDraftRevision ?? (draft ? updatedAt : undefined);
   if (
     !draft &&
