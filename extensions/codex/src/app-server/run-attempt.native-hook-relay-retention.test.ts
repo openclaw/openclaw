@@ -797,6 +797,23 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
           });
         await expect(approve("wrong-turn")).resolves.toBeUndefined();
         await expect(approve(childTurnId)).resolves.toEqual({ decision: "accept" });
+        for (const kind of ["fileChange", "permissions"]) {
+          await expect(
+            harness.handleServerRequest({
+              id: kind,
+              method: `item/${kind}/requestApproval`,
+              params: {
+                threadId: childThreadId,
+                turnId: childTurnId,
+                itemId: kind,
+                startedAtMs: 1,
+                ...(kind === "permissions"
+                  ? { cwd: params.workspaceDir, permissions: { network: { enabled: true } } }
+                  : { grantRoot: params.workspaceDir }),
+              },
+            }),
+          ).resolves.toBeUndefined();
+        }
         expect(request).toHaveBeenCalledOnce();
         expect(registration(relayId)).toBeDefined();
         for (const agentId of ["unknown-child", `${childThreadId}/nested`]) {

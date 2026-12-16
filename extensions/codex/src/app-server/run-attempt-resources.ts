@@ -13,7 +13,7 @@ import {
   isCodexAppServerLiveThreadProtected,
   protectCodexAppServerLiveThread,
 } from "./client-runtime.js";
-import { isCodexAppServerApprovalRequest, type CodexAppServerClient } from "./client.js";
+import type { CodexAppServerClient } from "./client.js";
 import { shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import { CodexAppServerEventProjector } from "./event-projector.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
@@ -348,7 +348,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
               threadId,
               releaseOn: nativeHookRelay.childRouteSignal,
               onRequest: async (request, { turnId }, signal) => {
-                if (!turnId || !isCodexAppServerApprovalRequest(request.method)) {
+                if (!turnId || request.method !== "item/commandExecution/requestApproval") {
                   return undefined;
                 }
                 const isCurrent = await codexNativeSubagentMonitorRuntime.prepareChildApproval(
