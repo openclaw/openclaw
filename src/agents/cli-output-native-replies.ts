@@ -37,14 +37,19 @@ export function createClaudeNativeReplies(
       replies.clear();
       start(undefined);
     },
+    observeVisibleText() {
+      if (!segmentHasReplies && replies.size) {
+        replies.clear();
+      }
+    },
     acceptHeldAnswer(text: string) {
       const candidates = [...replies.values()];
-      if (
-        candidates
-          .map(({ sourceText }) => sourceText)
-          .join("")
-          .trim() !== text.trim()
-      ) {
+      const acceptedText = candidates.reduce(
+        (current, { sourceText }) =>
+          sourceText.startsWith(current) ? sourceText : current + sourceText,
+        "",
+      );
+      if (acceptedText.trim() !== text.trim()) {
         return;
       }
       for (const { reply } of candidates) {

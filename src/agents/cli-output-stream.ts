@@ -150,6 +150,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (!delta) {
       return;
     }
+    nativeReplies.observeVisibleText();
     if (classifyClaudeCommentary) {
       pendingClaudeText += delta;
       return;

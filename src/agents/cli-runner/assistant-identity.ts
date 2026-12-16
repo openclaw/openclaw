@@ -97,13 +97,16 @@ export function resolveCliAssistantRows(params: {
           cliSessionId: params.cliSessionId,
           externalId: checkpointId,
         }
-      : !params.sourceReplyWasDelivered && !output.pendingNativeText
+      : !params.sourceReplyWasDelivered &&
+          params.finalMessageText !== "" &&
+          !output.pendingNativeText
         ? replies.at(-1)
         : undefined;
   return {
-    text: params.sourceReplyWasDelivered
-      ? ""
-      : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+    text:
+      params.sourceReplyWasDelivered || params.finalMessageText === ""
+        ? ""
+        : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),

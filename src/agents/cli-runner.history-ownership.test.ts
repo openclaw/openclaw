@@ -55,24 +55,50 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
   return { target, context };
 }
 
-it("anchors a silent Claude final without delivering its text", async () => {
-  const { target, context } = await prepareHistoryRun("silent", "silent-run");
-  context.params.messageChannel = "webchat";
-  execute.mockResolvedValue({
-    text: "NO_REPLY",
-    sessionId: "native",
-    resumeCheckpointId: "silent-uuid",
-  });
-  const result = await runPreparedCliAgent(context);
-  expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
-  expect(result.payloads).toBeUndefined();
-  expect(await loadCliSessionHistoryMessages({ sessionTarget: target })).toMatchObject([
-    {
-      content: [{ type: "text", text: "NO_REPLY" }],
-      __openclaw: { importedFrom: "claude-cli", cliSessionId: "native", externalId: "silent-uuid" },
-    },
-  ]);
-});
+it.each([true, false])(
+  "retains silent Claude history without delivering it (native final=%s)",
+  async (nativeFinal) => {
+    const { target, context } = await prepareHistoryRun("silent", "silent-run");
+    context.params.messageChannel = "webchat";
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      if (!nativeFinal) {
+        options?.onNativeReply?.({
+          text: "Checking the manifest now.",
+          cliSessionId: "native",
+          externalId: "note-uuid",
+          timestamp: 1,
+        });
+      }
+      return {
+        text: nativeFinal ? "NO_REPLY" : "Checking the manifest now.\n\nNO_REPLY",
+        ...(nativeFinal ? {} : { rawFinalText: "NO_REPLY" }),
+        sessionId: "native",
+        resumeCheckpointId: nativeFinal ? "silent-uuid" : "note-uuid",
+      };
+    });
+    const result = await runPreparedCliAgent(context);
+    expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+    expect(result.payloads).toBeUndefined();
+    expect(await loadCliSessionHistoryMessages({ sessionTarget: target })).toMatchObject([
+      {
+        content: [{ type: "text", text: nativeFinal ? "NO_REPLY" : "Checking the manifest now." }],
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: "native",
+          externalId: nativeFinal ? "silent-uuid" : "note-uuid",
+        },
+        ...(nativeFinal
+          ? {}
+          : {
+              openclawStreamFallback: {
+                source: "segment",
+                itemId: "cli-assistant:silent-run:interim:native:note-uuid",
+              },
+            }),
+      },
+    ]);
+  },
+);
 
 it.each(["current", "missing", "other run"] as const)(
   "publishes a receipt checkpoint only on its delivered row (mirror: %s)",
@@ -204,13 +230,14 @@ it.each(["current", "missing", "other run"] as const)(
 );
 
 it.each([
-  { transformed: false, finalInterim: false, stopped: false },
-  { transformed: true, finalInterim: false, stopped: false },
-  { transformed: false, finalInterim: true, stopped: false },
-  { transformed: false, finalInterim: false, stopped: true },
+  { transformed: false, finalInterim: false, stopped: false, cumulative: false },
+  { transformed: true, finalInterim: false, stopped: false, cumulative: false },
+  { transformed: false, finalInterim: true, stopped: false, cumulative: false },
+  { transformed: false, finalInterim: false, stopped: true, cumulative: false },
+  { transformed: false, finalInterim: false, stopped: false, cumulative: true },
 ])(
   "retains held answers and deduplicates the final interim result in canonical history (%j)",
-  async ({ transformed, finalInterim, stopped }) => {
+  async ({ transformed, finalInterim, stopped, cumulative }) => {
     const { target, context } = await prepareHistoryRun("held-answer", "held-answer-run");
     const replies: CliNativeReply[] = [];
     const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
@@ -218,10 +245,29 @@ it.each([
       parser.push(
         joinJsonlFrames(
           { type: "system", subtype: "init", session_id: "native-held" },
+          ...(cumulative && index === 0
+            ? [
+                {
+                  type: "assistant",
+                  uuid: "answer-prefix",
+                  message: {
+                    id: "message-0",
+                    role: "assistant",
+                    stop_reason: null,
+                    content: [{ type: "text", text: "PARENT_" }],
+                  },
+                },
+              ]
+            : []),
           {
             type: "assistant",
             uuid: "answer-" + index,
-            message: { role: "assistant", content: [{ type: "text", text }] },
+            message: {
+              id: `message-${index}`,
+              role: "assistant",
+              stop_reason: null,
+              content: [{ type: "text", text }],
+            },
           },
           ...(index === 0 && !stopped
             ? [
@@ -276,15 +322,19 @@ it.each([
       : ["PARENT_COMPLETE", "CHILD_COMPLETE"];
     expect(result.payloads?.map((payload) => payload.text)).toEqual(texts);
     const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
-    expect(history).toHaveLength(2);
-    for (const [i, text] of texts.entries()) {
+    const storedTexts = cumulative ? ["PARENT_", ...texts] : texts;
+    const storedIds = cumulative
+      ? ["answer-prefix", "answer-0", "answer-1"]
+      : ["answer-0", "answer-1"];
+    expect(history).toHaveLength(storedTexts.length);
+    for (const [i, text] of storedTexts.entries()) {
       expect(history[i]).not.toHaveProperty("openclawStreamFallback");
       expect(history[i]).toMatchObject({
         content: [{ type: "text", text }],
         __openclaw: {
           importedFrom: "claude-cli",
           cliSessionId: "native-held",
-          externalId: `answer-${i}`,
+          externalId: storedIds[i],
         },
       });
     }
@@ -303,8 +353,10 @@ it.each([
       });
     }
     index.finish();
-    expect(index.count).toBe(2);
-    expect(index.rows(0, 2).map((row) => row.local_seq)).toEqual([1, 2]);
+    expect(index.count).toBe(storedTexts.length);
+    expect(index.rows(0, storedTexts.length).map((row) => row.local_seq)).toEqual(
+      cumulative ? [1, 2, 3] : [1, 2],
+    );
     index.close();
   },
 );
