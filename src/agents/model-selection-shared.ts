@@ -37,7 +37,7 @@ import {
 import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "./model-fallback.types.js";
-import { parseModelAliasSelector, splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import type { ModelManifestNormalizationContext, ModelRef } from "./model-ref-shared.js";
 import {
   createModelAliasScope,
@@ -236,24 +236,6 @@ function buildEffectiveModelAliases(
       [...aliasesByKey].flatMap(([key, alias]) => (alias === null ? [key] : [])),
     ),
   };
-}
-
-export function selectedModelAliases(
-  cfg: OpenClawConfig,
-  agentId: string | undefined,
-  selectors: ReadonlySet<string>,
-) {
-  const matches = ({ alias }: ModelAliasCandidate) =>
-    selectors.has(normalizeLowercaseStringOrEmpty(alias));
-  if (!selectors.size || !listModelAliasCandidates(cfg, agentId).some(matches)) {
-    return [];
-  }
-  return buildEffectiveModelAliases({
-    cfg,
-    agentId,
-    defaultProvider: DEFAULT_PROVIDER,
-    manifestPluginContext: createModelManifestPluginContext({ cfg }),
-  }).aliases.filter(matches);
 }
 
 function modelCatalogEntryKey(entry: Pick<ModelCatalogEntry, "provider" | "id">): string {
@@ -633,16 +615,24 @@ export function resolveConfiguredModelRef(
     resolveAgentModelPrimaryValue(agentModel) ??
     resolveAgentModelPrimaryValue(params.cfg.agents?.defaults?.model);
   if (rawModel) {
-    const {
-      trimmed,
-      modelWithoutProfile,
-      profileStripped,
-      providerSeparator,
-      qualifiedProvider,
-      qualifiedModel,
-      aliasKeys,
-    } = parseModelAliasSelector(rawModel);
+    const trimmed = rawModel.trim();
+    const { model: modelWithoutProfile } = splitTrailingAuthProfile(trimmed);
     const manifestPluginContext = createModelManifestPluginContext(params);
+    const profileStripped = Boolean(modelWithoutProfile && modelWithoutProfile !== trimmed);
+    const providerSeparator = modelWithoutProfile.indexOf("/");
+    const qualifiedProvider =
+      providerSeparator > 0 ? modelWithoutProfile.slice(0, providerSeparator) : undefined;
+    const qualifiedModel = qualifiedProvider
+      ? modelWithoutProfile.slice(providerSeparator + 1)
+      : undefined;
+    const aliasKeys = new Set(
+      [
+        trimmed,
+        ...(profileStripped ? [modelWithoutProfile] : []),
+        ...(qualifiedProvider ? [trimmed.slice(providerSeparator + 1)] : []),
+        ...(qualifiedModel ? [qualifiedModel] : []),
+      ].map(normalizeLowercaseStringOrEmpty),
+    );
     const hasPossibleAlias =
       !hasConfiguredProviderModelRef(params.cfg, modelWithoutProfile, true) &&
       listModelAliasCandidates(params.cfg, params.agentId).some((candidate) =>

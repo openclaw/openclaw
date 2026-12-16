@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { modelDefinition, providerEntry } from "../agents/model-auth.fixtures.test-support.js";
 import { pruneAgentConfig } from "../commands/agents.config.js";
 import type { AgentModelEntryConfig } from "../config/types.agent-defaults.js";
 import type { AgentEntryConfig } from "../config/types.agents.js";
@@ -41,6 +42,10 @@ it("distinguishes alias creation and removal from other edits under collapsed mo
     ).scope.retainNativeInventory === true;
   expect(retains({}, named)).toBe(true);
   expect(retains(named, {})).toBe(true);
+  const selected = { agents: { defaults: { model: "after" } } };
+  const bound = { agents: { defaults: { ...named.agents?.defaults, model: "after" } } };
+  expect(retains(selected, bound)).toBe(false);
+  expect(retains(bound, selected)).toBe(false);
   expect(retains({}, { agents: { defaults: { models: { [ref]: {} } } } })).toBe(false);
   expect(
     retains(
@@ -115,6 +120,26 @@ it("invalidates the catalog when a worker loses a profile-qualified alias", () =
   const reload = prepareReload(worker("anthropic/small@work"), worker("other"));
   expect(reload.refreshContextWindows).toBe(true);
   expect(reload.scope.preservePluginGenerations).not.toBe(true);
+});
+
+it.each([
+  ["fixture/reasoner", "fixture/backup", "reasoner"],
+  ["fixture/friendly", "other/backup", "friendly"],
+])("keeps the catalog when a losing alias for %s changes", (model, target, previous) => {
+  const config = (alias: string): OpenClawConfig => ({
+    agents: { defaults: { model, models: { [target]: { alias } } } },
+    models: {
+      providers: {
+        fixture: providerEntry("https://fixture.example/v1", {
+          api: "openai-completions",
+          models: ["reasoner", "backup"].map((id) => modelDefinition(id)),
+        }),
+      },
+    },
+  });
+  const reload = prepareReload(config(previous), config("new"));
+  expect(reload.scope).toEqual({ retainNativeInventory: true, preservePluginGenerations: true });
+  expect(reload.refreshContextWindows).toBe(false);
 });
 
 it("retains native inventory when a worker shadows the renamed default alias", () => {
