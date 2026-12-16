@@ -76,6 +76,39 @@ it("passes a numeric aspect ratio outside the tool list to the image runtime", a
   expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({ aspectRatio: "7:5" }));
 });
 
+it("refuses derived image edit outputs colliding with inputs, allowing explicit replacement", async () => {
+  const base = path.join(tempDirs.make("image-"), "portrait");
+  const [input, n1, n2] = [`${base}.png`, `${base}-1.png`, `${base}-2.png`];
+  await Promise.all([fs.writeFile(input, "orig"), fs.writeFile(n1, "n1"), fs.writeFile(n2, "n2")]);
+  await fs.link(input, `${base}-hard.png`);
+  const image = { buffer: Buffer.from("generated"), mimeType: "image/png" };
+  mocks.generateImage.mockResolvedValue({ images: [image] });
+  const baseArgs = ["image", "edit", "--prompt", "edit", "--json"] as const;
+  const edit = (file: string, output: string, extra: string[] = []) =>
+    runCapability(...baseArgs, "--file", file, "--output", output, ...extra);
+  const refuse = async (file: string, output: string, extra?: string[]) => {
+    await expect(edit(file, output, extra)).rejects.toThrow("exit 1");
+    expect(mocks.runtime.error.mock.lastCall?.[0]).toContain("Refusing to overwrite input file");
+  };
+  await refuse(input, `${base}.jpg`);
+  await refuse(input, base);
+  await refuse(`${base}-hard.png`, `${base}.jpg`);
+  if (process.platform !== "win32") {
+    await fs.symlink(input, `${base}-link.png`);
+    await refuse(`${base}-link.png`, `${base}.jpg`);
+  }
+  mocks.generateImage.mockResolvedValue({ images: [image, image] });
+  await refuse(n1, input, ["--count", "2"]);
+  await refuse(n2, input, ["--count", "2"]);
+  expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+  expect(await fs.readFile(input, "utf8")).toBe("orig");
+  expect(await fs.readFile(n1, "utf8")).toBe("n1");
+  expect(await fs.readFile(n2, "utf8")).toBe("n2");
+  mocks.generateImage.mockResolvedValueOnce({ images: [image] });
+  await edit(input, input);
+  expect(await fs.readFile(input)).toEqual(image.buffer);
+});
+
 it.each([false, true])("passes image edit options and respects cancellation=%s", async (cancel) => {
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yf7kAAAAASUVORK5CYII=",

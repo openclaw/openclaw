@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { FileIdentityStat } from "@openclaw/fs-safe/advanced";
 import { detectMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
@@ -107,7 +108,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
           const { generateImage } = await import("../../image-generation/runtime.js");
           const { getImageMetadata } = await import("../../media/media-services.js");
-          const { writeOutputAsset } = await import("../media-output.js");
+          const { writeOutputAssets } = await import("../media-output.js");
           requireProviderModelOverride(model);
           const { cfg, agentDir, agentId } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
@@ -115,15 +116,17 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             agent,
           });
           const { realpath } = await import("node:fs/promises");
+          const protectedInputs: FileIdentityStat[] = [];
           const inputImages =
             file && file.length > 0
               ? await Promise.all(
                   file.map(async (filePath) => {
                     const resolvedPath = resolveFilesystemPath(filePath);
                     const { readRegularFile } = await import("../../infra/fs-safe.js");
-                    const { buffer } = await readRegularFile({
+                    const { buffer, exactIdentity } = await readRegularFile({
                       filePath: await realpath(resolvedPath),
                     });
+                    protectedInputs.push(exactIdentity);
                     return {
                       buffer,
                       fileName: path.basename(resolvedPath),
@@ -161,20 +164,23 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             signal,
           });
           signal?.throwIfAborted();
+          const written = await writeOutputAssets(
+            result.images.map((image, index) => ({
+              protectedInputs,
+              buffer: image.buffer,
+              mimeType: image.mimeType,
+              originalFilename: image.fileName,
+              outputPath: output,
+              outputIndex: index,
+              outputCount: result.images.length,
+              subdir: "generated",
+            })),
+          );
           const outputs = await Promise.all(
             result.images.map(async (image, index) => {
-              const written = await writeOutputAsset({
-                buffer: image.buffer,
-                mimeType: image.mimeType,
-                originalFilename: image.fileName,
-                outputPath: output,
-                outputIndex: index,
-                outputCount: result.images.length,
-                subdir: "generated",
-              });
               const metadata = await getImageMetadata(image.buffer).catch(() => undefined);
               return {
-                ...written,
+                ...written[index],
                 width: metadata?.width,
                 height: metadata?.height,
                 revisedPrompt: image.revisedPrompt,
