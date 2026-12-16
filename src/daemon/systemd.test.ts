@@ -1691,9 +1691,12 @@ describe("systemd service install and uninstall", () => {
     await writeUnit(installed, "[Service]\nExecStart=/usr/bin/sleep infinity\n");
     await writeUnit(`${installed}.bak`, "previous definition");
     await writeUnit(unitPath, "stale shell-path definition");
-    execFileMock.mockImplementation(async (_command, args) =>
-      nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : ""),
-    );
+    execFileMock.mockImplementation(async (_command, args) => {
+      if (args.includes("show") && args.includes("clawdbot-gateway.service")) {
+        return failure("Unit clawdbot-gateway.service could not be found.");
+      }
+      return nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : "");
+    });
 
     const { stdout, write } = captureOutput();
     await uninstallSystemdService({ env, stdout });
@@ -1747,11 +1750,14 @@ describe("systemd service install and uninstall", () => {
     ["custom", false],
     ["shared", false],
     ["profile", true],
+    ["profile-xdg", false],
     ["inherited-state", true],
     ["also", true],
     ["lookup-timeout", true],
     ["on-success", true],
     ["active-file", true],
+    ["auto-restart", false],
+    ["failed", false],
     ["reloaded", true],
     ["stop-hook", true],
     ["companion", true],
@@ -1764,7 +1770,12 @@ describe("systemd service install and uninstall", () => {
     "handles a %s legacy service with current unit present: %s",
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
-      const name = "clawdbot-gateway.service";
+      const namedProfile = kind === "profile-xdg";
+      const name = namedProfile ? "openclaw-work.service" : "clawdbot-gateway.service";
+      if (namedProfile) {
+        env.OPENCLAW_PROFILE = "work";
+        env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
+      }
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({
         ...account,
@@ -1782,15 +1793,19 @@ describe("systemd service install and uninstall", () => {
         await fs.rmdir(dir);
         await fs.symlink(tempDirs.make("shared-units-"), dir, "junction");
       }
+      const configHome = namedProfile
+        ? tempDirs.make("xdg config-")
+        : path.join(env.HOME!, "other config");
       const legacy = path.join(
-        kind === "custom" ? path.join(env.HOME!, "other config/systemd/user") : dir,
+        kind === "custom" || namedProfile ? path.join(configHome, "systemd/user") : dir,
         name,
       );
       const stale = path.join(dir, name);
       if (kind === "custom") {
         await writeUnit(stale, "unrelated unit");
       }
-      const inactive = kind === "foreign" || kind === "manager-home";
+      const stopped = ["foreign", "manager-home", "failed"].includes(kind);
+      const restarting = kind === "auto-restart";
       const packageRoot = path.join(env.HOME!, "package");
       const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
       if (historical) {
@@ -1813,7 +1828,7 @@ describe("systemd service install and uninstall", () => {
       const foreign = ["/usr/bin/sleep", "3600"];
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
-      const removed = ["owned", "historical", "custom"].includes(kind);
+      const removed = ["owned", "historical", "custom", "profile-xdg"].includes(kind);
       const definition =
         `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
@@ -1826,7 +1841,7 @@ describe("systemd service install and uninstall", () => {
         programArguments: effective,
         fragmentPath: legacy,
         environment:
-          kind === "profile"
+          kind === "profile" || namedProfile
             ? ["OPENCLAW_PROFILE=work"]
             : kind === "clawdbot-config"
               ? ["CLAWDBOT_CONFIG_PATH=/work/clawdbot.json"]
@@ -1838,6 +1853,9 @@ describe("systemd service install and uninstall", () => {
           return await manager(command, args, options);
         }
         if (args.includes("show-environment")) {
+          if (namedProfile) {
+            return nativeExit(`XDG_CONFIG_HOME=$'${configHome}'\n`);
+          }
           if (kind === "manager-home") {
             return nativeExit("HOME=/other/home");
           }
@@ -1862,9 +1880,9 @@ describe("systemd service install and uninstall", () => {
               `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
-              `MainPID=${inactive ? 0 : 4242}`,
-              `ActiveState=${inactive ? "inactive" : kind === "active-file" ? "activating" : "active"}`,
-              `SubState=${inactive ? "dead" : kind === "active-file" ? "start-post" : "running"}`,
+              `MainPID=${stopped || restarting ? 0 : 4242}`,
+              `ActiveState=${kind === "failed" ? "failed" : stopped ? "inactive" : kind === "active-file" || restarting ? "activating" : "active"}`,
+              `SubState=${stopped ? "dead" : restarting ? "auto-restart" : kind === "active-file" ? "start-post" : "running"}`,
               `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
@@ -1885,8 +1903,10 @@ describe("systemd service install and uninstall", () => {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
         await expect(uninstall).rejects.toThrow(name);
-      } else if (kind === "active-file") {
+      } else if (kind === "active-file" || restarting) {
         await expect(uninstall).resolves.toBe("legacy-running");
+      } else if (kind === "failed") {
+        await expect(uninstall).resolves.toBeUndefined();
       } else {
         await uninstall;
       }

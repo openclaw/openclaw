@@ -1,6 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../../infra/agent-run-registry.js";
+import { expectCollected } from "../../../test-utils/retention.js";
+import {
+  addSession,
+  deleteSession,
+  getSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner as copyOwner } from "../registry/subagent-run-generation.js";
 import { transferFollowupCohort } from "./session-followup-cohort.js";
@@ -46,6 +56,43 @@ afterEach(() => {
 });
 
 const yielded = { status: "ok", yielded: true, terminalReply: { disposition: "empty" } } as const;
+
+it("releases a cancelled self-followup's turn context while its command is running", async () => {
+  owner.close();
+  controller = new AbortController();
+  owner = SessionFollowupCompletion.bind({
+    ...owner.request,
+    targetSessionKey: owner.request.requesterSessionKey,
+    custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+  });
+  owner.markAccepted(owner.runId);
+  const command = createProcessSessionFixture({ id: "self-followup-command", backgrounded: true });
+  command.notifySessionTarget = {
+    sessionId: owner.request.requesterSessionId,
+    generation: "origin",
+    sessionKey: owner.request.targetSessionKey,
+  };
+  addSession(command);
+  try {
+    await markProcessAwaitedByYield(command, owner.runId);
+    const turnScope = new AsyncLocalStorage<object>();
+    const settle = async () => {
+      const turn = { runId: owner.runId };
+      await expect(turnScope.run(turn, () => owner.settle(owner.runId, yielded))).resolves.toEqual({
+        kind: "yielded",
+      });
+      return new WeakRef(turn);
+    };
+    const turn = await settle();
+    owner.finishExecution(owner.runId);
+    controller.abort();
+    await expectCollected(turn);
+    expect(getSession(command.id)?.exited).toBe(false);
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
 
 async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
   const entry: SubagentRunRecord = {

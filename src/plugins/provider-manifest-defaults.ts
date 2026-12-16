@@ -54,19 +54,34 @@ export function prepareProviderManifestModelDefaults(params: {
   providerDiscoverySource?: string;
   modelCatalog?: ModelCatalog;
 }): { modelCatalog?: ModelCatalog; defaults?: PluginManifestModelDefaults } {
-  const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
-  const selected =
-    params.origin === "bundled" && params.providerDiscoverySource
-      ? associations.filter(
-          (entry) =>
-            entry.pluginId === params.pluginId &&
-            entry.providerCatalogEntry === params.providerCatalogEntry,
-        )
-      : [];
-  if (selected.length === 0 || !params.modelCatalog) {
-    return { modelCatalog: params.modelCatalog };
+  const { modelCatalog, providerCatalogEntry, providerDiscoverySource } = params;
+  if (
+    params.origin !== "bundled" ||
+    !modelCatalog?.providers ||
+    (providerCatalogEntry === undefined
+      ? providerDiscoverySource !== undefined
+      : !providerCatalogEntry || !providerDiscoverySource?.trim())
+  ) {
+    return { modelCatalog };
   }
-  const providers = { ...params.modelCatalog.providers };
+  const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  const selected = associations.filter((entry) => {
+    if (entry.pluginId !== params.pluginId || entry.providerCatalogEntry !== providerCatalogEntry) {
+      return false;
+    }
+    const models = modelCatalog.providers?.[entry.provider]?.models;
+    if (providerCatalogEntry !== undefined) {
+      return models?.some((model) => model.id === entry.model);
+    }
+    const rows = models?.filter((model) => model.id === entry.model);
+    return (
+      rows?.length === 1 && rows[0]?.compat?.defaultThinkingLevel === entry.defaultThinkingLevel
+    );
+  });
+  if (selected.length === 0) {
+    return { modelCatalog };
+  }
+  const providers = { ...modelCatalog.providers };
   const defaults: Record<string, ProviderManifestModelDefaults> = {};
   for (const provider of new Set(selected.map((entry) => entry.provider))) {
     const catalog = providers[provider];
@@ -75,15 +90,12 @@ export function prepareProviderManifestModelDefaults(params: {
     }
     const models = selected
       .filter((entry) => entry.provider === provider)
-      .flatMap((entry) => {
-        if (!catalog.models.some((model) => model.id === entry.model)) {
-          return [];
-        }
+      .map((entry) => {
         const compat = Object.freeze({
           defaultThinkingLevel: entry.defaultThinkingLevel,
           [profileDefaultOrigin]: Object.freeze({ ...entry }),
         });
-        return [Object.freeze({ id: entry.model, compat })];
+        return Object.freeze({ id: entry.model, compat });
       });
     defaults[provider] = Object.freeze({ models: Object.freeze(models) });
     providers[provider] = {
@@ -102,7 +114,7 @@ export function prepareProviderManifestModelDefaults(params: {
     };
   }
   return {
-    modelCatalog: { ...params.modelCatalog, providers },
+    modelCatalog: { ...modelCatalog, providers },
     defaults: Object.freeze(defaults),
   };
 }

@@ -14,7 +14,7 @@ export type PluginManifestModelDefaults = Readonly<Record<string, ProviderManife
 export type ProfileDefaultSource = Readonly<{
   profileId: string;
   pluginId: string;
-  providerCatalogEntry: string;
+  providerCatalogEntry?: string;
   provider: string;
   model: string;
   defaultThinkingLevel: string;

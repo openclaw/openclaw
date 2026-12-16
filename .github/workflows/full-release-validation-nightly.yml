@@ -33,14 +33,15 @@ jobs:
     name: Provision Boat nightly runner
     if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && !cancelled() && (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'))
     runs-on: ubuntu-24.04
-    # Leave setup time around the 15-minute provision and 10-minute registration.
-    timeout-minutes: 30
+    # Reserve 10 minutes for recovery plus the original 30-minute provisioning budget.
+    timeout-minutes: 40
     outputs:
       nightly_vm: ${{ steps.nightly.outputs.vm }}
       nightly_runner: ${{ steps.nightly.outputs.runner }}
       nightly_label: ${{ steps.nightly.outputs.label }}
       nightly_attempt: ${{ github.run_attempt }}
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Checkout Boat runner tooling
@@ -57,11 +58,24 @@ jobs:
         uses: ./.github/actions/setup-boat
       - name: Setup Crabbox
         run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Recover earlier Boat allocations
+        id: recovery
+        timeout-minutes: 10
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: recover
+          role: nightly
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
       - name: Provision nightly runner
         id: nightly
         uses: ./.github/actions/boat-release-runner
         with:
           operation: provision
+          runner-token: ${{ steps.recovery.outputs.token }}
           role: nightly
           api-key: ${{ secrets.BOAT_API_KEY }}
           boat-org: ${{ vars.BOAT_ORG }}
