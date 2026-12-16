@@ -39,7 +39,9 @@ response deadline while preserving cancellation. After submission, a response
 deadline reports `TIMEOUT` and a lost or oversized reply reports `UNKNOWN`.
 Both mean the execution outcome is unknown; the command is never replayed
 locally. `COMPANION_APP_UNAVAILABLE` is reserved for requests that could not be
-submitted to the companion.
+submitted to the companion. On the Mac, run `openclaw-mac --profile <name> status --json`
+with the node's profile name. This starts the [matching app](/platforms/mac/remote)
+in the background if needed.
 
 The signed exec request envelope is limited to 1 MiB (1,048,576 UTF-8 bytes),
 excluding the trailing newline. The node host rejects larger requests before
@@ -65,6 +67,13 @@ does not grant execution, and no database transaction stays open across the IPC
 wait. Owner failure, a missing operation, or PostgreSQL unavailability returns a
 visible policy-unavailable denial. Offline custody still requires the selected
 database to be reachable; there is no local policy fallback.
+
+If the app reports `Exec policy unavailable` during `system.run`, the command
+did not start. A helper timeout names the operation that stalled, either
+`get` (read policy) or `commit` (final authorization). Check the local Gateway
+and the selected database. If the socket deadline expires first, the node
+cannot confirm whether execution started. Check the command's effects before
+retrying.
 
 Per-node policy reads and edits still use `exec.approvals.node.get/set`, which
 route `system.execApprovals.get/set` to the selected node. Moving the macOS

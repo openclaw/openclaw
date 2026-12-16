@@ -9,6 +9,7 @@ import {
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
 import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
+import { attachToolAllowlistIntersection } from "../agents/tool-policy.js";
 import { createComputerTool } from "../agents/tools/computer-tool.js";
 import {
   resolveMcpLoopbackPolicyTools as resolvePolicy,
@@ -93,6 +94,12 @@ beforeEach(() => {
 });
 
 describe("resolveMcpLoopbackScopedTools", () => {
+  it("skips plugin setup when a runtime policy intersection includes an empty list", async () => {
+    const toolsAllow = attachToolAllowlistIntersection([], [["read"], []]);
+    await resolvePolicy(scopeParams({ toolsAllow }));
+    expect(resolveGatewayScopedTools.mock.lastCall?.[0].disablePluginTools).toBe(true);
+  });
+
   it("mediates an explicit wildcard policy while an omitted cap keeps native coding ownership", async () => {
     resolveGatewayScopedTools.mockReturnValue(scopedToolFixture(["read", "exec", "message"]));
 
