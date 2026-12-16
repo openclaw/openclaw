@@ -655,19 +655,26 @@ async function preflightWorkflow(input) {
         sources.selected.push(identity);
       }
     }
-    if (version === "2026.11.34" || version === "2026.11.35") {
-      const target = openclaw?.schemaVersions;
-      if (target?.state !== 40 || target?.agent !== 42) {
-        throw new Error("unexpected November first-hop schemas");
-      }
-      const { expandUpdateFirstHopCompatLanes, updateFirstHopCompatLaneName } =
-        await import("./lib/update-first-hop-lanes.mjs");
+    const {
+      expandUpdateFirstHopCompatLanes,
+      isUpdateFirstHopCompatLane,
+      updateFirstHopCompatLaneName,
+      UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+    } = await import("./lib/update-first-hop-lanes.mjs");
+    const lanes = expandUpdateFirstHopCompatLanes(executionLanes.split(/[,\s]+/u).filter(Boolean));
+    if (
+      lanes.some(
+        (lane) =>
+          isUpdateFirstHopCompatLane(lane) && lane !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+      )
+    ) {
       const { supportsUpdateSchemas } = await import("./lib/update-compat-contract.mjs");
+      const target = openclaw?.schemaVersions;
+      if (!target || !supportsUpdateSchemas(target, target)) {
+        throw new Error("invalid first-hop target schemas");
+      }
       const { releases } = JSON.parse(
         required(verified.source, "scripts/lib/update-compat-inventory.json"),
-      );
-      const lanes = expandUpdateFirstHopCompatLanes(
-        executionLanes.split(/[,\s]+/u).filter(Boolean),
       );
       const seen = new Set();
       for (const { version: source, schemaVersions: schema } of releases) {
