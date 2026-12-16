@@ -239,10 +239,7 @@ docs/reference/database-schemas/agent-schema-history.md	75
 docs/reference/database-schemas/integrity-and-recovery.md	173
 docs/reference/database-schemas/layout.md	94
 docs/reference/database-schemas/state-schema-history.md	73
-docs/reference/database-schemas/storage-changes.md	336
 docs/reference/database-schemas/versioning.md	101
-docs/reference/database-schemas/worker-access-inventory.md	235
-docs/reference/database-schemas/worker-access.md	713
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
 docs/reference/prompt-caching.md	135
@@ -272,7 +269,7 @@ docs/tools/progress-card.md	36
 docs/tools/show-widget.md	58
 docs/tools/skill-workshop.md	35
 docs/tools/skills.md	73
-docs/tools/slash-commands.md	66
+docs/tools/slash-commands.md	67
 docs/tools/subagents/announce.md	39
 docs/tools/subagents/operations.md	39
 docs/tools/subagents/tool-reference.md	76
@@ -293,6 +290,6 @@ docs/web/control-ui/settings.md	162
 docs/web/dashboard-architecture.md	59
 docs/web/dashboards.md	40
 docs/web/notifications.md	53
-docs/web/tui.md	35
+docs/web/tui.md	36
 docs/web/urls.md	65
 docs/web/webchat.md	47
