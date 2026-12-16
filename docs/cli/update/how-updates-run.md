@@ -1626,7 +1626,9 @@ with or without a Gateway service. Each release is a detached worktree of the
 checkout under `<stateDir>/git-install/releases/`, and the link
 `<stateDir>/git-install/openclaw` names the selected one. An update
 builds the target as a new release, switches the link, and arms a trial in
-`releases/.trial`. The service and the `openclaw` command on PATH start through
+`releases/.trial`. The target is built in `releases/.staging-<id>` while the update
+holds `releases/.update.lock`; if the update is killed, the next update that takes the
+lock removes the staging directories left behind. The service and the `openclaw` command on PATH start through
 `<stateDir>/git-install/openclaw-launcher.mjs`. Only a Gateway run (`openclaw gateway` or
 `openclaw gateway run`, without `--help` or `--version`) counts as a start: after two failed
 starts the launcher switches the link back to the trial's previous release. With `--no-restart`,

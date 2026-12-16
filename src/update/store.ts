@@ -16,10 +16,7 @@ import {
 } from "../infra/package-release-slot.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
-
-const log = createSubsystemLogger("update/store");
 
 export type Trial = {
   v: 2;
@@ -190,26 +187,13 @@ export async function readUpdateLock(
   return lock ? { ...lock, dead: ownerDead(lock) } : null;
 }
 
-export async function acquireUpdateLock(
-  input: Pick<UpdateLock, "runId" | "deadlineMs">,
-  prefix = resolvePrefix(),
-): Promise<UpdateLockAcquisition> {
-  const acquired = await takeUpdateLock(input, prefix);
-  if (acquired.acquired && acquired.reclaimedRunId) {
-    // The previous owner is dead and we now hold the lock, so any staging tree
-    // it left behind (`.staging-<id>`, up to hundreds of MB) can never publish.
-    await removeOrphanedStagingDirs(prefix);
-  }
-  return acquired;
-}
-
 type UpdateLockAcquisition =
   | { acquired: true; lock: UpdateLock; release: () => Promise<void>; reclaimedRunId?: string }
   | { acquired: false; lock: UpdateLock };
 
-async function takeUpdateLock(
+export async function acquireUpdateLock(
   input: Pick<UpdateLock, "runId" | "deadlineMs">,
-  prefix: string,
+  prefix = resolvePrefix(),
   expected?: UpdateLock,
 ): Promise<UpdateLockAcquisition> {
   const file = path.join(prefix, "releases", ".update.lock");
@@ -247,6 +231,13 @@ async function takeUpdateLock(
       },
       retainOnExit: true,
     });
+    // Only the lock holder stages, so any staging tree left now belongs to a run that died.
+    for (const name of await fs.readdir(path.dirname(file))) {
+      if (name.startsWith(".staging-")) {
+        const orphan = path.join(path.dirname(file), name);
+        await fs.rm(orphan, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
     return { acquired: true, lock, release: () => held.release(), reclaimedRunId };
   } catch (error) {
     if (hasErrnoCode(error, "file_lock_timeout") || hasErrnoCode(error, "file_lock_stale")) {
@@ -264,31 +255,9 @@ export async function retireDeadUpdateLock(
   prefix = resolvePrefix(),
 ) {
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
-  const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
+  const held = await acquireUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {
-    try {
-      // While holding the lock no other updater can be staging, so leftovers
-      // from the dead run (or earlier interrupted runs) are safe to remove.
-      await removeOrphanedStagingDirs(prefix);
-    } finally {
-      await held.release();
-    }
-  }
-}
-
-async function removeOrphanedStagingDirs(prefix: string): Promise<void> {
-  const releasesDir = path.join(prefix, "releases");
-  const entries = await fs.readdir(releasesDir).catch(ignoreMissingPath);
-  for (const name of entries ?? []) {
-    if (!name.startsWith(".staging-")) {
-      continue;
-    }
-    const dir = path.join(releasesDir, name);
-    try {
-      await fs.rm(dir, { recursive: true, force: true });
-    } catch (error) {
-      log.warn(`Could not remove interrupted staging directory ${dir}: ${String(error)}`);
-    }
+    await held.release();
   }
 }
 
