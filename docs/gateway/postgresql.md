@@ -550,6 +550,8 @@ database may use the default `schemaPrefix: "openclaw"`. Install extensions in
 **each database**; extensions installed in one database are not available in
 another.
 
+<a id="one-database-with-separate-namespaces" />
+
 **One database with separate namespaces.** Give each installation a distinct
 `database.postgres.schemaPrefix`, such as `installation_a` and `installation_b`.
 Install `unaccent`, `pg_trgm`, and `vector` once in the shared database's `public`
@@ -613,6 +615,8 @@ dead-connection settings (`tcp_keepalives_*`, `tcp_user_timeout`) above 20
 seconds so a successor cannot start while the former Gateway still admits work.
 
 ## Migrate an existing installation
+
+<a id="port-existing-stores" />
 
 ### Prepare and port to PostgreSQL
 
