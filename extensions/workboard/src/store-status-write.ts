@@ -57,7 +57,6 @@ export function appendCardNotification(
   ].slice(-MAX_CARD_NOTIFICATIONS);
 }
 
-/** Returns the patch updateCard should apply, or undefined when a stale lifecycle write has nothing left. */
 export function resolveLifecycleStatusWrite(
   existing: WorkboardCard,
   patch: WorkboardCardPatch,
@@ -73,7 +72,6 @@ export function resolveLifecycleStatusWrite(
     lifecycleStatusSourceUpdatedAt !== undefined &&
     shouldSkipPersistedLifecycleStatusUpdate(existing, lifecycleStatusSourceUpdatedAt)
   ) {
-    // Ignore stale lifecycle status writes, but still accept any non-status updates in the patch.
     effectivePatch = { ...patch, status: undefined };
     if (isRecord(patch.metadata)) {
       const { lifecycleStatusSourceUpdatedAt: _ignored, ...rest } = patch.metadata;
@@ -89,8 +87,6 @@ export function resolveLifecycleStatusWrite(
   return { effectivePatch, hasFreshLifecycleStatusSource };
 }
 
-// Manual terminal writes share complete/block teardown. Already-ended runs only release
-// their stale claim, without counting another failure or emitting another notification.
 export function settleManualStatusTransition(params: {
   existing: WorkboardCard;
   status: WorkboardStatus;
@@ -101,8 +97,6 @@ export function settleManualStatusTransition(params: {
   preserveProofId?: string;
 }): { execution: WorkboardExecution | undefined; metadata: WorkboardMetadata } {
   const { existing, status, execution, now } = params;
-  // Status patches often spread existing metadata. Only a newly supplied
-  // lifecycle source is provenance; copied markers must not survive a manual transition.
   const metadata = { ...params.metadata, lifecycleStatusSourceUpdatedAt: undefined };
   if (status !== "done" && status !== "blocked") {
     return { execution, metadata };

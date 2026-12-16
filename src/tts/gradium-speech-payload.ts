@@ -1,6 +1,7 @@
-export const DEFAULT_GRADIUM_VOICE_ID = "YTpq7expH9539ERJ";
+import { GRADIUM_SPEECH_DEFAULTS } from "../agents/model-profiles/gradium-speech.generated.js";
 
-/** Native unary payload shared by direct and catalog-scoped proxy transports. */
+export const DEFAULT_GRADIUM_VOICE_ID = GRADIUM_SPEECH_DEFAULTS.voice;
+
 export function buildGradiumSpeechRequestBody(params: {
   text: string;
   voiceId: string;

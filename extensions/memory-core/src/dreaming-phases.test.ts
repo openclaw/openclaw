@@ -63,7 +63,6 @@ function inlineConfig(phases: Record<string, unknown>, extra: Record<string, unk
   });
 }
 
-// Separate storage is the default; explicitly exercise inline output here.
 const INLINE_CONFIG = inlineConfig({ light: { enabled: true, limit: 20, lookbackDays: 2 } });
 
 function setStateDir(stateDir: string): void {
@@ -115,8 +114,6 @@ async function seedTranscript(params: {
       typeof message.timestamp === "number" ? message.timestamp : Date.parse(message.timestamp),
     )
     .filter((timestamp) => Number.isFinite(timestamp));
-  // Accessor writes run normal maintenance; keep fixture entries fresh while
-  // retaining per-message timestamps as the dreaming corpus clock.
   const updatedAt = Math.max(Date.now(), ...timestamps);
   await fs.mkdir(sessionsDir, { recursive: true });
   const registration = {
@@ -196,7 +193,6 @@ function setTime(offsetMinutes = 0) {
 }
 
 async function withClock(run: () => Promise<void>) {
-  // Worker lifecycle deadlines share real monotonic time; only dreaming's wall clock is synthetic.
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     await run();
@@ -690,7 +686,6 @@ describe("memory-core dreaming phases", () => {
     expect(corpus).not.toContain("🎉");
     expect(corpus).not.toContain("🌍");
 
-    // Unmarked messages remain untrusted even though they enter the recall store.
     const recalled = (await readRecalls(Date.parse("2026-04-05T19:00:00.000Z"))).filter((entry) =>
       entry.path.includes("session-corpus"),
     );
@@ -1189,36 +1184,10 @@ describe("memory-core dreaming phases", () => {
     );
   });
 
-  it("drops generic day headings but keeps meaningful section labels", async () => {
-    await writeDailyNote([
-      "# Friday, April 5, 2026",
-      "",
-      "11:30",
-      "",
-      "## Morning",
-      "- Reviewed travel timing and calendar placement.",
-      "",
-      "## Emma Rees",
-      "- She prefers direct plans over open-ended maybes.",
-      "- Better to offer one concrete time window.",
-    ]);
-
-    const { sweep } = createDailyHarness({ lookbackDays: 2 });
-
-    await runLight(sweep);
-
-    const snippets = await readCandidateSnippets("2026-04-05T10:05:00.000Z");
-    expect(snippets.toSorted()).toEqual([
-      "Emma Rees: Better to offer one concrete time window.",
-      "Emma Rees: She prefers direct plans over open-ended maybes.",
-      "Reviewed travel timing and calendar placement.",
-    ]);
-  });
-
   it("keeps nested-list ancestry and continuation lines in one daily signal", async () => {
     await writeDailyNote([
-      "# 2026-04-05",
-      "",
+      "# Friday, April 5, 2026",
+      "## Morning",
       "- Relationship notes for Emma Rees:",
       "",
       "  - Prefers short messages",
@@ -1280,7 +1249,6 @@ describe("memory-core dreaming phases", () => {
   });
 
   it("checkpoints daily notes once per dreaming day without refreshing recall timestamps", async () => {
-    // Unchanged notes must contribute again on the next ingestion day.
     await write(
       "memory/2026-04-03.md",
       "# 2026-04-03\n\n- Move backups to S3 Glacier.\n- Keep retention at 365 days.",

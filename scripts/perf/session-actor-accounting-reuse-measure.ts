@@ -1,17 +1,3 @@
-/**
- * Actor hydration after entry-only invalidation, on synthetic SQLite history.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-accounting-reuse-measure.ts \
- *   --output .local/actor-accounting-base --iterations 1000 [--baseline-dir <overlay>]
- * Repeat alternating base/candidate, then separately with --mode allocation.
- * Overlay the changed accounting/hydration owner modules at their source paths.
- * Measures the real hydration owner with an unchanged transcript and previously owned
- * totals. Use --readmission for actor eviction/reacquisition on the same admitted
- * connection; --events controls history length (default 1024). The actor boundary
- * regression separately proves invalidation and append behavior.
- * Acceptance: identical hydrated facts, no repeated unchanged transcript-window load,
- * lower CPU/allocation, no material GC increase. Fresh/changed histories still load.
- * Setup and cleanup are excluded. Each run deletes its synthetic state; keeps result.json.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -20,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
@@ -50,10 +37,7 @@ process.env = {
   OPENCLAW_STATE_DIR: root,
 };
 writeFileSync(path.join(root, "config.json"), JSON.stringify({ plugins: { enabled: false } }));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,

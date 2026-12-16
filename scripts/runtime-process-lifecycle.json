@@ -123,6 +123,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": 96 }
     }
   },
+  "mcpLoopbackStdioBridge": {
+    "acpTurnTools": {
+      "owner": "src/mcp/loopback-stdio-bridge-config.ts",
+      "start": "lazy",
+      "retire": "The ACP agent starts the bridge for one turn's tool servers and stops it with that session; the bridge also exits when either transport closes. Revoking the turn grant at attempt end makes any leftover bridge inert.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "nodeWorkspaceGitHistory": {
     "resultUpload": {
       "owner": "src/node-host/node-worker-workspace-git.ts",

@@ -99,8 +99,6 @@ async function handleWhatsAppUploadFileAction(params: WhatsAppMessageActionParam
     const maxBytes = resolveWhatsAppMediaMaxBytes(account);
     const dataUrl = /^data:([^;]+);base64,(.*)$/is.exec(encodedPayload.trim());
     const payload = dataUrl?.[2] ?? encodedPayload;
-    // Enforce the budget before canonicalization and decode so hostile input cannot force an
-    // oversized Buffer allocation before rejection.
     const estimatedBytes = estimateBase64DecodedBytes(payload);
     if (estimatedBytes > maxBytes) {
       throw new Error(
@@ -182,11 +180,9 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
     readStringParam(params.params, "messageId", { required: true });
   }
   const messageId = String(messageIdRaw);
-  // Only the current inbound message has a known sender; scopedContext excludes other chats.
   const targetsCurrentMessage =
     scopedContext?.currentMessageId != null && messageId === String(scopedContext.currentMessageId);
   const emoji = readStringParam(params.params, "emoji", { allowEmpty: true });
-  const remove = typeof params.params.remove === "boolean" ? params.params.remove : undefined;
   const explicitParticipant = readStringParam(params.params, "participant");
   const inferredParticipant =
     explicitParticipant ||
@@ -204,10 +200,10 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
         readStringParam(params.params, "to", { required: true }),
       messageId,
       emoji,
-      remove,
+      remove: params.params.remove,
       participant: explicitParticipant ?? inferredParticipant,
       accountId: params.accountId ?? undefined,
-      fromMe: typeof params.params.fromMe === "boolean" ? params.params.fromMe : undefined,
+      fromMe: params.params.fromMe,
     },
     params.cfg,
   );

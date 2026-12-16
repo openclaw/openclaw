@@ -3,7 +3,6 @@ import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publ
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.js";
 
-/** Publish deferred schema metadata through the existing shared-state writer. */
 export function reconcileOpenClawStateSchemaPublicationAsync(
   options: { path?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 ): Promise<StateSchemaPublicationBlocker | undefined> {

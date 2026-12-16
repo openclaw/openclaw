@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -66,7 +67,7 @@ function makeContext(sessions: Map<string, SystemAgentChatSession>): GatewayRequ
 }
 
 function seededSession(
-  overrides: Omit<Partial<SystemAgentChatSession>, "engine"> & { engine?: FakeEngine } = {},
+  overrides: Omit<Partial<SystemAgentChatSession>, "engine"> & { engine?: FakeEngine },
 ): SystemAgentChatSession {
   return {
     engine: makeEngine(),
@@ -90,18 +91,15 @@ function fullSessions(oldest: SystemAgentChatSession) {
 const welcomeQuestion = { id: "welcome-q", header: "Welcome", options: [] };
 const chatHandler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
 
-async function callChat(
-  context: GatewayRequestContext,
-  params: Record<string, unknown>,
-  hasCurrentClientAuthority = () => true,
-  respond = vi.fn<RespondFn>(),
-) {
+async function callChat(context: GatewayRequestContext, params: Record<string, unknown>) {
+  const respond = vi.fn<RespondFn>();
   await chatHandler({
+    req: gatewayRequest("lifecycle", "openclaw.chat", params),
     params,
     client: defaultClient,
     context,
     respond,
-    hasCurrentClientAuthority,
+    hasCurrentClientAuthority: () => true,
   } as never);
   const [ok, payload, error] = expectDefined(respond.mock.calls[0], "system-agent response");
   return { ok, payload, error };

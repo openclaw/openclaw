@@ -107,14 +107,14 @@ suite.define(() => {
       },
     ));
 
-  it("keeps activity filters, attribution and inspector links usable in desktop and mobile layouts", () =>
+  it("keeps activity filters usable and running indicators aligned on desktop and mobile", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { height: 900, width: 1280 } },
       async ({ page }) => {
         const now = new Date();
         now.setHours(12, 0, 0, 0);
         const key = "agent:main:release";
-        const sessions = ["release", "automation-one", "automation-two"].map((name, index) =>
+        const sessions = ["release", "report-planning", "calendar-review"].map((name, index) =>
           Object.assign(
             {
               key: `agent:main:${name}`,
@@ -125,7 +125,7 @@ suite.define(() => {
               createdActor: { type: "human" as const, ...alice },
             },
             index
-              ? { hasAutomation: true, createdVia: "cron" }
+              ? { hasAutomation: true }
               : {
                   hasActiveRun: true,
                   activeRunIds: ["mock run:a/b"],
@@ -195,8 +195,8 @@ suite.define(() => {
         const left = (selector: string) =>
           activity.locator(selector).evaluate((element) => element.getBoundingClientRect().left);
         expect(
-          Math.abs((await left(".page-subtitle")) - (await left(".activity-mode-tabs"))),
-        ).toBeLessThanOrEqual(8);
+          Math.abs((await left(".page-title")) - (await left(".activity-feed__search"))),
+        ).toBeLessThanOrEqual(1);
         const people = activity.locator(".activity-feed__people-trigger");
         await people.click();
         const paint = await readThemedPopupPaint(
@@ -206,21 +206,24 @@ suite.define(() => {
         expect(paint.actual).toEqual(paint.expected);
         await page.keyboard.press("Escape");
         const feed = activity.locator(".activity-feed");
-        const group = feed.locator("[data-activity-automation-group]");
-        await group.waitFor();
+        const rows = feed.locator("[data-activity-session]");
+        await expectCount(rows).toBe(3);
         const liveRow = feed.locator(`[data-activity-session="${key}"]`);
-        const inspect = liveRow.locator("xpath=following-sibling::a");
+        const expectAlignedStatus = async () => {
+          const status = liveRow.locator(".activity-feed__session-end");
+          await status.locator(".session-row__spinner").waitFor();
+          const inset = await status.evaluate((element) => {
+            const row = element.closest("[data-activity-session]")!;
+            return row.getBoundingClientRect().right - element.getBoundingClientRect().right;
+          });
+          expect(Math.abs(inset)).toBeLessThanOrEqual(1);
+          expect(await feed.locator('a[href*="view=run"]').count()).toBe(0);
+        };
+        await expectAlignedStatus();
         await liveRow.hover();
-        await expect
-          .poll(() => inspect.evaluate((element) => getComputedStyle(element).opacity))
-          .toBe("1");
-        await inspect.focus();
-        await expect
-          .poll(() => inspect.evaluate((element) => document.activeElement === element))
-          .toBe(true);
-        expect(await inspect.getAttribute("href")).toBe(
-          "/activity?view=run&run=mock%20run%3Aa%2Fb",
-        );
+        await expectAlignedStatus();
+        await liveRow.locator(".activity-feed__session-title").focus();
+        await expectAlignedStatus();
         await page.locator('[data-navigation-view="online"]').click();
         await page
           .locator(`[data-online-user-id="${alice.id}"]`)
@@ -230,60 +233,45 @@ suite.define(() => {
           pathname: `/activity/${alice.id}`,
           routeId: "activity",
         });
+        await expectAlignedStatus();
+        await activity.locator(".activity-profile__presence-trigger").click();
         const attribution = activity.locator(".activity-feed__device-attribution");
         await expectCount(attribution.locator("svg")).toBe(1);
         await expect.poll(async () => (await attribution.boundingBox())?.width).toBe(16);
-        await activity.locator(".activity-feed__people-clear").click();
+        await page.keyboard.press("Escape");
+        await activity.locator(".activity-profile__crumb a").click();
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
-        await group.waitFor();
+        await expectCount(rows).toBe(3);
         await page.setViewportSize({ height: 844, width: 390 });
-        const time = activity.locator(".activity-feed__time-filter");
-        const buttonTops = await time
-          .locator(".settings-segmented__btn")
-          .evaluateAll((buttons) =>
-            buttons.map((button) => Math.round(button.getBoundingClientRect().top)),
-          );
-        expect(new Set(buttonTops)).toHaveLength(1);
         await expect
           .poll(async () => {
-            const [searchBox, peopleBox] = await Promise.all([
-              activity.locator(".activity-feed__search").boundingBox(),
-              activity.locator(".activity-feed__people-control").boundingBox(),
+            // The search takes the phone row; the person choice and period share the next one.
+            const [periodBox, peopleBox] = await Promise.all([
+              activity.locator(".activity-feed__period-trigger").boundingBox(),
+              activity.locator(".activity-feed__people-trigger").boundingBox(),
             ]);
-            return searchBox && peopleBox
-              ? Math.abs(searchBox.y - peopleBox.y)
+            return periodBox && peopleBox
+              ? Math.abs(periodBox.y + periodBox.height / 2 - (peopleBox.y + peopleBox.height / 2))
               : Number.POSITIVE_INFINITY;
           })
           .toBeLessThan(2);
-        // The row reads title, one meta line, then Inspect run closing the recap.
-        await expectText(liveRow.locator(".activity-feed__session-meta")).toContain("Alice Chen");
-        const phoneInspect = feed.locator(
-          `[data-activity-recap="${key}"] .activity-feed__inspect-run`,
+        expect(await liveRow.locator(".session-owner-chip").getAttribute("aria-label")).toContain(
+          "Alice Chen",
         );
-        expect(await phoneInspect.getAttribute("href")).toBe(
-          "/activity?view=run&run=mock%20run%3Aa%2Fb",
-        );
-        // The person filter is one icon button that reports the active choice on itself.
+        await expectAlignedStatus();
+        // Choosing a person opens their profile, which leaves through its own back link.
         await people.click();
         await page.locator(`[data-activity-person="${alice.id}"]`).click();
         await waitForControlUiRoute(page, {
           pathname: `/activity/${alice.id}`,
           routeId: "activity",
         });
-        await expect
-          .poll(() => people.evaluate((el) => el.classList.contains("active")))
-          .toBe(true);
-        expect(await activity.locator(".activity-feed__people-clear").count()).toBe(0);
-        await people.click();
-        await page.locator('[data-activity-person=""]').click();
+        await activity.locator(`[data-activity-identity="${alice.id}"]`).waitFor();
+        await expectAlignedStatus();
+        expect(await people.count()).toBe(0);
+        await activity.locator(".activity-profile__crumb a").click();
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
-        await group.waitFor();
-        const tops = await group
-          .locator(":scope > *")
-          .evaluateAll((children) =>
-            children.map((child) => Math.round(child.getBoundingClientRect().top)),
-          );
-        expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(3);
+        await expectCount(rows).toBe(3);
         expect(await styles(feed, ["background-color", "border-top-width"])).toEqual([
           "rgba(0, 0, 0, 0)",
           "0px",
@@ -365,40 +353,36 @@ suite.define(() => {
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
         const activity = page.locator("openclaw-activity-page");
         await activity.locator(".activity-feed__sessions").waitFor();
-        const pageEdge = (await activity.locator(".page-subtitle").boundingBox())!.x;
+        const pageEdge = (await activity.locator(".page-title").boundingBox())!.x;
         for (const selector of [".activity-feed__search", ".activity-feed__sessions"]) {
-          expect((await activity.locator(selector).first().boundingBox())!.x).toBe(pageEdge);
+          expect(
+            Math.abs((await activity.locator(selector).first().boundingBox())!.x - pageEdge),
+          ).toBeLessThanOrEqual(1);
         }
-        const tabLabelEdge = await activity
-          .getByRole("tab", { name: "Sessions" })
-          .evaluate((tab) => {
-            const label = document.createRange();
-            label.selectNodeContents(tab);
-            return label.getBoundingClientRect().left;
-          });
-        expect(Math.abs(tabLabelEdge - pageEdge)).toBeLessThanOrEqual(1);
+        expect(await activity.getByRole("tab").count()).toBe(0);
         const rowLink = (name: string) =>
           activity.locator(`[data-activity-session="agent:main:${name}"]`);
         const meta = (name: string) => rowLink(name).locator(".activity-feed__session-meta");
-        await meta("unresolved").waitFor();
+        await rowLink("unresolved").waitFor();
 
         expect(await meta("unresolved").textContent()).not.toContain(rawId);
-        expect(await meta("unresolved").locator(".activity-feed__session-owner").count()).toBe(0);
-        await expectCount(meta("unresolved").locator(".activity-feed__session-time")).toBe(1);
-        await expectText(meta("named")).toContain("Alice Chen");
-        // A person with no name gets the generic avatar, not the first digit of their id.
+        expect(await rowLink("unresolved").locator(".session-owner-chip").count()).toBe(0);
+        await expectCount(rowLink("unresolved").locator(".session-row__end")).toBe(1);
+        expect(
+          await rowLink("named").locator(".session-owner-chip").getAttribute("aria-label"),
+        ).toContain("Alice Chen");
         await expectCount(rowLink("unresolved").locator(".activity-feed__unknown-avatar")).toBe(1);
         await expectCount(rowLink("unresolved").locator(".viewer-avatar__initials")).toBe(0);
-        await expectText(rowLink("named").locator(".viewer-avatar__initials")).toBe("AC");
 
-        // Selecting the full identity keeps its unnamed heading private.
         await activity.locator(".activity-feed__people-trigger").click();
         const labelEdges = await activity
           .locator(".activity-feed__people-name")
           .evaluateAll((labels) => labels.map((label) => label.getBoundingClientRect().left));
         expect(new Set(labelEdges).size).toBe(1);
         await page.locator(`[data-activity-unresolved] [data-activity-person="${rawId}"]`).click();
-        await expectText(activity.locator(`[data-activity-identity="${rawId}"] h2`)).toBe("Person");
+        await expectText(
+          activity.locator(`[data-activity-identity="${rawId}"] .activity-profile__name`),
+        ).toBe("Person");
       },
     ));
 });

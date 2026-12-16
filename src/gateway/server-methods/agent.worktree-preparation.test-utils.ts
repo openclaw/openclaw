@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to share its handler mocks and runtime fixture.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import * as modelRuntime from "../../agents/prepared-model-runtime.js";

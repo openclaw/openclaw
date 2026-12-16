@@ -8,10 +8,8 @@ import type { SessionTranscriptSearchParams } from "./session-transcript-search.
 export type Token = { term: string; start: number; end: number };
 export type Phrase = { text: string; terms: RegExp[] };
 
-/** Runtime Unicode approximates the native tokenizer; keep offsets in the original spelling. */
 export function tokenize(text: string): Token[] {
   return [...text.matchAll(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu)].map((match) => ({
-    // As with unicode61, Latin accents do not affect matching. Other scripts keep theirs.
     term: match[0].normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1"),
     start: match.index,
     end: match.index + match[0].length,
@@ -36,13 +34,11 @@ export function transcriptSearchPhrases(
   return sessionTranscriptSearchFtsQuery(query, match).clauses.map(({ text, prefix }) => ({
     text,
     terms: tokenize(text).map((token, offset, tokens) => {
-      // Tokens contain only Unicode letters, numbers, private-use characters and marks.
       return new RegExp(`^${token.term}${prefix && offset === tokens.length - 1 ? "" : "$"}`, "iu");
     }),
   }));
 }
 
-// Locate one complete query phrase in the already bounded Gateway excerpt, not in the transcript.
 export function snippetMatchRanges(text: string, phrases: Phrase[]) {
   const tokens = tokenize(text);
   for (const phrase of phrases) {

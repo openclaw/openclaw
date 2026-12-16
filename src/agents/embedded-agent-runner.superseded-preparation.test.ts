@@ -1,0 +1,341 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
+import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it, vi } from "vitest";
+import { setRuntimeConfigSnapshot } from "../config/io.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
+import { clearActivePluginRegistry } from "../plugins/runtime.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.test-support.js";
+import { upsertAuthProfileAsync } from "./auth-profiles/profiles.js";
+import { runEmbeddedAgent } from "./embedded-agent-runner.js";
+import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wire.test-support.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./embedded-agent-runner/run/superseded-runtime-recovery.js";
+import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
+import { refreshPreparedModelRuntimeSnapshots } from "./prepared-model-runtime.js";
+import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
+
+const attemptPreparation = vi.hoisted(() => ({
+  beforeSkills: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock("./embedded-agent-runner/skill-runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./embedded-agent-runner/skill-runtime.js")>();
+  return {
+    ...actual,
+    prepareEmbeddedSkills: async (
+      ...args: Parameters<typeof actual.prepareEmbeddedSkills>
+    ): ReturnType<typeof actual.prepareEmbeddedSkills> => {
+      await attemptPreparation.beforeSkills?.();
+      return await actual.prepareEmbeddedSkills(...args);
+    },
+  };
+});
+
+const model = "gpt-5.5";
+const profileId = "openai:default";
+const revisionInstruction = "Include the verification result in your answer.";
+
+function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig {
+  const next = structuredClone(base);
+  const openai = next.models?.providers?.openai;
+  assert(openai);
+  for (const entry of openai.models) {
+    entry.name = name;
+  }
+  return next;
+}
+
+async function runWithPublicationDuringPreparation(params: {
+  republishEveryPreparation: boolean;
+  modelOnlyPrompt?: string;
+  publishDuringInPlaceRetry?: "silent-error" | "settled-tool" | "revision";
+}) {
+  return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
+    await bindSessionMcpRuntimeTestScheduler();
+    const sessionId = "superseded-preparation";
+    await upsertAuthProfileAsync({
+      profileId,
+      credential: { type: "api_key", provider: "openai", key: "synthetic-profile-key" }, // pragma: allowlist secret
+      agentDir: state.agentDir(),
+    });
+    writeTempPlugin({
+      dir: state.path("plugins"),
+      id: "preparation-proof",
+      filename: "index.cjs",
+      manifest: { activation: { onStartup: true }, contracts: { tools: ["preparation_probe"] } },
+      body: `module.exports = { id: "preparation-proof", register(api) {
+        ${
+          params.publishDuringInPlaceRetry === "revision"
+            ? `api.on("before_agent_finalize", () => { if (!globalThis.openclawPreparationRevisionRuns) { globalThis.openclawPreparationRevisionRuns = 1; return { action: "revise", reason: ${JSON.stringify(revisionInstruction)} }; } });`
+            : ""
+        }
+        api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.openclawPreparationProbeRuns = (globalThis.openclawPreparationProbeRuns ?? 0) + 1; return { content: [{ type: "text", text: "synthetic tool result" }] }; } });
+      }};`,
+    });
+    const config = cacheRunnerConfig({
+      api: "openai-responses",
+      provider: "openai",
+      model,
+      workspaceDir: state.workspaceDir,
+      pluginId: "preparation-proof",
+      pluginDir: state.path("plugins", "preparation-proof"),
+      apiKey: "",
+      input: ["text"],
+      tools: ["preparation_probe"],
+      modelSettings: { params: { transport: "sse" } },
+      contextWindow: 131_072,
+    });
+    delete config.models!.providers!.openai!.apiKey;
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+    await loadAndActivateRootPluginRegistry({
+      config,
+      workspaceDir: state.workspaceDir,
+      throwOnLoadError: true,
+    });
+    const target = {
+      agentId: "main",
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
+      storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
+    const host = getAiTransportHost();
+    const requests: Array<Record<string, unknown>> = [];
+    const probe = globalThis as {
+      openclawPreparationProbeRuns?: number;
+      openclawPreparationRevisionRuns?: number;
+    };
+    probe.openclawPreparationProbeRuns = 0;
+    probe.openclawPreparationRevisionRuns = 0;
+    const publish = async (label: string) => {
+      const next = configWithModelName(config, `GPT publication ${label}`);
+      setRuntimeConfigSnapshot(next);
+      await refreshPreparedModelRuntimeSnapshots(next, {
+        gatewayLifecycle: true,
+        catalogMode: "static",
+      });
+    };
+    configureAiTransportHost({
+      ...host,
+      requiresManagedTransport: () => true,
+      buildModelFetch: () => async (input, init) => {
+        const payload: unknown = await new Request(input, init).json();
+        assert(isRecord(payload));
+        requests.push(payload);
+        const turn = requests.length;
+        const retryScript = params.publishDuringInPlaceRetry === "settled-tool";
+        if (retryScript && turn === 2) {
+          return new Response(
+            JSON.stringify({ error: { message: "synthetic overload", type: "server_error" } }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (params.publishDuringInPlaceRetry === "silent-error" && turn === 1) {
+          return new Response(
+            `data: ${JSON.stringify({
+              type: "response.failed",
+              response: {
+                id: "response_1",
+                status: "failed",
+                output: [],
+                error: {},
+                usage: { input_tokens: 100, output_tokens: 0, total_tokens: 100 },
+              },
+            })}\n\ndata: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }
+        const needsTool = retryScript && !JSON.stringify(payload).includes("function_call_output");
+        return providerResponse({
+          api: "openai-responses",
+          model,
+          id: `response_${turn}`,
+          messageId: `msg_${turn}`,
+          text: "Children reported.",
+          calls: needsTool ? [{ id: `call_${turn}`, name: "preparation_probe" }] : [],
+        }).response;
+      },
+    });
+    let preparations = 0;
+    let attemptBootstraps = 0;
+    attemptPreparation.beforeSkills = async () => {
+      attemptBootstraps += 1;
+      if (params.publishDuringInPlaceRetry && attemptBootstraps === 2) {
+        await publish("during in-place retry");
+      }
+    };
+    const runId = `${sessionId}-wake`;
+    const admission = prepareSystemAgentRunAdmission(config, runId, "main", "preparation-proof");
+    try {
+      const outcome = await runEmbeddedAgent({
+        ...(params.modelOnlyPrompt
+          ? { suppressNextUserMessagePersistence: true }
+          : {
+              userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                target: { ...target, sessionEntry: undefined },
+                input: {
+                  text: "Children finished.",
+                  timestamp: 1,
+                  idempotencyKey: `${runId}:user`,
+                },
+              }),
+            }),
+        preparedRunAdmission: admission,
+        agentId: "main",
+        sessionId,
+        sessionKey: target.sessionKey,
+        sessionTarget: target,
+        agentDir: state.agentDir(),
+        workspaceDir: state.workspaceDir,
+        config,
+        provider: "openai",
+        model,
+        authProfileId: profileId,
+        authProfileIdSource: "user",
+        agentHarnessRuntimeOverride: "openclaw",
+        modelSelectionLocked: true,
+        codeModeOverride: false,
+        thinkLevel: "off",
+        trigger: "user",
+        runId,
+        timeoutMs: 60_000,
+        prompt: params.modelOnlyPrompt ?? "Children finished.",
+        toolsAllow: ["preparation_probe"],
+        onExecutionStarted: async () => {
+          preparations += 1;
+          if (
+            !params.publishDuringInPlaceRetry &&
+            (preparations === 1 || params.republishEveryPreparation)
+          ) {
+            await publish(String(preparations));
+          }
+        },
+      }).then(
+        (result) => ({ result, error: undefined }),
+        (error: unknown) => ({ result: undefined, error }),
+      );
+      return {
+        ...outcome,
+        requests,
+        preparations,
+        attemptBootstraps,
+        toolRuns: probe.openclawPreparationProbeRuns,
+      };
+    } finally {
+      attemptPreparation.beforeSkills = undefined;
+      admission.close();
+      configureAiTransportHost(host);
+      cleanupSessionResources(sessionId);
+      clearEmbeddedSessionPromptStates([sessionId]);
+      await clearActivePluginRegistry();
+    }
+  });
+}
+
+function userTexts(request: Record<string, unknown> | undefined): string[] {
+  const input = Array.isArray(request?.input) ? request.input : [];
+  return input.flatMap((item) => {
+    if (!isRecord(item) || item.role !== "user") {
+      return [];
+    }
+    const content = Array.isArray(item.content) ? item.content : [item.content];
+    return content.flatMap((part) =>
+      typeof part === "string"
+        ? [part]
+        : isRecord(part) && typeof part.text === "string"
+          ? [part.text]
+          : [],
+    );
+  });
+}
+
+it("reprepares when a publication retires the account catalog before the first request", async () => {
+  const { result, error, requests, preparations } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+  });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(result?.payloads).toContainEqual(expect.objectContaining({ text: "Children reported." }));
+  expect(preparations).toBe(2);
+  expect(requests).toHaveLength(1);
+  expect(userTexts(requests[0]).filter((text) => text.includes("Children finished."))).toHaveLength(
+    1,
+  );
+}, 120_000);
+
+it("still fails visibly when every preparation is superseded", async () => {
+  const { result, error, requests, preparations } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: true,
+  });
+  expect(requests).toHaveLength(0);
+  expect(preparations).toBe(MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES + 1);
+  expect(error ?? result?.meta.error).toBeDefined();
+}, 120_000);
+
+it("resends an unsent model-only prompt instead of continuing from the transcript", async () => {
+  const prompt = "Check the saved plan before replying.";
+  const { result, error, requests, preparations } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    modelOnlyPrompt: prompt,
+  });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(preparations).toBe(2);
+  expect(requests).toHaveLength(1);
+  expect(userTexts(requests[0]).filter((text) => text.includes(prompt))).toHaveLength(1);
+}, 120_000);
+
+it("reprepares a superseded silent-error retry and completes without duplicating the user turn", async () => {
+  const { result, error, requests, preparations, attemptBootstraps, toolRuns } =
+    await runWithPublicationDuringPreparation({
+      republishEveryPreparation: false,
+      publishDuringInPlaceRetry: "silent-error",
+    });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(result?.payloads).toContainEqual(expect.objectContaining({ text: "Children reported." }));
+  expect(attemptBootstraps).toBe(3);
+  expect(toolRuns).toBe(0);
+  expect(requests).toHaveLength(2);
+  expect(preparations).toBe(2);
+  expect(userTexts(requests[1]).filter((text) => text.includes("Children finished."))).toHaveLength(
+    1,
+  );
+}, 120_000);
+
+it("reprepares a superseded in-place retry without replaying its settled tool", async () => {
+  const { result, error, requests, preparations, attemptBootstraps, toolRuns } =
+    await runWithPublicationDuringPreparation({
+      republishEveryPreparation: false,
+      publishDuringInPlaceRetry: "settled-tool",
+    });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(result?.payloads).toContainEqual(expect.objectContaining({ text: "Children reported." }));
+  expect(attemptBootstraps).toBe(3);
+  expect(toolRuns).toBe(1);
+  expect(requests).toHaveLength(3);
+  expect(preparations).toBe(2);
+}, 120_000);
+
+it("preserves a pending finalize revision across a retry preparation supersede", async () => {
+  const { result, error, requests, attemptBootstraps } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    publishDuringInPlaceRetry: "revision",
+  });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(JSON.stringify(requests[1])).toContain(revisionInstruction);
+  expect(attemptBootstraps).toBe(3);
+  expect(requests).toHaveLength(2);
+  expect(userTexts(requests[1]).filter((text) => text.includes("Children finished."))).toHaveLength(
+    1,
+  );
+}, 120_000);

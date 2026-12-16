@@ -1,9 +1,10 @@
-// Z.AI public policy surface shared by cold selection and the provider runtime.
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { ZAI_GLM_52_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-2.generated.js";
+import { ZAI_GLM_53_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-3.generated.js";
 
 type ZaiReasoningEffort = "low" | "high" | "max";
 type ZaiThinkingLevel = NonNullable<ProviderWrapStreamFnContext["thinkingLevel"]>;
@@ -46,10 +47,13 @@ export function resolveThinkingProfile(
 ): ProviderThinkingProfile & { defaultLevel: ZaiThinkingLevel } {
   const version = resolveGlmReasoningEffortVersion(ctx.modelId);
   if (version === "5.3") {
-    // Pass requested intent to the host; it owns catalog refusal and level clamping.
-    // Other GLM 5.3 variants and direct callers retain the provider's default.
+    const profileLevel = ZAI_GLM_53_DEFAULT_THINKING_LEVELS.get(ctx.modelId);
     const requestedDefaultLevel =
-      ctx.modelId.trim().toLowerCase() === "glm-5.3"
+      ctx.modelId.trim().toLowerCase() === "glm-5.3" ||
+      // Flash variants have always used the first supported level when max
+      // is excluded. A rejected max request would instead resolve to high.
+      (profileLevel !== undefined &&
+        !(ctx.modelProfileDefaultThinkingLevel === "max" && ctx.thinkingLevelMap?.max === null))
         ? ctx.modelProfileDefaultThinkingLevel
         : undefined;
     return {
@@ -58,7 +62,8 @@ export function resolveThinkingProfile(
         { id: "high", label: "high" },
         { id: "max", label: "max" },
       ],
-      defaultLevel: "max",
+      // The transport also serves unregistered previews in this family.
+      defaultLevel: profileLevel ?? "max",
       ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
@@ -74,7 +79,7 @@ export function resolveThinkingProfile(
         { id: "high", label: "high" },
         { id: "max", label: "max" },
       ],
-      defaultLevel: "off",
+      defaultLevel: ZAI_GLM_52_DEFAULT_THINKING_LEVELS.get(ctx.modelId) ?? "off",
       ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }

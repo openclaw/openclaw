@@ -14,7 +14,6 @@ import {
 } from "../../logging/diagnostic-support-redaction.js";
 import { formatConcreteConfigPath } from "../../shared/dot-path.js";
 
-/** Display facts do not replace the typed cause used by cleanup and recovery. */
 export function resolveUpdateOwnershipFailure(
   cause: unknown,
 ): { message: string; nextAction: string; failureFacts: UpdateFailureFact[] } | undefined {
@@ -50,7 +49,6 @@ export function resolveUpdateOwnershipFailure(
   };
 }
 
-/** Keep validation fields separate from diagnostics that can contain rejected secret values. */
 export function createUpdateConfigFailure(
   snapshot: ConfigFileSnapshot,
   cause?: unknown,
@@ -93,8 +91,6 @@ export function createUpdateConfigFailure(
     snapshot.legacyIssues.some(
       (issue) => issue.path === "agents.list" || issue.path === "agents.entries",
     );
-  // Automatic legacy repair never rewrites included files, and the installed
-  // version's Doctor does not know these fields are retired.
   const includedLegacy =
     (snapshot.includedPaths?.length ?? 0) > 0 && snapshot.legacyIssues.length > 0;
   const nextAction =

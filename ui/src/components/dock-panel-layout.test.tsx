@@ -120,7 +120,6 @@ it("reads saved intent once per attachment and preserves explicit choices across
   controller.hideWithoutPersisting();
   expect(controller.restoreOpenState()).toBe(true);
   controller.dispose();
-  // A new attachment captures the saved preference afresh.
   layout.save({ ...layout.defaults, open: false });
   controller.connect();
   expect(controller.open).toBe(false);

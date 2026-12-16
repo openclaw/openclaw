@@ -47,7 +47,6 @@ describe("Gateway operation policy reload", () => {
     "gateway.nodes.allowSkills",
     "gateway.nodes.browser.mode",
     "gateway.push.apns.relay.baseUrl",
-    "mcp.apps.sandboxOrigin",
     "approvals.exec.enabled",
     "approvals.plugin.targets",
     "auth.order.openai",

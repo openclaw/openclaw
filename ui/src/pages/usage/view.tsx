@@ -46,21 +46,16 @@ export function renderUsage(props: UsageControlsProps) {
 }
 
 function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRead }) {
-  // The report can replace its grid while a row selection is still being revealed.
   const reveal = createSessionDetailReveal();
   onSettled(() => reveal.dispose);
   const loading = () => props.loading;
   const phone = createUsagePhoneLayout();
-  // Status reads would enlist retained chart eligibility in the request's retry lifecycle.
   const overview = createMemo(() =>
     usageOverview(props.data, props.data.cacheRefresh === "complete"),
   );
   const loadingOverview = () =>
     loading() || (overview().awaitingUsage && props.data.cacheRefresh === "retrying");
-  // A text query hides the old charts, but keeps their date-keyed DOM alive.
-  // The owner's calendar policy separately keeps day-selection controls live.
   const retainedChartSnapshot = createMemo(() => props.data.readChartSnapshot("filterOptions"));
-  // Retain presentation only within the owner's strict scope while its text query changes.
   const analyticsData = createMemo(() => retainedChartSnapshot() ?? props.data);
   const analyticsTotals = () => analyticsData().totals;
   const analyticsTotalSessions = () =>
@@ -125,7 +120,6 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
     const sessions = displaySessionCount();
     return [
       [totals ? formatUsageTokens(totals.totalTokens) : empty, t("usage.metrics.tokens")],
-      // Usage without a known price is excluded from the total, so say so beside it.
       [
         totals ? formatHeadlineCost(totals) : empty,
         t("usage.metrics.cost"),
@@ -146,7 +140,6 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
       errorRate: messages.total ? messages.errors / messages.total : 0,
     };
   });
-  // Zero totals are normal while idle; an error must keep its own explanation.
   const isEmpty = () => overview().isEmpty && !props.data.error;
   const showAnalytics = () => overview().hasOverviewData && !isEmpty();
   const keepAnalytics = () =>
@@ -167,7 +160,7 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
             {controls.toolbar()}
             {controls.appliedFilters()}
 
-            {/* Carapace summary strip: fixed cells, so placeholders and loaded totals share one layout. */}
+            {}
             <div class="usage-summary-strip">
               <For each={metricBadges()} keyed={false}>
                 {(badge) => (

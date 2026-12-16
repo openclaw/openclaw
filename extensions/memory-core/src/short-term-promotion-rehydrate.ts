@@ -236,10 +236,6 @@ async function resolvePromotionCandidate(
     if (!relocated) {
       continue;
     }
-    // Managed dreaming blocks in daily memory files are scratchwork, not durable
-    // content. If rehydration lands inside an openclaw:dreaming fence (for example
-    // because file edits shifted lines between ranking and apply), refuse the
-    // candidate so dream artifacts cannot be promoted into MEMORY.md.
     if (lineRangeOverlapsDreamingFence(lines, relocated.startLine, relocated.endLine)) {
       fenced = true;
       continue;

@@ -31,14 +31,16 @@ import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/type
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { registerAgentHarness } from "./registry.js";
 
-const agents = [
+export const nativeFixtureAgents = [
   "opencode",
   "qwen",
   "pi",
   "kilocode",
+  "copilot",
   "grok-build",
   "qoder",
   "antigravity",
+  "vibe",
 ] as const;
 export function useNativeProcessFixture() {
   let snapshot: ReturnType<typeof captureActivePluginRegistrySnapshot>;
@@ -71,7 +73,6 @@ export async function registerNative(
     receiptEndpoint?: string;
   } = {},
 ) {
-  // Transcript writes read the Gateway-published runtime config; the test state resets it on exit.
   setRuntimeConfigSnapshot(config);
   const peer = fileURLToPath(new URL(`../../../test/fixtures/acp/${peerName}`, import.meta.url));
   const peerDirectory = state.path("peer");
@@ -106,7 +107,7 @@ export async function registerNative(
       cwd: state.workspaceDir,
       stateDir: state.path("acpx-runtime"),
       agents: Object.fromEntries(
-        agents.map((agent) => [agent, { command: process.execPath, args: [...args] }]),
+        nativeFixtureAgents.map((agent) => [agent, { command: process.execPath, args: [...args] }]),
       ),
     },
     runtime: createPluginRuntimeMock({

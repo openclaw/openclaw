@@ -1,6 +1,6 @@
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
@@ -32,6 +32,7 @@ import {
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { activeChatInputRecall } from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -40,6 +41,11 @@ import {
 } from "./render-lifecycle.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
+
+const goalEditRecalls = new WeakMap<
+  ChatGoalDraftMode,
+  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
+>();
 
 type ChatRenderLifecycleScope = Set<() => void>;
 
@@ -107,6 +113,38 @@ export function createChatState<TState extends ChatPageHost>(
     composerPersistence,
     composerDraft,
 
+    setGoalDraftMode(this: void, mode: ChatGoalDraftMode | null) {
+      const state = stateValue;
+      if (!state) {
+        return;
+      }
+      const current = state.chatGoalDraftMode;
+      if (mode?.action === "edit") {
+        const recall = activeChatInputRecall(state);
+        const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
+        if (recall) {
+          goalEditRecalls.set(edit, {
+            ...mode.previousDraft,
+            chatInputRecall: { ...recall, pending: undefined },
+          });
+        }
+        state.chatGoalDraftMode = edit;
+        state.chatMentions = emptyMentions;
+        state.chatInputRecall = undefined;
+      } else {
+        state.chatGoalDraftMode = mode;
+        if (current?.action === "edit") {
+          const recall = goalEditRecalls.get(current);
+          const draft = recall ?? current.previousDraft;
+          state.chatMessage = draft.chatMessage;
+          state.chatMentions = draft.chatMentions;
+          state.chatInputRecall = recall?.chatInputRecall;
+        }
+      }
+      composerPersistence.schedule();
+      publishComposerDraft();
+    },
+
     get disposed() {
       return disposed;
     },
@@ -121,8 +159,6 @@ export function createChatState<TState extends ChatPageHost>(
       }
       cancelRenderLifecycleScope();
       attachmentReadsValue.abortReads();
-      // Flush while stateValue still points at the active session. Composer
-      // persistence is owned here so teardown order cannot lose it.
       composerPersistence.stop();
       stopChatEffects();
       stateValue = undefined;
@@ -166,7 +202,6 @@ export function createChatState<TState extends ChatPageHost>(
     attachmentInputProps(state: TState) {
       const reads = attachmentReadsValue;
       const readSignal = reads.readSignal;
-      // File transfers compare destination callbacks before the next Solid frame commits.
       if (
         attachmentDestination?.state !== state ||
         attachmentDestination.reads !== reads ||
@@ -221,13 +256,11 @@ export function createChatState<TState extends ChatPageHost>(
       previousChatStream = state.chatStream;
       const presentation = chatRunPresentation(state);
       const releaseScroll = presentation.subscribe(() => {
-        // Geometry commits follow a growing tail; locked readers also need same-height arrivals.
         if (state.chatFollowLocked) {
           captureRenderLifecycleChanges();
           schedulePendingScroll(false);
         }
       });
-      // Continuing text leaves composer persistence and pane activity unchanged.
       const releaseStateEffects = presentation.subscribeNonText(publishStateEffects);
       let previousCaptions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
       const releaseCaptions = state.realtimeTalk.subscribe(() => {
@@ -236,8 +269,6 @@ export function createChatState<TState extends ChatPageHost>(
           return;
         }
         previousCaptions = captions;
-        // Row ResizeObserver owns geometric follow; same-height captions still
-        // announce new content to a reader who has left the end.
         if (captions.length > 0 && state.chatFollowLocked) {
           state.chatNewMessagesBelow = true;
         }
@@ -247,12 +278,8 @@ export function createChatState<TState extends ChatPageHost>(
         releaseStateEffects();
         releaseCaptions();
       };
-      // Queue transitions synchronously update pane retention and shell activity,
-      // independently of whether the pane's projected frame is currently observed.
       cleanups.push(subscribeChatOutboxQueue(state, () => onStateChange?.()));
-      // Edit custody controls pane retention even while its frame is parked.
       cleanups.push(subscribeQueuedMessageEdit(state, () => onStateChange?.()));
-      // Each discarded item has its own completion callback, not a latest-value presentation.
       cleanups.push(
         chatOutboxOwner(state).subscribe(state, (item) => {
           if (stateValue === state) {
@@ -260,8 +287,6 @@ export function createChatState<TState extends ChatPageHost>(
           }
         }),
       );
-      // Retained and hidden panes still own corrections; transport availability
-      // must not release their reload protection before Save or Cancel does.
       cleanups.push(
         registerControlUiReloadGuard(
           () => stateValue !== state || (!state.chatQueuedEdit && !hasPrivateDraft(state)),
@@ -307,12 +332,12 @@ export function createChatState<TState extends ChatPageHost>(
       state.handleChatInputHistoryKey = (input) => {
         const handled = navigateInputHistory(input);
         if (handled instanceof Promise) {
-          return handled.then((recalled) => {
+          void handled.then((recalled) => {
             if (recalled) {
               publishComposerDraft();
             }
-            return recalled;
           });
+          return handled;
         }
         if (handled) {
           publishComposerDraft();
@@ -345,7 +370,6 @@ export function createChatState<TState extends ChatPageHost>(
       }
     },
 
-    // Every owner-driven frame captures transcript changes before its DOM commit.
     captureRenderChanges: captureRenderLifecycleChanges,
   };
   return api;
@@ -466,8 +490,6 @@ export function createChatState<TState extends ChatPageHost>(
       if (!discard || !review.isCurrent()) {
         return;
       }
-      // Discard only this captured composer. Other panes and queued edits still
-      // participate in the normal reload guard after the local draft retires.
       if (fallback) {
         const next = { ...state.chatComposerFallbackByScope };
         delete next[fallback[0]];
@@ -524,7 +546,6 @@ export function createChatState<TState extends ChatPageHost>(
       privateDraftReview.controller.abort();
     }
     composerPersistence.persistChangedState();
-    // Stream publications preserve the independent composer snapshot unless its input changed.
     const draft = composerDraft.read();
     if (
       !publishedDraft ||
@@ -623,7 +644,6 @@ export function createChatState<TState extends ChatPageHost>(
     const messagesChanged = sources.some(
       (source, index) => previousTranscriptSources[index] !== source,
     );
-    // This owner captures scrolling, not a dependency of the pane's rendering computation.
     const stream = chatRunPresentation<ChatPageHost>(state).values.chatStream ?? null;
     const streamChanged = previousChatStream !== stream;
     const loadingChanged = previousChatLoading !== state.chatLoading;
@@ -637,8 +657,6 @@ export function createChatState<TState extends ChatPageHost>(
       return;
     }
     if (!messagesChanged && !loadingChanged && !streamStarted && !streamEnded) {
-      // Row ResizeObserver owns end-follow when text actually changes its height.
-      // Same-height arrivals still light the affordance for a departed reader.
       if (state.chatFollowLocked) {
         state.chatNewMessagesBelow = true;
       }

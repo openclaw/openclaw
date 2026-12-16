@@ -52,8 +52,6 @@ export async function runCodexSettledTurnFinalization(
     );
   }
   const authRequirement = hostAuthPlan?.modelRoute?.authRequirement;
-  // Capture fixes binding/ordered-profile selection. Ordinary user-home sessions
-  // intentionally authorize private side turns through the host plan instead.
   const authProfileId =
     selection.authProfileId ?? hostAuthPlan?.forwardedAuthProfileId ?? attempt.authProfileId;
   const authHandoff = await resolveCodexAppServerPreparedAuthHandoff({

@@ -25,8 +25,6 @@ export const hooksStatusHandlers: GatewayRequestHandlers = {
     const workspaceDir = resolveAgentWorkspaceDir(config, resolved.agentId);
     const registry =
       getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
-    // Native plugin hooks are registration facts. Reuse the request's live registry instead
-    // of importing every startup plugin again while keeping directory hooks in the same report.
     const entries = [
       ...(registry?.hooks.map((hook) => hook.entry) ?? []),
       ...loadWorkspaceHookEntries(workspaceDir, { config }),

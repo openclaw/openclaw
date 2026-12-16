@@ -156,7 +156,6 @@ export function createRelayAgentRunRegistration(
     const registration: RelayAgentRunRegistration = {
       run,
       onSessionIdChanged(sessionId) {
-        // Only the exact retained source may carry a committed successor.
         if (
           !chat ||
           !ownsSlot() ||

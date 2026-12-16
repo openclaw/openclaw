@@ -8,7 +8,6 @@ import { createAgentSchemaInspectionWorker } from "../state/openclaw-agent-schem
 import type { AgentSchemaInspection } from "../state/openclaw-agent-schema-inspection.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
 
-/** Inspect retained identities before creation can change a workspace, namespace, or config. */
 export async function assertRetainedPostgresAgentStores(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -49,11 +48,9 @@ export async function assertRetainedPostgresAgentStores(params: {
       throw unverifiable(error);
     }
     assertCurrent?.();
-    // A file without an engine anchor still belongs to ordinary fresh creation.
     if (!inspection) {
       continue;
     }
-    // Failed inspection cannot establish that retained history is gone.
     if (inspection.failure || inspection.reason !== undefined) {
       throw unverifiable(inspection.reason || inspection.failure, inspection.failure);
     }

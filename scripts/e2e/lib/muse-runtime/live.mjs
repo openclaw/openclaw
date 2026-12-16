@@ -6,7 +6,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHarness } from "./gateway.mjs";
 
-// Models refuse to "remember a token"; a neutral per-run fact proves recall without that refusal.
 const token = `Pip${randomUUID().slice(0, 6)}`;
 const apiKey = process.env.META_API_KEY;
 let harness;
@@ -61,7 +60,6 @@ try {
   console.log("Muse conversation recall survived a Gateway restart.");
 
   stage = "recall after native session replacement";
-  // A model change starts a new Muse session; OpenClaw must seed it with the retained conversation.
   await harness.stop();
   harness.config.agents.defaults.model = "meta/muse-spark-1.2";
   harness.config.agents.defaults.models = {
@@ -93,7 +91,6 @@ try {
     shell.approvals.length > 0,
     "Native Muse shell execution must request an OpenClaw approval",
   );
-  // Muse 1.3 names its native shell tool `bash`.
   assert.ok(
     shell.approvals.some((approval) => approval.request?.title === "Muse: bash"),
     `An approval must belong to Muse's native shell tool: ${JSON.stringify(shell.approvals.map((approval) => approval.request?.title))}`,
@@ -134,7 +131,6 @@ try {
     {
       decision: "allow-once",
       expectError: true,
-      // Abort shortly after approval, while the approved command is sleeping.
       afterApproval: (runId) =>
         setTimeout(() => {
           void harness.client.request("chat.abort", { sessionKey: harness.sessionKey, runId });
@@ -143,7 +139,6 @@ try {
   );
   assert.ok(cancelled.approvals.length > 0, "The long command must request an OpenClaw approval");
   assert.notEqual(cancelled.wait.status, "ok", "The aborted run must not report success");
-  // Wait past the command's sleep: an interrupted native command must leave no late effect.
   await delay(25_000);
   await assert.rejects(
     access(lateFile),
@@ -153,7 +148,6 @@ try {
   console.log("Muse cancellation stopped the approved command before its late effect.");
 
   stage = "credential logout";
-  // Drop the environment key before stopping: start() builds a fresh child environment.
   delete process.env.META_API_KEY;
   await harness.stop();
   await logout();
@@ -164,7 +158,6 @@ try {
     expectError: true,
   });
   assert.equal(loggedOut.wait.status, "error", "A fresh Gateway turn must fail after Muse logout");
-  // Chat surfaces show a generic failure; the harness logs the actionable cause for operators.
   const log = harness.gatewayLog();
   assert.ok(
     log.includes("Muse Code is not signed in on the Gateway host") && log.includes("muse login"),

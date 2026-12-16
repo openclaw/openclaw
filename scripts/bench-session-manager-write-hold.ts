@@ -10,7 +10,6 @@ import {
 import { openOpenClawAgentDatabase } from "../src/state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
-// node --import ./scripts/tsx.mjs scripts/bench-session-manager-write-hold.ts
 await withOpenClawTestState({ label: "session-write-hold" }, async (state) => {
   const scope = {
     agentId: "main",

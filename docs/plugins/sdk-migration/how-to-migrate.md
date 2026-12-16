@@ -79,7 +79,7 @@ The same Gateway context exposes personal connection operations through
 The arguments are unchanged. The legacy methods retain their synchronous
 `boolean` and `void` results and commit before returning; the async methods
 resolve after the worker commits and installs the connection facts. They share
-the publication family's deprecation warning and removal window below.
+the publication family's warning policy and removal window below.
 
 The V2 request methods require the host's `GitHubPublicationRequesterV2`;
 personal methods require `PersonalGitHubSessionActionV2`. Prepare them through
@@ -161,13 +161,15 @@ without source reservations. A checkpoint becoming available or a session being
 restored after the check may require a new publication request; the original
 content and recorded GitHub effects remain intact.
 
-Deprecated publication methods retain their TypeScript signatures to make the
-migration discoverable, but fail explicitly at invocation. Actual legacy use emits
-one warning per plugin and the `github-publication` family per Gateway process,
-through the shared SDK warning helper. The warning states that the method no
-longer performs publication work and names its replacement. Unknown direct SDK consumers share one
-bounded family warning. These methods will be **removed in an announced later stable release**. Personal OAuth compatibility methods described above retain their existing
-completion behavior. No schema, stored-data, retention, or update migration is required.
+Deprecated publication methods keep their TypeScript signatures but fail when
+called. Each method in the `github-publication` family emits one warning per
+plugin per Gateway process. Unscoped callers share one warning per method.
+The warning names the replacement and explains that the old publication method
+no longer performs work.
+
+The OAuth compatibility methods above still complete synchronously.
+See the [SQLite compatibility timeline](/plugins/sdk-migration/removal-timeline)
+for the removal policy. No stored data or schema changes are required.
 
 ## Replace native SQLite runtime writes
 
@@ -496,6 +498,11 @@ Use `prepareSkillCommandsForAgents` and `prepareSkillCommandsForWorkspace` from
 existing command helpers. Await preparation before registering commands or
 publishing a menu so managed-library selection runs through its database worker.
 
+For a shared native menu, pass a `Set<string>` as `collectReservedNames` to
+`prepareSkillCommandsForAgents`. Pass that set as `reservedSecondaryNames` to
+`mergeNativeCommandSpecs` when adding plugin commands. This keeps a plugin
+from taking a shortcut that belongs to different skills on different agents.
+
 The synchronous `listSkillCommandsForAgents` and `listSkillCommandsForWorkspace`
 methods retain their array results until an announced later stable release. They are
 deprecated and warn once per plugin and capability family on use. Bundled
@@ -641,6 +648,10 @@ its deprecation period, warns once per plugin, and will be removed in a later
 release after stable deprecation. Bundled harnesses use the asynchronous factory.
 
 ## Prepare session catalog identities
+
+This section covers bundled integrations using the private-local transcript helpers.
+For raw events in an external plugin, await `loadTranscriptEvents` from
+`openclaw/plugin-sdk/session-store-runtime`.
 
 Await `readSessionTranscriptCatalogTitleAsync({ agentId, sessionKey, storePath, entry })`
 from `openclaw/plugin-sdk/session-transcript-runtime` when deriving a catalog title.
@@ -890,9 +901,14 @@ compatibility route never retries a failed worker mutation.
 
 ## Await locked transcript preparation
 
-Replace `withSessionTranscriptWriteLock` with `withSessionTranscriptWrite` from
-`openclaw/plugin-sdk/session-transcript-runtime`. Pass message preparation and
-the host's prepared source authority in `preparation`.
+The write scope below is for bundled integrations. External plugins can use
+[background session notices](/plugins/sdk-runtime#background-session-notices)
+to post a notice through the host.
+
+In bundled code, replace `withSessionTranscriptWriteLock` with
+`withSessionTranscriptWrite` from the private-local
+`openclaw/plugin-sdk/session-transcript-runtime` subpath. Pass message preparation
+and the host's prepared source authority in `preparation`.
 
 The legacy form runs opaque preparation inside the native transaction:
 

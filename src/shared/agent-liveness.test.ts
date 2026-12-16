@@ -1,4 +1,3 @@
-// Agent liveness tests cover blocked-run state detection and error formatting.
 import { describe, expect, it } from "vitest";
 import {
   formatBlockedLivenessError,
