@@ -40,6 +40,12 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
   ],
   [WORKER_INFERENCE, false, "uses worker-local inference", OPENCLAW_REQUIREMENT],
   [WORKER_INFERENCE, true, "source placement barrier started"],
+  [
+    { kind: "profile", profileId: "gateway-device" },
+    false,
+    'nodeHost.workerRuns.isolation="filesystem"',
+    OPENCLAW_REQUIREMENT,
+  ],
 ])(
   "validates worker move destination %j (device-capable runtime: %s)",
   (target, supported, expectedError, requirement = DEVICE_REQUIREMENT) =>
@@ -57,6 +63,10 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
           profiles: {
             compatible: { provider: "multimode-cloud" },
             incompatible: { provider: "worker-only" },
+            "gateway-device": {
+              provider: "device",
+              settings: { device: "paired-build-mac", inference: "gateway" },
+            },
             "worker-inference": {
               provider: "device",
               settings: { device: "paired-build-mac", inference: "worker" },
@@ -72,14 +82,18 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
       );
       const environments = {
         supportsExecutionMode: (profileId: string) =>
-          profileId === "compatible" || profileId === "worker-inference",
+          ["compatible", "worker-inference", "gateway-device"].includes(profileId),
       };
       bindDeviceWorkerAvailability(environments, async (deviceId) => ({
         available: true,
         node: {
           ...createNodeWorkerBundleTestNode(),
           nodeId: deviceId,
-          workerHost: { enabled: true, capacity: { total: 2, available: 0 } },
+          workerHost: {
+            enabled: true,
+            capacity: { total: 2, available: 0 },
+            sandboxExecIsolation: "filesystem",
+          },
           commands: [CODEX_COMMAND],
         },
       }));

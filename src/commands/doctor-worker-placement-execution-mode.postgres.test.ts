@@ -19,7 +19,11 @@ function kysely() {
   return { db, query: getNodeSqliteKysely<Tables>(db) };
 }
 
-function seedEnvironment(environmentId: string, executionMode: string) {
+function seedEnvironment(
+  environmentId: string,
+  executionMode: string,
+  profileSnapshot = JSON.stringify({ provider: "node", settings: {}, executionMode }),
+) {
   const { db, query } = kysely();
   executeSqliteQuerySync(
     db,
@@ -27,7 +31,7 @@ function seedEnvironment(environmentId: string, executionMode: string) {
       environment_id: environmentId,
       provider_id: "node",
       profile_id: "device",
-      profile_snapshot_json: JSON.stringify({ provider: "node", settings: {}, executionMode }),
+      profile_snapshot_json: profileSnapshot,
       provision_operation_id: `op-${environmentId}`,
       state: "provisioning",
       created_at_ms: 1,
@@ -84,10 +88,16 @@ function snapshot() {
   return {
     placements: Object.fromEntries(placements.map((row) => [row.session_id, row.execution_mode])),
     environments: Object.fromEntries(
-      environments.map((row) => [
-        row.environment_id,
-        (JSON.parse(String(row.profile_snapshot_json)) as { executionMode?: string }).executionMode,
-      ]),
+      environments.map((row) => {
+        try {
+          const parsed = JSON.parse(String(row.profile_snapshot_json)) as {
+            executionMode?: string;
+          };
+          return [row.environment_id, parsed.executionMode];
+        } catch {
+          return [row.environment_id, row.profile_snapshot_json];
+        }
+      }),
     ),
   };
 }
@@ -101,6 +111,7 @@ describe.skipIf(!mixedAgentConnection)(
     it("rewrites unclaimed rows and environment snapshots once, leaving claimed ones", async () => {
       seedEnvironment("env-free", "worker-turn");
       seedEnvironment("env-claimed", "worker-turn");
+      seedEnvironment("env-malformed", "worker-turn", "{not json");
       seedPlacement("free-worker-turn", "worker-turn", false);
       seedPlacement("free-unset", null, false);
       seedPlacement("claimed", "worker-turn", true);
@@ -108,13 +119,20 @@ describe.skipIf(!mixedAgentConnection)(
       expect(await hasWorkerPlacementExecutionModeWork(process.env)).toBe(true);
       const first = await migrateWorkerPlacementExecutionMode(process.env);
       expect(first.changes).toHaveLength(3);
+      expect(first.warnings).toEqual([
+        "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
+      ]);
       expect(snapshot()).toEqual({
         placements: {
           claimed: "worker-turn",
           "free-unset": "remote-exec",
           "free-worker-turn": "remote-exec",
         },
-        environments: { "env-claimed": "worker-turn", "env-free": "remote-exec" },
+        environments: {
+          "env-claimed": "worker-turn",
+          "env-free": "remote-exec",
+          "env-malformed": "{not json",
+        },
       });
 
       const settled = snapshot();

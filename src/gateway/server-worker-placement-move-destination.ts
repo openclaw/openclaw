@@ -1,9 +1,12 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeCapabilityProviderId } from "../plugins/provider-registry-shared.js";
 import {
   resolveWorkerPlacementSessionTarget,
   type WorkerPlacementSessionRuntime,
 } from "./server-worker-placement-session-target.js";
 import { resolveDevicePlacementEligibility } from "./worker-environments/device-placement-eligibility.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./worker-environments/device-provider-identity.js";
 import { workerInferenceProfileError } from "./worker-environments/inference-placement.js";
 import { resolveWorkerPlacementDestination } from "./worker-environments/placement-destination.js";
 import type * as placementSessionRuntime from "./worker-environments/placement-session-runtime.js";
@@ -65,22 +68,10 @@ export function createGatewayWorkerPlacementMoveDestinationResolver(params: {
     if (!executionMode) {
       throw new Error(`Runtime ${runtime} lacks cloud placement support`);
     }
-    const inferenceError = devicePlacement?.sandboxExec
-      ? workerInferenceProfileError(config, destination.value.profileId)
-      : undefined;
-    if (inferenceError) {
-      throw new Error(inferenceError);
-    }
-    if (moveTarget.kind === "profile") {
-      if (!params.environments.supportsExecutionMode(moveTarget.profileId, executionMode)) {
-        throw new Error(
-          `worker profile ${moveTarget.profileId} does not support ${executionMode} placement; select a compatible worker provider`,
-        );
-      }
-    } else {
+    const checkDevice = async (deviceId: string) => {
       const eligibility = await resolveDevicePlacementEligibility({
         environmentService: params.environments,
-        deviceId: moveTarget.deviceId,
+        deviceId,
         runtimeId: runtime,
         requirement: devicePlacement,
         config,
@@ -88,8 +79,39 @@ export function createGatewayWorkerPlacementMoveDestinationResolver(params: {
       if (!eligibility.ok) {
         throw new Error(eligibility.error);
       }
+    };
+    if (moveTarget.kind === "profile") {
+      const inferenceError = devicePlacement?.sandboxExec
+        ? workerInferenceProfileError(config, moveTarget.profileId)
+        : undefined;
+      if (inferenceError) {
+        throw new Error(inferenceError);
+      }
+      if (!params.environments.supportsExecutionMode(moveTarget.profileId, executionMode)) {
+        throw new Error(
+          `worker profile ${moveTarget.profileId} does not support ${executionMode} placement; select a compatible worker provider`,
+        );
+      }
+      const profileDevice = configuredDeviceProfileNodeId(config, moveTarget.profileId);
+      if (profileDevice) {
+        await checkDevice(profileDevice);
+      }
+    } else {
+      await checkDevice(moveTarget.deviceId);
     }
     assertCurrent(params.getConfig());
     return { executionMode, ...destination.value, ...(devicePlacement ? { devicePlacement } : {}) };
   };
+}
+
+function configuredDeviceProfileNodeId(config: OpenClawConfig, profileId: string) {
+  const profiles = config.cloudWorkers?.profiles;
+  const profile = profiles && Object.hasOwn(profiles, profileId) ? profiles[profileId] : undefined;
+  const settings = profile?.settings;
+  return profile &&
+    normalizeCapabilityProviderId(profile.provider) === DEVICE_WORKER_PROVIDER_ID &&
+    isRecord(settings) &&
+    typeof settings.device === "string"
+    ? settings.device.trim() || undefined
+    : undefined;
 }

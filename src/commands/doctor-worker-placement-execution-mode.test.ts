@@ -103,7 +103,11 @@ function seed(sessionId: string, placementState: State, mode: Mode, claim?: "loc
     );
 }
 
-function seedEnvironment(environmentId: string, executionMode: "worker-turn" | "remote-exec") {
+function seedEnvironment(
+  environmentId: string,
+  executionMode: "worker-turn" | "remote-exec",
+  snapshot = JSON.stringify({ provider: "node", settings: {}, executionMode }),
+) {
   db()
     .prepare(
       `INSERT INTO worker_environments (
@@ -111,11 +115,7 @@ function seedEnvironment(environmentId: string, executionMode: "worker-turn" | "
         state, created_at_ms, updated_at_ms, state_changed_at_ms
       ) VALUES (?, 'node', 'device', ?, ?, 'provisioning', 1, 2, 3)`,
     )
-    .run(
-      environmentId,
-      JSON.stringify({ provider: "node", settings: {}, executionMode }),
-      `op-${environmentId}`,
-    );
+    .run(environmentId, snapshot, `op-${environmentId}`);
 }
 
 function environmentModes() {
@@ -224,6 +224,29 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(STATES.map((placementState) => row(`${placementState}-remote-exec`))).toEqual(
       remoteBefore,
     );
+    expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+  });
+
+  it("migrates independent rows past a malformed environment snapshot and reports it", async () => {
+    seedEnvironment("env-malformed", "worker-turn", "{not json");
+    seedEnvironment("env-legacy", "worker-turn");
+    seed("unrelated", "requested", "worker-turn");
+
+    expect(await runDoctorStep()).toEqual({
+      changes: [
+        "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+      ],
+      warnings: [
+        "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
+      ],
+    });
+    expect(modes()).toEqual({ unrelated: "remote-exec" });
+    expect(
+      db()
+        .prepare("SELECT profile_snapshot_json FROM worker_environments WHERE environment_id = ?")
+        .get("env-malformed"),
+    ).toEqual({ profile_snapshot_json: "{not json" });
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
   });
 

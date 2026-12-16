@@ -1,5 +1,9 @@
 import { sql } from "kysely";
-import { jsonPathValue, jsonSetPath } from "../infra/database-engine/json-values.js";
+import {
+  jsonFirstStringValue,
+  jsonNativeFieldsValid,
+  jsonSetPath,
+} from "../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
@@ -20,10 +24,10 @@ const environmentPinnedByClaim = (environmentId: ReturnType<typeof sql.ref>) =>
 const migratablePlacement = sql<boolean>`(turn_claim_owner IS NULL AND ${legacyPlacementMode} AND (
   environment_id IS NULL OR NOT ${environmentPinnedByClaim(sql.ref("worker_session_placements.environment_id"))}
 ))`;
-type MigrationConnection = Parameters<typeof jsonPathValue>[0];
+type MigrationConnection = Parameters<typeof jsonFirstStringValue>[0];
 const executionModePath = sql<string>`${"$.executionMode"}`;
 const migratableEnvironment = (db: MigrationConnection) =>
-  sql<boolean>`(${jsonPathValue(db, sql.ref("profile_snapshot_json"), executionModePath)} = 'worker-turn'
+  sql<boolean>`(${jsonFirstStringValue(db, sql.ref("profile_snapshot_json"), ["executionMode"])} = 'worker-turn'
   AND NOT ${environmentPinnedByClaim(sql.ref("worker_environments.environment_id"))})`;
 
 async function countMigratableRows(env: NodeJS.ProcessEnv): Promise<number> {
@@ -100,10 +104,22 @@ export async function migrateWorkerPlacementExecutionMode(
               .where(migratableEnvironment(db)),
           ).numAffectedRows
         : 0;
+      const malformed = tableExists(db, "worker_environments")
+        ? executeSqliteQuerySync(
+            db,
+            kysely
+              .selectFrom("worker_environments")
+              .select((eb) => eb.fn.countAll<number>().as("count"))
+              .where(
+                sql<boolean>`NOT ${jsonNativeFieldsValid(db, sql.ref("profile_snapshot_json"))}`,
+              ),
+          ).rows[0]!.count
+        : 0;
       return {
         workerTurn: Number(workerTurn),
         unset: Number(unset),
         environments: Number(environments),
+        malformed: Number(malformed),
       };
     },
     { env },
@@ -127,6 +143,11 @@ export async function migrateWorkerPlacementExecutionMode(
           ]
         : []),
     ],
-    warnings: [],
+    warnings:
+      rewritten.malformed > 0
+        ? [
+            `Left ${rewritten.malformed} worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.`,
+          ]
+        : [],
   };
 }

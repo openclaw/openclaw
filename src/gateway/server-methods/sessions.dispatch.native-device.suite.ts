@@ -244,6 +244,16 @@ export function registerNativeDeviceDispatchTests({
     const dispatch = vi.fn().mockResolvedValue(activeDevicePlacement("device-1"));
     const respond = await invokeSessionDispatch(
       makeDispatchTestContext({
+        getRuntimeConfig: () => ({
+          cloudWorkers: {
+            profiles: {
+              "device:device-1": {
+                provider: "device",
+                settings: { device: "device-1", inference: "worker" },
+              },
+            },
+          },
+        }),
         workerPlacementDispatchService: { dispatch },
         workerSessionPlacementService: { getMany: () => new Map() },
       }),
