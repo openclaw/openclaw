@@ -31,7 +31,7 @@ import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execu
 import { readAgentDatabaseExecutionAuthority } from "./openclaw-agent-execution-authority.js";
 import type { AgentDatabaseExecutionScope } from "./openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution.js";
-import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db.js";
+import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import {
   createOpenClawStateWorkerLease,
@@ -439,6 +439,47 @@ it("reopens a native generation lost between operations before dispatch", async 
   expect(isSqliteWorkerError(claimFailure(), "unavailable")).toBe(true);
   expect(await readEntries(execution, "still-healthy")).toMatchObject({ entries: [] });
   await execution.release();
+});
+
+it("keeps a fifth worker warm when the oldest idle agent cannot release its lease", async () => {
+  const env = makeEnv();
+  const initial = ["first", "second", "third", "fourth"].map((id) => capture(env, id));
+  const fifth = capture(env, "fifth");
+  await using _initial = releaseOnExit(...initial, fifth);
+  for (const execution of [...initial, fifth]) {
+    await execution.prepare(source);
+  }
+  const incarnation = fifth.captureGenerationClaim().incarnation;
+  for (const execution of initial) {
+    await execution.release();
+  }
+
+  const { db } = openOpenClawStateDatabase({ env });
+  const lease = db.prepare("SELECT lease_id FROM agent_database_leases WHERE agent_id = 'first'");
+  const retained = lease.all();
+  expect(retained).toHaveLength(1);
+  db.exec(`CREATE TRIGGER hold_first_lease BEFORE DELETE ON agent_database_leases
+    WHEN OLD.agent_id = 'first' BEGIN SELECT RAISE(ABORT, 'controlled lease release failure'); END`);
+  try {
+    await fifth.release();
+    const healthy = capture(env, "fifth");
+    const retry = capture(env);
+    await using _borrowers = releaseOnExit(healthy, retry);
+    expect(healthy.capturePreparedGenerationClaim()?.incarnation).toBe(incarnation);
+    await expect(readEntries(healthy, "probe")).resolves.toMatchObject({ entries: [] });
+    await expect(retry.prepare(source)).rejects.toThrow("controlled lease release failure");
+    expect(lease.all()).toEqual(retained);
+  } finally {
+    db.exec("DROP TRIGGER hold_first_lease");
+  }
+
+  const recovered = capture(env);
+  await using _recovered = releaseOnExit(recovered);
+  await recovered.prepare(source);
+  await expect(readEntries(recovered, "recovered")).resolves.toMatchObject({ entries: [] });
+  const replacement = lease.all();
+  expect(replacement).toHaveLength(1);
+  expect(replacement).not.toEqual(retained);
 });
 
 it("surfaces the native cleanup cause while the close still fails, then recovers once it clears", async () => {
