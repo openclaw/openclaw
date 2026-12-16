@@ -203,17 +203,24 @@ async function transportFailureAlert(
           owner?.sessionKey &&
           params.payload.text
         ) {
-          const accepted = await state.deps.enqueueSessionEvent?.(params.payload.text, {
-            jobId,
-            agentId: owner.agentId,
-            sessionKey: owner.sessionKey,
-            requireExactSessionKey: true,
-            contextKey: `cron-failure-alert:${notificationId}`,
-            postedFailureAlertId: notificationId,
-          });
-          if (accepted && !accepted.ok) {
+          try {
+            if (!state.deps.enqueueSessionEvent) {
+              throw new Error("Session event execution is unavailable");
+            }
+            const accepted = await state.deps.enqueueSessionEvent(params.payload.text, {
+              jobId,
+              agentId: owner.agentId,
+              sessionKey: owner.sessionKey,
+              requireExactSessionKey: true,
+              contextKey: `cron-failure-alert:${notificationId}`,
+              postedFailureAlertId: notificationId,
+            });
+            if (accepted && !accepted.ok) {
+              throw new Error(accepted.error);
+            }
+          } catch (error) {
             state.deps.log.warn(
-              { jobId, error: accepted.error },
+              { jobId, error: formatErrorMessage(error) },
               "cron: failure alert follow-up was not accepted",
             );
           }

@@ -217,7 +217,7 @@ describe("CronService failure repair", () => {
   );
 
   it(
-    "hands a delivered failure alert to the owner even while the first repair is busy",
+    "keeps the delivered alert settled when the busy owner rejects its follow-up",
     repairCase(async (f) => {
       const pending = Promise.withResolvers<void>();
       f.runCronFailureRepair.mockReturnValueOnce(pending.promise);
@@ -226,10 +226,14 @@ describe("CronService failure repair", () => {
         await f.cron.run(job.id, "force");
         await f.cron.run(job.id, "force");
         expectNotifications(f, 1, 1, 0);
+        f.enqueueSessionEvent.mockRejectedValueOnce(new Error("owner unavailable"));
         const alert = f.sendCronFailureAlert.mock.calls[0]![0];
         await alert.onDeliverySettled({ delivered: true, status: "delivered" });
         await alert.onDeliverySettled({ delivered: true, status: "delivered" });
         expectNotifications(f, 1, 1, 1);
+        expect(f.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+          "delivered",
+        );
         expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
           alert.payload.text,
           expect.objectContaining({
