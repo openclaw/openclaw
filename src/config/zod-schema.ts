@@ -6,7 +6,8 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
 
 export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((cfg, ctx) => {
-  const agents = listAgentEntries(cfg as OpenClawConfig);
+  const config = cfg as OpenClawConfig;
+  const agents = listAgentEntries(config);
   const agentIds = new Set(agents.map((agent) => agent.id));
   const effectiveAgentIds = new Set(agents.map((agent) => normalizeAgentId(agent.id)));
   if (agents.length === 0) {
@@ -41,7 +42,7 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
   if (
     cfg.session?.scope === "global" &&
     typeof notificationAgentId === "string" &&
-    normalizeAgentId(notificationAgentId) !== tryResolveAmbientOwnerAgentId(cfg as OpenClawConfig)
+    normalizeAgentId(notificationAgentId) !== tryResolveAmbientOwnerAgentId(config)
   ) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
