@@ -149,6 +149,7 @@ it.each([
   "guest",
   "legacy attribution",
   "foreign target",
+  "member foreign target",
   "current tool deny",
   "role revoked",
   "role definition edited",
@@ -176,6 +177,8 @@ it.each([
   const captureRace = scenario === "owner capture races manager payload";
   const queuedEdit = ownerEdit || managerRename || captureRace;
   const recurring = scenario === "recurring trigger reload";
+  const memberForeign = scenario === "member foreign target";
+  const foreignTarget = scenario === "foreign target" || memberForeign;
   const selfRemoving = scenario.startsWith("self removal");
   const roleRevokedDuringMerge =
     scenario === "role revoked during merge" ||
@@ -189,13 +192,13 @@ it.each([
     ...(realPrincipal ? { gateway: principalGatewayPolicy(personPolicySource) } : {}),
     ...(recurring ? { cron: { triggers: { enabled: true } } } : {}),
   });
-  prepareContinuationRoleConfig(config, rolePolicySource && !realPrincipal);
+  prepareContinuationRoleConfig(config, (rolePolicySource || memberForeign) && !realPrincipal);
   const fixture = createCronFixture(undefined, config);
   const { context } = fixture;
   const resolveGatewayContext = () => context;
   context.resolveGatewayContext = resolveGatewayContext;
   const profile = ensureProfileForEmail("scheduled-operator@example.test");
-  if (realPrincipal || rolePolicySource) {
+  if (realPrincipal || rolePolicySource || memberForeign) {
     await setCanonicalUserProfileRole(profile.id, "writer");
   }
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
@@ -246,7 +249,7 @@ it.each([
           })
         : await captureAuthority();
   const foreignKey = "agent:main:dashboard:foreign-continuation";
-  if (scenario === "foreign target") {
+  if (foreignTarget) {
     replaceSessionEntrySync(
       { sessionKey: foreignKey },
       {
@@ -257,7 +260,7 @@ it.each([
       },
     );
   }
-  const targetKey = scenario === "foreign target" ? foreignKey : SESSION;
+  const targetKey = foreignTarget ? foreignKey : SESSION;
   const clock = createGatewaySchedulerClock(Date.now());
   const toolDefaults = {
     config,
@@ -490,6 +493,14 @@ it.each([
     setRuntimeConfigSnapshot(config);
   } else if (roleRevoked) {
     await setCanonicalUserProfileRole(profile.id, "blocked");
+  } else if (memberForeign) {
+    config.gateway!.roles!.definitions.member = {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "none" },
+    };
+    setRuntimeConfigSnapshot(config);
+    await setCanonicalUserProfileRole(profile.id, "member");
   } else if (roleDefinitionEdited) {
     config.gateway!.roles!.definitions.writer!.agents = ["main"];
     setRuntimeConfigSnapshot(config);
@@ -818,20 +829,89 @@ it.each([
       expect(admittedOperator).toBe(false);
       expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
     }
+    if (memberForeign) {
+      expect(reads).toBe(0);
+      expect(writes).toEqual([]);
+      expect(merged).toBe(false);
+      return;
+    }
     if (
       scenario === "legacy attribution" ||
       scenario === "foreign target" ||
       managerRename ||
       captureRace
     ) {
-      expect(state.lastRunStatus).toBe("error");
-      expect(state.lastError).toContain("original Gateway access wasn’t saved");
-      expect(modelAdmissions).toBe(0);
-      expect(entered).toBe(0);
-      expect(reads).toBe(0);
+      // #218407 (bc30a9e8): inspect needs session write; merge still needs operator write.
+      expect(reads).toBe(1);
+      expect(results).toHaveLength(1);
+      expect(rejected).toMatch(/did not run the merge action/);
       expect(writes).toEqual([]);
-      expect(results).toEqual([]);
-      expect((await fixture.read()).some((stored) => stored.id === job.id)).toBe(true);
+      expect(merged).toBe(false);
+      if (scenario === "foreign target") {
+        const interactive = { results: [] as unknown[], rejected: undefined as string | undefined };
+        const authority = await captureAuthority();
+        const foreignSession = { sessionKey: foreignKey, sessionId: "foreign-session" };
+        try {
+          await withPluginRuntimeGatewayRequestScope(
+            { client, context, isWebchatConnect: () => false },
+            () =>
+              inRun(
+                "owner-inspects-foreign-pr",
+                undefined,
+                async (_identity, admitted) => {
+                  bindGatewayContextResolver(admitted, () => context);
+                  try {
+                    await withPreparedEmbeddedGatewayTools(
+                      { ...gatewayToolDefaults, ...foreignSession, admittedRunContext: admitted },
+                      async () => {
+                        const tools = await createOpenClawCodingToolsAsync({
+                          ...toolDefaults,
+                          ...foreignSession,
+                          toolConstructionPlan: { ...toolConstructionPlan },
+                          runId: "owner-inspects-foreign-pr",
+                          operationalRunInstance: admitted.operationalRunInstance,
+                          senderIsOwner: true,
+                        });
+                        const publish = expectDefined(
+                          tools.find((tool) => tool.name === "github_publish"),
+                          "interactive publish",
+                        );
+                        for (const args of [
+                          { action: "inspect" },
+                          {
+                            action: "merge",
+                            requestId: publication.requestId,
+                            expectedHeadCommit: publication.headCommit,
+                            mergeMethod: "merge",
+                          },
+                        ]) {
+                          try {
+                            interactive.results.push(
+                              await publish.execute(`interactive-${args.action}`, args),
+                            );
+                          } catch (error) {
+                            interactive.rejected = String(error);
+                          }
+                        }
+                      },
+                    );
+                  } finally {
+                    clearGatewayContextResolver(admitted);
+                  }
+                },
+                authority.authority,
+                undefined,
+                foreignSession,
+              ),
+          );
+        } finally {
+          authority.release();
+        }
+        expect(interactive.results[0]).toEqual(results[0]);
+        expect(interactive.rejected).toBeUndefined();
+        expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+        expect(merged).toBe(true);
+      }
       return;
     }
     if (queuedEdit || recurring) {

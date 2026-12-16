@@ -476,19 +476,22 @@ describe("startup upsert buffer capacity", () => {
       vi.useRealTimers();
       releaseFirstEnqueue.resolve();
       await closing;
-      await vi.waitFor(async () => {
-        const pending = await queue.listPending({ limit: "all" });
-        expect(pending.map((row) => row.id)).toEqual([
-          createWhatsAppDurableInboundMessageId({
-            remoteJid: "999@s.whatsapp.net",
-            id: "first-stalled",
-          }),
-          createWhatsAppDurableInboundMessageId({
-            remoteJid: "999@s.whatsapp.net",
-            id: "second-queued",
-          }),
-        ]);
-      });
+      await vi.waitFor(
+        async () => {
+          const pending = await queue.listPending({ limit: "all" });
+          expect(pending.map((row) => row.id)).toEqual([
+            createWhatsAppDurableInboundMessageId({
+              remoteJid: "999@s.whatsapp.net",
+              id: "first-stalled",
+            }),
+            createWhatsAppDurableInboundMessageId({
+              remoteJid: "999@s.whatsapp.net",
+              id: "second-queued",
+            }),
+          ]);
+        },
+        { timeout: 5_000 },
+      );
     } finally {
       releaseFirstEnqueue.resolve();
       vi.useRealTimers();

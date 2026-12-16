@@ -28,8 +28,8 @@ import {
 import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
   warnMissingProviderGroupPolicyFallbackOnce,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
@@ -64,6 +64,7 @@ import type { FeishuMessageEvent } from "./event-types.js";
 import type { FeishuIngressLifecycle } from "./feishu-ingress.js";
 import { isFeishuBroadcastMention, normalizeMentions } from "./mention.js";
 import {
+  isFeishuSenderAuthoredContent,
   normalizeFeishuCommandProbeBody,
   normalizeFeishuCommandProbeSource,
   parseFeishuMessageEvent,
@@ -351,11 +352,12 @@ export async function handleFeishuMessage(params: {
       return;
     }
     const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
-    const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
-      providerConfigPresent: cfg.channels?.feishu !== undefined,
-      groupPolicy: feishuCfg?.groupPolicy,
-      defaultGroupPolicy,
-    });
+    const { groupPolicy, providerMissingFallbackApplied } =
+      resolveAllowlistProviderRuntimeGroupPolicy({
+        providerConfigPresent: cfg.channels?.feishu !== undefined,
+        groupPolicy: feishuCfg?.groupPolicy,
+        defaultGroupPolicy,
+      });
     warnMissingProviderGroupPolicyFallbackOnce({
       providerMissingFallbackApplied,
       providerKey: "feishu",
@@ -466,7 +468,8 @@ export async function handleFeishuMessage(params: {
       ctx.commandSource?.text === ctx.content
         ? ctx.commandSource
         : createChannelCommandSource(ctx.content);
-    const commandProbeBody = projectFeishuCommandSource(commandSource);
+    const senderAuthored = isFeishuSenderAuthoredContent(ctx);
+    const commandProbeBody = senderAuthored ? projectFeishuCommandSource(commandSource) : "";
     const shouldComputeCommandAuthorized = core.channel.commands.shouldComputeCommandAuthorized(
       commandProbeBody,
       cfg,
@@ -890,6 +893,13 @@ export async function handleFeishuMessage(params: {
 
     let combinedBody = body;
     const historyKey = groupHistoryKey;
+    const capturedHistory =
+      isGroup && historyKey && chatHistories
+        ? createChannelHistoryWindow({ historyMap: chatHistories }).capture({
+            historyKey,
+            limit: historyLimit,
+          })
+        : [];
 
     if (isGroup && historyKey && chatHistories) {
       const channelHistory = createChannelHistoryWindow({ historyMap: chatHistories });
@@ -1176,6 +1186,7 @@ export async function handleFeishuMessage(params: {
           },
         },
         extra: {
+          CommandInterpretationSuppressed: senderAuthored ? undefined : true,
           RootMessageId: ctx.rootId,
           Transcript: audioTranscript,
           GroupSubject: isGroup ? groupName || ctx.chatId : undefined,
@@ -1319,6 +1330,7 @@ export async function handleFeishuMessage(params: {
         onAdopted: () => {
           if (isGroup && historyKey && chatHistories) {
             createChannelHistoryWindow({ historyMap: chatHistories }).clear({
+              capturedEntries: capturedHistory,
               historyKey,
               limit: historyLimit,
             });
@@ -1547,6 +1559,7 @@ export async function handleFeishuMessage(params: {
           isGroup,
           historyKey,
           historyMap: chatHistories,
+          capturedEntries: capturedHistory,
           limit: historyLimit,
         },
         dispatcherOptions,

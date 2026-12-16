@@ -40,3 +40,9 @@ export {
   wrapNativeSessionDeletionMutation,
   isNativeSessionDeletionUnresolved,
 } from "../agents/harness/native-session/deletion-participant.js";
+
+export {
+  type ContextHandoffRecord,
+  selectNativeSwitchHistory,
+  withContextHandoff,
+} from "../agents/harness/context-handoff.js";

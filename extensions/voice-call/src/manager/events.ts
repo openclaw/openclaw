@@ -9,6 +9,7 @@ import {
   resolveCallVoicemailMessage,
 } from "../call-brief.js";
 import { resolveVoiceCallEffectiveConfig, resolveVoiceCallSessionKey } from "../config.js";
+import { CallNeedsHangupError } from "../providers/base.js";
 import { TerminalStates, type CallRecord, type EndReason, type NormalizedEvent } from "../types.js";
 import {
   buildCallbackMetadata,
@@ -155,6 +156,20 @@ async function playDetectedCallMessage(
         await endDetectedCall(ctx, call.callId, "error");
       }
     }
+  }
+}
+
+async function hangUpAfterCarrierError(
+  ctx: CallManagerContext,
+  callId: string,
+  error: string,
+): Promise<void> {
+  log.warn(`Hanging up call ${callId} after a carrier error: ${error}`);
+  const result = await endCall(ctx, callId, { reason: "error" });
+  if (!result.success) {
+    log.warn(
+      `Failed to hang up call ${callId} after a carrier error; the call stays active: ${result.error ?? "unknown error"}`,
+    );
   }
 }
 
@@ -442,31 +457,33 @@ async function processEventInQueue(
       const answerInboundCall = inboundProvider?.answerCall?.bind(inboundProvider);
       if (activeCall.direction === "inbound" && inboundProviderCallId && answerInboundCall) {
         effects.push(() => {
-          const inboundStreamSession =
-            ctx.config.realtime?.enabled &&
-            inboundProvider?.name === "telnyx" &&
-            ctx.streamSessionIssuer
-              ? ctx.streamSessionIssuer({
-                  providerName: "telnyx",
-                  callId: activeCall.callId,
-                  from: activeCall.from,
-                  to: activeCall.to,
-                  direction: "inbound",
-                })
+          const issueStreamSession = ctx.streamSessionIssuer;
+          const issueStream =
+            ctx.config.realtime?.enabled && inboundProvider?.name === "telnyx" && issueStreamSession
+              ? () => {
+                  const session = issueStreamSession({
+                    providerName: "telnyx",
+                    callId: activeCall.callId,
+                    from: activeCall.from,
+                    to: activeCall.to,
+                    direction: "inbound",
+                  });
+                  return session
+                    ? { streamUrl: session.streamUrl, streamAuthToken: session.token }
+                    : undefined;
+                }
               : undefined;
           ctx.trackCallWork(
             answerInboundCall({
               callId: activeCall.callId,
               providerCallId: inboundProviderCallId,
-              ...(inboundStreamSession
-                ? {
-                    streamUrl: inboundStreamSession.streamUrl,
-                    streamAuthToken: inboundStreamSession.token,
-                  }
-                : {}),
-            }).catch((err: unknown) => {
+              ...(issueStream ? { issueStream } : {}),
+            }).catch(async (err: unknown) => {
               const message = formatErrorMessage(err);
               log.warn(`Failed to answer inbound call ${activeCall.providerCallId}: ${message}`);
+              if (err instanceof CallNeedsHangupError) {
+                await hangUpAfterCarrierError(ctx, activeCall.callId, message);
+              }
             }),
           );
         });
@@ -538,6 +555,14 @@ async function processEventInQueue(
 
     case "call.silence":
     case "call.dtmf":
+      break;
+
+    case "call.media-failed":
+      if (activeCall.direction !== "outbound" || activeCall.metadata?.mode !== "notify") {
+        effects.push(() =>
+          ctx.trackCallWork(hangUpAfterCarrierError(ctx, activeCall.callId, event.error)),
+        );
+      }
       break;
 
     case "call.error":

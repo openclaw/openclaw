@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
+import { resolveExcerptUpload } from "./attachments.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
+import { publicationRequestId } from "./publication-request-id.js";
 import {
   type ConversationPlan,
   ConversationPlanInput,
@@ -233,23 +235,39 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
-    const { checkpoint, plan, fingerprint } = await this.run(access, async (vault) => {
+    const { checkpoint, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
-      const withdrawn = this.store.withDatabase((db) =>
-        withdrawnIds(db, this.retrievalBinding(access)),
-      );
-      return {
-        checkpoint: conversationCheckpoint(data, withdrawn),
-        plan: published
+      return this.store.withDatabase((db) => {
+        const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
+        const plan = published
           ? []
           : planRemember(
               data,
               eligible(data, withdrawn, false),
               { items: input.lessons, attribution },
               withdrawn,
-            ),
-        fingerprint: data.ontology?.fingerprint,
-      };
+            );
+        const pendingExcerpts = plan.flatMap((item, n) => {
+          const { id, pending } = resolveExcerptUpload(
+            db,
+            this.config.root,
+            scope,
+            publicationRequestId(canonical(["conversation-excerpt", requestId, intent, n])),
+          );
+          const duplicate = item.duplicateOf || item.sameAs !== undefined;
+          if (duplicate && !pending) {
+            return [];
+          }
+          return [
+            { id, pending, lesson: input.lessons[n]!, item: duplicate ? undefined : item, n },
+          ];
+        });
+        return {
+          checkpoint: conversationCheckpoint(data, withdrawn),
+          excerpts: pendingExcerpts,
+          fingerprint: data.ontology?.fingerprint,
+        };
+      });
     });
     if (!fingerprint) {
       throw new Error("The ontology is unavailable; nothing was learned.");
@@ -309,23 +327,24 @@ export class StorageConversations extends StorageIngestion {
       );
       return refreshed.state === "published" ? published : refreshed;
     }
-    for (const [n, lesson] of input.lessons.entries()) {
-      const item = plan[n]!;
-      if (item.duplicateOf || item.sameAs !== undefined) {
+    const uploads = await this.attachMany(
+      excerpts.map(({ lesson, id }) => ({
+        requestId: id,
+        filename: "excerpt.txt",
+        mediaType: "text/plain",
+        attribution,
+        offset: 0,
+        final: true,
+        data: Buffer.from(lesson.excerpt).toString("base64"),
+      })),
+      access,
+      new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
+    );
+    for (const [index, { lesson, item, n }] of excerpts.entries()) {
+      if (!item) {
         continue;
       }
-      const upload = await this.attach(
-        {
-          requestId: randomUUID(),
-          filename: "excerpt.txt",
-          mediaType: "text/plain",
-          attribution,
-          offset: 0,
-          final: true,
-          data: Buffer.from(lesson.excerpt).toString("base64"),
-        },
-        access,
-      );
+      const upload = uploads[index]!;
       if (!upload.evidence) {
         throw new Error("The conversation excerpt was not retained; no checkpoint was published.");
       }

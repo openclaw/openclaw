@@ -1,14 +1,17 @@
 import Foundation
 
 /// The session URL grammar used by the Control UI and the Gateway's sessionLinkRule.
-public struct OpenClawChatSessionLink: Equatable, Sendable {
-    public enum Reference: Equatable, Sendable {
+public struct OpenClawChatSessionLink: Hashable, Sendable {
+    public enum Reference: Hashable, Sendable {
         case main
         case key(String)
         case slug(key: String, slug: String)
         case short(key: String, id: String, slugHint: String?)
     }
 
+    public enum Destination: String, Sendable { case chat, dashboard }
+
+    public let destination: Destination
     public let agentID: String
     public let reference: Reference
 
@@ -29,12 +32,14 @@ public struct OpenClawChatSessionLink: Equatable, Sendable {
         path.removeFirst(prefix.count)
         if path.hasSuffix("/") { path.removeLast() }
         let segments = path.components(separatedBy: "/")
-        guard segments.first == "chat" || segments.first == "dashboard" else { return nil }
+        guard let destination = segments.first.flatMap(Destination.init(rawValue:)) else { return nil }
         if segments.count == 1 {
-            return parts.queryItems?.first(where: { $0.name == "session" })?.value.flatMap(Self.key)
+            guard let raw = parts.queryItems?.first(where: { $0.name == "session" })?.value,
+                  let key = Self.key(raw) else { return nil }
+            return Self(destination: destination, agentID: key.agentID, reference: key.reference)
         }
         guard let agent = decode(segments[1])?.lowercased(), !agent.contains(":") else { return nil }
-        guard segments.count > 2 else { return Self(agentID: agent, reference: .main) }
+        guard segments.count > 2 else { return Self(destination: destination, agentID: agent, reference: .main) }
         let literal = segments[2] == "~key"
         let rest = segments.dropFirst(literal ? 3 : 2)
         let decoded = rest.compactMap(Self.decode)
@@ -42,20 +47,23 @@ public struct OpenClawChatSessionLink: Equatable, Sendable {
         let key = "agent:\(agent):" + decoded.joined(separator: ":")
         guard !literal, decoded.count == 1, let slug = decoded.first,
               !["main", "global", "boot", "sessions", mainKey.lowercased()].contains(slug.lowercased())
-        else { return Self(agentID: agent, reference: .key(key)) }
+        else { return Self(destination: destination, agentID: agent, reference: .key(key)) }
         let id = String(slug.split(separator: "-", omittingEmptySubsequences: false).last ?? "").lowercased()
         if (8...32).contains(id.count), id.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
             let hint = slug.dropLast(id.count).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-            return Self(agentID: agent, reference: .short(key: key, id: id, slugHint: hint.isEmpty ? nil : hint))
+            return Self(
+                destination: destination,
+                agentID: agent,
+                reference: .short(key: key, id: id, slugHint: hint.isEmpty ? nil : hint))
         }
-        return Self(agentID: agent, reference: .slug(key: key, slug: slug))
+        return Self(destination: destination, agentID: agent, reference: .slug(key: key, slug: slug))
     }
 
     static func key(_ raw: String) -> Self? {
         let parts = raw.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0].lowercased() == "agent", !parts[1].isEmpty, !parts[2].isEmpty,
               !raw.contains(where: \.isWhitespace) else { return nil }
-        return Self(agentID: parts[1].lowercased(), reference: .key(raw))
+        return Self(destination: .chat, agentID: parts[1].lowercased(), reference: .key(raw))
     }
 
     private static func decode(_ segment: String) -> String? {

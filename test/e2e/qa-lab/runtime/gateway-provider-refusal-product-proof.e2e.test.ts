@@ -159,7 +159,7 @@ it("keeps a structured Anthropic refusal terminal across retry and fallback", as
           details: {
             runId: started.runId,
             error: REFUSAL_TEXT,
-            cause: { provider: "anthropic" },
+            cause: { provider: "anthropic", model: "claude-opus-4-8" },
           },
         }),
       ]);

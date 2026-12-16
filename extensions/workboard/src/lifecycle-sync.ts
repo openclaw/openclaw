@@ -13,6 +13,7 @@ import {
   isWorkboardWorktreeCleanupCandidate,
   type WorkboardWorktreeCleanupRuntime,
 } from "./dispatcher-workspace.js";
+import { isWorkboardCardStarting } from "./dispatcher.js";
 import {
   workboardCardMatchesLifecycleLink,
   workboardCardSessionLookupKey,
@@ -529,6 +530,9 @@ export function createWorkboardLifecycleService(params: {
                     launch?.phase === "prepared" &&
                     (preparedAcceptanceAt === undefined || preparedAcceptanceAt < launch.preparedAt)
                   ) {
+                    if (isWorkboardCardStarting(store, card.id)) {
+                      continue;
+                    }
                     await store.failPreparedLaunch(card.id, {
                       expectedLaunch: launch,
                       reason:

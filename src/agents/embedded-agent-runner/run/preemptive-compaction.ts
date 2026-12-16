@@ -11,6 +11,7 @@ import {
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import { createReplayAnswerPredicate } from "../replay-history-sanitization.js";
 import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
 import { requestImagePressure } from "./request-image-pressure.js";
@@ -51,11 +52,28 @@ function isProviderContextUsageBarrier(message: AgentMessage): boolean {
 
 function resolveProviderContextBoundary(
   messages: AgentMessage[],
+  model?: Pick<Model, "provider" | "id">,
 ): { index: number; totalTokens: number; unmeasured: AgentMessage[] } | undefined {
+  let answers: ((message: AgentMessage) => boolean) | undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message && isProviderContextUsageBarrier(message)) {
       return undefined;
+    }
+    // Another model answered a different request, measured or not: a model-switch view
+    // replays less history than an earlier measurement saw, a full replay more. Its attempt
+    // that replay counts as no answer neither ends nor provides the measurement.
+    if (
+      model &&
+      message?.role === "assistant" &&
+      message.provider &&
+      message.model &&
+      (message.provider !== model.provider || message.model !== model.id)
+    ) {
+      if ((answers ??= createReplayAnswerPredicate(messages))(message)) {
+        return undefined;
+      }
+      continue;
     }
     const contextUsage = message?.role === "assistant" ? message.usage?.contextUsage : undefined;
     if (
@@ -101,7 +119,7 @@ function estimateTranscriptBoundaryTokenPressure(
     return { ...boundaryPressure, messages: params.messages };
   }
   const { messages } = params;
-  const boundary = resolveProviderContextBoundary(messages);
+  const boundary = resolveProviderContextBoundary(messages, params.route ?? params.model);
   const measuredTokens = boundary?.totalTokens;
   const messagesForPressure = boundary
     ? [...boundary.unmeasured, ...messages.slice(boundary.index + 1)]
@@ -126,6 +144,8 @@ export function estimateLlmBoundaryTokenPressure(params: {
   systemPrompt?: string;
   prompt: string;
   model?: Model;
+  /** The request's route, when `model` is not given; another route's measurement is not reused. */
+  route?: Pick<Model, "provider" | "id">;
   toolSchemaTokens?: number;
   fixedTokenPressure?: FixedRequestTokenPressure;
 }): number {
@@ -164,6 +184,8 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
   toolSchemaTokens?: number;
   llmBoundaryTokenPressure?: LlmBoundaryTokenPressure | (() => LlmBoundaryTokenPressure);
   model?: Model;
+  /** The request's route, when `model` is not given; another route's measurement is not reused. */
+  route?: Pick<Model, "provider" | "id">;
   fixedTokenPressure?: FixedRequestTokenPressure;
 }): PreemptiveCompactionDecision {
   const imagePressure = requestImagePressure(params.model);
@@ -190,7 +212,7 @@ export function resolvePersistedRequestAnchor(
   messages: AgentMessage[],
   model: Pick<Model, "provider" | "id" | "api">,
 ): MeasuredRequestContext | undefined {
-  const boundary = resolveProviderContextBoundary(messages);
+  const boundary = resolveProviderContextBoundary(messages, model);
   const measured = boundary ? messages[boundary.index] : undefined;
   if (
     !boundary ||

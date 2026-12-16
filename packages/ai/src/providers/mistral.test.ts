@@ -305,6 +305,14 @@ describe("Mistral provider", () => {
   );
 
   it.each([
+    ["mistral-small-latest", undefined, "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-latest", "off", "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-latest", "minimal", "reasoningEffort", "none", "promptMode"],
+    ["mistral-small-latest", "high", "reasoningEffort", "high", "promptMode"],
+    ["mistral-small-2603", undefined, "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-2603", "off", "reasoningEffort", undefined, "promptMode"],
+    ["mistral-small-2603", "minimal", "reasoningEffort", "none", "promptMode"],
+    ["mistral-small-2603", "high", "reasoningEffort", "high", "promptMode"],
     ["mistral-medium-3-5", "minimal", "reasoningEffort", "none", "promptMode"],
     ["mistral-medium-3-5", "high", "reasoningEffort", "high", "promptMode"],
     ["magistral-small", "off", "promptMode", undefined, "reasoningEffort"],
@@ -312,12 +320,15 @@ describe("Mistral provider", () => {
   ] as const)(
     "%s maps %s thinking through %s",
     async (modelId, reasoning, key, value, absentKey) => {
-      await runSimpleMistralFixture(
-        context,
-        { reasoning },
-        { ...makeMistralModel(), id: modelId, reasoning: true },
-      );
+      await runSimpleMistralFixture(context, reasoning === undefined ? {} : { reasoning }, {
+        ...makeMistralModel(),
+        id: modelId,
+        reasoning: true,
+      });
       expect(payload()[key]).toBe(value);
+      if (value === undefined) {
+        expect(payload()).not.toHaveProperty(key);
+      }
       expect(payload()).not.toHaveProperty(absentKey);
     },
   );

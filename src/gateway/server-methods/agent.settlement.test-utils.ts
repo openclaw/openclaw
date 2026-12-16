@@ -40,6 +40,7 @@ import {
   expectRecordFields,
   getAgentTestMocks,
   invokeAgent,
+  mainAgentParams,
   makeContext,
   primeMainAgentRun,
   useTestStateDir,
@@ -201,18 +202,10 @@ export function registerCompactionSessionSettlementCase() {
       };
     });
 
-    await invokeAgent(
-      {
-        message: "rotate session",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "agent-session-rotation",
-      },
-      {
-        reqId: "agent-session-rotation",
-        context,
-      },
-    );
+    await invokeAgent(mainAgentParams("rotate session", "agent-session-rotation"), {
+      reqId: "agent-session-rotation",
+      context,
+    });
 
     expect(trackedSessionId).toBe("rotated-session-id");
     expect(await waitForAgentJob({ runId: "agent-session-rotation", timeoutMs: 0 })).toMatchObject({

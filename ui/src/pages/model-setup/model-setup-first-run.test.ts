@@ -35,6 +35,37 @@ import { unmountModelSetupPage } from "./test-helpers/solid-page.test-support.ts
 
 describe("ModelSetupPage first-run inference", () => {
   useFirstRunFixtures("durable-device-private-key-for-testing", true);
+  it("opens the welcome conversation after verifying a configured first-run model", async () => {
+    const { context, client, request } = createFirstRunContext();
+    mockRequests(request, {
+      "openclaw.setup.verify": () => ({ ok: true, modelRef: "openai/existing" }),
+      "openclaw.setup.welcome": () => ({
+        sessionKey: "agent:main:dashboard:welcome",
+        agentId: "main",
+      }),
+    });
+    const { page } = await mountDetection(context, client, {
+      configuredModel: "openai/existing",
+      setupComplete: true,
+    });
+    const button = (label: string) =>
+      [...page.querySelectorAll<HTMLButtonElement>("button")].find(
+        (element) => element.textContent?.trim() === label,
+      );
+    button("Check model")!.click();
+    await waitForFast(() => expect(button("Continue setup")).toBeDefined());
+    button("Continue setup")!.click();
+    await waitForFast(() => expect(context.navigate).toHaveBeenCalledOnce());
+    expect(context.navigate).toHaveBeenCalledWith("chat", {
+      pathname: "/openclaw/chat/main/dashboard/welcome",
+      search: "?__openclawComposerFocus=1",
+    });
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "openclaw.setup.verify",
+      "openclaw.setup.welcome",
+    ]);
+  });
+
   it("does not offer verification when the Gateway does not advertise it", async () => {
     const { context, client, request, snapshot } = createFirstRunContext();
     snapshot.hello.features.methods = snapshot.hello.features.methods.filter(

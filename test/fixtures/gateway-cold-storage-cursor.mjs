@@ -33,13 +33,16 @@ if (fixture) {
     const statement = prepare.call(this, sql);
     if (
       process.env.GATEWAY_COLD_STORAGE_FIXTURE_SELECTION === "1" &&
-      /^select "window"\."session_id" from "session_windows" as "window" left join "session_transcript_cold_archives"/i.test(
+      /^select "window"\."session_id", "window"\."session_key" from "session_windows" as "window" left join "session_transcript_cold_archives"/i.test(
         sql,
       ) &&
       this.location()?.endsWith("openclaw-agent.sqlite") &&
       !fs.existsSync(flag("selection-entered"))
     ) {
-      writeFile(flag("selection-entered"), String(process.pid));
+      writeFile(
+        flag("selection-entered"),
+        JSON.stringify({ pid: process.pid, ppid: process.ppid }),
+      );
       prepare
         .call(
           this,

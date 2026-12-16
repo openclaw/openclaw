@@ -253,6 +253,18 @@ changed paths, before projecting selected files. It records counts and SHA-256
 digests only. The runner emits `[shard:volume]` records for the scheduled config,
 runtime, engine and timing profile; these describe planned files, not outcomes.
 
+Baseline planning resolves each requested profile on demand through the same
+scheduling and eligibility rules. Compound groups retain their required sibling
+configs during scheduling. A valid profile can retain its baseline when an
+unrelated all-config plan would exceed its global job cap; actual CI job
+admission is unchanged. A failure to resolve the requested profile still leaves
+its baseline unknown.
+
+Canonical config lookups also scope discovery to the requested config. They
+retain the complete inventory fallback for unknown ownership or cross-owner
+remapping. Metadata qualification uses the same config scope while retaining
+environment and exclusivity requirements from compound groups.
+
 Count a shared `full.id` once across split shards. Node and Bun copies have
 different identities. Named worker, memory and watchdog settings do not change
 this logical identity. Scenario variables still do. The runner separately

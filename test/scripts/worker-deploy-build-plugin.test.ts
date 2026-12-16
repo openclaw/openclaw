@@ -30,7 +30,6 @@ vi.mock("tsdown", async (importOriginal) => {
   return { ...actual, build: vi.fn(actual.build) };
 });
 
-// Runtime cases consume the prepared graph without spending their deadline compiling it.
 beforeEach(() => {
   vi.mocked(build).mockClear();
 });
@@ -149,11 +148,9 @@ describe("worker deploy build plugin", () => {
       const activationSource = fs.realpathSync(
         path.resolve("src/plugin-sdk/facade-activation-check.runtime.ts"),
       );
-      // Mixed runtime/declaration graphs also contain worker paths, but are not archived.
       for (const sibling of configs.filter(
         (candidate) =>
           candidate !== config &&
-          // Declaration partitions repeat the root entries; they are not runtime siblings.
           !(typeof candidate.dts === "object" && candidate.dts.emitDtsOnly) &&
           typeof candidate.entry === "object" &&
           !Array.isArray(candidate.entry) &&
@@ -717,8 +714,6 @@ console.log("relocated worker facade activation follows the shared config snapsh
             "relocated worker facade activation follows the shared config snapshot",
           );
 
-          // Check the deployed archive, not only the build directory: an emitted
-          // auxiliary can exist locally but still be excluded by sealed staging.
           const closure = await fixtureLifetime.track(
             runNodeScript(
               [path.resolve("scripts/check-package-dist-imports.mjs"), packageRoot],
@@ -727,7 +722,7 @@ console.log("relocated worker facade activation follows the shared config snapsh
                 SystemRoot: process.env.SystemRoot,
                 WINDIR: process.env.WINDIR,
               },
-              undefined, // The test signal bounds the full archive scan.
+              undefined,
               { cwd: packageRoot, signal, requireProcessTreeExit: process.platform !== "win32" },
             ),
           );

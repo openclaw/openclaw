@@ -43,7 +43,6 @@ export function createMergeOutcomeFixtureHarness() {
   let fixtureTemplate: ReturnType<typeof createFixtureTemplate> | undefined;
   const scripts = join(process.cwd(), "scripts");
   const wrapper = readFileSync(join(scripts, "pr"), "utf8");
-  // Generated entrypoints need the wrapper's interpreter guard before sourcing helpers.
   const shellPreambleEnd = wrapper.indexOf("\nset -euo pipefail\n");
   if (shellPreambleEnd < 0) {
     throw new Error("PR fixture requires the wrapper's strict-mode preamble boundary");
@@ -65,7 +64,6 @@ export function createMergeOutcomeFixtureHarness() {
   const unknownProjection = { mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" };
   const gitEnv = {
     PATH: process.env.PATH,
-    // Keep native Git guard policy while isolating Git's global/system configuration.
     HOME: process.env.HOME,
     XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -77,7 +75,6 @@ export function createMergeOutcomeFixtureHarness() {
     GIT_COMMITTER_NAME: "Merge Fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.invalid",
   };
-  // Git 2.45 introduced no-lazy-fetch; older Git cannot prove offline probes.
   const supportsNoLazyFetch =
     spawnSync("git", ["--no-lazy-fetch", "--version"], { env: gitEnv }).status === 0;
 
@@ -93,7 +90,6 @@ export function createMergeOutcomeFixtureHarness() {
       const key = JSON.stringify(args);
       const cached = completed.get(key);
       if (cached) {
-        // Keep absolute Git worktree links and retained evidence paths intact.
         rmSync(cached.setup.f.root, { recursive: true, force: true });
         copyTreeCloseOnExec(cached.snapshot, cached.setup.f.root);
         cached.restoreEnvironment();
@@ -102,7 +98,6 @@ export function createMergeOutcomeFixtureHarness() {
       }
       const setup = create(...args);
       const snapshot = templateDirs.make("pr-recovery-setup-");
-      // Builders settle every command and recover failed dispatch locks before returning.
       copyTreeCloseOnExec(setup.f.root, snapshot);
       completed.set(key, {
         setup,
@@ -169,8 +164,6 @@ export function createMergeOutcomeFixtureHarness() {
     };
     prepare(head);
     const initial = {
-      // The CLI locator can use an adapter's numeric id; REST and GraphQL expose
-      // the authoritative pair independently of that projection.
       repo: {
         id: "R_kgDOQb6kRw" as string | number,
         url: "https://github.com/fixture/repo",
@@ -183,6 +176,7 @@ export function createMergeOutcomeFixtureHarness() {
         owner: { login: "fixture", type: "User" },
         full_name: "fixture/repo",
         html_url: "https://github.com/fixture/repo",
+        fork: false,
         permissions: { admin: true },
         squash_merge_commit_title: "PR_TITLE",
         squash_merge_commit_message: "PR_BODY",
@@ -216,7 +210,6 @@ export function createMergeOutcomeFixtureHarness() {
       quotaAfterObservations: 0,
       quotaTriggered: false,
       quotaFailuresRemaining: null as number | null,
-      // Preserve GraphQL lifecycle fixtures through an explicit unsupported REST policy.
       restPolicy: "unsupported",
       restReadFailure: "",
       restDispatchChange: "",
@@ -316,6 +309,7 @@ export function createMergeOutcomeFixtureHarness() {
       issueCommentsErrorAt: 0,
       comments: [] as { body: string; html_url: string }[],
       posts: 0,
+      firstCommentTraceLines: null as number | null,
       invalid: false,
       unavailable: false,
       stale: false,
@@ -332,6 +326,7 @@ export function createMergeOutcomeFixtureHarness() {
       refusalCapture: "error: string rewrite protection blocked unsafe input\n",
       ciExit: 0,
       duringChecks: null as null | {
+        operator?: string;
         head?: string;
         preparedHead?: string;
         artifact?: string;
@@ -340,18 +335,41 @@ export function createMergeOutcomeFixtureHarness() {
       },
       review: true,
       ready: true,
+      retentionBaseRepository: null as Record<string, unknown> | null,
+      retentionSourceAfterComment: null as Record<string, unknown> | null,
+      retentionForkAfterComment: null as Record<string, unknown> | null,
+      headRefNameAfterComment: "",
       retentionSourceRepository: null as Record<string, unknown> | null,
-      retentionForkAutoDelete: true,
-      retentionAutoDelete: false,
+      retentionForkRepository: {
+        id: 222,
+        node_id: "R_fixtureFork",
+        full_name: "fork/repo",
+        name: "repo",
+        owner: { login: "fork", type: "User" },
+        html_url: "https://github.com/fork/repo",
+        fork: true,
+      } as Record<string, unknown>,
+      forkMetadataAtCandidate: null as Record<string, unknown> | null,
+      forkMetadataAtIntent: null as Record<string, unknown> | null,
+      retentionForkPooledPermissions: { push: true, admin: true, maintain: true },
+      retentionAutoDelete: false as boolean | undefined,
       retentionMetadataFault: "",
       retentionProtected: false,
       retentionBypass: false,
       retentionRuleset: false,
+      retentionRulesetPolicies: [] as Array<{
+        id: number;
+        source: string;
+        current_user_can_bypass?: string;
+        pooledBypass?: string | null;
+        bypass_actors: unknown;
+      }>,
       retentionUnknownBypass: false,
       retentionRulesetFault: "",
       cleanup: "",
       cleanupHead: "",
       operator: "fixture-operator",
+      writerLoginUnavailable: false,
     };
     const statePath = join(root, "server.json");
     const clockPath = join(root, "clock");
@@ -426,10 +444,20 @@ const quota=()=>{
 };
 const postComment=(body)=>{
   s.posts++;
-  if(s.cleanup==="absent") git(["push","-q","origin",":refs/heads/topic"]);
-  if(s.cleanup==="advanced") {
-    s.cleanupHead=git(["commit-tree",git(["rev-parse",s.pr.headRefOid+"^{tree}"]),"-p",s.pr.headRefOid],"Branch advance\\n");
-    git(["push","-q","origin",s.cleanupHead+":refs/heads/topic"]);
+  if(s.posts===1 && process.env.GIT_TRACE2_EVENT && fs.existsSync(process.env.GIT_TRACE2_EVENT)) {
+    s.firstCommentTraceLines=fs.readFileSync(process.env.GIT_TRACE2_EVENT,"utf8").split("\\n").filter(Boolean).length;
+  }
+  if(s.retentionSourceAfterComment) s.retentionSourceRepository=s.retentionSourceAfterComment;
+  if(s.retentionForkAfterComment) s.retentionForkRepository=s.retentionForkAfterComment;
+  if(s.headRefNameAfterComment) s.pr.headRefName=s.headRefNameAfterComment;
+  if(s.cleanup==="absent"||s.cleanup==="advanced") {
+    const remote="--git-dir="+(fs.existsSync(process.env.FIXTURE_FORK_REMOTE)?process.env.FIXTURE_FORK_REMOTE:process.env.FIXTURE_REMOTE);
+    const ref="refs/heads/topic", head=s.pr.headRefOid;
+    if(s.cleanup==="absent") git([remote,"update-ref","-d",ref]);
+    else {
+      s.cleanupHead=git([remote,"commit-tree",git([remote,"rev-parse",head+"^{tree}"]),"-p",head],"Branch advance\\n");
+      git([remote,"update-ref",ref,s.cleanupHead]);
+    }
   }
   const url=s.pr.url+"#issuecomment-1";
   if(s.comment!=="rejected") s.comments.push({body,html_url:url});
@@ -454,6 +482,10 @@ if(quotaRead&&s.quotaFailuresRemaining!==0) {
 }
 const asyncMerge=args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123/merge-async");
 const restMerge=args[0]==="api"&&(args.includes("repos/fixture/repo/pulls/123/merge")||asyncMerge);
+const deletionPolicies=[...s.retentionRulesetPolicies,...(s.retentionRuleset?[{id:42,source:"fixture/repo",pooledBypass:"never",
+  current_user_can_bypass:s.retentionUnknownBypass?undefined:s.retentionBypass?"always":"never",
+  bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[]}]:[])];
+const deletionPolicy=args[0]==="api"&&deletionPolicies.find(({id,source})=>args.includes("repos/"+source+"/rulesets/"+id));
 const asyncUuid="630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42";
 const asyncPending=()=>({status:"pending",details:{message:"Merge request is in progress.",uuid:asyncUuid,
   merge_method:"squash",merge_action:"direct_merge",expected_head_sha:s.pr.headRefOid,bypass_rules:false}});
@@ -545,10 +577,11 @@ else if(args[0]==="browse") out(s.repo.url);
 else if(args[0]==="repo") out(args.includes("--jq")?s.repo.nameWithOwner:s.repo);
 else if(args[0]==="api"&&args.includes("rate_limit")) out({resources:{graphql:{remaining:0,limit:5000,reset:1900000000},core:{remaining:4999,limit:5000,reset:1900000000}}});
 else if(args[0]==="api"&&args.includes("repos/fork/repo")) {
-  const metadata={...s.retentionSourceRepository,delete_branch_on_merge:s.retentionForkAutoDelete};
-  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify(metadata):s.retentionSourceRepository);
+  const writer=route==="direct"&&args.includes("--include");
+  const meta=writer?s.retentionForkRepository:{...s.retentionForkRepository,permissions:s.retentionForkPooledPermissions};
+  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify(meta):meta);
 }
-else if(args[0]==="api"&&args.some(arg=>new RegExp("^repos/[^/]+/[^/]+$").test(arg))) {
+else if(args[0]==="api"&&args.includes("repos/fixture/repo")) {
   if(!args.includes("Cache-Control: max-age=0")) fail("missing live repository header");
   if(!args.includes("--hostname")) fail("missing repository hostname");
   if(s.repoAuthorityUnavailable) fail("repository metadata unavailable");
@@ -639,8 +672,13 @@ else if(args.includes("graphql")&&args.some(arg=>arg.includes("reviewThreads("))
   if(s.priorCi.mutateEvidence) fs.appendFileSync(s.priorCi.evidencePath," ");
 }
 else if(args[0]==="api"&&args.includes("user")) {
-  if(route==="direct"&&JSON.stringify(args)===JSON.stringify(["api","--hostname","github.com","user","--include"])) out("HTTP/2.0 200 OK\\n\\n"+JSON.stringify({login:s.operator}));
-  else out("relay-reader");
+  if(route==="direct"&&JSON.stringify(args)===JSON.stringify(["api","--hostname","github.com","user","--include"])) {
+    if(s.writerLoginUnavailable) {
+      out('HTTP/2.0 403 Forbidden\\n\\n{"message":"Resource not accessible by integration"}');
+      fail("gh: Resource not accessible by integration (HTTP 403)");
+    }
+    out("HTTP/2.0 200 OK\\n\\n"+JSON.stringify({login:s.operator}));
+  } else out("relay-reader");
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123")) {
   if(s.repoAuthorityUnavailable) fail("repository metadata unavailable");
@@ -654,7 +692,7 @@ else if(args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123")) {
     state:s.pr.state==="OPEN"?"open":"closed",merged:s.pr.state==="MERGED",merged_at:s.pr.state==="MERGED"?"2026-09-20T00:00:00Z":null,
     merge_commit_sha:s.pr.mergeCommit?.oid??null,draft:s.pr.isDraft,stack:s.stack,
     auto_merge:s.pr.autoMergeRequest?{merge_method:s.pr.autoMergeRequest.mergeMethod.toLowerCase()}:null,
-    head:{sha:s.pr.headRefOid,ref:s.pr.headRefName,repo:s.retentionSourceRepository??(s.priorCi.enabled?{...s.repoAuthority,...s.priorCi.sourceRepository}:s.repoAuthority)},base:{ref:s.pr.baseRefName,sha:main(),repo:s.repoAuthority},
+    head:{sha:s.pr.headRefOid,ref:s.pr.headRefName,repo:s.retentionSourceRepository??(s.priorCi.enabled?{...s.repoAuthority,...s.priorCi.sourceRepository}:s.repoAuthority)},base:{ref:s.pr.baseRefName,sha:main(),repo:s.retentionBaseRepository??s.repoAuthority},
     user:{id:1001,login:s.pr.author.login,type:s.pr.author.__typename},created_at:"2026-09-20T00:00:00Z",changed_files:securityFiles().length,
     mergeable:pendingDispatchProjection?null:s.pr.mergeable==="UNKNOWN"?null:s.pr.mergeable==="MERGEABLE",
     mergeable_state:pendingDispatchProjection?"unknown":s.pooledMergeBlocked&&!args.includes("--include")?"blocked":s.pr.mergeStateStatus.toLowerCase()};
@@ -691,17 +729,26 @@ else if(args[0]==="api"&&args.includes("repos/fixture/repo/git/ref/heads/main"))
   if(s.pr.state==="MERGED"&&s.restAdvanceMain) {s.restAdvanceMain=false;advanceMain();}
 }
 else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic","repos/fork/repo/branches/topic"].includes(arg))) {
-  out({name:"topic",commit:{sha:git(["--git-dir="+process.env.FIXTURE_REMOTE,"rev-parse","topic"])},protected:s.retentionProtected});
+  const remote=args.includes("repos/fork/repo/branches/topic")?process.env.FIXTURE_FORK_REMOTE:process.env.FIXTURE_REMOTE;
+  out({name:"topic",commit:{sha:git(["--git-dir="+remote,"rev-parse","topic"])},protected:s.retentionProtected});
 }
-else if(args[0]==="api"&&args.includes("repos/fixture/repo/rules/branches/topic?per_page=100")) out([s.retentionRuleset?[{type:"deletion",ruleset_source_type:"Repository",ruleset_source:"fixture/repo",ruleset_id:42}]:[]]);
-else if(args[0]==="api"&&args.includes("repos/fixture/repo/rulesets/42")&&s.retentionRuleset) {
-  const policy={id:42,source:s.retentionRulesetFault==="foreign"?"another/repo":"fixture/repo",source_type:"Repository",target:"branch",enforcement:"active",
-    current_user_can_bypass:s.retentionUnknownBypass?undefined:s.retentionBypass?"always":"never",
-    bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[],rules:[{type:"deletion"}]};
-  const status=s.retentionRulesetFault==="http"?"503 Service Unavailable":"200 OK";
-  out(args.includes("--include")?"HTTP/2.0 "+status+"\\n\\n"+JSON.stringify(policy):{...policy,current_user_can_bypass:"never",bypass_actors:[]});
+else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/rules/branches/topic?per_page=100","repos/fork/repo/rules/branches/topic?per_page=100"].includes(arg))) {
+  if(!args.includes("--paginate")||!args.includes("--slurp")||args.includes("--include")) fail("expected paginated effective rules");
+  out([deletionPolicies.map(({id,source})=>({type:"deletion",ruleset_source_type:"Repository",ruleset_source:source,ruleset_id:id}))]);
 }
-else if(args[0]==="api"&&args.includes("repos/fixture/repo/branches/topic/protection")) {
+else if(deletionPolicy) {
+  const {pooledBypass,...policy}=deletionPolicy;
+  const writer=route==="direct"&&args.includes("--include");
+  if(!writer&&pooledBypass!==undefined) {
+    policy.current_user_can_bypass=pooledBypass??undefined;
+    policy.bypass_actors=[];
+  }
+  if(writer&&s.retentionRulesetFault==="foreign") policy.source="another/repo";
+  const details={...policy,source_type:"Repository",target:"branch",enforcement:"active",rules:[{type:"deletion"}]};
+  const status=writer&&s.retentionRulesetFault==="http"?"503 Service Unavailable":"200 OK";
+  out(args.includes("--include")?"HTTP/2.0 "+status+"\\n\\n"+JSON.stringify(details):details);
+}
+else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic/protection","repos/fork/repo/branches/topic/protection"].includes(arg))) {
   out({allow_deletions:{enabled:false},enforce_admins:{enabled:!s.retentionBypass}});
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/branches/main/protection")) {
@@ -770,6 +817,7 @@ else if(args[0]==="api"&&args.some(arg=>arg.startsWith("repos/fixture/repo/actio
 }
 else if(args[0]==="pr"&&args[1]==="checks") {
   if(s.duringChecks?.bodyPath) fs.writeFileSync(s.duringChecks.bodyPath,"Changed later");
+  if(s.duringChecks?.operator) s.operator=s.duringChecks.operator;
   if(s.duringChecks?.head) s.pr.headRefOid=s.duringChecks.head;
   if(s.duringChecks?.preparedHead) git(["update-ref","refs/heads/pr-123-prep",s.duringChecks.preparedHead]);
   if(s.duringChecks?.artifact) {
@@ -783,6 +831,11 @@ else if(args[0]==="pr"&&args[1]==="view") {
   if(fields.includes("headRefName")&&!fields.includes("headRefOid")) fail("missing live cleanup metadata");
   const pr={...s.pr,changedFiles:0,files:[],baseRefOid:main(),baseRepository:s.repoGraphql,
     headRepository:{id:s.repoGraphql.id,name:"repo",nameWithOwner:"fixture/repo",url:s.repo.url},headRepositoryOwner:{login:"fixture"}};
+  if(s.retentionSourceRepository) {
+    const head=s.retentionSourceRepository;
+    pr.headRepository={id:head.node_id,name:head.name,nameWithOwner:head.full_name,url:head.html_url};
+    pr.headRepositoryOwner=head.owner;
+  }
   if(route==="path"&&s.stale) {pr.state="OPEN";pr.mergeCommit=null;}
   if(args.includes("--jq")) {const q=args[args.indexOf("--jq")+1];out(q===".state"?pr.state:q===".mergeCommit.oid"?pr.mergeCommit?.oid??"null":pr.url);}
   else out(pr);
@@ -1019,14 +1072,27 @@ pr_git() {
     command node -e 'const fs=require("node:fs");const path=process.env.FIXTURE_STATE;const state=JSON.parse(fs.readFileSync(path,"utf8"));state.priorCi.membership="member";state.priorCi.revokeAdminOnMainFetch=false;state.priorCi.adminRevokedDuringMainFetch=true;fs.writeFileSync(path,JSON.stringify(state));'
     return
   fi
+  if [ "\${3:-}" = commit-tree ] && command jq -e '.forkMetadataAtCandidate != null' "$FIXTURE_STATE" >/dev/null; then
+    local candidate
+    candidate=$(command git "$@") || return
+    if ! command git show-ref --verify --quiet refs/openclaw/pr-merge-outcomes/123 &&
+      command git show "$candidate:outcome.json" 2>/dev/null | command jq -e '.phase == "intent" and .accepted == false' >/dev/null; then
+      command jq '.retentionSourceRepository += .forkMetadataAtCandidate | .retentionForkRepository += .forkMetadataAtCandidate | .forkMetadataAtCandidate = null' "$FIXTURE_STATE" > "$FIXTURE_STATE.next" && mv "$FIXTURE_STATE.next" "$FIXTURE_STATE" || return 1
+    fi
+    printf '%s\\n' "$candidate"
+    return
+  fi
   if [ "$1" = update-ref ] && [ "\${3-}" = refs/openclaw/pr-merge-outcomes/123 ]; then
     local crash
-    crash=$(command jq -r .crash "$FIXTURE_STATE")
+    crash=$(command jq -r 'if .forkMetadataAtIntent != null then "change-fork-at-intent" else .crash end' "$FIXTURE_STATE")
     if [ "$crash" = receipt ] && command git show-ref --verify --quiet "$3"; then return 1; fi
     if [ "$crash" = successor ]; then
       command git update-ref "$3" "$(printf 'successor\\n' | command git hash-object -w --stdin)"
     fi
     command git "$@" || return
+    if [ "$crash" = change-fork-at-intent ]; then
+      command node -e 'const fs=require("node:fs");const file=process.env.FIXTURE_STATE;const s=JSON.parse(fs.readFileSync(file,"utf8"));Object.assign(s.retentionSourceRepository,s.forkMetadataAtIntent);Object.assign(s.retentionForkRepository,s.forkMetadataAtIntent);s.forkMetadataAtIntent=null;fs.writeFileSync(file,JSON.stringify(s));'
+    fi
     if [ "$crash" = capture ]; then
       local attempt
       attempt=$(command git show "$4:outcome.json" | command jq -r .attempt)
@@ -1096,8 +1162,6 @@ fi
       true,
     );
     const { bin } = template;
-    // The fixture isolates its environment; carry the test runner's Node 24
-    // shutdown policy through shell-launched helpers as well as the supervisor.
     template.program(
       "bin/node",
       `#!/bin/sh\nexec "$FIXTURE_NODE" ${nodeArgs.map((arg) => JSON.stringify(arg)).join(" ")} "$@"\n`,
@@ -1109,7 +1173,6 @@ fi
       ...gitEnv,
       PATH: `${bin}:${gitEnv.PATH}`,
       TMPDIR: root,
-      // Reuse compiled owner modules across native children, never mutable fixture state.
       NODE_COMPILE_CACHE: template.compileCache,
       NODE_OPTIONS: `--require ${JSON.stringify(ghPreload)}`,
       FIXTURE_STATE: statePath,
@@ -1117,6 +1180,7 @@ fi
       FIXTURE_ROOT: root,
       FIXTURE_REPO: repo,
       FIXTURE_REMOTE: remote,
+      FIXTURE_FORK_REMOTE: join(root, "fork.git"),
       FIXTURE_SCRIPTS: scripts,
       FIXTURE_GH: gh,
       FIXTURE_GH_BIN: join(bin, "gh"),
@@ -1129,7 +1193,6 @@ fi
       FIXTURE_DISPATCH_BODY: "",
       OPENCLAW_PR_MERGE_METHOD: "squash",
       OPENCLAW_PR_STRICT_DRIFT: "",
-      // Only partial-clone cases consume trace evidence to reject implicit hydration.
       GIT_TRACE2_EVENT: promisor ? tracePath : undefined,
     };
     const run = (
@@ -1216,7 +1279,6 @@ fi
     };
     const advance = (owner = "after\n", sibling = "advanced\n") => {
       const parent = git(["--git-dir=" + remote, "rev-parse", "main"]);
-      // Same-tree main advances must not become source commits within one clock second.
       const next = commit(tree(owner, sibling), [parent], "Main advance\n");
       git(["push", "-q", "origin", next + ":refs/heads/main"]);
       return next;
@@ -1281,8 +1343,6 @@ fi
       save,
       run,
       checkpointExecutionEnvironment: () => {
-        // Cached files and their execution controls form one completed setup.
-        // Restoring only files leaves hooks pointing into a removed test root.
         const checkpoint = { ...env };
         return () => {
           env = { ...checkpoint };
@@ -1319,6 +1379,19 @@ fi
           { cwd: repo, env, input, encoding: "utf8" },
         );
         return { ...result, output: result.stdout + result.stderr };
+      },
+      traceGit: () => {
+        env.GIT_TRACE2_EVENT = tracePath;
+      },
+      fork: () => {
+        const fork = env.FIXTURE_FORK_REMOTE;
+        git(["init", "-q", "--bare", fork]);
+        git(["push", "-q", fork, `${head}:refs/heads/topic`]);
+        git(["config", `url.file://${fork}.insteadOf`, "https://github.com/fork/repo.git"]);
+        const next = state();
+        next.retentionSourceRepository = { ...next.retentionForkRepository };
+        save(next);
+        return fork;
       },
       bindWorkflow: () => {
         env.FIXTURE_WORKFLOW_BINDING = "true";

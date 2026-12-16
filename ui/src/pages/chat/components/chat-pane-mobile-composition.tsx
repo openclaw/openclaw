@@ -374,6 +374,7 @@ export function ChatPaneMobileComposition(props: {
       when={
         mobile() ||
         props.header.sessionMenuAction ||
+        props.header.sessionMenuView?.bubbleModeEnabled ||
         (!props.header.actionsDisabled &&
           (props.header.onClosePane ||
             (!props.header.mergedChrome && props.header.onOpenSplitView)))
@@ -382,6 +383,7 @@ export function ChatPaneMobileComposition(props: {
       <span>
         <ChatHeaderSessionMenu
           ref={elementRef(registerActionsMenu)}
+          {...props.header.sessionMenuView}
           {...sessionMenuAction()}
           paneTitle={sessionMenuAction() ? undefined : props.header.title}
           readPresentationActions={readPresentationActions}

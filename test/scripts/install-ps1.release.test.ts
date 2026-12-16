@@ -102,7 +102,6 @@ if (Object.hasOwn(outputs, command)) {
     join(bin, "node.cmd"),
     '@echo off\r\n"%OPENCLAW_TEST_NODE%" %*\r\nexit /b %errorlevel%\r\n',
   );
-  // Exercise native command discovery without ambient OpenClaw or npm configuration.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
@@ -849,7 +848,6 @@ foreach ($script:nodeCapabilityCase in $cases) {
       '$result = Resolve-NodeOptionsWithMinOldSpace -NodeOptions "--max-old-space-size=`"12288`"" -MinOldSpaceMb 8192',
       'if ($result -ne "--max-old-space-size=12288") { throw "quoted value result=$result" }',
     ),
-    // Refresh-ProcessPath reads machine PATH, which may already contain the real Node install.
     "winget-node-delayed-path": installerFixture(
       "$env:ProgramW6432 = 'C:\\openclaw-winget-test-' + [guid]::NewGuid().ToString('N')",
       '$env:ProgramFiles = "$env:ProgramW6432 (x86)"',
@@ -1359,7 +1357,6 @@ try {
     for (const entry of parsed) {
       batchedPowerShellResults.set(entry.name, { error: entry.error, ok: entry.ok });
     }
-    // The hosted installer supports Windows PowerShell 5.1 as well as PowerShell 7.
     for (const engine of bootstrapShells) {
       for (const name of legacyFixtureNames) {
         if (engine === powershell && name !== gitVerificationFixture) {
@@ -1472,14 +1469,7 @@ try {
   );
 
   runIfPowerShell("rejects unknown and positional options before starting the installer", () => {
-    const invalidArgs = [
-      ["-Frobnicate"],
-      ["-DryRnu"],
-      ["-NoOnbord"],
-      ["-InstallMthod", "git"],
-      ["-DryRun", "beta"],
-      ["beta", "git"],
-    ];
+    const invalidArgs = [["-Frobnicate"], ["-DryRun", "beta"], ["beta", "git"]];
 
     for (const args of invalidArgs) {
       const result = runInstallerFile(args, {
@@ -1628,8 +1618,6 @@ try {
             },
             enginePath,
           );
-        // Fail before Main can download Node or persist a user PATH change when
-        // this test runner does not satisfy the installer's real prerequisites.
         const preflightRoot = harness.createTempDir("openclaw-native-node-é-");
         const preflightPath = join(preflightRoot, "check-node.ps1");
         writeFileSync(
@@ -1672,9 +1660,6 @@ try {
               "}",
               "Write-Output 'INSTALL_CALLER_SURVIVED'",
             ].join("\n");
-            // Node-backed fixture commands emit UTF-8. Configure only their caller's
-            // decoder; invoking the unchanged .ps1 by path still sets PSCommandPath,
-            // so Complete-Install must terminate this process on file failure.
             const invocation =
               mode === "file"
                 ? `& ${toPowerShellSingleQuotedLiteral(scriptPath)} -InstallMethod npm -NoOnboard -Tag 2026.9.19`

@@ -9,6 +9,7 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
@@ -103,6 +104,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     toolsAllow: string[] | undefined,
     pruneForDecision?: boolean,
   ) => string[];
+  registerSystemPromptTransform?: (transform: (prompt: string) => string) => void;
   prepareSystemPrompt?: (currentSystemPrompt: string) => Promise<string>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
 }) {
@@ -155,6 +157,17 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,
   };
+  const refreshContinuation = attempt.pluginRuntimeRefreshUserPrompt !== undefined;
+  const beforePrompt = scheduledNoticePrompt(attempt.runId);
+  const beforePromptHooks =
+    !preserveExactPrompt &&
+    (input.hookRunner?.hasBeforePromptBuildHooks(hookCtx) ||
+      (!refreshContinuation && input.hookRunner?.hasHooks("agent_turn_prepare", hookCtx)))
+      ? beforePrompt
+      : undefined;
+  if (refreshContinuation) {
+    await beforePromptHooks?.();
+  }
   const hookResult = preserveExactPrompt
     ? undefined
     : await resolvePromptBuildHookResult({
@@ -164,7 +177,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         hookCtx,
         hookRunner: input.hookRunner,
         projectMemoryBudget,
-        refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
+        refreshContinuation,
+        beforePromptHooks,
       });
 
   const assertHostActive = resolveAdmittedRunActiveAssertion(
@@ -231,6 +245,14 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     }
   }
   const hookRunner = input.hookRunner;
+  if (
+    !preserveExactPrompt &&
+    hasAuthorizedHooks &&
+    attempt.toolAuthorityFingerprint &&
+    assertHostActive
+  ) {
+    await beforePrompt?.();
+  }
   const authorizedHookResult =
     preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
       ? undefined
@@ -284,28 +306,30 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     effectivePrompt = `${effectivePrompt}\n\n${promptBuildAppendContext}`;
   }
   const legacySystemPrompt = normalizeOptionalString(hookResult?.systemPrompt) ?? "";
-  if (legacySystemPrompt) {
-    setSystemPrompt(legacySystemPrompt);
-  }
-  const composedSystemPrompt = composeSystemPromptWithHookContext({
-    baseSystemPrompt: systemPromptText,
-    prependSystemContext: hookResult?.prependSystemContext,
-    appendSystemContext: hookResult?.appendSystemContext,
-  });
-  if (composedSystemPrompt) {
+  const { prependSystemContext, appendSystemContext } = hookResult ?? {};
+  const model = input.runtimeModel;
+  const compose = (prompt: string) => {
+    const baseSystemPrompt = legacySystemPrompt || prompt;
+    const composed =
+      composeSystemPromptWithHookContext({
+        baseSystemPrompt,
+        prependSystemContext,
+        appendSystemContext,
+      }) ?? baseSystemPrompt;
+    return isSettledTurnFinalization
+      ? composed
+      : appendModelIdentitySystemPrompt({
+          systemPrompt:
+            buildModelIdentityPromptLine(model) && composed.trim().length > 0
+              ? ensureSystemPromptCacheBoundary(composed)
+              : composed,
+          model,
+        });
+  };
+  input.registerSystemPromptTransform?.(compose);
+  const composedSystemPrompt = compose(systemPromptText);
+  if (composedSystemPrompt !== systemPromptText) {
     setSystemPrompt(composedSystemPrompt);
-  }
-  const modelAwareSystemPrompt = isSettledTurnFinalization
-    ? systemPromptText
-    : appendModelIdentitySystemPrompt({
-        systemPrompt:
-          buildModelIdentityPromptLine(input.runtimeModel) && systemPromptText.trim().length > 0
-            ? ensureSystemPromptCacheBoundary(systemPromptText)
-            : systemPromptText,
-        model: input.runtimeModel,
-      });
-  if (modelAwareSystemPrompt !== systemPromptText) {
-    setSystemPrompt(modelAwareSystemPrompt);
   }
 
   const leafEntry = input.orphanRepair?.messageEntry;
@@ -390,6 +414,8 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   includeBoundaryTimestamp: boolean;
   isRawModelRun: boolean;
   messages: AgentMessage[];
+  /** The messages are a model-switch view, not the session's history. */
+  projectedHistory?: boolean;
   preparedUserTurnMessage?: AgentMessage;
   prompt: PromptAssemblyContext;
   replaceSessionMessages: (messages: AgentMessage[]) => void;
@@ -415,7 +441,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   } else {
     sessionMessages = input.messages;
   }
-  if (!input.isRawModelRun) {
+  if (!input.isRawModelRun && !input.projectedHistory) {
     reconcileToolResultPromptProjectionState(
       sessionMessages,
       input.toolResultPromptProjectionState,

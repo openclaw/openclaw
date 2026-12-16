@@ -1,4 +1,5 @@
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
@@ -16,6 +17,7 @@ import type { SessionStoreTargetInventoryRequest } from "./session-store-target-
 import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { createSessionTranscriptHydrationDecoder } from "./session-transcript-hydration-decoder.js";
 import type { SessionTranscriptHydrationChunk } from "./session-transcript-hydration.types.js";
+import { SESSION_SEARCH_COLD_FILTER_BATCH_SIZE } from "./session-transcript-search-policy.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionHistoryWorkerInput,
@@ -74,6 +76,20 @@ function shareSummaryRowStrings<T extends { entries: SessionEntrySummary[] }>(va
     shareSummaryIdentityStrings(entry, sessionKey);
   }
   return value;
+}
+
+function isSessionStoreProjectionPage(value: unknown): value is SessionEntrySummary[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (row: unknown) =>
+        isRecord(row) &&
+        typeof row.sessionKey === "string" &&
+        isRecord(row.entry) &&
+        typeof row.entry.sessionId === "string" &&
+        typeof row.entry.updatedAt === "number",
+    )
+  );
 }
 
 export function createSessionHistoryWorkerReaders(
@@ -311,7 +327,7 @@ const readers: Readers & ThisType<ReaderContext> = {
         if (
           filterCandidates &&
           Array.isArray(request) &&
-          request.length <= 26 &&
+          request.length <= SESSION_SEARCH_COLD_FILTER_BATCH_SIZE &&
           request.every((key): key is string => typeof key === "string")
         ) {
           return { input: await filterCandidates(request), timeoutMs: 60_000 };
@@ -508,10 +524,23 @@ const readers: Readers & ThisType<ReaderContext> = {
       },
     );
   },
-  readStoreProjection: reader(
-    (input) => ({ kind: "session-store-projection", ...input }),
-    shareSummaryRowStrings,
-  ),
+  async readStoreProjection(input, signal) {
+    const captured = { ...input, env: { ...input.env } };
+    const entries: SessionEntrySummary[] = [];
+    return this.runRequest(
+      () => ({ kind: "session-store-projection", ...captured }),
+      JSON.stringify(captured).length * 2,
+      (value) => shareSummaryRowStrings({ ...value, entries }),
+      signal,
+      (page) => {
+        if (!isSessionStoreProjectionPage(page)) {
+          throw new Error("Invalid session store projection page");
+        }
+        entries.push(...page);
+      },
+      { diagnosticOperation: "session-store-projection" },
+    );
+  },
   readStoreSummary: reader(
     (input) => ({ kind: "session-store-summary", ...input }),
     (value) => value.summary,
