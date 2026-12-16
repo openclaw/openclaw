@@ -28,6 +28,7 @@ import {
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import { parseTelegramTarget } from "./targets.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
 
@@ -265,6 +266,13 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     };
   },
   resolveCliActionRequest: ({ action, args }) => {
+    if (action === "thread-reply") {
+      const target = parseTelegramTarget(readStringParam(args, "target", { required: true }));
+      if (target.messageThreadId === undefined && target.directMessagesTopicId === undefined) {
+        throw new Error("Telegram thread replies need a topic target such as -1001:topic:23.");
+      }
+      return { action: "send", args };
+    }
     if (action !== "thread-create") {
       return { action, args };
     }

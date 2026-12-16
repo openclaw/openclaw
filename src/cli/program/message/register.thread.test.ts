@@ -19,6 +19,9 @@ describe("registerMessageThreadCommands", () => {
             ...createChannelTestPluginBase({ id: "topic-chat", label: "Topic chat" }),
             actions: {
               resolveCliActionRequest: ({ action, args }: ActionRequest) => {
+                if (action === "thread-reply") {
+                  return { action: "send", args };
+                }
                 const { threadName, ...rest } = args;
                 return action === "thread-create"
                   ? { action: "topic-create", args: { ...rest, name: threadName } }
@@ -35,6 +38,24 @@ describe("registerMessageThreadCommands", () => {
       ]),
     );
     messageCliMocks.command.mockClear();
+  });
+
+  it.each([
+    ["topic-chat", "send"],
+    ["plain-chat", "thread-reply"],
+  ])("resolves %s replies to %s before dispatch", async (channel, action) => {
+    const target = "room-1:topic:77";
+    await createMessageCliProgram("topic-chat|plain-chat").parseAsync(
+      ["message", "thread", "reply", "--channel", channel, "-t", target, "-m", "hello", "--dry-run"],
+      { from: "user" },
+    );
+    expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
+      action,
+      channel,
+      target,
+      message: "hello",
+      dryRun: true,
+    });
   });
 
   it.each([

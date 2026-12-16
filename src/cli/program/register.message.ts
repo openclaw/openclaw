@@ -133,21 +133,17 @@ function isGatewayOwnedMessageAction(
   return executionMode === "gateway";
 }
 
-function resolveThreadCreateRequest(opts: Record<string, unknown>) {
-  const { channel } = resolveMessageSecretScope(opts);
-  if (channel) {
-    const request = getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({
-      action: "thread-create",
-      args: opts,
-    });
+function resolveThreadRequest(action: string, args: Record<string, unknown>) {
+  if (action === "thread-create" || action === "thread-reply") {
+    const { channel } = resolveMessageSecretScope(args);
+    const request = channel
+      ? getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({ action, args })
+      : undefined;
     if (request) {
       return request;
     }
   }
-  return {
-    action: "thread-create" as const,
-    args: opts,
-  };
+  return { action, args };
 }
 
 export function registerMessageCommands(program: Command, ctx: ProgramContext) {
@@ -199,13 +195,14 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
         .option("--verbose", "Verbose logging", false);
     },
 
-    runMessageAction: async (action: string, opts: Record<string, unknown>) => {
-      setVerbose(Boolean(opts.verbose));
+    runMessageAction: async (requestedAction: string, options: Record<string, unknown>) => {
+      setVerbose(Boolean(options.verbose));
       let failed = false;
       let result: Awaited<ReturnType<typeof messageCommand>> | undefined;
       await runCommandWithRuntime(
         defaultRuntime,
         async () => {
+          const { action, args: opts } = resolveThreadRequest(requestedAction, options);
           validateMessageNumericOptions(opts);
           if (action === "poll" && opts.pollAnonymous === true && opts.pollPublic === true) {
             throwExpectedCliError("--poll-anonymous and --poll-public are mutually exclusive.");
@@ -545,10 +542,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--message-id <id>", "Message id (optional)")
     .option("-m, --message <text>", "Initial thread message text")
     .option("--auto-archive-min <n>", "Thread auto-archive minutes")
-    .action(async (opts) => {
-      const request = resolveThreadCreateRequest(opts);
-      await helpers.runMessageAction(request.action, request.args);
-    });
+    .action((opts) => helpers.runMessageAction("thread-create", opts));
 
   register(thread, "list", "List threads", "thread-list", ["guild"])
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")

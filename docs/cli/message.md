@@ -280,6 +280,19 @@ openclaw message poll --channel msteams \
 
 ### Threads
 
+Telegram supports topic creation and replies in forum groups and private chats with topics enabled.
+Create a topic with the parent chat ID. Use the returned topic ID in the reply target.
+For example, if Telegram returns topic ID `23`, run the second command as shown.
+
+```bash
+openclaw message thread create --channel telegram --target=-1001 --thread-name "Builds"
+openclaw message thread reply --channel telegram --target=-1001:topic:23 --message "Build passed"
+```
+
+A Telegram thread reply requires a topic address. Use [configured topics](/channels/telegram/threads-and-sessions#find-configured-topics) to find a known address.
+
+Discord supports the following commands.
+
 - `thread create`: channels Discord. Required: `--thread-name`, `--target`
   (channel id). Optional: `--message-id`, `--message`, `--auto-archive-min`.
 - `thread list`: channels Discord. Required: `--guild-id`. Optional:

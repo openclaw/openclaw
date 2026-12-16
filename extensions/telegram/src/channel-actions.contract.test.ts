@@ -178,6 +178,26 @@ describe("telegram actions contract", () => {
     }
   });
 
+  it.each(["-1001:topic:23", "123:topic:77", "-1001:direct-topic:9"])(
+    "sends thread replies through the existing topic target %s",
+    (target) => {
+      const args = { target, message: "Hello", account: "work", replyTo: "100", dryRun: true };
+      expect(pluginActions?.resolveCliActionRequest?.({ action: "thread-reply", args })).toEqual({
+        action: "send",
+        args,
+      });
+    },
+  );
+
+  it.each(["-1001", "-1001:topic:0", "-1001:topic:invalid"])(
+    "rejects thread reply target %s before a parent send",
+    (target) => {
+      expect(() =>
+        pluginActions?.resolveCliActionRequest?.({ action: "thread-reply", args: { target } }),
+      ).toThrow("topic target");
+    },
+  );
+
   it("exposes Telegram thread create CLI remapping through the exported plugin", () => {
     const args = { channel: "telegram", target: "-1003894873578", message: "hello" };
     const request = pluginActions?.resolveCliActionRequest?.({
