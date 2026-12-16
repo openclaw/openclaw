@@ -202,6 +202,7 @@ describe("runMessageAction core send routing", () => {
       registerTestChatPlugin(
         { deliveryMode: "direct", sendText },
         {
+          messaging: { targetResolver: { looksLikeId: (value) => /^room:topic:\d+$/.test(value) } },
           threading: {
             resolveCurrentChannelId: ({ to, threadId }) => `${to.split(":")[0]}:topic:${threadId}`,
           },
