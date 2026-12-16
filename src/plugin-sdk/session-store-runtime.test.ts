@@ -26,7 +26,9 @@ import {
   listSessionEntries,
   patchSessionEntry,
   readSessionUpdatedAt,
+  recordSessionMetaFromInbound,
   resolveSessionStoreBackupPaths,
+  updateLastRoute,
   updateSessionStoreEntry,
   upsertSessionEntry,
   type SessionEntry,
@@ -322,6 +324,78 @@ describe("session-store-runtime", () => {
       const activeEntry = getSessionEntry({ sessionKey: activeSessionKey, storePath });
       expect(activeEntry).toMatchObject({ sessionId: "session-active", model: "gpt-5.5" });
       expect(activeEntry?.archivedAt).toBeUndefined();
+    },
+  );
+
+  it.each(["context", "partial", "unknown", "origin", "inbound"] as const)(
+    "keeps a legacy %s title bound to the original account after routing changes",
+    async (source) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const latest = { ...scope, readConsistency: "latest" } as const;
+      const original = {
+        channel: "telegram",
+        accountId: "alerts",
+        to: "telegram:456",
+        threadId: "77",
+      };
+      const delivery = normalizeSessionDeliveryState({ context: original });
+      if (delivery.kind !== "external") {
+        throw new Error("Expected an external delivery");
+      }
+      if (source === "context") {
+        delivery.origin = { provider: "telegram", chatType: "direct" };
+      } else if (source === "partial") {
+        delete delivery.origin.accountId;
+      }
+      await seedSessionEntry(scope.sessionKey, {
+        sessionId: "shared-topic",
+        updatedAt: Date.now(),
+        topicName: "Budget",
+        displayName: "Budget",
+        delivery: source === "unknown" ? { kind: "none" } : delivery,
+      });
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...latest,
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: "77" },
+        });
+      const attributed = source !== "unknown" && source !== "partial";
+      expect((await read("alerts"))?.topicName).toBe(attributed ? "Budget" : undefined);
+      const inbound = {
+        Provider: "telegram",
+        From: "telegram:direct:456",
+        To: original.to,
+        MessageThreadId: original.threadId,
+      };
+      if (source === "inbound") {
+        await recordSessionMetaFromInbound({ ...scope, ctx: { ...inbound, AccountId: "work" } });
+      } else {
+        await updateLastRoute({ ...scope, ...original, accountId: "work", createIfMissing: false });
+      }
+      const switched = await read("work");
+      expect(switched?.delivery).toMatchObject({ context: { accountId: "work" } });
+      expect(switched?.topicName).toBeUndefined();
+      expect(switched?.displayName).toBeUndefined();
+      expect((await read("alerts"))?.topicName).toBe(attributed ? "Budget" : undefined);
+      const rename = (accountId: string, name: string) =>
+        recordSessionMetaFromInbound({
+          ...scope,
+          keepDeliveryRoute: true,
+          createIfMissing: false,
+          ctx: {
+            ChatType: "direct",
+            ...inbound,
+            ThreadLabelSource: "explicit",
+            AccountId: accountId,
+            ThreadLabel: name,
+          },
+        });
+      await rename("work", "Other conversation");
+      expect((await getSessionEntryAsync(latest))?.topicName).toBe("Budget");
+      await rename("alerts", "Updated budget");
+      expect((await getSessionEntryAsync(latest))?.topicName).toBe(
+        attributed ? "Updated budget" : "Budget",
+      );
     },
   );
 
