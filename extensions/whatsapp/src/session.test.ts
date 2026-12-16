@@ -394,7 +394,7 @@ describe("web session", () => {
 
   it("answers retry receipts only through getMessage, not Baileys' received-message cache", async () => {
     const received = { message: { conversation: "someone else wrote this" }, timestamp: 0 };
-    const retryCache = (getRecentMessage = vi.fn(() => received)) => ({
+    const retryCache = (getRecentMessage = vi.fn((_to: string, _id: string) => received)) => ({
       ev: new EventEmitter(),
       ws: { close: vi.fn() },
       messageRetryManager: { getRecentMessage },

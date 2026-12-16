@@ -336,8 +336,10 @@ describe("web monitor inbox metadata cache", () => {
         text: "retry me",
         timestamp: 1_700_000_000,
       });
-      ownUpsert.messages[0].key.fromMe = true;
-      sock.ev.emit("messages.upsert", ownUpsert);
+      sock.ev.emit("messages.upsert", {
+        ...ownUpsert,
+        messages: ownUpsert.messages.map((msg) => ({ ...msg, key: { ...msg.key, fromMe: true } })),
+      });
       await waitForInboundWorkDrained();
 
       // Retry receipts resend only this account's own messages, never another sender's.
