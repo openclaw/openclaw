@@ -72,6 +72,37 @@ describe("openaiMediaUnderstandingProvider", () => {
 describe("provider-owned audio transcription", () => {
   const token = "fixture-oauth-token";
 
+  it.each([
+    [undefined, "primary"],
+    ["whisper-1", "backup"],
+  ] as const)("honors the cooldown only for transcription model %s", async (model, expected) => {
+    const realAuth = await vi.importActual<
+      typeof import("openclaw/plugin-sdk/provider-auth-runtime")
+    >("openclaw/plugin-sdk/provider-auth-runtime");
+    const store: AuthProfileStore = {
+      version: 1,
+      profiles: {
+        "openai:primary": { type: "api_key", provider: "openai", key: "primary" },
+        "openai:backup": { type: "api_key", provider: "openai", key: "backup" },
+      },
+      usageStats: {
+        "openai:primary": {
+          cooldownReason: "rate_limit",
+          cooldownModel: "whisper-1",
+          cooldownUntil: Date.now() + 60_000,
+        },
+      },
+    };
+    authMocks.resolve.mockImplementation((params) =>
+      realAuth.resolveApiKeyForProvider({ ...params, store }),
+    );
+    const cfg = { auth: { order: { openai: ["openai:primary", "openai:backup"] } } };
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({ text: "hello" });
+    const result = await transcribeWithContext({ cfg, model, fetchFn });
+    expect(result.ok).toBe(true);
+    expect(new Headers(getRequest().init?.headers).get("authorization")).toBe(`Bearer ${expected}`);
+  });
+
   it("sends an explicitly selected Astra recording inline to Responses", async () => {
     useAuth("fixture-key", "api-key");
     const model = "gpt-6.3-astra";
@@ -105,13 +136,14 @@ describe("provider-owned audio transcription", () => {
       });
     });
     const result = await transcribeWithContext({
-      model,
+      model: `openai/${model}`,
       mime: "audio/ogg; codecs=opus",
       fileName: "memo.ogg",
       buffer: Buffer.from("OggS"),
       prompt: "Acme",
       fetchFn,
     });
+    expect(authMocks.resolve).toHaveBeenCalledWith(expect.objectContaining({ modelId: model }));
     expect(result).toEqual({ ok: true, value: { model, text: "Hello Acme" } });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
