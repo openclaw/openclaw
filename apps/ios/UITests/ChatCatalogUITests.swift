@@ -145,47 +145,31 @@ final class ChatCatalogUITests: XCTestCase {
             inlineModel, app: app, value: "excluded", failureID: "guest-model-policy:null:current-selection")
         self.capture(app, named: "guest-model-null-inline")
         let opened = self.openPolicyModels(app)
-        XCTAssertTrue(opened.buttons["chat-model-picker-model-fixture/custom"].waitForExistence(timeout: 3))
-        XCTAssertTrue(opened.buttons["chat-model-picker-model-fixture/primary"].waitForNonExistence(timeout: 3))
-        self.assertNoPolicySelection(in: opened, failureID: "guest-model-policy:null:default-absent")
+        self.assertGuestCustomChoice(in: opened, failureID: "guest-model-policy:null:custom-only")
         self.capture(app, named: "guest-model-null-actions")
 
         _ = try await self.policyRequest(fixtureURL, path: "hold", method: "POST")
         let held = try await self.policyRequest(fixtureURL, path: "await-catalog")
         XCTAssertGreaterThan(held.heldReads, 0, "The real app must request the invalidated catalog")
-        let openedChoices = opened.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@", "chat-model-picker-model-"))
-        XCTAssertTrue(
-            openedChoices.firstMatch.waitForNonExistence(timeout: 3),
-            "guest-model-policy:held:open-choices-retired")
-        XCTAssertFalse(
-            opened.buttons["chat-model-picker-model-fixture/custom"].exists,
-            "guest-model-policy:held:open-choice-retired")
-        self.assertNoPolicySelection(in: opened, failureID: "guest-model-policy:held:default-absent")
+        self.assertGuestCustomChoice(in: opened, failureID: "guest-model-policy:held:cached-custom")
         self.capture(app, named: "guest-model-held-actions")
 
         let failed = try await self.policyRequest(fixtureURL, path: "fail", method: "POST")
         XCTAssertTrue(failed.reads.contains { $0.phase == "held" && $0.outcome == "failed" })
         self.dismissPolicyModels(app)
-        // The failure lives in the model sheet; nothing is drawn under the composer card.
+        // A failed refresh keeps the cached choices visible and read-only.
         let inlineLoadError = app.staticTexts["Couldn’t load models."]
         XCTAssertFalse(inlineLoadError.waitForExistence(timeout: 3))
         self.assertGuestInlineModel(
             inlineModel,
             app: app,
             value: "excluded",
-            hasChoices: false,
             failureID: "guest-model-policy:failed:current-selection")
         XCTAssertEqual(input.value as? String, draft)
         XCTAssertTrue(history.exists)
         self.capture(app, named: "guest-model-failed-inline")
         let failedMenu = self.openPolicyModels(app)
-        XCTAssertEqual(
-            failedMenu.buttons.matching(NSPredicate(
-                format: "identifier BEGINSWITH %@", "chat-model-picker-model-")).count,
-            0,
-            "guest-model-policy:failed:choices-retired")
-        self.assertNoPolicySelection(in: failedMenu, failureID: "guest-model-policy:failed:default-absent")
+        self.assertGuestCustomChoice(in: failedMenu, failureID: "guest-model-policy:failed:cached-custom")
         self.capture(app, named: "guest-model-failed-actions")
         self.dismissPolicyModels(app)
 
@@ -229,7 +213,6 @@ final class ChatCatalogUITests: XCTestCase {
         _ element: XCUIElement,
         app: XCUIApplication,
         value: String,
-        hasChoices: Bool = true,
         failureID: String)
     {
         if !element.isHittable { app.descendants(matching: .any)["chat-message-input"].tap() }
@@ -244,11 +227,7 @@ final class ChatCatalogUITests: XCTestCase {
         XCTAssertTrue(picker.buttons["chat-model-sign-in"].exists)
         let choices = picker.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "chat-model-picker-model-"))
-        if hasChoices {
-            XCTAssertGreaterThan(choices.count, 0, failureID)
-        } else {
-            XCTAssertEqual(choices.count, 0, failureID)
-        }
+        XCTAssertGreaterThan(choices.count, 0, failureID)
         for choice in choices.allElementsBoundByIndex {
             XCTAssertFalse(choice.isEnabled, failureID)
         }
@@ -265,10 +244,16 @@ final class ChatCatalogUITests: XCTestCase {
         return picker
     }
 
-    private func assertNoPolicySelection(in picker: XCUIElement, failureID: String) {
-        let selected = picker.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND selected == true", "chat-model-picker-model-"))
-        XCTAssertEqual(selected.count, 0, failureID)
+    private func assertGuestCustomChoice(in picker: XCUIElement, failureID: String) {
+        let choices = picker.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "chat-model-picker-model-"))
+        XCTAssertTrue(choices.firstMatch.waitForExistence(timeout: 3), failureID)
+        XCTAssertEqual(
+            choices.allElementsBoundByIndex.map(\.identifier),
+            ["chat-model-picker-model-fixture/custom"],
+            failureID)
+        XCTAssertFalse(choices.firstMatch.isEnabled, failureID)
+        XCTAssertFalse(choices.firstMatch.isSelected, failureID)
     }
 
     private func dismissPolicyModels(_ app: XCUIApplication) {
