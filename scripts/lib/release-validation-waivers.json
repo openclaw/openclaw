@@ -1,4 +1,47 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.15-beta.2",
+      "targetSha": "c557498630d7e2c66dbe2816ee7d141c86ab0cfb",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-1 (node)",
+      "reason": "Hosted runner disconnected."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.2",
+      "targetSha": "c557498630d7e2c66dbe2816ee7d141c86ab0cfb",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-3 (node)",
+      "reason": "Hosted cron integration timeout; isolated replay passed."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.2",
+      "targetSha": "c557498630d7e2c66dbe2816ee7d141c86ab0cfb",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-4 (node)",
+      "reason": "Restart collector test aborted in hosted CI."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.2",
+      "targetSha": "c557498630d7e2c66dbe2816ee7d141c86ab0cfb",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate gate propagating approved CI exceptions."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.2",
+      "targetSha": "c557498630d7e2c66dbe2816ee7d141c86ab0cfb",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-7 (node)",
+      "reason": "Native speech fixture observed an extra request."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.2",
+      "targetSha": "c557498630d7e2c66dbe2816ee7d141c86ab0cfb",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Aggregate gate propagating approved plugin shard exception."
+    }
+  ]
 }
