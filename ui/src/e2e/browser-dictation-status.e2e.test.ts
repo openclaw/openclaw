@@ -328,6 +328,39 @@ suite.define(() => {
       await page.reload();
       await toggle.waitFor();
       expect(await toggle.isChecked()).toBe(true);
+      const restoreStorage = await page.evaluateHandle(() => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (this === localStorage && key.startsWith("openclaw.control.settings.v1:")) {
+            throw new DOMException("Storage full", "QuotaExceededError");
+          }
+          write.call(this, key, value);
+        };
+        return () => {
+          Storage.prototype.setItem = write;
+        };
+      });
+      await toggle.focus();
+      await page.keyboard.press("Space");
+      await expect.poll(() => toggle.isChecked()).toBe(false);
+
+      const warning = page.getByRole("alert").filter({ hasText: "Audio sharing is off" });
+      await expect.poll(() => warning.isVisible()).toBe(true);
+      const section = page.locator(".settings-section").filter({ has: toggle }).last();
+      await section.screenshot({
+        path: `${suite.artifactDir}/failed-disable.png`,
+        animations: "disabled",
+      });
+      await restoreStorage.evaluate((restore) => restore());
+      await page.getByRole("button", { name: "Retry saving audio preference" }).click();
+      await warning.waitFor({ state: "hidden" });
+      await page.reload();
+      await toggle.waitFor();
+      expect(await toggle.isChecked()).toBe(false);
+      await section.screenshot({
+        path: `${suite.artifactDir}/recovered-disable.png`,
+        animations: "disabled",
+      });
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
     }));

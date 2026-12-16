@@ -500,9 +500,10 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             `${normalizeGoogleApiBaseUrl(model.baseUrl)}/${resolveGoogleModelPath(model.id)}:streamGenerateContent?alt=sse`;
         }
         const fetchImpl = (options as { fetch?: typeof fetch } | undefined)?.fetch;
-        const guardedFetch = routedContinuation
-          ? buildGuardedModelFetch(canonicalModel, undefined, { sanitizeSse: false })
-          : buildGuardedModelFetch(canonicalModel);
+        const guardedFetch = buildGuardedModelFetch(canonicalModel, undefined, {
+          assertRewrittenBodySize: assertGoogleRequestSize,
+          ...(routedContinuation ? { sanitizeSse: false } : {}),
+        });
         if (options?.googleContinuation && !routedContinuation) {
           throw new Error("Google continuation requires the original ClawRouter native route");
         }

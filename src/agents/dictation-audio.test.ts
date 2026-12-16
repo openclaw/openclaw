@@ -186,6 +186,54 @@ it.each(routes)(
     );
   },
 );
+it("enforces Google's exclusive byte limit after adding dictation audio", async () => {
+  const received: number[] = [];
+  await withServer(
+    async (req, res) => {
+      received.push(Buffer.byteLength(await text(req)));
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify(routes[2].response)}\n\n`);
+    },
+    async (origin) => {
+      const { model, run } = fixture("google-generative-ai", origin + "/v1");
+      const streamFn = await google();
+      const send = async (padding: number) => {
+        const transcript = "café";
+        const stream = wrapStreamFnWithProviderPromptState({
+          streamFn,
+          state: {},
+          transformPayload: async () => ({
+            contents: [{ role: "user", parts: [{ text: transcript + "a".repeat(padding) }] }],
+          }),
+          effectiveContextTokenBudget: 16000,
+        });
+        return withDictationAudio(turn, async (delivery) => {
+          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
+          const result = await withDictationRequest(turn, model, transcript, async () =>
+            (
+              await stream(
+                model,
+                { messages: [{ role: "user", content: transcript, timestamp: 1 }] },
+                { apiKey: "fixture" },
+              )
+            ).result(),
+          );
+          return { confirmed: delivery.confirmed, error: result.errorMessage };
+        });
+      };
+      const success = { confirmed: true, error: undefined };
+      expect(await send(0)).toEqual(success);
+      const padding = 20_000_000 - received[0]!;
+      expect(await send(padding)).toEqual({
+        confirmed: false,
+        error: expect.stringContaining("Google request body must be smaller than 20000000 bytes"),
+      });
+      expect(received).toHaveLength(1);
+      expect(await send(padding - 1)).toEqual(success);
+      expect(received.slice(1)).toEqual([19_999_999]);
+    },
+  );
+});
 it("recognizes a provider delegating to the Google transport", async () => {
   const { cfg } = fixture("google-generative-ai", "https://fixture.example/v1beta");
   expect(await supportsDictationAudio({ cfg, agentId: "main", ...turn })).toBe(true);

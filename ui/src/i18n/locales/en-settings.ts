@@ -463,6 +463,11 @@ const enSettings = {
       title: "Status chimes",
     },
     dictationAudio: "Transcript + audio",
+    dictationAudioDisableFailed:
+      "Audio sharing is off in this tab. Your browser couldn't save the change, so sharing may turn back on after you reload.",
+    dictationAudioEnableFailed:
+      "Audio sharing is on in this tab. Your browser couldn't save the change for the next time you open it.",
+    dictationAudioRetry: "Retry saving audio preference",
     dictationAudioDescription:
       "Send the original recording with unedited dictation up to 30 seconds in supported chats. It can include background sounds or words the transcript missed.",
     chimeStart: "Listening",

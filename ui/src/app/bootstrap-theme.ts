@@ -14,6 +14,7 @@ import {
   bindUiPreferences,
   loadUiPreferences,
   patchSettings,
+  revokeDictationConsent,
   settingsKeyForGateway,
   type UiPreferences,
   type UiSettings,
@@ -222,6 +223,9 @@ export function createApplicationTheme(
 
   const refresh = (options?: { notify?: boolean }) => {
     const next = loadUiPreferences(gateway.connection.gatewayUrl);
+    if (settings.gatewayUrl !== next.gatewayUrl || !next.dictationAudioEnabled) {
+      revokeDictationConsent();
+    }
     const changed = livePreferencesKey(next) !== livePreferencesKey(settings);
     const appearanceChanged = appearanceKey(next) !== appearanceKey(settings);
     settings = next;

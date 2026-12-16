@@ -202,7 +202,8 @@ export type UiSettings = {
   realtimeTalkInputDeviceId?: string;
   realtimeTalkVideoDeviceId?: string;
   talkCameraAutoEnable?: boolean;
-  dictationAudioProfiles?: string[];
+  dictationAudioEnabled?: boolean;
+  dictationAudioSavePending?: boolean;
   talkChimeStart?: boolean;
   talkChimeEnd?: boolean;
   talkChimeReply?: boolean;

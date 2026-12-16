@@ -7,7 +7,7 @@ import { createProfilePrefsServer } from "./server-prefs.test-support.ts";
 import { flushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
 import {
   dictationAudioConsent,
-  dictationAudioEnabled,
+  bindUiPreferences,
   setDictationAudioEnabled,
   loadSettings,
   patchSettings,
@@ -55,21 +55,56 @@ afterEach(async () => {
   await vi.dynamicImportSettled();
 });
 
-it("scopes microphone audio opt-in to one Gateway and profile and revokes old clips", () => {
+it("scopes microphone audio opt-in to one Gateway and profile and revokes old clips", ({
+  onTestFinished,
+}) => {
+  let gateway = scope;
+  onTestFinished(bindUiPreferences({ gatewayUrl: () => gateway, refresh: vi.fn() }));
   rememberProfileAppearanceIdentity(scope, "first");
   expect(dictationAudioConsent()).toBeUndefined();
   setDictationAudioEnabled(true);
   const first = dictationAudioConsent();
   expect(first?.aborted).toBe(false);
-  expect(dictationAudioEnabled(loadSettings("wss://another.example"))).toBe(false);
+  expect(loadSettings("wss://another.example").dictationAudioEnabled).toBe(false);
   rememberProfileAppearanceIdentity(scope, "second");
-  expect(dictationAudioConsent()).toBeUndefined();
   expect(first?.aborted).toBe(true);
+  expect(dictationAudioConsent()).toBeUndefined();
+  setDictationAudioEnabled(true);
   rememberProfileAppearanceIdentity(scope, "first");
   const next = dictationAudioConsent();
   expect(next?.aborted).toBe(false);
-  setDictationAudioEnabled(false);
+  const write = localStorage.setItem.bind(localStorage);
+  const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === settingsKey) {
+      throw new Error("Storage full");
+    }
+    write(key, value);
+  });
+  expect(setDictationAudioEnabled(false).dictationAudioSavePending).toBe(true);
   expect(next?.aborted).toBe(true);
+  expect(dictationAudioConsent()).toBeUndefined();
+  gateway = "wss://another.example";
+  setDictationAudioEnabled(true);
+  const other = dictationAudioConsent();
+  expect(other?.aborted).toBe(false);
+  gateway = scope;
+  expect(dictationAudioConsent()).toBeUndefined();
+  expect(other?.aborted).toBe(true);
+  rememberProfileAppearanceIdentity(scope, "second");
+  expect(loadSettings()).toMatchObject({
+    dictationAudioEnabled: true,
+    dictationAudioSavePending: false,
+  });
+  blocked.mockRestore();
+  patchSettings({ talkChimeStart: false });
+  rememberProfileAppearanceIdentity(scope, "first");
+  expect(loadSettings()).toMatchObject({
+    dictationAudioEnabled: false,
+    dictationAudioSavePending: false,
+  });
+  expect(JSON.parse(localStorage.getItem(settingsKey)!)).toMatchObject({
+    dictationAudioProfiles: ["profile:second"],
+  });
 });
 
 it("preserves stable browser settings without reviving retired navigation when settings change", () => {

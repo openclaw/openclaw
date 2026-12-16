@@ -351,6 +351,9 @@ export function buildGuardedModelFetch(
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
     const dictation = claimDictationBody(model, baseInit);
+    if (dictation) {
+      options?.assertRewrittenBodySize?.(dictation.body.byteLength);
+    }
     const guardedFetchOptions = {
       url,
       init: dictation ? { ...baseInit, body: dictation.body } : baseInit,

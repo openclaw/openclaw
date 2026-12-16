@@ -7,17 +7,19 @@ import type {
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
 import {
-  dictationAudioEnabled,
+  persistDictationAudio,
   setDictationAudioEnabled,
   loadSettings,
   patchSettings,
 } from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
+  RetryAction,
   SettingsPage,
   SettingsRow,
   SettingsSection,
@@ -713,12 +715,31 @@ export function Talk(props: TalkViewProps) {
         </SettingsSection>
       </SettingsPage>
       <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
-        <SettingsSection>
+        <SettingsSection
+          notice={
+            <Show when={chimes().dictationAudioSavePending}>
+              <InlineAlert
+                tone="danger"
+                action={
+                  <RetryAction
+                    type="button"
+                    label={t("talkPage.dictationAudioRetry")}
+                    onRetry={() => setChimes(persistDictationAudio())}
+                  />
+                }
+              >
+                {chimes().dictationAudioEnabled
+                  ? t("talkPage.dictationAudioEnableFailed")
+                  : t("talkPage.dictationAudioDisableFailed")}
+              </InlineAlert>
+            </Show>
+          }
+        >
           <SettingsToggleRow
             setting="local.dictationAudio"
             title={t("talkPage.dictationAudio")}
             description={t("talkPage.dictationAudioDescription")}
-            checked={dictationAudioEnabled(chimes())}
+            checked={chimes().dictationAudioEnabled === true}
             onChange={(enabled) => {
               setChimes(setDictationAudioEnabled(enabled));
             }}

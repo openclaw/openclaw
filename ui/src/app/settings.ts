@@ -82,10 +82,13 @@ type PersistedUiSettings = Omit<
   | "selectedAgentId"
   | "navCollapsed"
   | "sidebarEntries"
+  | "dictationAudioEnabled"
+  | "dictationAudioSavePending"
   | "background"
 > &
   Partial<ProfileNavigation> & {
     token?: never;
+    dictationAudioProfiles?: string[];
     sessionsByGateway?: Record<string, ScopedSessionSelection>;
     navigationByProfile?: Record<string, Partial<ProfileNavigation> & Record<string, unknown>>;
     sidebarEntries?: unknown;
@@ -158,6 +161,7 @@ export function resolvePageGatewaySettings(settings: UiSettings): UiSettings {
   return {
     ...settings,
     gatewayUrl: effectiveUrl,
+    ...dictationPreference(effectiveUrl),
     token: resolveGatewayCredentialsForUrlEdit(settings.gatewayUrl, effectiveUrl, {
       token: settings.token,
       password: "",
@@ -322,12 +326,14 @@ export function bindUiPreferences(owner: LivePreferenceOwner): () => void {
   livePreferenceOwner = owner;
   const stopIdentity = subscribeBackgroundPreferenceIdentity(() => {
     if (livePreferenceOwner === owner) {
+      revokeDictationConsent();
       owner.refresh();
     }
   });
   return () => {
     stopIdentity();
     if (livePreferenceOwner === owner) {
+      revokeDictationConsent();
       livePreferenceOwner = null;
     }
   };
@@ -351,6 +357,7 @@ export function loadUiPreferences(
 
   const defaults: UiPreferences = {
     gatewayUrl: targetGatewayUrl ?? defaultUrl,
+    ...dictationPreference(targetGatewayUrl ?? defaultUrl),
     sessionKey: "main",
     lastActiveSessionKey: "main",
     theme: UI_APPEARANCE_DEFAULTS.theme,
@@ -434,7 +441,7 @@ export function loadUiPreferences(
       catalogOpenTarget: normalizeCatalogOpenTarget(parsed.catalogOpenTarget),
       realtimeTalkInputDeviceId: normalizeOptionalString(parsed.realtimeTalkInputDeviceId),
       realtimeTalkVideoDeviceId: normalizeOptionalString(parsed.realtimeTalkVideoDeviceId),
-      dictationAudioProfiles: normalizeUniqueTrimmedStringList(parsed.dictationAudioProfiles),
+      ...dictationPreference(gatewayUrl, parsed.dictationAudioProfiles),
       talkChimeStart: parsed.talkChimeStart !== false,
       talkChimeEnd: parsed.talkChimeEnd !== false,
       talkChimeReply: parsed.talkChimeReply !== false,
@@ -492,41 +499,59 @@ export function setSettingsChangeListener(listener: SettingsChangeListener | nul
   settingsChangeListener = listener;
 }
 
+const pendingDictationAudio = new Map<string, Map<string, boolean>>();
 let dictationConsent: { scope: string; controller: AbortController } | undefined;
+
+function dictationAudioProfile(gatewayUrl: string): string {
+  const id = resolveProfileAppearanceProfileId(gatewayUrl);
+  return id ? `profile:${id}` : "local";
+}
+
+function dictationPreference(gatewayUrl: string, profiles?: string[]) {
+  const profile = dictationAudioProfile(gatewayUrl);
+  const pending = pendingDictationAudio.size
+    ? pendingDictationAudio.get(gatewayOriginScope(gatewayUrl))?.get(profile)
+    : undefined;
+  return {
+    dictationAudioEnabled: pending ?? normalizeUniqueTrimmedStringList(profiles).includes(profile),
+    dictationAudioSavePending: pending !== undefined,
+  };
+}
+
+export function revokeDictationConsent() {
+  dictationConsent?.controller.abort();
+  dictationConsent = undefined;
+}
 
 export function dictationAudioConsent(): AbortSignal | undefined {
   const settings = loadSettings();
-  const scope = dictationAudioEnabled(settings)
-    ? JSON.stringify([settings.gatewayUrl, dictationAudioProfile(settings)])
+  const scope = settings.dictationAudioEnabled
+    ? JSON.stringify([settings.gatewayUrl, dictationAudioProfile(settings.gatewayUrl)])
     : undefined;
   if (dictationConsent?.scope !== scope) {
-    dictationConsent?.controller.abort();
-    dictationConsent = scope ? { scope, controller: new AbortController() } : undefined;
+    revokeDictationConsent();
+    if (scope) {
+      dictationConsent = { scope, controller: new AbortController() };
+    }
   }
   return dictationConsent?.controller.signal;
 }
 
-function dictationAudioProfile(settings: Pick<UiSettings, "gatewayUrl">): string {
-  const id = resolveProfileAppearanceProfileId(settings.gatewayUrl);
-  return id ? `profile:${id}` : "local";
-}
-
-export function dictationAudioEnabled(settings: UiPreferences): boolean {
-  return settings.dictationAudioProfiles?.includes(dictationAudioProfile(settings)) === true;
-}
-
 export function setDictationAudioEnabled(enabled: boolean) {
   const settings = loadSettings();
-  const profile = dictationAudioProfile(settings);
-  const profiles = new Set(settings.dictationAudioProfiles);
-  if (enabled) {
-    profiles.add(profile);
-  } else {
-    profiles.delete(profile);
-    dictationConsent?.controller.abort();
-    dictationConsent = undefined;
+  if (!enabled) {
+    revokeDictationConsent();
   }
-  return patchSettings({ dictationAudioProfiles: [...profiles] });
+  const scope = gatewayOriginScope(settings.gatewayUrl);
+  const changes = pendingDictationAudio.get(scope) ?? new Map<string, boolean>();
+  changes.set(dictationAudioProfile(settings.gatewayUrl), enabled);
+  pendingDictationAudio.set(scope, changes);
+  return persistDictationAudio(settings);
+}
+
+export function persistDictationAudio(settings = loadSettings()) {
+  saveSettings(settings, { writeShortcuts: false });
+  return loadSettings();
 }
 
 export function patchSettings(
@@ -609,6 +634,14 @@ export function saveSettings(
       ],
     ].slice(-MAX_SCOPED_SESSION_ENTRIES),
   );
+  const profiles = new Set(normalizeUniqueTrimmedStringList(source?.parsed.dictationAudioProfiles));
+  for (const [profile, enabled] of pendingDictationAudio.get(scope) ?? []) {
+    if (enabled) {
+      profiles.add(profile);
+    } else {
+      profiles.delete(profile);
+    }
+  }
   const persisted: PersistedUiSettings = {
     gatewayUrl: next.gatewayUrl,
     theme: next.theme,
@@ -633,9 +666,7 @@ export function saveSettings(
     catalogOpenTarget: next.catalogOpenTarget === "terminal" ? "terminal" : undefined,
     realtimeTalkInputDeviceId: normalizeOptionalString(next.realtimeTalkInputDeviceId),
     realtimeTalkVideoDeviceId: normalizeOptionalString(next.realtimeTalkVideoDeviceId),
-    dictationAudioProfiles: next.dictationAudioProfiles?.length
-      ? next.dictationAudioProfiles
-      : undefined,
+    dictationAudioProfiles: profiles.size ? [...profiles] : undefined,
     talkChimeStart: next.talkChimeStart,
     talkChimeEnd: next.talkChimeEnd,
     talkChimeReply: next.talkChimeReply,
@@ -702,6 +733,7 @@ export function saveSettings(
     const selectionKey = currentGatewaySelectionKeyForPage(pageUrl);
     if (available && storage) {
       storage.setItem(scopedKey, serialized);
+      pendingDictationAudio.delete(scope);
       if (options.selectGateway || storage.getItem(selectionKey) == null) {
         storage.setItem(selectionKey, next.gatewayUrl);
       }
