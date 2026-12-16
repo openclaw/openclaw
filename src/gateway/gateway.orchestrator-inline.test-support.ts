@@ -82,6 +82,11 @@ export function testInlineWorkerReply(agent: string, reason: string, mode?: "rev
           delivery: { status: "skipped" },
           replyWait: { status: "unavailable", reason: expect.stringContaining("inline") },
         });
+        if (mode === "locked") {
+          expect(receipt).toMatchObject({
+            replyWait: { reason: expect.stringContaining("if permitted") },
+          });
+        }
       }
       release.resolve();
       await expectProofIdle();

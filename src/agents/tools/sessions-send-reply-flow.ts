@@ -380,7 +380,7 @@ export async function finishSessionsSendReply(params: {
               status: "unavailable",
               reason:
                 params.workerWaitUnavailable === "locked"
-                  ? "The worker received the message. This session's locked model selection prevents a detached reply. Do not resend. Read sessions_history or set timeoutSeconds above zero on future requests to wait inline."
+                  ? "The worker received the message. This session's locked model selection prevents a detached reply. Do not resend. Read sessions_history if permitted. For future requests, set timeoutSeconds above zero to wait inline."
                   : "The worker received the message, but you cannot read its history. Do not resend. For future requests, set timeoutSeconds above zero to wait for a reply inline.",
             },
           }
