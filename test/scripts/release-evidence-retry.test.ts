@@ -59,119 +59,69 @@ afterEach(() => {
 });
 
 describe("release evidence API reads", () => {
+  const sha = "a".repeat(40);
+  const path = ".github/workflows/ci.yml";
+  const pinned = ["api", `repos/openclaw/openclaw/contents/${path}?ref=${sha}`];
+  const workflowBlob = {
+    type: "file",
+    encoding: "base64",
+    path,
+    size: 5,
+    content: "aGVsbG8=",
+    sha: "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0",
+  };
+  function failRead(status: number, headers = "") {
+    transport.read.mockImplementationOnce(() => {
+      const stdout = headers ? `HTTP/2 ${status}\r\n${headers}\r\n\r\n{}` : "";
+      throw Object.assign(new Error(`HTTP ${status}`), { stdout });
+    });
+  }
+
   it.each([
-    [1800000005, 5000],
-    [1799999999, 1000],
-  ])("uses primary reset %i after an earlier transient failure", (reset, delay) => {
-    const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+    ["", 60_000],
+    ["X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000005", 5000],
+    ["X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1799999999", 1000],
+    ["Retry-After: 2\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000007", 7000],
+  ] as const)("recovers the same workflow after 502 then quota refusal (%s)", (headers, delay) => {
     vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
-    const args = [
-      "api",
-      `repos/openclaw/openclaw/contents/.github/workflows/ci.yml?ref=${"a".repeat(40)}`,
-    ];
-    transport.read
-      .mockImplementationOnce(() => {
-        throw new Error("HTTP 502");
-      })
-      .mockImplementationOnce(() => {
-        throw Object.assign(new Error("HTTP 429"), {
-          stdout: `HTTP/2.0 429 Too Many Requests\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: ${reset}\r\n\r\n{}`,
-        });
-      })
-      .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n{}");
-    expect(runReleaseCiGh(args)).toBe("{}");
-    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, delay]);
-    expect(transport.read).toHaveBeenCalledTimes(3);
-  });
-
-  it("keeps the ordinary route through a 502 and opts into headers only after a quota refusal", () => {
     const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
-    const args = [
-      "api",
-      `repos/openclaw/openclaw/contents/.github/workflows/ci.yml?ref=${"a".repeat(40)}`,
-    ];
-    transport.read
-      .mockImplementationOnce(() => {
-        throw new Error("HTTP 502");
-      })
-      .mockImplementationOnce(() => {
-        throw new Error("HTTP 429");
-      })
-      .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n{}");
-    expect(runReleaseCiGh(args)).toBe("{}");
-    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, 60000]);
-    expect(transport.read.mock.calls.map((call) => call[1])).toEqual([
-      args,
-      args,
-      [...args, "--include"],
-    ]);
-  });
-
-  it.each([0, 2000])(
-    "keeps transient retries inside the pinned read deadline with %i ms oversleep",
-    (oversleep) => {
-      let now = 1_800_000_000_000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      const wait = vi
-        .spyOn(Atomics, "wait")
-        .mockImplementation((_buffer, _index, _value, delay) => {
-          now += Number(delay) + oversleep;
-          return "timed-out";
-        });
-      transport.read
-        .mockImplementationOnce(() => {
-          throw Object.assign(new Error("HTTP 429"), {
-            stdout: "HTTP/2.0 429 Too Many Requests\r\nRetry-After: 119\r\n\r\n{}",
-          });
-        })
-        .mockImplementationOnce(() => {
-          throw new Error("HTTP 502");
-        })
-        .mockReturnValueOnce("{}");
-      const args = [
-        "api",
-        `repos/openclaw/openclaw/contents/.github/workflows/ci.yml?ref=${"a".repeat(40)}`,
-      ];
-      expect(() => runReleaseCiGh(args)).toThrow("evidence read budget exhausted");
-      expect(transport.read).toHaveBeenCalledTimes(oversleep ? 1 : 2);
-      expect(wait.mock.calls.map((call) => call[3])).toEqual([119000]);
-      if (!oversleep) {
-        expect(transport.read.mock.calls[1]?.[2].timeout).toBe(1000);
-      }
-    },
-  );
-
-  it("resumes only the pinned workflow GET after quota reset and verifies the blob", () => {
-    const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
-    const sha = "a".repeat(40);
-    const path = ".github/workflows/ci.yml";
-    const response = {
-      type: "file",
-      encoding: "base64",
-      path,
-      size: 5,
-      content: "aGVsbG8=",
-      sha: "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0",
-    };
+    failRead(502);
+    failRead(429, headers);
+    transport.read.mockReturnValueOnce("HTTP/2 200 OK\r\n\r\n" + JSON.stringify(workflowBlob));
     const client = createReleaseEvidenceClient("openclaw/openclaw");
-    vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
-    transport.read
-      .mockImplementationOnce(() => {
-        throw Object.assign(new Error("HTTP 429"), {
-          stdout:
-            "HTTP/2.0 429 Too Many Requests\r\nRetry-After: 2\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000007\r\n\r\n{}",
-        });
-      })
-      .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n" + JSON.stringify(response));
     expect(client.getWorkflowSource(sha, path)).toBe("hello");
-    expect(wait.mock.calls.map((call) => call[3])).toEqual([7000]);
-    const args = ["api", `repos/openclaw/openclaw/contents/${path}?ref=${sha}`];
+    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, delay]);
     expect(transport.read.mock.calls.map((call) => call[1])).toEqual([
-      args,
-      [...args, "--include"],
+      pinned,
+      pinned,
+      [...pinned, "--include"],
     ]);
-    transport.read.mockReturnValueOnce(JSON.stringify({ ...response, sha }));
+  });
+
+  it("rejects a corrupt blob even after quota recovery", () => {
+    vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+    failRead(429, "Retry-After: 1");
+    transport.read.mockReturnValueOnce(
+      "HTTP/2 200 OK\r\n\r\n" + JSON.stringify({ ...workflowBlob, sha }),
+    );
+    const client = createReleaseEvidenceClient("openclaw/openclaw");
     expect(() => client.getWorkflowSource(sha, path)).toThrow("blob mismatch");
+  });
+
+  it.each([0, 2000])("bounds pinned retries with %i ms oversleep", (oversleep) => {
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const wait = vi.spyOn(Atomics, "wait").mockImplementation((_buffer, _index, _value, delay) => {
+      now += Number(delay) + oversleep;
+      return "timed-out";
+    });
+    failRead(429, "Retry-After: 119");
+    failRead(502);
+    expect(() => runReleaseCiGh(pinned)).toThrow("evidence read budget exhausted");
+    expect(transport.read.mock.calls.map((call) => call[2].timeout)).toEqual(
+      oversleep ? [60_000] : [60_000, 1000],
+    );
+    expect(wait).toHaveBeenCalledOnce();
   });
 
   it("reads a complete fresh artifact inventory once per authentication", () => {

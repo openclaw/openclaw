@@ -195,19 +195,18 @@ export function runReleaseCiGh(args, params = {}) {
   for (let attempt = 0; ; attempt += 1) {
     const timeout = Math.min(timeoutMs, read.remainingMs());
     try {
-      return read.body(
-        execGhRead(
-          read.args,
-          {
-            encoding: "utf8",
-            killSignal: "SIGKILL",
-            maxBuffer: 64 * 1024 * 1024,
-            stdio,
-            timeout,
-          },
-          { execFileSyncImpl },
-        ),
+      const output = execGhRead(
+        read.args,
+        {
+          encoding: "utf8",
+          killSignal: "SIGKILL",
+          maxBuffer: 64 * 1024 * 1024,
+          stdio,
+          timeout,
+        },
+        { execFileSyncImpl },
       );
+      return read.body(output);
     } catch (error) {
       const delay = read.quotaDelay(error, attempt) ?? evidenceReadRetryDelay(args, error, attempt);
       read.remainingMs(delay);

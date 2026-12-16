@@ -966,53 +966,39 @@ else {
     ).toBeNull();
   });
 
-  it("retries only the pinned waiver read before scanning children", async () => {
-    const data = await fixture();
-    vi.useFakeTimers();
-    const start = Date.now();
-    const github = vi.fn(data.deps.github).mockRejectedValueOnce(
-      Object.assign(new Error("HTTP 429"), {
-        stdout: "HTTP/2.0 429 Too Many Requests\r\nRetry-After: 7\r\n\r\n{}",
-      }),
-    );
-    const pending = discoverReusableReleaseChild(
-      { ...data.request, policyTargetVersion: "2099.1.1" },
-      { ...data.deps, github },
-    );
-    await vi.runAllTimersAsync();
-    await expect(pending).resolves.toMatchObject({ runId: "101" });
-    const pin = `contents/scripts/lib/release-validation-waivers.json?ref=${data.request.workflowSha}`;
-    expect(github.mock.calls.slice(0, 3)).toEqual([
-      [pin],
-      [pin],
-      [expect.stringContaining("actions/workflows/ci.yml/runs?")],
-    ]);
-    expect(Date.now() - start).toBe(7000);
-  });
-
-  it("refuses a pinned waiver quota reset past the discovery budget before listing children", async () => {
-    const data = await fixture();
-    const github = vi.fn(async () => {
-      throw Object.assign(new Error("HTTP 429 private-response"), {
-        stdout: "HTTP/2.0 429 Too Many Requests\r\nRetry-After: 180\r\n\r\n{}",
-      });
-    });
-    const now = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    try {
-      await expect(
-        discoverReusableReleaseChild(
-          { ...data.request, policyTargetVersion: "2099.1.1" },
-          { ...data.deps, github },
-        ),
-      ).rejects.toThrow(
-        `release-validation-waivers.json?ref=${data.request.workflowSha} quota unavailable; retry at ${new Date(now + 180_000).toISOString()}`,
+  it.each([7, 180])(
+    "honors the pinned waiver retry budget for a %is quota wait",
+    async (seconds) => {
+      const data = await fixture();
+      vi.useFakeTimers();
+      const start = Date.now();
+      const github = vi.fn(data.deps.github).mockRejectedValueOnce(
+        Object.assign(new Error("HTTP 429"), {
+          stdout: `HTTP/2 429\r\nRetry-After: ${seconds}\r\n\r\n{}`,
+        }),
       );
-      expect(github).toHaveBeenCalledOnce();
-    } finally {
-      clock.mockRestore();
-    }
-  });
+      const pin = `contents/scripts/lib/release-validation-waivers.json?ref=${data.request.workflowSha}`;
+      const pending = discoverReusableReleaseChild(
+        { ...data.request, policyTargetVersion: "2099.1.1" },
+        { ...data.deps, github },
+      );
+      if (seconds === 180) {
+        await expect(pending).rejects.toThrow(
+          `${pin} quota unavailable; retry at ${new Date(start + 180_000).toISOString()}`,
+        );
+        expect(github).toHaveBeenCalledOnce();
+        return;
+      }
+      await vi.runAllTimersAsync();
+      await expect(pending).resolves.toMatchObject({ runId: "101" });
+      expect(github.mock.calls.slice(0, 3)).toEqual([
+        [pin],
+        [pin],
+        [expect.stringContaining("actions/workflows/ci.yml/runs?")],
+      ]);
+      expect(Date.now() - start).toBe(7000);
+    },
+  );
 
   it.each([
     ["API rate limit exceeded for private-account", "primary-rate-limit"],

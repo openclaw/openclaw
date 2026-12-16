@@ -130,15 +130,14 @@ function dependencies(repository, deps) {
       for (let attempt = 0; ; attempt += 1) {
         const timeout = Math.min(60_000, remaining(stage));
         try {
-          return deps.github
+          const output = deps.github
             ? JSON.stringify(await deps.github(endpoint))
-            : read.body(
-                await execGhReadAsync(read.args, {
-                  timeout,
-                  maxBuffer: 4 * 1024 * 1024,
-                  env: { ...process.env, OCTOPOOL_FRESH: "1" },
-                }),
-              );
+            : await execGhReadAsync(read.args, {
+                timeout,
+                maxBuffer: 4 * 1024 * 1024,
+                env: { ...process.env, OCTOPOOL_FRESH: "1" },
+              });
+          return read.body(output);
         } catch (error) {
           const serverError = isReleaseGhServerError(error);
           if (smallerPageFallback && serverError) {
