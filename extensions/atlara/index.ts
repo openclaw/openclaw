@@ -12,11 +12,12 @@ export default defineSingleProviderPluginEntry({
     label: "Atlara",
     docsPath: "/providers/atlara",
     manifestAuth: { applyConfig: applyAtlaraConfig },
-    // GET /v1/models lists every model enabled for the workspace, IDs only, including image,
-    // audio and embedding models. An ID the manifest does not publish stays out of default
-    // pickers until the catalog describes it; typed and configured refs still run.
+    // GET /v1/models lists every model enabled for the workspace. Each row declares its
+    // `model_type` (chat, embedding, image or transcription), and chat rows carry
+    // `context_length` and `architecture.input_modalities`, so the shared live-model
+    // normalization keeps non-chat rows out of chat pickers without a provider hint.
     catalog: {
-      liveModelDiscovery: { unknownModelChatEvidence: "unlikely" },
+      liveModelDiscovery: true,
       discoveryMode: "strict",
     },
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),

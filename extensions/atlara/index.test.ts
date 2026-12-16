@@ -173,11 +173,43 @@ it("routes a streaming tool call to the Atlara endpoint with bearer auth and par
   }
 });
 
-it("lists the workspace's models and keeps uncatalogued IDs out of default pickers", async () => {
-  // GET https://api.atlara.ai/v1/models carries IDs only and mixes in image and embedding models.
-  const listed = ["GLM-5.3", "sdxl-turbo", "openai/text-embedding-3-small", "some-new-model"];
+it("lists the workspace's typed models and keeps non-chat rows out of chat", async () => {
+  // GET https://api.atlara.ai/v1/models types every row with model_type and gives chat rows
+  // their context window and input modalities.
+  const chat = (id: string, contextLength: number, input: string[]) => ({
+    id,
+    object: "model",
+    owned_by: "atlara",
+    type: "model",
+    model_type: "chat",
+    capabilities: ["chat", "tool_use"],
+    context_length: contextLength,
+    context_window: contextLength,
+    architecture: { input_modalities: input, output_modalities: ["text"] },
+    supported_parameters: ["max_tokens", "tools", "tool_choice"],
+  });
+  const rows = [
+    chat("GLM-5.3", 1_000_000, ["text"]),
+    chat("some-new-model", 262_144, ["text", "image"]),
+    {
+      id: "openai/gpt-image-2",
+      object: "model",
+      type: "model",
+      model_type: "image",
+      capabilities: ["image_generation"],
+      architecture: { input_modalities: ["text", "image"], output_modalities: ["image"] },
+    },
+    {
+      id: "openai/text-embedding-3-small",
+      object: "model",
+      type: "model",
+      model_type: "embedding",
+      capabilities: ["embedding"],
+    },
+    { id: "whisper-1", object: "model", type: "model", model_type: "transcription" },
+  ];
   const guardedFetch = vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockResolvedValue({
-    response: Response.json({ data: listed.map((id) => ({ id, object: "model" })) }),
+    response: Response.json({ object: "list", data: rows }),
     finalUrl: "https://api.atlara.ai/v1/models",
     release: vi.fn(async () => undefined),
   });
@@ -190,9 +222,12 @@ it("lists the workspace's models and keeps uncatalogued IDs out of default picke
       contextWindow: 1_000_000,
       cost: { input: 0.624, output: 2.6 },
     });
-    expect(byId.get("GLM-5.3")?.inference?.chatEvidence).toBeUndefined();
-    for (const id of ["sdxl-turbo", "openai/text-embedding-3-small", "some-new-model"]) {
-      expect(byId.get(id)?.inference).toMatchObject({ chatEvidence: "unlikely" });
+    expect(byId.get("GLM-5.3")?.inference?.chat ?? true).toBe(true);
+    expect(byId.get("some-new-model")).toMatchObject({ contextWindow: 262_144 });
+    expect(byId.get("some-new-model")?.input).toContain("image");
+    expect(byId.get("some-new-model")?.inference?.chatEvidence).toBeUndefined();
+    for (const id of ["openai/gpt-image-2", "openai/text-embedding-3-small", "whisper-1"]) {
+      expect(byId.get(id)?.inference?.chat ?? false).toBe(false);
     }
   } finally {
     guardedFetch.mockRestore();
