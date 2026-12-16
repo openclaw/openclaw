@@ -61,15 +61,19 @@ import {
   resolveGatewayAgentAbortStopReason,
   resolveResolvedAgentTimeoutStopReason,
 } from "./agent-run-dispatch-outcome.js";
+import type { AppendReviewedMedia } from "./agent-run-final-media.js";
 import type { AgentTurnContext, AgentTurnIo } from "./types.js";
 
 type AgentRunMediaCustody = Pick<
   ReturnType<typeof createAssistantCommentaryMediaCustody>,
   "run" | "prepareAssistantTranscriptMessage"
 > & {
-  finalize: NonNullable<
-    Parameters<typeof agentCommandFromGatewayIngress>[0]["beforeTerminalDelivery"]
-  >;
+  finalize: (
+    reply: Parameters<
+      NonNullable<Parameters<typeof agentCommandFromGatewayIngress>[0]["beforeTerminalDelivery"]>
+    >[0],
+    appendReview?: AppendReviewedMedia,
+  ) => Promise<boolean | undefined>;
 };
 
 export function dispatchAgentRunFromGateway(params: {
@@ -288,6 +292,10 @@ export function dispatchAgentRunFromGateway(params: {
       }
     },
   };
+  let mediaVisible = false;
+  let finalizeReviewMedia:
+    | ((append: AppendReviewedMedia) => Promise<boolean | undefined>)
+    | undefined;
   const activateAgent = (media?: AgentRunMediaCustody) => {
     assertCurrent();
     const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
@@ -303,7 +311,13 @@ export function dispatchAgentRunFromGateway(params: {
         },
         beforeTerminalDelivery: async (reply, producerError) => {
           try {
-            await media?.finalize(reply);
+            if (media && reply) {
+              if (registeredRunEntry?.adapter.workerContinuation) {
+                finalizeReviewMedia = (append) => media.finalize(reply, append);
+              } else {
+                mediaVisible = (await media.finalize(reply)) === true;
+              }
+            }
           } finally {
             await terminalProducer.complete(producerError);
           }
@@ -445,33 +459,48 @@ export function dispatchAgentRunFromGateway(params: {
         review &&
         responseStatus === "ok" &&
         !result?.meta?.yielded &&
-        replyText &&
+        (replyText || finalizeReviewMedia) &&
         !sourceDelivered &&
         !hasPendingWorkerReply(registeredRunInstance)
       ) {
         const { appendAssistantMessageToSessionTranscript } =
           await import("../../config/sessions/transcript.js");
         const { agentId, sessionKey, storePath } = getRpcSourceIdentity(registeredRunEntry);
-        const appended = await appendAssistantMessageToSessionTranscript({
-          agentId,
-          sessionKey,
-          storePath,
-          expectedSessionId: review.coordinatorSessionId,
-          expectedLifecycleRevision: review.coordinatorLifecycleRevision ?? null,
-          text: replyText,
-          runId: params.runId,
-          idempotencyKey: `worker-review:${params.runId}`,
-          assertCurrent: () => {
-            assertCurrent();
-            review.assertCurrent();
-          },
-        });
-        if (!appended.ok) {
-          throw new Error(`Could not save the reviewed answer: ${appended.reason}`);
+        let published = false;
+        const append = async (
+          displayContent?: Array<Record<string, unknown>>,
+          assertMediaCurrent?: () => void,
+        ) => {
+          const appended = await appendAssistantMessageToSessionTranscript({
+            agentId,
+            sessionKey,
+            storePath,
+            expectedSessionId: review.coordinatorSessionId,
+            expectedLifecycleRevision: review.coordinatorLifecycleRevision ?? null,
+            text: replyText,
+            displayContent,
+            runId: params.runId,
+            idempotencyKey: `worker-review:${params.runId}`,
+            assertCurrent: () => {
+              assertCurrent();
+              review.assertCurrent();
+              assertMediaCurrent?.();
+            },
+          });
+          if (!appended.ok) {
+            throw new Error(`Could not save the reviewed answer: ${appended.reason}`);
+          }
+          published = true;
+          return appended.messageId;
+        };
+        await finalizeReviewMedia?.(append);
+        if (replyText && !published) {
+          await append();
         }
       }
       await settleFollowup({
         ...terminalOutcome,
+        ...(mediaVisible ? { workerReplyVisible: true as const } : {}),
         endedAt: terminalOutcome.endedAt ?? Date.now(),
         yielded: result?.meta?.yielded === true,
         terminalReply,

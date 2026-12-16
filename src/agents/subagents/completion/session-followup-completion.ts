@@ -233,7 +233,8 @@ export class SessionFollowupCompletion<
     }
     this.workerVisible ||=
       this.terminal.terminalReply?.disposition === "visible" ||
-      this.terminal.sourceReplyDelivered === true;
+      this.terminal.sourceReplyDelivered === true ||
+      this.terminal.workerReplyVisible === true;
     if (this.terminal.status !== "ok") {
       this.failure ??= this.terminal;
     }
@@ -394,7 +395,9 @@ export class SessionFollowupCompletion<
     }
     if (reply.status === "ok" && reply.yielded) {
       const worker = "workerRequester" in this.request && this.request.workerRequester;
-      this.workerVisible ||= Boolean(worker && reply.sourceReplyDelivered);
+      this.workerVisible ||= Boolean(
+        worker && (reply.sourceReplyDelivered || reply.workerReplyVisible),
+      );
       const mode = worker ? "all" : this.cohorts.size ? "reserve" : "first";
       if (this.command) {
         this.command.resume(runId, mode);

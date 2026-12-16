@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
@@ -9,6 +13,7 @@ import {
   enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
+  gatewayContext,
   observeProofSteeringAdmission,
   registerProofModelScript,
   waitForProofRun,
@@ -148,6 +153,101 @@ it.each([
     ).toHaveLength(when === "after" ? 1 : 0);
   },
   60_000,
+);
+
+it.each(["", "Approved chart."])(
+  "publishes the reviewed image once with caption %j and recognizes a media-only worker reply",
+  async (caption) => {
+    const id = caption ? "caption" : "image";
+    const marker = `PROVENANCE_SOURCE_worker_media_${id}`;
+    const coordinator = `agent:research:dashboard:worker-media-${id}`;
+    const image = async (agent: string) => {
+      const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), agent);
+      await mkdir(dir, { recursive: true });
+      const file = path.join(dir, `${agent}-${id}.png`);
+      await writeFile(
+        file,
+        createSolidPngBuffer(1, 1, { r: agent === "main" ? 0 : 255, g: 64, b: 128 }),
+      );
+      return file;
+    };
+    const draft = await image("main");
+    const reviewed = await image("research");
+    const release = Promise.withResolvers<void>();
+    let worker: string | undefined;
+    let sent = false;
+    const notices: string[] = [];
+    registerProofModelScript(marker, async ({ prompt, modelInput, tools, result }) => {
+      if (!tools.length) {
+        return { text: "Chart" };
+      }
+      if (prompt.includes(`${marker}_DRAW`)) {
+        await release.promise;
+        return { text: `MEDIA:${draft}` };
+      }
+      if (modelInput.includes("Read the conversation with sessions_history")) {
+        notices.push(modelInput);
+        return { text: `${caption ? caption + "\n" : ""}MEDIA:${reviewed}` };
+      }
+      if (!worker && typeof result?.sessionKey === "string") {
+        worker = result.sessionKey;
+      }
+      if (!worker) {
+        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
+      }
+      if (!sent) {
+        sent = true;
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: worker,
+              message: `${marker}_DRAW`,
+              mode: "followup",
+              timeoutSeconds: 0,
+            },
+          },
+        };
+      }
+      return {
+        tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the chart." } },
+      };
+    });
+    try {
+      const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: coordinator,
+        message: `${marker}_START`,
+        idempotencyKey: randomUUID(),
+      });
+      expect(await waitForProofRun(runId)).toMatchObject({ status: "ok" });
+    } finally {
+      release.resolve();
+    }
+    await expectProofIdle();
+    assert(worker);
+    const visible = async (sessionKey: string) =>
+      (
+        await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+          sessionKey,
+          limit: 40,
+        })
+      ).messages
+        .filter(isRecord)
+        .filter((m) => m.role === "assistant" && m.display !== false)
+        .map((m) => JSON.stringify(m.content));
+    const charts = (messages: string[]) =>
+      messages.filter((text) => text.includes("/api/chat/media/outgoing/"));
+    expect.soft(charts(await visible(worker))).toHaveLength(1);
+    expect.soft(notices).toEqual([expect.stringContaining("Worker turn finished. Session:")]);
+    expect(notices.join("")).not.toContain(draft);
+    const owner = await visible(coordinator);
+    const answers = charts(owner);
+    expect.soft(answers).toHaveLength(1);
+    if (caption) {
+      expect.soft(owner.filter((text) => text.includes(caption))).toEqual(answers);
+    }
+    expect(owner.join("")).not.toContain("MEDIA:");
+  },
 );
 
 it("continues a delegated worker conversation after the owner turn finishes", async () => {
