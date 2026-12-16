@@ -42,6 +42,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    "extensions/google/model-profiles/gemini-3-8-flash.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
+  [
     "GOOGLE_GEMINI_4_ARGON",
     "extensions/google/model-profiles/gemini-4-argon.yml",
     { provider: "google", defaultThinkingLevels: ["medium"] },
@@ -184,6 +189,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/minimax/model-profiles/m3.yml",
     { provider: "minimax", defaultThinkingLevels: ["adaptive"] },
   ],
+  [
+    "KIMI_K3",
+    "extensions/kimi-coding/model-profiles/k3.yml",
+    { provider: "kimi", model: "k3", scope: "catalog" },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "DEEPINFRA_ANTHROPIC",
@@ -222,6 +232,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/deepseek/model-profiles/v4-pro.yml",
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
   ],
+  [
+    "DEEPSEEK_FLASH",
+    "extensions/deepseek/model-profiles/flash.yml",
+    { provider: "deepseek", model: "deepseek-flash", scope: "catalog" },
+  ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -231,6 +246,17 @@ const profileSources = /** @type {const} */ ([
     "VLLM_NEMOTRON_3_SUPER",
     "extensions/vllm/model-profiles/nemotron-3-super.yml",
     { provider: "vllm", defaultThinkingLevels: ["off", "low"] },
+  ],
+  [
+    "VLLM_REALTIME_CONVERSATION",
+    "extensions/vllm/model-profiles/realtime-conversation.yml",
+    {
+      provider: "vllm-omni-duplex",
+      task: "realtime",
+      classId: "openclaw:vllm-omni-duplex-conversation",
+      mode: "conversation",
+      audio: "pcm16-mono",
+    },
   ],
   [
     "XAI_REALTIME_CONVERSATION",
@@ -360,6 +386,29 @@ function projectAudioDefaults(association, behavior) {
     return { section: "synthesis", defaults: { ...defaults, speed } };
   }
   if (association.task === "realtime" && association.mode === "conversation") {
+    if (association.audio !== undefined) {
+      if (
+        association.audio !== "pcm16-mono" ||
+        association.inputTranscriptionModel !== undefined ||
+        association.interruptResponse !== undefined
+      ) {
+        throw new Error(`Unsupported realtime audio association for ${association.provider}`);
+      }
+      const { inputAudio, outputAudio } = behavior?.realtime ?? {};
+      for (const audio of [inputAudio, outputAudio]) {
+        if (
+          !audio ||
+          audio.encoding !== "pcm16" ||
+          audio.channels !== 1 ||
+          !Number.isInteger(audio.sampleRateHz) ||
+          audio.sampleRateHz < 8000 ||
+          audio.sampleRateHz > 48000
+        ) {
+          throw new Error(`Unsupported realtime audio defaults for ${association.provider}`);
+        }
+      }
+      return { section: "realtime", mode: association.mode, defaults: { inputAudio, outputAudio } };
+    }
     const { voice, inputTranscriptionModel, turnDetection } = behavior?.realtime ?? {};
     if (
       association.inputTranscriptionModel &&
@@ -510,7 +559,10 @@ function audioDefaults(resolved, association) {
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
     const path = `/behavior/${section}/${field}`;
-    return field !== "inputAudio" && field !== "prompt" && typeof value === "object"
+    return field !== "inputAudio" &&
+      field !== "outputAudio" &&
+      field !== "prompt" &&
+      typeof value === "object"
       ? Object.keys(value).map((key) => `${path}/${key}`)
       : [path];
   });
