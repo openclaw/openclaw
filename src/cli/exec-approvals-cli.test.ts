@@ -653,6 +653,11 @@ describe("exec approvals CLI", () => {
       expectedError: "Invalid exec approvals JSON (defaults: contains unsupported fields).",
     },
     {
+      label: "unknown socket field",
+      payload: { socket: { unsupported: "ignored" } },
+      expectedError: "Invalid exec approvals JSON (socket: contains unsupported fields).",
+    },
+    {
       label: "misspelled top-level field",
       payload: { defauts: { security: "deny" } },
       expectedError: "Invalid exec approvals JSON (document: contains unsupported fields).",
@@ -700,38 +705,20 @@ describe("exec approvals CLI", () => {
     },
   );
 
-  it("preserves supported authored normalizations and unchanged existing metadata in approvals set", async () => {
-    const retainedGrant = { ...createMcpToolGrant("read_page"), note: "team-approved" };
-    localSnapshot.file = {
-      version: 1,
-      agents: {
-        main: {
-          note: "agent-note",
-          allowlist: [
-            { id: "rule-1", pattern: "/usr/bin/echo", note: "echo" },
-            { id: "rule-1", pattern: "/usr/bin/rg", note: "search" },
-          ],
-          mcpTools: [retainedGrant, createMcpToolGrant("publish_page")],
-        } as unknown as NonNullable<execApprovals.ExecApprovalsFile["agents"]>["main"],
-      },
-    };
+  it("normalizes authored rules while keeping metadata on rules with duplicate IDs", async () => {
+    const first = { id: "rule-1", pattern: "/usr/bin/echo", note: "echo" };
+    const second = { id: "rule-1", pattern: "/usr/bin/rg", note: "search" };
+    localSnapshot.file = { version: 1, agents: { main: { allowlist: [first, second] } } };
     const filePath = policyFile({
       defaults: { security: " allowlist ", ask: " on-miss " },
       agents: {
         main: {
-          note: "agent-note",
           allowlist: [
             "/usr/bin/uname",
             { id: "", pattern: "/usr/bin/true" },
-            { id: "rule-1", pattern: "/usr/bin/echo", note: "echo" },
-            {
-              id: "rule-1",
-              pattern: "/usr/bin/rg",
-              commandText: "rg foo",
-              note: "search",
-            },
+            first,
+            { ...second, commandText: "rg foo" },
           ],
-          mcpTools: [retainedGrant],
         },
       },
     });
@@ -739,40 +726,25 @@ describe("exec approvals CLI", () => {
     await runApprovalsCommand(["approvals", "set", "--file", filePath, "--json"]);
 
     expect(localSnapshot.file.defaults).toEqual({ security: "allowlist", ask: "on-miss" });
-    expect(localSnapshot.file.agents?.main).toMatchObject({ note: "agent-note" });
     expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
-      expect.objectContaining({ pattern: "/usr/bin/uname" }),
-      expect.objectContaining({ pattern: "/usr/bin/true", id: expect.stringMatching(/\S+/) }),
-      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/echo", note: "echo" }),
-      expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/rg", note: "search" }),
+      { pattern: "/usr/bin/uname", id: expect.stringMatching(/\S+/) },
+      { pattern: "/usr/bin/true", id: expect.stringMatching(/\S+/) },
+      first,
+      second,
     ]);
-    expect(localSnapshot.file.agents?.main?.allowlist?.[3]).not.toHaveProperty("commandText");
-    expect(localSnapshot.file.agents?.main?.mcpTools).toEqual([retainedGrant]);
   });
 
-  it("restores a previously exported policy with agent, rule, and MCP grant metadata after removal", async () => {
-    const restoredGrant = { ...createMcpToolGrant("read_page"), note: "grant-note" };
-    localSnapshot.file = { version: 1, agents: {} };
-    const filePath = policyFile({
-      version: 1,
-      agents: {
-        main: {
-          note: "agent-note",
-          allowlist: [{ id: "rule-1", pattern: "/usr/bin/echo", note: "echo" }],
-          mcpTools: [restoredGrant],
-        },
-      },
-    });
+  it("restores exported metadata even when its name resembles a known field", async () => {
+    const main = {
+      note: "agent-note",
+      allowlist: [{ id: "rule-1", pattern: "/usr/bin/echo", note: "echo", lastUsedBy: "ops" }],
+      mcpTools: [{ ...createMcpToolGrant("read_page"), note: "grant-note", addedBy: "ops" }],
+    };
+    const filePath = policyFile({ version: 1, agents: { main } });
 
     await runApprovalsCommand(["approvals", "set", "--file", filePath, "--json"]);
 
-    expect(localSnapshot.file.agents?.main).toMatchObject({
-      note: "agent-note",
-      allowlist: [
-        expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/echo", note: "echo" }),
-      ],
-      mcpTools: [restoredGrant],
-    });
+    expect(localSnapshot.file.agents?.main).toMatchObject(main);
   });
 
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {

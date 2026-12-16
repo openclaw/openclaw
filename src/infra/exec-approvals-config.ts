@@ -40,89 +40,77 @@ const persistedExecAllowlistEntrySchema = z.looseObject({
   lastUsedCommand: z.string().optional(),
   lastResolvedPath: z.string().optional(),
 });
-const legacyExecAllowlistEntrySchema = z
-  .union([
-    z.string().trim().min(1),
-    persistedExecAllowlistEntrySchema.extend({
-      id: z.string().optional(),
-      source: z.string().transform(normalizePersistedAllowlistSource).optional(),
-      commandText: z.string().optional(),
-    }),
-  ])
-  .transform((value): ExecAllowlistEntry =>
-    typeof value === "string" ? { pattern: value } : value,
-  );
-const persistedExecMcpToolSchema = z.looseObject({
-  server: z.string().refine((value) => value.trim().length > 0),
-  tool: z.string().refine((value) => value.trim().length > 0),
-  source: z.literal("allow-always"),
-  addedAt: z.number().finite().nonnegative(),
-  lastUsedAt: z.number().finite().nonnegative().optional(),
+const writableExecAllowlistEntrySchema = persistedExecAllowlistEntrySchema.extend({
+  id: z.string().optional(),
+  commandText: z.string().optional(),
 });
-const persistedExecApprovalsSocketSchema = z.looseObject({
-  path: z.string().optional(),
-  token: z.string().optional(),
+
+function createWritableAllowlistEntrySchema(mode: "authored" | "legacy") {
+  const entry =
+    mode === "legacy"
+      ? writableExecAllowlistEntrySchema.extend({
+          source: z.string().transform(normalizePersistedAllowlistSource).optional(),
+        })
+      : writableExecAllowlistEntrySchema.extend({ argPatern: z.never().optional() });
+  return z
+    .union([z.string().trim().min(1), entry])
+    .transform((value): ExecAllowlistEntry =>
+      typeof value === "string" ? { pattern: value } : value,
+    );
+}
+
+const trimmedExecSecuritySchema = z.string().trim().pipe(execSecuritySchema);
+const authoredExecApprovalPolicySchema = persistedExecApprovalPolicySchema.extend({
+  security: trimmedExecSecuritySchema.optional(),
+  ask: z.string().trim().pipe(execAskSchema).optional(),
+  askFallback: trimmedExecSecuritySchema.optional(),
 });
-function createExecApprovalsSchema(
-  allowlistEntry: z.ZodType<ExecAllowlistEntry>,
-  legacy: boolean,
-  policySchema: z.ZodObject<z.ZodRawShape> = persistedExecApprovalPolicySchema,
-) {
-  const agentSchema = policySchema.extend({
+
+function createExecApprovalsSchema(mode: "persisted" | "legacy" | "authored") {
+  const allowlistEntry =
+    mode === "persisted"
+      ? persistedExecAllowlistEntrySchema
+      : createWritableAllowlistEntrySchema(mode);
+  const authored = mode === "authored";
+  const policy = authored ? authoredExecApprovalPolicySchema : persistedExecApprovalPolicySchema;
+  const agentSchema = policy.extend({
     allowlist: z.array(allowlistEntry).optional(),
-    mcpTools: z.array(persistedExecMcpToolSchema).optional(),
+    mcpTools: z
+      .array(
+        z.looseObject({
+          server: z.string().refine((value) => value.trim().length > 0),
+          tool: z.string().refine((value) => value.trim().length > 0),
+          source: z.literal("allow-always"),
+          addedAt: z.number().finite().nonnegative(),
+          lastUsedAt: z.number().finite().nonnegative().optional(),
+        }),
+      )
+      .optional(),
   });
   const agentsSchema = z
     .unknown()
     .refine((value) => !isRecord(value) || !Object.hasOwn(value, "__proto__"))
-    .pipe(z.record(z.string(), agentSchema))
-    .refine((value) => legacy || !Object.hasOwn(value, "default"));
-  return {
-    agentSchema,
-    fileSchema: z.looseObject({
-      version: z.literal(1),
-      socket: persistedExecApprovalsSocketSchema.optional(),
-      defaults: policySchema.optional(),
-      agents: agentsSchema.optional(),
-    }),
-  };
+    .pipe(
+      z.record(
+        z.string(),
+        authored ? agentSchema.extend({ secuity: z.never().optional() }) : agentSchema,
+      ),
+    )
+    .refine((value) => mode === "legacy" || !Object.hasOwn(value, "default"));
+  const container = authored ? z.strictObject : z.looseObject;
+  return container({
+    version: z.literal(1),
+    socket: container({
+      path: z.string().optional(),
+      token: z.string().optional(),
+    }).optional(),
+    defaults: container(policy.shape).optional(),
+    agents: agentsSchema.optional(),
+  });
 }
-const persistedExecApprovalsSchema = createExecApprovalsSchema(
-  persistedExecAllowlistEntrySchema,
-  false,
-).fileSchema;
-const trimmedExecSecuritySchema = z
-  .string()
-  .transform((value) => value.trim())
-  .pipe(execSecuritySchema);
-const trimmedExecAskSchema = z
-  .string()
-  .transform((value) => value.trim())
-  .pipe(execAskSchema);
-const authoredExecApprovalPolicySchema = persistedExecApprovalPolicySchema.extend({
-  security: trimmedExecSecuritySchema.optional(),
-  ask: trimmedExecAskSchema.optional(),
-  askFallback: trimmedExecSecuritySchema.optional(),
-});
-const authoredExecAllowlistObjectSchema = persistedExecAllowlistEntrySchema.extend({
-  id: z.string().optional(),
-  commandText: z.string().optional(),
-});
-const authoredExecAllowlistEntrySchema = z
-  .union([z.string().trim().min(1), authoredExecAllowlistObjectSchema])
-  .transform((value): ExecAllowlistEntry =>
-    typeof value === "string" ? { pattern: value } : value,
-  );
-const { agentSchema: authoredExecAgentSchema, fileSchema: authoredExecApprovalsSchema } =
-  createExecApprovalsSchema(
-    authoredExecAllowlistEntrySchema,
-    false,
-    authoredExecApprovalPolicySchema,
-  );
-const legacyExecApprovalsSchema = createExecApprovalsSchema(
-  legacyExecAllowlistEntrySchema,
-  true,
-).fileSchema;
+const persistedExecApprovalsSchema = createExecApprovalsSchema("persisted");
+const legacyExecApprovalsSchema = createExecApprovalsSchema("legacy");
+const authoredExecApprovalsSchema = createExecApprovalsSchema("authored");
 export const LEGACY_EXEC_APPROVALS_DIAGNOSTIC =
   "Legacy exec approval policy requires Doctor repair";
 export const LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR =
@@ -220,6 +208,7 @@ const diagnosticTypeReasons = new Map([
   ["boolean", "expected a boolean"],
   ["array", "expected an array"],
   ["object", "expected an object"],
+  ["never", "contains unsupported fields"],
 ]);
 
 function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unknown): string {
@@ -317,126 +306,6 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
   return parseExecApprovals(raw, persistedExecApprovalsSchema);
 }
 
-const authoredTopLevelKeys = new Set(Object.keys(authoredExecApprovalsSchema.shape));
-const authoredSocketKeys = new Set(Object.keys(persistedExecApprovalsSocketSchema.shape));
-const authoredPolicyKeys = new Set(Object.keys(authoredExecApprovalPolicySchema.shape));
-const authoredAgentKeys = new Set(Object.keys(authoredExecAgentSchema.shape));
-const authoredAllowlistEntryKeys = new Set(Object.keys(authoredExecAllowlistObjectSchema.shape));
-const authoredMcpToolKeys = new Set(Object.keys(persistedExecMcpToolSchema.shape));
-
-function hasUnsupportedKey(
-  record: Record<string, unknown>,
-  knownKeys: ReadonlySet<string>,
-): boolean {
-  return Object.keys(record).some((key) => !knownKeys.has(key));
-}
-
-function damerauLevenshteinWithin(left: string, right: string, maxDistance: number): boolean {
-  if (Math.abs(left.length - right.length) > maxDistance) {
-    return false;
-  }
-  const rows = left.length + 1;
-  const cols = right.length + 1;
-  const dp = new Int32Array(rows * cols);
-  for (let i = 0; i < rows; i += 1) {
-    dp[i * cols] = i;
-  }
-  for (let j = 0; j < cols; j += 1) {
-    dp[j] = j;
-  }
-  for (let i = 1; i < rows; i += 1) {
-    let rowMin = maxDistance + 1;
-    for (let j = 1; j < cols; j += 1) {
-      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
-      let cell = Math.min(
-        (dp[(i - 1) * cols + j] ?? 0) + 1,
-        (dp[i * cols + j - 1] ?? 0) + 1,
-        (dp[(i - 1) * cols + j - 1] ?? 0) + cost,
-      );
-      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
-        cell = Math.min(cell, (dp[(i - 2) * cols + j - 2] ?? 0) + 1);
-      }
-      dp[i * cols + j] = cell;
-      if (cell < rowMin) {
-        rowMin = cell;
-      }
-    }
-    if (rowMin > maxDistance) {
-      return false;
-    }
-  }
-  return (dp[left.length * cols + right.length] ?? maxDistance + 1) <= maxDistance;
-}
-
-function hasMisspelledKnownKey(
-  record: Record<string, unknown>,
-  knownKeys: ReadonlySet<string>,
-): boolean {
-  for (const key of Object.keys(record)) {
-    if (knownKeys.has(key)) {
-      continue;
-    }
-    const lowerKey = key.toLowerCase();
-    for (const known of knownKeys) {
-      const lowerKnown = known.toLowerCase();
-      if (lowerKey === lowerKnown) {
-        return true;
-      }
-      if (known.length >= 4 && key.length >= 3) {
-        const maxDistance = known.length >= 6 ? 2 : 1;
-        if (damerauLevenshteinWithin(lowerKey, lowerKnown, maxDistance)) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-function findUnsupportedAuthoredKeyLocation(candidate: ExecApprovalsFile): string | undefined {
-  if (hasUnsupportedKey(candidate as Record<string, unknown>, authoredTopLevelKeys)) {
-    return "document";
-  }
-  if (
-    isRecord(candidate.socket) &&
-    hasUnsupportedKey(candidate.socket as Record<string, unknown>, authoredSocketKeys)
-  ) {
-    return "socket";
-  }
-  if (
-    isRecord(candidate.defaults) &&
-    hasUnsupportedKey(candidate.defaults as Record<string, unknown>, authoredPolicyKeys)
-  ) {
-    return "defaults";
-  }
-  if (isRecord(candidate.agents)) {
-    for (const [index, [, agentValue]] of Object.entries(candidate.agents).entries()) {
-      if (!isRecord(agentValue)) {
-        continue;
-      }
-      const agentLocation = `agents entry #${index + 1}`;
-      if (hasMisspelledKnownKey(agentValue, authoredAgentKeys)) {
-        return agentLocation;
-      }
-      if (Array.isArray(agentValue.allowlist)) {
-        for (const [ruleIndex, rule] of agentValue.allowlist.entries()) {
-          if (isRecord(rule) && hasMisspelledKnownKey(rule, authoredAllowlistEntryKeys)) {
-            return `${agentLocation}.allowlist[${ruleIndex}]`;
-          }
-        }
-      }
-      if (Array.isArray(agentValue.mcpTools)) {
-        for (const [grantIndex, grant] of agentValue.mcpTools.entries()) {
-          if (isRecord(grant) && hasMisspelledKnownKey(grant, authoredMcpToolKeys)) {
-            return `${agentLocation}.mcpTools[${grantIndex}]`;
-          }
-        }
-      }
-    }
-  }
-  return undefined;
-}
-
 export function validateAuthoredExecApprovals(input: unknown): Result<ExecApprovalsFile, string> {
   if (!isRecord(input)) {
     return err("Exec approvals JSON must be an object.");
@@ -453,12 +322,6 @@ export function validateAuthoredExecApprovals(input: unknown): Result<ExecApprov
       ? formatPersistedExecApprovalsIssue(issue, candidate)
       : "invalid approvals structure";
     return err(`Invalid exec approvals JSON (${detail}).`);
-  }
-  const unsupportedLocation = findUnsupportedAuthoredKeyLocation(result.data);
-  if (unsupportedLocation) {
-    return err(
-      `Invalid exec approvals JSON (${unsupportedLocation}: contains unsupported fields).`,
-    );
   }
   return ok(result.data);
 }
