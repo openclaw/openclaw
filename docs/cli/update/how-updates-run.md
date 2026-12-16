@@ -1639,8 +1639,8 @@ source checkout (the first update to releases) gets a definition that starts the
 without starting or restarting the Gateway, so its next start selects the release too. Only if that
 write fails does the update record an owed `service-definition` step. The trial ends once the
 Gateway on the new release is ready. If an update is killed while it prepares a release, its
-`.staging-*` directory stays under `releases/`. Once a later update has succeeded, the first
-Gateway start after 24 hours removes it.
+`.staging-*` directory stays under `releases/`. On an install that already runs from a release, the
+first Gateway start after 24 hours removes it.
 
 The launcher knows only its own state directory. A Gateway run for another profile started
 through the same `openclaw` on PATH (`openclaw --profile work gateway`) also counts as a start of
