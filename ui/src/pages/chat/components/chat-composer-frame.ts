@@ -17,6 +17,7 @@ import {
   parseSlashCommand,
 } from "../../../lib/chat/commands.ts";
 import { updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
 import * as composerInput from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { resolveSessionModelRuntimeEntry } from "../../../lib/model-runtime-choice.ts";
@@ -146,9 +147,15 @@ export function createChatComposerContext(
     !isCommandOnlyInput(liveAudio === undefined ? visibleDraft : voice.dictation.transcript) &&
     (session?.placement?.state ?? "local") === "local" &&
     !isSendOnlyParticipant(session) &&
-    session?.thinkingLevel !== "persistent" &&
     recordingRoute?.available === true &&
-    recordingRoute.dictationAudio === true,
+    recordingRoute.dictationAudio === true &&
+    resolveChatThinkingSelectState({
+      session: props.composerControls?.model.thinkingSession ?? session,
+      defaults: props.composerControls?.model.thinkingDefaults,
+      catalog: props.modelCatalog,
+      sessionKey: props.sessionKey,
+      sessionsResult: props.sessions,
+    }).selection.value !== "persistent",
   );
   const supportsRecording = liveAudio === undefined && includesAudio;
   state.composerInputRef ??= (element?: Element) => {

@@ -539,7 +539,6 @@ export async function prepareModelsListResult({
           runtimeId === OPENCLAW_AGENT_RUNTIME_ID &&
           // Embedded requests install a before-request guard, so the Responses client
           // uses managed HTTP even when the preferred transport is WebSocket.
-          preparedEntry.thinkingDefault !== "persistent" &&
           supportsDictationAudio(entry) &&
           (!route || (route.api === entry.api && route.baseUrl === entry.baseUrl))
             ? { dictationAudio: true as const }

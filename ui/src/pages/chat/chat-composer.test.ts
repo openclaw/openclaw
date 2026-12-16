@@ -512,7 +512,11 @@ it.each(["insert", "dismiss"])(
   },
 );
 
-async function mountRecordedDictation(draft: string, fresh = false) {
+async function mountRecordedDictation(
+  draft: string,
+  fresh = false,
+  reasoning?: { thinkingDefault: string; thinkingLevel?: string },
+) {
   const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
   mockMicrophone().mockResolvedValue(audioFixture().stream);
   vi.stubGlobal("AudioContext", MockDictationAudioContext);
@@ -524,6 +528,7 @@ async function mountRecordedDictation(draft: string, fresh = false) {
       selectedSession: {
         key: "main",
         sessionId: fresh ? undefined : "established",
+        thinkingLevel: reasoning?.thinkingLevel,
         kind: "direct",
         updatedAt: 1,
         modelProvider: "voice",
@@ -536,6 +541,7 @@ async function mountRecordedDictation(draft: string, fresh = false) {
           name: "Example",
           available: true,
           dictationAudio: true,
+          thinkingDefault: reasoning?.thinkingDefault,
         },
       ],
     },
@@ -558,13 +564,20 @@ async function mountRecordedDictation(draft: string, fresh = false) {
 it.each([
   { draft: "", partial: "", audio: true },
   { draft: "", partial: "", audio: false, fresh: true },
+  { draft: "", partial: "", audio: false, reasoning: { thinkingDefault: "persistent" } },
+  {
+    draft: "",
+    partial: "",
+    audio: true,
+    reasoning: { thinkingDefault: "persistent", thinkingLevel: "high" },
+  },
   { draft: "old draft", partial: "", audio: false },
   { draft: "", partial: "/help", audio: false },
   { draft: "", partial: "", audio: false, overLimit: true },
 ])(
   "sends audio only for eligible direct dictation %j",
-  async ({ draft, partial, audio, fresh, overLimit }) => {
-    const { view, frame } = await mountRecordedDictation(draft, fresh);
+  async ({ draft, partial, audio, fresh, overLimit, reasoning }) => {
+    const { view, frame } = await mountRecordedDictation(draft, fresh, reasoning);
     if (overLimit) {
       for (let i = 1; i < 59; i++) {
         frame();

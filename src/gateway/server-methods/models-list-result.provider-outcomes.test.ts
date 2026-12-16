@@ -479,6 +479,7 @@ it.each(["auto", "websocket", "websocket-cached"] as const)(
     const config: OpenClawConfig = {
       agents: {
         defaults: {
+          thinkingDefault: "persistent",
           models: {
             [`openai/${openaiModel.id}`]: {
               agentRuntime: { id: "openclaw" },
@@ -488,7 +489,12 @@ it.each(["auto", "websocket", "websocket-cached"] as const)(
         },
       },
     };
-    const entry: ModelCatalogEntry = { ...openaiModel, input: ["text", "audio"] };
+    const entry: ModelCatalogEntry = {
+      ...openaiModel,
+      reasoning: true,
+      compat: { thinkingLevels: ["high", "persistent"] },
+      input: ["text", "audio"],
+    };
     const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
     const projector = decisions(snapshot, emptyAuthStore, config);
     const available = { availability: true, routeResolution: null } as const;
@@ -499,6 +505,7 @@ it.each(["auto", "websocket", "websocket-cached"] as const)(
       available: true,
       agentRuntime: { id: "openclaw" },
       dictationAudio: true,
+      thinkingDefault: "persistent",
     });
   },
 );
