@@ -99,7 +99,7 @@ const profileSources = /** @type {const} */ ([
   [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
-    { provider: "google", task: "speech-synthesis" },
+    { provider: "google", task: "speech-synthesis", outputFormats: ["wav", "opus"] },
   ],
   [
     "GRADIUM_SPEECH",
