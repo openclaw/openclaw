@@ -283,7 +283,6 @@ export function listScheduledTestFiles(): string[] {
       shard.planGroups.flatMap((group) => group.roots),
     ),
   );
-  extensionRoots.add("extensions");
   for (const file of listExtensionTestFilesForRoots([...extensionRoots])) {
     if (!/\.(?:e2e|live)\.test\./u.test(file)) {
       selected.add(file);

@@ -78,6 +78,7 @@ describe("scheduled test coverage", () => {
       }
     }
 
+    expect(actual).toContain("extensions/plugin-entry.cli-laziness.test.ts");
     expect(actual.toSorted()).toEqual(listUnscheduledTestFiles().toSorted());
     expect(new Set(actual).size).toBe(actual.length);
   });
