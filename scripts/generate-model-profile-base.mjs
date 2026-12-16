@@ -20,10 +20,11 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
 
+const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
 const museDefault = /** @type {const} */ ({
   provider: "meta",
   runtime: "muse",
-  defaultThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+  defaultThinkingLevels: [...museLevels, "max"],
 });
 
 // Keep the inventory explicit. Adding a YAML file alone must not publish a
@@ -33,7 +34,7 @@ const profileSources = /** @type {const} */ ([
   [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis" },
+    { provider: "azure-speech", task: "speech-synthesis", language: true },
   ],
   [
     "GOOGLE_GEMINI_3_5_FLASH",
@@ -74,6 +75,8 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:openai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
+      interruptResponse: true,
     },
   ],
   [
@@ -174,7 +177,7 @@ const profileSources = /** @type {const} */ ([
   [
     "MICROSOFT_SPEECH",
     "extensions/microsoft/model-profiles/speech.yml",
-    { provider: "microsoft", task: "speech-synthesis" },
+    { provider: "microsoft", task: "speech-synthesis", language: true },
   ],
   [
     "MINIMAX_M3",
@@ -188,6 +191,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
   ],
   [
+    "MISTRAL_MEDIUM_3_5",
+    "extensions/mistral/model-profiles/medium-3-5.yml",
+    { provider: "mistral", model: "mistral-medium-3-5", scope: "catalog" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
@@ -196,7 +204,13 @@ const profileSources = /** @type {const} */ ([
   [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
-    { provider: "deepinfra", task: "speech-synthesis" },
+    {
+      provider: "deepinfra",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/deepinfra/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   [
     "DEEPSEEK_V4_FLASH",
@@ -226,6 +240,7 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:xai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
     },
   ],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
@@ -235,6 +250,7 @@ const profileSources = /** @type {const} */ ([
     "extensions/xiaomi/model-profiles/speech.yml",
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
+  ["XIAOMI_MIMO_2_6_PRO", "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
@@ -256,6 +272,11 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml", museDefault],
+  [
+    "META_MUSE_SPARK_STANDARD",
+    "extensions/meta/model-profiles/muse-spark-standard.yml",
+    { ...museDefault, defaultThinkingLevels: museLevels },
+  ],
   ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
   [
     "OPENROUTER_SPEECH",
@@ -307,8 +328,10 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
     if (
-      association.outputFormats &&
-      (!outputFormat || !association.outputFormats.includes(outputFormat))
+      association.outputFormats !== undefined &&
+      (!Array.isArray(association.outputFormats) ||
+        !outputFormat ||
+        !association.outputFormats.includes(outputFormat))
     ) {
       throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
     }
@@ -545,6 +568,43 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
+function checkHostChatSource(profile, exportStem) {
+  const behavior = profile.spec.common?.behavior;
+  const defaults = behavior?.chat?.defaults;
+  const prompt = behavior?.chat?.prompt;
+  let chat;
+  if (exportStem === "GPT5") {
+    chat = {
+      prompt: {
+        instructions: { text: prompt?.instructions?.text },
+        sectionReplacements: {
+          interaction_style: { text: prompt?.sectionReplacements?.interaction_style?.text },
+        },
+      },
+    };
+  } else if (exportStem === "OPENAI" || exportStem === "OPENAI_GPT5") {
+    chat = {
+      defaults: {
+        tools: { parallelCalls: defaults?.tools?.parallelCalls },
+        generation: { verbosity: defaults?.generation?.verbosity },
+      },
+    };
+  } else {
+    chat = { defaults: { reasoning: { level: defaults?.reasoning?.level } } };
+  }
+  const parent = exportStem === "OPENAI_GPT5" ? "openclaw/gpt-5" : "openclaw/base";
+  if (
+    profile.extends !== parent ||
+    profile.requiredOwners?.length ||
+    !isDeepStrictEqual(behavior, { chat })
+  ) {
+    throw new Error(
+      `Unsupported built-in chat behavior or ancestry: ${profile.metadata.namespace}/${profile.metadata.name}`,
+    );
+  }
+}
+
 /** @param {readonly ProfileSource[]} sources */
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
@@ -563,6 +623,16 @@ export async function generateModelProfileModules(sources = profileSources) {
     profiles: [base, ...entries.map((entry) => entry.profile)],
     bindings: [],
   });
+  if (sources === profileSources) {
+    if (base.extends || base.spec.common?.behavior || base.requiredOwners?.length) {
+      throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
+    }
+    for (const { exportStem, association, profile } of entries) {
+      if (!association || "model" in association) {
+        checkHostChatSource(profile, exportStem);
+      }
+    }
+  }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
   outputs.set(
     baseTarget,

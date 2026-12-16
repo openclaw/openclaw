@@ -10,6 +10,14 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     defaultThinkingLevel: "max",
   },
   {
+    profileId: "openclaw/mistral-medium-3-5",
+    pluginId: "mistral",
+    provider: "mistral",
+    model: "mistral-medium-3-5",
+    scope: "catalog",
+    defaultThinkingLevel: "off",
+  },
+  {
     profileId: "openclaw/deepseek-v4-flash",
     pluginId: "deepseek",
     providerCatalogEntry: "./provider-discovery.ts",

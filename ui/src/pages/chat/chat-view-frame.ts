@@ -91,6 +91,10 @@ export type ChatProps = Omit<
   ChatDetailsProps &
   ChatPlacementStartupNoticeProps & {
     catalogPreviewImage?: SessionsCatalogReadResult["previewImage"];
+    catalogAttachments?: SessionsCatalogReadResult["attachments"];
+    onDownloadCatalogAttachment?: (
+      file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
+    ) => Promise<void>;
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
