@@ -133,7 +133,9 @@ function scanViolations() {
       cwd: repoRoot,
       tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
     })).createSourceFile(fileName, fs.readFileSync(fileName, "utf8"));
-    violations.push(...collectViolations(fileName, source.sourceFile));
+    for (const violation of collectViolations(fileName, source.sourceFile)) {
+      violations.push(violation);
+    }
   }
   return violations;
 }
