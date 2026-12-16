@@ -85,7 +85,7 @@ struct OpenClawIDConnectionIssueTests {
             .contains("account this Mac joined \(Self.claw) with") == true)
     }
 
-    @Test func `menu offers sign in only while connected to a claw whose sign in ended`() {
+    @MainActor @Test func `menu offers sign in only while connected to a claw whose sign in ended`() {
         let ended = StatusMenuDescriptor.build(from: .init(connection: .degraded, openClawIDSignInEnded: true))
         #expect(ended.sections.flatMap(\.entries).contains { $0.id == "action.openClawIDSignInAgain" })
         let fine = StatusMenuDescriptor.build(from: .init(connection: .degraded))
