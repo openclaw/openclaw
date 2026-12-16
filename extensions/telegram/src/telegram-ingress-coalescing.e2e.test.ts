@@ -2,6 +2,12 @@ import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createTestRegistry,
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -13,6 +19,7 @@ import {
 } from "./bot-media-timers.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
+import { telegramPlugin } from "./channel.js";
 import type {
   TelegramIngressMonitorOptions,
   TelegramIngressResources,
@@ -419,18 +426,34 @@ describe("Telegram durable ingress coalescing", () => {
     "forwarded command",
     "album",
     "native skill caption",
+    "text directives disabled",
     "slash path",
     "leading slash path",
     "shortened fragment",
   ] as const)(
     "refreshes pre-flush edits for $0 without dispatching late edits",
-    async (kind, { signal }) => {
+    async (kind, { signal, onTestFinished }) => {
+      if (kind === "text directives disabled") {
+        const previous = getActivePluginRegistry();
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+        );
+        onTestFinished(() => {
+          if (previous) {
+            setActivePluginRegistry(previous);
+          } else {
+            resetPluginRuntimeStateForTest();
+          }
+        });
+      }
       const { monitor } = await createMonitor({
         ...(kind === "native skill caption" ? { skillCommands: nativeSkillCommands } : {}),
         config: {
           ...(kind === "native skill caption"
             ? { commands: { native: true, nativeSkills: true } }
-            : {}),
+            : kind === "text directives disabled"
+              ? { commands: { text: false } }
+              : {}),
           messages: { groupChat: { visibleReplies: "automatic" } },
           channels: {
             telegram: {
@@ -454,11 +477,13 @@ describe("Telegram durable ingress coalescing", () => {
           ? "Check the config in /etc/openclaw"
           : kind === "leading slash path"
             ? "/tmp is the working directory"
-            : kind === "forwarded command"
-              ? "/think high"
-              : kind === "native skill caption"
-                ? "/buffer_skill"
-                : "Monday";
+            : kind === "text directives disabled"
+              ? "/etc/openclaw /think high"
+              : kind === "forwarded command"
+                ? "/think high"
+                : kind === "native skill caption"
+                  ? "/buffer_skill"
+                  : "Monday";
       const original = photo
         ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
         : forwarded

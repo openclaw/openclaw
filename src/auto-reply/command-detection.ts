@@ -3,6 +3,7 @@ import { matchPluginCommand } from "../plugins/commands.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
+import { shouldHandleTextCommands } from "./commands-text-routing.js";
 import { isAbortRequestText } from "./reply/abort-primitives.js";
 import { isBangCommandInput } from "./reply/bash-command-input.js";
 import { stripInboundMetadata } from "./reply/strip-inbound-meta.js";
@@ -61,7 +62,7 @@ export async function hasExecutableCommand(
   ) {
     return true;
   }
-  if (!body.startsWith("/")) {
+  if (!body.startsWith("/") || !shouldHandleTextCommands({ cfg, surface: options.channel })) {
     return false;
   }
   const [plugins, directives, inline, aliases] = await Promise.all([
