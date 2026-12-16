@@ -433,6 +433,7 @@ export const CronJobStateSchema = closedObject({
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastMeaningfulResult: Type.Optional(AutomationLastMeaningfulResultSchema),
+  proactiveOptInPending: Type.Optional(Type.Literal(true)),
   scriptOffer: Type.Optional(
     closedObject({ tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })) }),
   ),
@@ -466,6 +467,7 @@ const CronJobStatePatchSchema = closedObject(
     "scheduleActivatedAtMs",
     "oneShotEnded",
     "lastMeaningfulResult",
+    "proactiveOptInPending",
     "scriptOffer",
     "lastDiagnostics",
     "lastDiagnosticSummary",

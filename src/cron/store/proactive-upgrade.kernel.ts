@@ -14,36 +14,24 @@ export function migrateProactiveChecks(
   jobs: CronJob[],
   nowMs: number,
 ) {
-  const notices: { jobId: string; key: string; agentId: string }[] = [];
   const byId = new Map(jobs.map((job) => [job.id, job]));
-  for (const { agentId, jobId } of defaultProactiveChecksInDatabase(db, storeKey)) {
+  for (const jobId of defaultProactiveChecksInDatabase(db, storeKey)) {
     const job = byId.get(jobId);
     if (!job) {
       continue;
     }
     const key = proactiveOptInKey(storeKey, job.id);
-    const marker = readConfigMachineStateRowInDatabase(db, key);
-    if (marker) {
-      if (JSON.parse(marker.value_json) !== "pending") {
-        continue;
-      }
-      if (job.enabled) {
-        writeConfigMachineStateInDatabase(db, key, "complete");
-        continue;
-      }
-    } else {
-      if (job.enabled === false) {
-        writeConfigMachineStateInDatabase(db, key, "complete");
-        continue;
-      }
+    if (readConfigMachineStateRowInDatabase(db, key)) {
+      continue;
+    }
+    if (job.enabled !== false) {
       job.enabled = false;
       job.updatedAtMs = nowMs;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
+      job.state.proactiveOptInPending = true;
       updateCronRuntimeRow(db, storeKey, job, true);
-      writeConfigMachineStateInDatabase(db, key, "pending");
     }
-    notices.push({ jobId: job.id, key, agentId });
+    writeConfigMachineStateInDatabase(db, key, "complete");
   }
-  return notices;
 }

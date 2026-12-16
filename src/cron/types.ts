@@ -420,6 +420,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
+    | "proactiveOptInPending"
     | "scriptOffer"
     | "autoDisabled"
     | "admissionDeferred"

@@ -538,6 +538,11 @@ function formatCronPolicies(job: CronJob): string {
   );
 }
 
+function proactiveQuestion(job: CronJob) {
+  const id = sanitizeTerminalText(job.id);
+  return `The update paused this Proactive check. It can use tokens even when you send no messages. Turn it back on? Run ${formatCliCommand(`openclaw automations enable ${id}`)} to resume or ${formatCliCommand(`openclaw automations disable ${id}`)} to keep it off.`;
+}
+
 export function printCronList(
   jobs: Array<CronJob & { effectiveAgentId?: string | null }>,
   runtime: RuntimeEnv = defaultRuntime,
@@ -583,6 +588,9 @@ export function printCronList(
     }).join(" ");
 
     lines.push(line.trimEnd());
+    if (state.proactiveOptInPending) {
+      lines.push(`  ${proactiveQuestion(job)}`);
+    }
     if (status.waitingDetail) {
       lines.push(`  ${status.waitingDetail}`);
     }
@@ -611,6 +619,9 @@ export function printCronShow(
   runtime.log(`owner agent: ${showValue(job.owner?.agentId)}`);
   runtime.log(`owner session: ${showValue(job.owner?.sessionKey)}`);
   runtime.log(`enabled: ${job.enabled ? "yes" : "no"}`);
+  if (state.proactiveOptInPending) {
+    runtime.log(proactiveQuestion(job));
+  }
   const schedule = formatSchedule(job.schedule, job.trigger !== undefined, "detail");
   runtime.log(`schedule: ${showValue(schedule)}`);
   runtime.log(`policies: ${formatCronPolicies(job) || "-"}`);

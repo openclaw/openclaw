@@ -1,4 +1,3 @@
-import { writeConfigMachineStateAsync } from "../../state/config-machine-state-async.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import { getCronJobsStoreRevision } from "../store.js";
@@ -23,25 +22,6 @@ export async function recoverCronRuns(state: CronServiceState): Promise<Set<stri
   });
   applyCronRuntimeRowsToState(state, outcome.jobs, outcome.removedJobIds);
   noteLoadedCronStoreCommit(state, observedRevision);
-  for (const { jobId, agentId, key } of outcome.proactiveNotices ?? []) {
-    const text = `OpenClaw paused your built-in Proactive check after this update. It can use model tokens even when you send no messages. Do you want to turn it back on? In Automations, enable the check or run \`openclaw automations enable ${jobId}\`. Otherwise leave it off.`;
-    try {
-      const posted = await state.deps.enqueueSessionEvent?.(text, {
-        jobId,
-        agentId,
-        noticeOnlyKey: `cron-proactive-opt-in:${jobId}`,
-      });
-      if (!posted?.ok) {
-        throw new Error(posted?.error ?? "Owner notice unavailable");
-      }
-      await writeConfigMachineStateAsync(key, "complete");
-    } catch (error) {
-      state.deps.log.warn(
-        { jobId, err: String(error) },
-        "Proactive check paused. Owner notice pending until next startup.",
-      );
-    }
-  }
   for (const entry of outcome.logs) {
     state.deps.log[entry.level](entry.fields, entry.message);
   }

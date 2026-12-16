@@ -36,6 +36,61 @@ const recoveryInstruction = "creator’s authenticated turn in the original conv
 const failureReason = "The automation has no recorded creator channel.";
 
 suite.define(() => {
+  it.each([
+    { width: 400, enabled: false },
+    { width: 820, enabled: true },
+    { width: 1280, enabled: true },
+  ])("answers the upgrade question at $width px", async ({ width, enabled }) => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width, height: 850 },
+        colorScheme: "light",
+      },
+      async ({ page }) => {
+        const job = cronJob("review", "Proactive check (main)", {
+          enabled: false,
+          configRevision: "review-v1",
+          schedule: { kind: "every", everyMs: 1800000 },
+          payload: { kind: "agentTurn", message: "Review the automation checklist." },
+          state: { proactiveOptInPending: true },
+        });
+        const gateway = await installMockGateway(page, {
+          featureMethods: cronSidebarFeatureMethods,
+          methodResponses: {
+            ...singleJobRunHistoryResponses(job, [], "paused"),
+            "cron.update": { ...job, enabled, state: {} },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "cron?job=review");
+        const button = page.getByRole("button", {
+          name: enabled ? "Turn back on" : "Keep off",
+          exact: true,
+        });
+        await button.waitFor({ state: "visible" });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+          width,
+        );
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page.screenshot({
+            path: suite.artifactDir + `/proactive-${width}.png`,
+            animations: "disabled",
+          });
+        }
+        for (const [method, response] of Object.entries(
+          singleJobRunHistoryResponses({ ...job, enabled, state: {} }, [], "decided"),
+        )) {
+          await gateway.setMethodResponse(method, response);
+        }
+        await button.click();
+        expect((await gateway.waitForRequest("cron.update")).params).toMatchObject({
+          id: job.id,
+          patch: { enabled },
+        });
+        await button.waitFor({ state: "hidden" });
+      },
+    );
+  });
   it.each(proofWidths)(
     "shows creator recovery when saving alongside the Gateway warning at $name width",
     async ({ name, viewport }) => {

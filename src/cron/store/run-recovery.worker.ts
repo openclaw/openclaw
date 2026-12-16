@@ -99,12 +99,7 @@ export function recoverCronRunsInWorker(
           outcome.interruptedRuns.push(result.interrupted);
         }
       }
-      outcome.proactiveNotices = migrateProactiveChecks(
-        db,
-        input.storeKey,
-        outcome.jobs,
-        input.nowMs,
-      );
+      migrateProactiveChecks(db, input.storeKey, outcome.jobs, input.nowMs);
       return outcome;
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },

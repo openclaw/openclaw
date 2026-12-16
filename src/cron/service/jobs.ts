@@ -240,6 +240,7 @@ export function createJob(
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
+  delete initialState.proactiveOptInPending;
   delete initialState.scriptOffer;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
@@ -357,6 +358,7 @@ export function applyJobPatch(
     }
   }
   if (typeof patch.enabled === "boolean") {
+    delete job.state.proactiveOptInPending;
     job.enabled = patch.enabled;
   }
   const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
@@ -491,6 +493,7 @@ export function applyJobPatch(
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
+    delete statePatch.proactiveOptInPending;
     delete statePatch.scriptOffer;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
@@ -648,6 +651,7 @@ export function applyDeclarativeJobSpec(
     ) {
       resetJobFailureState(job);
     }
+    delete job.state.proactiveOptInPending;
     job.enabled = input.enabled;
   }
   assertCronJobStateTimestamps(input.state ?? {});

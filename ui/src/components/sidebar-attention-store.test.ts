@@ -1012,6 +1012,39 @@ describe("sidebar attention source publication", () => {
     },
   );
 
+  it("shows the pending Proactive check to admins until the owner answers", async () => {
+    vi.useFakeTimers();
+    const harness = createGatewayHarness(
+      mockClient(
+        inventoryRequest(() => {
+          const page = cronPage("check", "ok");
+          page.jobs[0]!.enabled = false;
+          page.jobs[0]!.proactiveOptInPending = true;
+          return page;
+        }),
+      ),
+    );
+    harness.update({ selfUser: { id: "alice", name: "Alice" } });
+    harness.setScopes(["operator.admin"]);
+    const attention = createStore(harness.gateway);
+    store = attention;
+    attention.activate(SidebarAttentionStoreOwner);
+    await vi.advanceTimersByTimeAsync(0);
+    const prompts = () =>
+      attention.entries.filter(
+        (entry) => entry.type === "attention" && entry.kind === "proactiveOptIn",
+      );
+    expect(prompts()).toMatchObject([
+      { dismissal: null, action: { kind: "navigate", routeId: "cron", search: "?job=check" } },
+    ]);
+    harness.emitEvent("cron", {
+      action: "scheduled",
+      jobId: "check",
+      job: eventJob({ id: "check", enabled: false, state: {} }),
+    });
+    expect(prompts()).toEqual([]);
+  });
+
   it("shows one Inbox row per automation that can run as a script until it is dismissed or switched", async () => {
     vi.useFakeTimers();
     const request = inventoryRequest(() => {

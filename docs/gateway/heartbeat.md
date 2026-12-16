@@ -143,7 +143,9 @@ openclaw automations enable <job-id>
 Starting with **2026.12.1**, fresh installs leave this check off. Earlier
 versions could turn it on during setup. On the first start after this update,
 OpenClaw pauses enabled built-in checks, including customized ones, before
-running missed jobs. It asks the owner whether to turn the check back on.
+running missed jobs. Open the question in the Control UI inbox and choose
+**Turn back on** or **Keep off**. From a terminal, run `openclaw automations list --all`
+and use `automations enable <job-id>` or `automations disable <job-id>` to answer.
 Without an explicit opt-in, it stays off. Later restarts respect your choice.
 Separately created jobs are unaffected.
 

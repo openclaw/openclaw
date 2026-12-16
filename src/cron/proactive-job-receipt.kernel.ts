@@ -133,7 +133,7 @@ export function* defaultProactiveChecksInDatabase(db: EngineConnection, storeKey
     }
     const receipt = decodeDefaultProactiveJobReceipt(JSON.parse(row.value_json));
     if (receipt?.phase === "complete") {
-      yield { agentId, jobId: receipt.jobId };
+      yield receipt.jobId;
     }
   }
 }

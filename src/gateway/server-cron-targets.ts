@@ -925,12 +925,6 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const noticeKey = opts?.noticeOnlyKey;
-    if (noticeKey) {
-      return import("./proactive-upgrade-notice.js").then(({ postProactiveUpgradeNotice }) =>
-        postProactiveUpgradeNotice({ agentId, sessionKey, text, key: noticeKey, env }),
-      );
-    }
     const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       return Promise.resolve({

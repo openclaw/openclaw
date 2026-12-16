@@ -92,6 +92,33 @@ export function DetailView(
           reads={editing() ? props.reads : undefined}
         />
         <NoticeBanner notice={props.notice} />
+        <Show when={selectedJob()}>
+          {(job) => (
+            <Show when={props.canManage && !job().enabled && job().state.proactiveOptInPending}>
+              <InlineAlert tone="info" title={t("cron.attention.proactiveTitle")}>
+                <p>{t("cron.attention.proactiveBody")}</p>
+                <div class="row">
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={!props.connected || props.busy}
+                    onClick={() => props.onToggle(job(), false)}
+                  >
+                    {t("cron.attention.keepOff")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn primary"
+                    disabled={!props.connected || props.busy}
+                    onClick={() => props.onToggle(job(), true)}
+                  >
+                    {t("cron.attention.turnBackOn")}
+                  </button>
+                </div>
+              </InlineAlert>
+            </Show>
+          )}
+        </Show>
         <Show when={selectedJob()?.reauthorizationRequired}>
           <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
         </Show>

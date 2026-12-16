@@ -61,7 +61,12 @@ type SidebarAttentionOwner = {
 type SidebarCronJob = Pick<CronCompactJob, "id" | "name" | "enabled"> & {
   state: Pick<
     CronJob["state"],
-    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult" | "scriptOffer"
+    | "lastRunStatus"
+    | "lastStatus"
+    | "autoDisabled"
+    | "lastMeaningfulResult"
+    | "proactiveOptInPending"
+    | "scriptOffer"
   >;
 };
 
@@ -107,6 +112,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
+  readonly #proactiveChecks = new Map<string, string>();
   readonly #scriptOffers = new Map<string, { name: string; tokensPerRun?: number }>();
   #buildAccountEntries?: typeof buildSidebarAttentionEntries;
   #modelAuthStatus: ModelAuthStatusResult | null = null;
@@ -229,6 +235,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearCronJobs(): void {
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
+    this.#proactiveChecks.clear();
     this.#scriptOffers.clear();
   }
 
@@ -318,6 +325,21 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         modelAuthAgentId: this.#modelAuthAgentId,
         now,
       }) ?? [];
+    const proactiveChecks = hasOperatorAdminAccess(gateway.hello?.auth ?? null)
+      ? [...this.#proactiveChecks].map(([id, name]): SidebarAttentionItem => ({
+          type: "attention",
+          category: "system",
+          kind: "proactiveOptIn",
+          dismissal: null,
+          requiresAction: true,
+          severity: "warning",
+          icon: "zap",
+          label: name,
+          detail: t("attention.proactiveOptIn"),
+          action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
+          signature: id,
+        }))
+      : [];
     const scriptOffers = [...this.#scriptOffers].map(([id, offer]): SidebarAttentionItem => ({
       type: "attention",
       category: "system",
@@ -341,6 +363,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
+        ...proactiveChecks,
         ...scriptOffers,
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#healthAttention?.items(now) ?? []),
@@ -379,6 +402,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const job = payload.job;
     if (!this.#failedCronJobIds.delete(job.id) && !this.#healthyCronJobIds.delete(job.id)) {
       return;
+    }
+    this.#proactiveChecks.delete(job.id);
+    if (job.state.proactiveOptInPending === true && !job.enabled && payload.action !== "removed") {
+      this.#proactiveChecks.set(job.id, job.name);
     }
     this.#scriptOffers.delete(job.id);
     if (job.state.scriptOffer && payload.action !== "removed") {
@@ -460,6 +487,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                     },
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
+                  if (job.proactiveOptInPending && !enabled) {
+                    this.#proactiveChecks.set(id, job.name);
+                  }
                   if (scriptOffer) {
                     this.#scriptOffers.set(id, { name: job.name, ...scriptOffer });
                   }

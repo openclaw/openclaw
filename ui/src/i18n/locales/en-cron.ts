@@ -113,6 +113,11 @@ const enCron = {
     },
     attention: {
       title: "Last run failed",
+      proactiveTitle: "Turn this Proactive check back on?",
+      proactiveBody:
+        "The update paused this check. It can use model tokens even when you send no messages. It stays off unless you enable it.",
+      keepOff: "Keep off",
+      turnBackOn: "Turn back on",
       autoDisabledTitle: "Automatically stopped",
       reauthorizationRequired: "Reauthorization required",
       reauthorizationNotice:

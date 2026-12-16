@@ -21,7 +21,7 @@ type SidebarInboxEntryBase<
 
 export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   type: "attention";
-  kind: Exclude<SidebarAttentionKind, "outbox">;
+  kind: Exclude<SidebarAttentionKind, "outbox"> | "proactiveOptIn";
   icon: IconName;
   label: string;
   detail: string;

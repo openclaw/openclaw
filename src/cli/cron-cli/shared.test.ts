@@ -395,3 +395,10 @@ describe("handleCronCliError", () => {
     expect(renderJsonError(error, ["automations", "status"]).thrown).toBe(error);
   });
 });
+
+it("explains both choices for a paused Proactive check in list and show", () => {
+  const job = makeJob({ id: "review", enabled: false, state: { proactiveOptInPending: true } });
+  for (const output of [renderList(job), renderShow(job)]) {
+    expectText(output, "openclaw automations enable review", "openclaw automations disable review");
+  }
+});

@@ -32,6 +32,7 @@ const enSidebarAttention = {
       mentions: "Mentions",
       system: "System",
     },
+    proactiveOptIn: "Paused after update. Turn this Proactive check back on?",
     scriptOffer: "Can run as a script without the model",
     scriptOfferSavings: "Can run as a script and save about {count} tokens per run",
     mentions: {
