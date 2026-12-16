@@ -264,11 +264,6 @@ function prepareStream(
                   `before_agent_finalize revision lacks a persisted assistant entry; not rewinding ` +
                     `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
                 );
-              } else if (event.hasEarlierAnswerSegment) {
-                log.warn(
-                  `before_agent_finalize revision follows an answer to an earlier message; not rewinding ` +
-                    `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
-                );
               } else {
                 keepAdmissionClosed = true;
                 beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;

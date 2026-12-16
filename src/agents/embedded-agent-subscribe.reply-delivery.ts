@@ -557,16 +557,16 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     const earlier: BlockReplyPayload[] = [];
     for (const payload of replies.toReversed()) {
       const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
-      if (
-        !payload.isReasoning &&
-        index !== undefined &&
-        index < state.assistantMessageStartIndex &&
-        payload.mediaUrls?.length
-      ) {
-        payload.text = undefined;
-        setReplyPayloadMetadata(payload, { blockSourceText: undefined });
-        earlier.unshift(payload);
-        continue;
+      if (!payload.isReasoning && index !== undefined && index < state.assistantMessageStartIndex) {
+        const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+        if (!segment || index < segment.finalMessageStart) {
+          payload.text = undefined;
+          setReplyPayloadMetadata(payload, { blockSourceText: undefined });
+        }
+        if (hasAssistantVisibleReply(payload)) {
+          earlier.unshift(payload);
+          continue;
+        }
       }
       const deferred = deferredToolMediaReplies.get(payload);
       if (deferred) {

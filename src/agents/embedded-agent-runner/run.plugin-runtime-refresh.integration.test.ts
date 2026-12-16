@@ -726,6 +726,42 @@ it.each(
     }).toEqual({ texts: ["Corrected reply."], media: finalMedia });
   },
 );
+it("keeps an earlier steered answer and the corrected reply's image selection through a revision", async () => {
+  const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  const earlierImage = "https://example.test/earlier-chart.png";
+  const selected = "https://example.test/selected-output.png";
+  const alternate = "https://example.test/alternate-output.png";
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["Earlier reply.", "Rejected draft."],
+      toolMetas: succeeded("image_generate"),
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      toolMediaUrls: [selected, alternate],
+      toolTrustedLocalMedia: true,
+      beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
+    }),
+  );
+  finalAttempt(`Selected ![output](${selected})`);
+  buildPayloads
+    .mockImplementationOnce(() => [
+      setReplyPayloadMetadata(
+        { text: "Earlier reply.", mediaUrl: earlierImage, mediaUrls: [earlierImage] },
+        { precedingInputAnswer: true, assistantMessageIndex: 1 },
+      ),
+      { text: "Rejected draft." },
+    ])
+    .mockImplementation(textPayloads);
+  const result = await run();
+  expect(attempt).toHaveBeenCalledTimes(2);
+  const payloads = result.payloads ?? [];
+  expect({
+    texts: payloads.map((payload) => payload.text).filter(Boolean),
+    media: payloads.flatMap((payload) => payload.mediaUrls ?? []),
+  }).toEqual({
+    texts: ["Earlier reply.", "Selected"],
+    media: [earlierImage, selected],
+  });
+});
 it("does not readmit completed work after a provider-shaped handoff failure", async () => {
   const onAgentEvent = vi.fn();
   const completedEffect = vi.fn();

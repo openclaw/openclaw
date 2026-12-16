@@ -665,36 +665,6 @@ describe("prepareEmbeddedAttemptStream", () => {
     },
   );
 
-  it.each([false, true])(
-    "rewinds a revised draft only when the attempt has not answered an earlier message (%s)",
-    async (hasEarlierAnswerSegment) => {
-      mocks.runBeforeFinalizeHook.mockResolvedValue({ action: "revise", reason: "Shorten it" });
-      const prepared = prepareCatalogExecutor({
-        hookRunner: { hasHooks: (name: string) => name === "before_agent_finalize" } as never,
-      });
-      const subscription = mocks.subscribe.mock.calls.at(-1)?.[0] as {
-        onBeforeTerminalDelivery: (event: unknown) => Promise<unknown>;
-      };
-      try {
-        const decision = await subscription.onBeforeTerminalDelivery({
-          ...createBeforeFinalizeEvent(),
-          hadDeterministicSideEffect: true,
-          hasEarlierAnswerSegment,
-        });
-        // Rewinding would also drop the attempt's answer to the earlier steered message.
-        expect(decision).toEqual(
-          hasEarlierAnswerSegment
-            ? undefined
-            : { suppressTerminalDelivery: true, revisingDraft: true },
-        );
-        expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(
-          hasEarlierAnswerSegment ? undefined : "Shorten it",
-        );
-      } finally {
-        prepared.subscription.unsubscribe();
-      }
-    },
-  );
   it.each(["finalize", "continue"] as const)(
     "delivers a finished one-shot job only when the finalize hook does not force finalization (%s)",
     async (action) => {

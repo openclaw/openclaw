@@ -136,7 +136,6 @@ export function createBeforeFinalizeEvent() {
     isError: false,
     incompleteTerminalAssistant: false,
     hadDeterministicSideEffect: false,
-    hasEarlierAnswerSegment: false,
     hasPendingContinuation: false,
   };
 }

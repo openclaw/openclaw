@@ -83,19 +83,15 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     pendingToolMedia.capture(attempt);
     earlierReplies.push(...replies);
   };
-  const mergeToolMedia: typeof pendingToolMedia.merge = (params, operationalRunInstance) =>
-    pendingToolMedia.merge(
-      earlierReplies.length === 0
-        ? params
-        : {
-            ...params,
-            payloads: [
-              ...earlierReplies.map((payload) => copyReplyPayloadMetadata(payload, { ...payload })),
-              ...(params.payloads ?? []),
-            ],
-          },
-      operationalRunInstance,
-    );
+  const mergeToolMedia: typeof pendingToolMedia.merge = (params, operationalRunInstance) => {
+    const merged = pendingToolMedia.merge(params, operationalRunInstance);
+    return earlierReplies.length === 0
+      ? merged
+      : [
+          ...earlierReplies.map((payload) => copyReplyPayloadMetadata(payload, { ...payload })),
+          ...(merged ?? []),
+        ];
+  };
 
   function buildContinuation(
     input: ContinuationInput,
