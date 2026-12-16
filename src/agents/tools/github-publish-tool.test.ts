@@ -43,6 +43,16 @@ function setup() {
   return { callGateway, tool, execute };
 }
 
+it("reports the issue body limit before dispatching oversized requests", async () => {
+  const { callGateway, execute } = setup();
+  const input = { action: "create_issue", title: "Report", body: "a".repeat(8192) };
+  await execute(input);
+  await expect(execute({ ...input, body: input.body + "a" })).rejects.toThrow(
+    "Shorten the issue body to at most 8192 characters.",
+  );
+  expect(callGateway).toHaveBeenCalledTimes(1);
+});
+
 it("offers issue creation without workspace publication, but not in observation-only mode", async () => {
   const input = { action: "create_issue", title: "Report", body: "Details" };
   const tool = createGitHubPublishTool({ publicationAvailable: false });
