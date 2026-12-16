@@ -27,6 +27,7 @@ import {
 } from "./lib/control-ui-cold-load-trace.ts";
 import { startEngineMeasurement, type EngineMetrics } from "./lib/control-ui-engine-metrics.ts";
 import { trackHistoryRpc, type HistoryRpc } from "./lib/control-ui-history-rpc.ts";
+import { createControlUiInjectionCommitOwner } from "./lib/control-ui-injection-commit.ts";
 import { launchControlUiObservationBrowser } from "./lib/control-ui-observation-browser.ts";
 import { formatErrorMessage } from "./lib/error-format.mts";
 
@@ -138,12 +139,8 @@ type BenchPane = HTMLElement & {
   transcriptLoading?: boolean;
   loadingOlder: boolean;
   historyIntentTimer: number | null;
-  updateComplete: Promise<unknown>;
   state?: {
     chatMessages: unknown[];
-    client: unknown;
-    connectionEpoch: number;
-    connected?: boolean;
   };
 };
 type ProbeResult = {
@@ -652,79 +649,7 @@ async function runBranchActions(
   };
   const inject = async (phase: string) => {
     const marker = `${key} ${phase}`;
-    const owner = await page.evaluateHandle((expectedSessionKey) => {
-      const pane = document.querySelector<BenchPane>(
-        "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
-      );
-      const state = pane?.state;
-      if (
-        !pane ||
-        pane.sessionKey !== expectedSessionKey ||
-        !state?.client ||
-        state.connected !== true ||
-        typeof state.connectionEpoch !== "number"
-      ) {
-        throw new Error("Injection has no current pane owner");
-      }
-      const paneClient = state.client;
-      const epoch = state.connectionEpoch;
-      const assertCurrent = () => {
-        if (
-          !pane.isConnected ||
-          pane !==
-            document.querySelector(
-              "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
-            ) ||
-          pane.state !== state ||
-          state.client !== paneClient ||
-          state.connectionEpoch !== epoch ||
-          state.connected !== true ||
-          pane.sessionKey !== expectedSessionKey
-        ) {
-          throw new Error("Injection pane owner changed before persistence settled");
-        }
-      };
-      let commitStarted = false;
-      let commitSettled = false;
-      let commitFailed = false;
-      let commitError: unknown;
-      // Playwright treats a returned Promise as truthy; its polling predicate must stay synchronous.
-      const isCommitted = (messageId: string, sequence: number) => {
-        assertCurrent();
-        if (!commitStarted) {
-          commitStarted = true;
-          Promise.resolve(pane.updateComplete).then(
-            () => {
-              try {
-                assertCurrent();
-                commitSettled = true;
-              } catch (error) {
-                commitFailed = true;
-                commitError = error;
-              }
-            },
-            (error: unknown) => {
-              commitFailed = true;
-              commitError = error;
-            },
-          );
-        }
-        if (commitFailed) {
-          throw new Error("Injection commit fence failed", { cause: commitError });
-        }
-        return (
-          commitSettled &&
-          pane.transcriptLoading === false &&
-          state.chatMessages.some((message) => {
-            const metadata = (message as { __openclaw?: { id?: unknown; seq?: unknown } } | null)?.[
-              "__openclaw"
-            ];
-            return metadata?.id === messageId && metadata.seq === sequence;
-          })
-        );
-      };
-      return { assertCurrent, isCommitted };
-    }, key);
+    const owner = await page.evaluateHandle(createControlUiInjectionCommitOwner, key);
     let outcome: { marker: string; messageId: string };
     try {
       const readPersistence = rpc.capturePersistence(key);
