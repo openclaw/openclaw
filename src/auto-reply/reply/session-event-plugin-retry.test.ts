@@ -1,10 +1,13 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { expect, it, vi } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { assert, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
+import { jsonTool } from "../../agents/code-mode.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -12,6 +15,11 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
+import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
+import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
+import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
+import { onAgentEvent } from "../../infra/agent-events.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
 import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createRuntimeBase } from "../../plugins/runtime/runtime-base.js";
@@ -19,6 +27,7 @@ import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { enqueueSessionEventForHost } from "./session-event-handoff.js";
 
 // mock-isolation: Only inference is synthetic; public adapter, admission, transcript and settlement stay real.
@@ -177,3 +186,123 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
     },
   );
 });
+
+it.for(["plugin", "human"] as const)(
+  "keeps finalization failure visibility after a completed tool on an optional %s turn",
+  async (origin, { signal, onTestFinished }) => {
+    await withOpenClawTestState(
+      { label: "plugin-finalization", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const config = completionConfig(state.workspaceDir);
+        config.agents = {
+          ...config.agents,
+          defaults: { ...config.agents?.defaults, silentReply: { group: "allow" } },
+        };
+        setRuntimeConfigSnapshot(config);
+        await state.writeConfig(config);
+        openOpenClawStateDatabase();
+        const scope = {
+          agentId: "main",
+          sessionKey: "agent:main:telegram:group:-100000001:topic:42",
+          sessionId: "mailbox-wake",
+        };
+        await replaceSessionEntry(scope, {
+          sessionId: scope.sessionId,
+          updatedAt: Date.now(),
+          chatType: "group",
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "telegram", to: "-100000001", threadId: 42 },
+          }),
+        });
+        const writes: Promise<void>[] = [];
+        const gateway = createAgentEventTestHarness({
+          lifecycleErrorRetryGraceMs: 0,
+          persistGatewaySessionLifecycleEventForEvent(params) {
+            const write = persistGatewaySessionLifecycleEvent({ ...params, ...scope });
+            writes.push(write);
+            return write;
+          },
+        });
+        onTestFinished(() => gateway.handler.dispose());
+        onTestFinished(
+          onAgentEvent((event) => {
+            if (event.sessionKey === scope.sessionKey && event.stream === "lifecycle") {
+              writes.push(Promise.resolve(gateway.handler(event)));
+            }
+          }),
+        );
+        const ack = jsonTool("mail_ack", true, "Acknowledge mail");
+        let cleanup;
+        model.mockReset().mockImplementationOnce(async (params) => {
+          await admitModelTurn(params);
+          const owner = params.replyOperation;
+          assert(owner);
+          const attempt = owner.watchdog.attachAttempt({
+            assertCurrent: () => owner.abortSignal.throwIfAborted(),
+          });
+          try {
+            const tool = wrapToolWithBeforeToolCallHook(ack, { watchdogAttempt: attempt });
+            await tool.execute("ack-call", {}, owner.abortSignal);
+            owner.freezeAbort();
+            const deadline = owner.watchdog.snapshot().cleanupDeadlineAtMs;
+            assert(deadline);
+            cleanup = await owner.watchdog.tick(deadline + 1);
+            throw new Error("Synthetic finalization failure");
+          } finally {
+            attempt.close();
+          }
+        });
+        if (origin === "plugin") {
+          const runtime = createRuntimeBase(enqueueSessionEventForHost).system;
+          const receipt = await withPluginRuntimePluginScope(
+            { pluginId: "mail-fixture" },
+            async () =>
+              runtime.enqueueSessionEvent("Check the mailbox.", {
+                ...scope,
+                expectedTarget: await runtime.captureSessionEventTarget(
+                  scope.agentId,
+                  scope.sessionKey,
+                ),
+                idempotencyKey: "mail-check",
+                abortSignal: signal,
+              }),
+          );
+          expect((await withinTest(receipt.settled, signal)).status).toBe("failed");
+        } else {
+          const { getReplyFromConfig } = await import("../../plugin-sdk/reply-runtime.js");
+          await getReplyFromConfig(
+            {
+              Body: "Check the mailbox.",
+              SessionKey: scope.sessionKey,
+              Provider: "telegram",
+              Surface: "telegram",
+              ChatType: "group",
+              WasMentioned: false,
+            },
+            {},
+            config,
+          );
+        }
+        await Promise.all(writes);
+        expect(ack.execute).toHaveBeenCalledOnce();
+        expect(cleanup).toMatchObject({ reason: "cleanup_pending" });
+        expect(model.mock.calls[0]?.[0].terminalReplyExpectation).toBe("optional");
+        const reports = (await loadTranscriptEvents(scope)).filter(
+          (row) => isRecord(row) && row.customType === "run-failed-before-reply",
+        );
+        expect(reports).toMatchObject([
+          { display: origin === "human", details: { error: "Synthetic finalization failure" } },
+        ]);
+        const history = projectChatDisplayMessages(
+          await readSessionMessagesAsync(scope, {
+            mode: "full",
+            reason: "finalization visibility",
+          }),
+        );
+        expect(history.filter((row) => row.openclawRunError)).toHaveLength(
+          origin === "human" ? 1 : 0,
+        );
+      },
+    );
+  },
+);

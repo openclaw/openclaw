@@ -38,6 +38,7 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -153,6 +154,13 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return terminal;
   };
+  const { run } = turn.followupRun;
+  const currentExpectation = () =>
+    resolveReplyExpectation({
+      ...run,
+      replyOperation: turn.replyOperation,
+      scheduledAutomation: run.scheduledAutomation !== undefined,
+    });
   const settleFailure = async (
     {
       isGenericRunnerFailure = false,
@@ -173,23 +181,7 @@ export async function handleAgentExecutionError(params: {
         params.runtimeConfig,
       );
     }
-    takePendingLifecycleTerminal().emit("error", err, {
-      ...(!isGenericRunnerFailure && {
-        errorNotice: payload.text,
-        ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
-        ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
-          ? { providerAuthoredErrorNotice: true }
-          : {}),
-      }),
-      ...terminalMetadata,
-    });
-    turn.replyOperation?.fail("run_failed", err);
-    await failModelPatch();
-    const replyExpectation = resolveReplyExpectation({
-      ...turn.followupRun.run,
-      replyOperation: turn.replyOperation,
-      scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
-    });
+    const replyExpectation = currentExpectation();
     payload.text = resolveAgentRunFailureText({
       text: payload.text,
       replyExpectation,
@@ -203,6 +195,21 @@ export async function handleAgentExecutionError(params: {
             )
           : false,
     });
+    takePendingLifecycleTerminal().emit("error", err, {
+      ...(!isGenericRunnerFailure && {
+        errorNotice: payload.text,
+        ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+        ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
+          ? { providerAuthoredErrorNotice: true }
+          : {}),
+      }),
+      ...(!payload.text &&
+        isGenericRunnerFailure &&
+        isHostGeneratedInputProvenance(run.inputProvenance) && { suppressErrorNotice: true }),
+      ...terminalMetadata,
+    });
+    turn.replyOperation?.fail("run_failed", err);
+    await failModelPatch();
     return {
       kind: "final",
       payload: markAgentRunFailureReplyPayload(payload),
@@ -259,14 +266,7 @@ export async function handleAgentExecutionError(params: {
         turn.replyOperation,
       )
     ) {
-      runState.replyCompletion = resolveReplyCompletion(
-        resolveReplyExpectation({
-          ...turn.followupRun.run,
-          replyOperation: turn.replyOperation,
-          scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
-        }),
-        "pending",
-      );
+      runState.replyCompletion = resolveReplyCompletion(currentExpectation(), "pending");
       takePendingLifecycleTerminal().emit("end", undefined, {
         yielded: true,
         terminalReply: { disposition: "empty" },
