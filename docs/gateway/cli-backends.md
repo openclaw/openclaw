@@ -332,15 +332,22 @@ or `0` to skip the check. Lower values increase out-of-memory risk. The
 
 For channels that deliver one final reply per turn, a Claude Code Stop-hook
 rejection discards the rejected reply segment, and chat history keeps the
-accepted rewrite. A `NO_REPLY` rewrite stays silent. A warning alone keeps the
-answer intact. If an interrupted reply contains standalone tool-protocol markup
+accepted rewrite. A `NO_REPLY` rewrite stays silent. Ordinary tool-split replies
+keep substantive pre-tool text, and if the hook rejects prose after a tool call,
+the narration before the call and the tool activity stay in history. If you stop
+the turn before Claude rewrites, the rejected draft is not saved. A warning alone
+keeps the answer intact. If an interrupted reply contains standalone tool-protocol markup
 outside a code example, OpenClaw discards that partial reply.
 
 Prompt-build hook context, Runtime facts, and saved session notes reach local
 plugin-managed turns as private hook context, so the system prompt keeps a stable
 prefix and OpenClaw history keeps the original user message. Saved notes are
 replayed from the active reset/compaction window up to 2,000 weighted characters,
-newest first, and may repeat across turns.
+newest first, and may repeat across turns. Claude Code moves a single hook value
+above 10,000 characters to a file the model cannot open on message-only turns, so
+OpenClaw splits longer private context across up to 128 hooks of at most 10,000
+UTF-16 code units each. Context beyond that can still spill to Claude Code's file
+fallback.
 
 Claude Code registers OpenClaw MCP tools as `mcp__openclaw__<name>` and can defer
 them behind ToolSearch. When `message` is exposed, the system prompt tells Claude

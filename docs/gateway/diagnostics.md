@@ -175,7 +175,11 @@ scheduler wake as a Unix timestamp in milliseconds (or `none`).
   blocks for at least 250 milliseconds. Each line names the longest-running known
   task segment with elapsed and task milliseconds, for example
   `gateway:rpc:sessions.list:session-rows:select` or
-  `scheduler:<lane>:<task>`. Labels contain only code-owned operation names. Other
+  `scheduler:<lane>:<task>`. Session-row reads append `session-rows:select`,
+  `session-rows:prepare`, or `session-rows:consume`; other labels include
+  `gateway:session-event:publish`, `workspace:bootstrap:read-evidence`,
+  `exec:spawn-prepare`, and `terminal-upload:cleanup`. Labels contain only
+  code-owned operation names. Other
   delays appear as unattributed event-loop delay warnings. With the Prometheus
   plugin, `openclaw_gateway_main_thread_stall_seconds` records stall durations by
   `task` and `openclaw_gateway_main_thread_stalls_dropped_total` counts stalls over
@@ -194,17 +198,17 @@ These records contain fixed phase names and timings, never session keys, patch
 values, prompt content, or paths. Phase durations include nested work and waits,
 so they overlap; do not add them up as CPU time.
 
-| Record                                     | When                                                                     | Breakdown                                                                                                                                                                                                                                                                         |
-| ------------------------------------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `slow session patch`                       | `sessions.patch`/`sessions.patchMany` at least one second, info level    | Method, target count (at most 100), up to eight mutation field names, and phase durations, for example `slow session patch 1176ms method=sessions.patch targets=1 fields=unread catalog=1100ms response=20ms`. Logged even with diagnostics disabled.                             |
-| `slow session create`                      | `sessions.create` at least one second, with diagnostics and warning logs | `elapsedMs` and `phaseDurationsMs` from request preparation through worktree preparation, commit, and response.                                                                                                                                                                   |
-| `slow chat send`                           | Slow chat startup                                                        | `detail.attempt.system-prompt.*` (prompt sections), `detail.attempt.bundle-tools.*` (tool and MCP preparation), and `detail.attempt.setup.sandbox.workspace_selection.prepare.reconcile.dependency.retire` (dependency builder retirement; `verify.attempts` is a count, not ms). |
-| `managed worktree preparation`             | Every managed or sandbox worktree preparation, info level                | `kind` (`managed` or `sandbox`), `durationMs`, `phaseDurationsMs`, `unattributedMs`, and `template` (`warm`, `cold`, `unavailable`, or `reused`). Feeds the [worktree preparation histogram](/gateway/prometheus#worktree-preparation).                                           |
-| `slow managed worktree removal`            | Removal at least one second, diagnostics and info logging                | See [Slow worktree cleanup](/logging#slow-worktree-cleanup).                                                                                                                                                                                                                      |
-| `slow Git ref mutation`                    | Ref mutation at least one second, diagnostics and info logging           | Directory resolution, queue wait, and queued work. See [Slow worktree cleanup](/logging#slow-worktree-cleanup).                                                                                                                                                                   |
-| SQLite session-write warnings              | Slow session writes                                                      | `queueWaitMs`, `writerExecutionMs`, `completionDelayMs`, plus `pid`, `threadId`, `isMainThread`, and `workerThreadId` when a Worker was used.                                                                                                                                     |
-| `[diagnostic] lane wait exceeded`          | Queued task waited at least its threshold (normally 2 seconds)           | `waitedMs`, `queueAhead`, `activeAhead`, `activeNow`, `queueBehind`, and when supplied `taskKind` (`spawn`, `turn`, or `cron`), `sessionKey`, `runId`, `requesterSessionKey`. `lane task error` carries the same identity fields.                                                 |
-| `requester settle wake failed` and related | Requester completion delivery failures                                   | Underlying error name and message.                                                                                                                                                                                                                                                |
+| Record                                     | When                                                                     | Breakdown                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------ | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `slow session patch`                       | `sessions.patch`/`sessions.patchMany` at least one second, info level    | Method, target count (at most 100), up to eight mutation field names, and phase durations, for example `slow session patch 1176ms method=sessions.patch targets=1 fields=unread catalog=1100ms response=20ms`. Logged even with diagnostics disabled.                                                                                                                                                                                        |
+| `slow session create`                      | `sessions.create` at least one second, with diagnostics and warning logs | `elapsedMs` and `phaseDurationsMs` from request preparation through worktree preparation, commit, and response.                                                                                                                                                                                                                                                                                                                              |
+| `slow chat send`                           | Slow chat startup                                                        | `detail.attempt.system-prompt.*` (prompt sections), `detail.attempt.bundle-tools.*` (tool and MCP preparation), and `detail.attempt.setup.sandbox.workspace_selection.prepare.reconcile.dependency.retire` (dependency builder retirement; `verify.attempts` is a count, not ms). Workspace bootstrap reads and skill preparation are the `attempt.bootstrap` and `attempt.skills` stages; plugin tool factories run in `attempt.tool-base`. |
+| `managed worktree preparation`             | Every managed or sandbox worktree preparation, info level                | `kind` (`managed` or `sandbox`), `durationMs`, `phaseDurationsMs`, `unattributedMs`, and `template` (`warm`, `cold`, `unavailable`, or `reused`). Feeds the [worktree preparation histogram](/gateway/prometheus#worktree-preparation).                                                                                                                                                                                                      |
+| `slow managed worktree removal`            | Removal at least one second, diagnostics and info logging                | See [Slow worktree cleanup](/logging#slow-worktree-cleanup).                                                                                                                                                                                                                                                                                                                                                                                 |
+| `slow Git ref mutation`                    | Ref mutation at least one second, diagnostics and info logging           | Directory resolution, queue wait, and queued work. See [Slow worktree cleanup](/logging#slow-worktree-cleanup).                                                                                                                                                                                                                                                                                                                              |
+| SQLite session-write warnings              | Slow session writes                                                      | `queueWaitMs`, `writerExecutionMs`, `completionDelayMs`, plus `pid`, `threadId`, `isMainThread`, and `workerThreadId` when a Worker was used.                                                                                                                                                                                                                                                                                                |
+| `[diagnostic] lane wait exceeded`          | Queued task waited at least its threshold (normally 2 seconds)           | `waitedMs`, `queueAhead`, `activeAhead`, `activeNow`, `queueBehind`, and when supplied `taskKind` (`spawn`, `turn`, or `cron`), `sessionKey`, `runId`, `requesterSessionKey`. `lane task error` carries the same identity fields.                                                                                                                                                                                                            |
+| `requester settle wake failed` and related | Requester completion delivery failures                                   | Underlying error name and message. Related: `failed to persist requester settle wake rejection`, `failed to publish requester settle dispatch`.                                                                                                                                                                                                                                                                                              |
 
 Session collaboration reads (`session.members.list`,
 `session.members.listEvidence`, `session.discussion.info`,
@@ -289,6 +293,8 @@ memory; do not add them). Coverage fields:
 
 Nested workers are not covered. Worker script labels come from the runtime
 entrypoint manifest; unknown dependency workers and eval sources are `other`.
+Knowledge registry and storage workers are labeled `registry-worker.js` and
+`storage-worker.js`.
 
 The prepared-model catalog worker also reports `workerHeaps[].retainedData`:
 size-only censuses (`catalog-static`, `catalog-source`, `catalog-request`) with
@@ -384,7 +390,10 @@ to zero when the last owner closes:
 - `openclaw_session_event_rows_reset_total{cause}`: retired wire baselines, with
   `cause` `close`, `delivery-lost`, `generation`, `evicted`, or `projection`.
 
-OpenTelemetry uses the same names with the `openclaw.` prefix. The diagnostic
+OpenTelemetry replaces the `openclaw_` prefix with `openclaw.`, for example
+`openclaw.session_event_rows_retained_entries`,
+`openclaw.session_event_rows_retained_bytes`, and
+`openclaw.session_event_rows_reset` (same `cause` label). The diagnostic
 event `sessions.projection.retention` carries only aggregate numeric fields.
 
 ## Runtime capabilities
@@ -621,7 +630,8 @@ both collection flags, `heapUsedBefore`, `heapUsedAfter`, `rssBefore`, `rssAfter
 `truncated`. `profile` contains the sanitized V8-format sampling tree and samples;
 sum a node's descendants for inclusive bytes. Bun reports its heap in `old_space`.
 On Node, the [Prometheus exporter](/gateway/prometheus) also exposes
-`openclaw_heap_space_bytes{space,stat}` from the 30-second memory heartbeat.
+`openclaw_heap_space_bytes{space="<space_name>",stat="used|size|available|physical"}`
+from the 30-second memory heartbeat.
 
 The inline result is capped at 1 MiB. When the tree exceeds it, `truncated` is
 true and `summary` replaces `profile`. The full sanitized profile is also saved
