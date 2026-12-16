@@ -351,6 +351,11 @@ discard their pending writes. If persistence fails, the cell remains completed
 with a warning, and the run's projection stays unchanged. Verify the transcript
 before relying on the write: an append error can occur after a durable commit.
 
+Each person in the session has a separate store. Cells in the session owner's
+turns see only the owner's values, and cells in an invited participant's turns
+see only that participant's values, so the same key can hold different values
+for different people. The 1 MiB total applies to each person separately.
+
 The session transcript owns committed values. Forks and branches inherit only
 the values on their own transcript path; compaction preserves them. Custom
 store entries do not enter model context. Loading network-derived data carries

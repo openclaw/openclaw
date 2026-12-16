@@ -26,7 +26,9 @@ import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-
 const MAX_VALUE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
 type StoredValue = { json: string; bytes: number; networkContent: boolean };
-type Projection = Map<string, StoredValue>;
+type Values = Map<string, StoredValue>;
+/** Values by namespace: `null` is the session owner, a string is a participant profile ID. */
+type Projection = Map<string | null, Values>;
 type WithOwnedTranscriptWrite = <T>(operation: () => T | Promise<T>) => Promise<T>;
 type SessionStore = {
   manager: SessionManager;
@@ -96,12 +98,17 @@ function replayAdmitted(
   }
   const key = replayKey(target);
   discardReplaySnapshot(key);
-  if (projection.size > 1024) {
-    return projection;
-  }
+  let count = 0;
   let bytes = key.length * 2 + 256;
-  for (const [name, value] of projection) {
-    bytes += (name.length + value.json.length) * 2 + 128;
+  for (const [namespace, values] of projection) {
+    count += values.size;
+    bytes += (namespace?.length ?? 0) * 2 + 128;
+    for (const [name, value] of values) {
+      bytes += (name.length + value.json.length) * 2 + 128;
+    }
+  }
+  if (count > 1024) {
+    return projection;
   }
   const maxBytes = 8 * 1024 * 1024;
   if (bytes > maxBytes) {
@@ -185,11 +192,11 @@ function encode(value: unknown, networkContent: boolean): StoredValue {
   return { json, bytes, networkContent };
 }
 
-function applyWrites(projection: Projection, writes: ReadonlyMap<string, StoredValue | null>) {
+function applyWrites(values: Values, writes: ReadonlyMap<string, StoredValue | null>) {
   if (writes.size === 0) {
-    return projection;
+    return values;
   }
-  const next = new Map(projection);
+  const next = new Map(values);
   for (const [key, value] of writes) {
     if (value === null) {
       next.delete(key);
@@ -214,15 +221,22 @@ function replay(entries: readonly unknown[]): Projection {
 }
 
 function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): Projection {
-  return applyWrites(
-    initial ?? new Map(),
-    new Map(
-      [...writes].map(([key, entry]) => [
-        key,
-        entry === null ? null : encode(entry.value, entry.networkContent),
-      ]),
-    ),
-  );
+  const next = new Map(initial);
+  for (const [namespace, scoped] of writes) {
+    next.set(
+      namespace,
+      applyWrites(
+        next.get(namespace) ?? new Map(),
+        new Map(
+          [...scoped].map(([key, entry]) => [
+            key,
+            entry === null ? null : encode(entry.value, entry.networkContent),
+          ]),
+        ),
+      ),
+    );
+  }
+  return next;
 }
 
 export type CodeModeSessionStoreAccess = ReturnType<typeof createCodeModeSessionStoreAccess>;
@@ -251,6 +265,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
   const owner = ctx.catalogRef;
   const store = owner ? stores.get(owner) : undefined;
   const scope = JSON.stringify([ctx.agentId, ctx.runId, ctx.sessionId, ctx.sessionKey]);
+  const namespace = ctx.pluginExecutionAuthority?.participationCeiling?.profileId ?? null;
   const sessionId = store?.manager.getSessionId();
   const target = store?.manager.getSessionTarget();
   const writes = new Map<string, StoredValue | null>();
@@ -345,7 +360,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
       throw new Error("Code Mode store/load is unavailable while the cell is committing.");
     }
     const proposed = new Map(writes).set(name, value);
-    applyWrites(current, proposed);
+    applyWrites(current.get(namespace) ?? new Map(), proposed);
     writes.set(name, value);
   };
   return {
@@ -358,7 +373,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
     async load(key: unknown): Promise<{ value?: unknown; networkContent: boolean }> {
       const name = readKey(key);
       const current = await projection();
-      const value = writes.has(name) ? writes.get(name) : current.get(name);
+      const value = writes.has(name) ? writes.get(name) : current.get(namespace)?.get(name);
       return value
         ? { value: JSON.parse(value.json) as unknown, networkContent: value.networkContent }
         : { networkContent: false };
@@ -374,7 +389,10 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
       committing = true;
       const pending = active.commitTail.then(async () => {
         const current = await projection();
-        const next = applyWrites(current, writes);
+        const next = new Map(current).set(
+          namespace,
+          applyWrites(current.get(namespace) ?? new Map(), writes),
+        );
         const set = Object.fromEntries(
           [...writes].flatMap(([key, value]) =>
             value ? [[key, JSON.parse(value.json) as unknown]] : [],
@@ -393,6 +411,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
               set,
               delete: deleted,
               networkContent,
+              ...(namespace === null ? {} : { participantProfileId: namespace }),
             }),
           ),
         );
