@@ -173,7 +173,9 @@ function supportsProfileCacheRetention(
     const root = DEFAULT_ANTHROPIC_BASE_URL + "/";
     return (
       sdkRequestRoot(baseUrl || DEFAULT_ANTHROPIC_BASE_URL) === root &&
-      (!client || sdkRequestRoot(client.baseURL) === root)
+      (!client ||
+        ((client.apiKey != null || client.authToken != null) &&
+          sdkRequestRoot(client.baseURL) === root))
     );
   }
   if (

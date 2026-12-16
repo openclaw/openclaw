@@ -303,6 +303,42 @@ describe("Anthropic cache checkpoint transport parity", () => {
     expectControls(markers(payload), long);
   });
 
+  it.each([
+    ["long", undefined],
+    ["none", undefined],
+    ["none", "long"],
+    ["long", "none"],
+  ] as const)("ignores profile %s on SDK reroute with option %s", async (fallback, explicit) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const sdkFetch = vi.fn<typeof globalThis.fetch>();
+    const client = new Anthropic({
+      apiKey: null,
+      authToken: null,
+      webhookKey: null,
+      baseURL: null,
+      credentials: async () => ({ token: "synthetic", expiresAt: null }),
+      fetch: sdkFetch,
+    });
+    for (const initial of [origin, proxy]) {
+      expect(client.baseURL).toBe(initial);
+      const { url, payload } = await captureAnthropicRequest("provider", {
+        createClient: (captureFetch) => {
+          sdkFetch.mockImplementation(captureFetch);
+          return client;
+        },
+        onPayloadPatch: () => {
+          client.baseURL = proxy;
+        },
+        cacheRetentionDefault: fallback,
+        cacheRetention: explicit,
+      });
+      expect(url).toBe(`${proxy}/v1/messages`);
+      const actual = markers(payload);
+      expect(actual).toHaveLength(explicit === "none" ? 0 : 3);
+      expectControls(actual, explicit === "long");
+    }
+  });
+
   it("keeps a different managed API off the profile route", async () => {
     vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
     const { payload } = await captureAnthropicRequest("transport", {
