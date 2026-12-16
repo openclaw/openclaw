@@ -34,7 +34,9 @@ on:
       # Keep helpers broad; only the test entrypoints below execute on Darwin.
       - "!test/scripts/pr-*.test.ts"
       - "test/scripts/pr-dependency-cache.test.ts"
-      - "test/scripts/pr-wrappers.test.ts"
+      - "test/scripts/pr-wrapper-workflow.test.ts"
+      - "test/scripts/pr-wrapper-anchor.test.ts"
+      - "test/scripts/pr-wrapper-dependencies.test.ts"
       - "test/scripts/pr-materialized-anchor.test.ts"
       - "test/scripts/pr-operation-lock.test.ts"
       - "test/scripts/pr-git-invocation.test.ts"
@@ -86,7 +88,7 @@ jobs:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       EXPECTED_WORKFLOW_SHA: ${{ github.workflow_sha }}
       OPENCLAW_VITEST_RUNTIME: node
-      OPENCLAW_VITEST_MAX_WORKERS: "1"
+      OPENCLAW_VITEST_MAX_WORKERS: "2"
     steps:
       - name: Checkout PR source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -143,9 +145,11 @@ jobs:
         run: >-
           node scripts/run-vitest.mjs
           test/scripts/pr-dependency-cache.test.ts
-          test/scripts/pr-wrappers.test.ts
+          test/scripts/pr-wrapper-workflow.test.ts
+          test/scripts/pr-wrapper-anchor.test.ts
+          test/scripts/pr-wrapper-dependencies.test.ts
           test/scripts/pr-materialized-anchor.test.ts
           test/scripts/pr-operation-lock.test.ts
           test/scripts/pr-git-invocation.test.ts
           test/scripts/package-mac-dist.test.ts
-          --maxWorkers=1
+          --maxWorkers=2

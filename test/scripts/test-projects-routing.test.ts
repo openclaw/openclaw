@@ -717,6 +717,22 @@ console.log(JSON.stringify(directImporterTests));`,
     },
   );
 
+  describe.each(["scripts/pr", "scripts/pr-lib/gates.sh"])("%s wrapper coverage", (source) => {
+    it.each([false, true])("selects every partition with boundedOwners=%s", (boundedOwners) => {
+      const plan = changedPlan([source], { boundedOwners });
+      const targets = [
+        "test/scripts/pr-wrapper-workflow.test.ts",
+        "test/scripts/pr-wrapper-anchor.test.ts",
+        "test/scripts/pr-wrapper-dependencies.test.ts",
+      ];
+
+      expect(plan.targets).toEqual(expect.arrayContaining(targets));
+      if (boundedOwners) {
+        expect(plan.ownerTargets).toEqual(expect.arrayContaining(targets));
+      }
+    });
+  });
+
   it("keeps core test-only changes on their owning test lane", () => {
     const changedPaths = ["src/auto-reply/reply/commands-approve.test.ts"];
 

@@ -1495,7 +1495,9 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-merge-qualified-refusal.test.ts",
     "test/scripts/pr-publication.test.ts",
     "test/scripts/pr-workflow-successor.test.ts",
-    "test/scripts/pr-wrappers.test.ts",
+    "test/scripts/pr-wrapper-anchor.test.ts",
+    "test/scripts/pr-wrapper-dependencies.test.ts",
+    "test/scripts/pr-wrapper-workflow.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [
