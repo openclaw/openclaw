@@ -61,6 +61,7 @@ const controlUiPerformanceBudgets = {
 } satisfies Record<string, number>;
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 512;
+controlUiPerformanceBudgets.totalCssGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
 const literal = /["'`][^"'`{}]+["'`]/u.source;

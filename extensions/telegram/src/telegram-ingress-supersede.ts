@@ -39,6 +39,9 @@ function extractUpdateText(
 ): string {
   const root = asOptionalObjectRecord(update);
   for (const msg of telegramUpdateMessages(root)) {
+    if (msg.forward_origin != null) {
+      return "";
+    }
     const text = resolveTelegramCommandText({ msg, ...commandOptions });
     if (text) {
       return text;

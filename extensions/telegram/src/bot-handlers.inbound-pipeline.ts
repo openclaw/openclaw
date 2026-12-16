@@ -226,11 +226,14 @@ export function createTelegramInboundPipeline({
           : undefined;
 
       const botUsername = syntheticContext.me?.username;
-      const messageText = resolveTelegramCommandText({
-        msg: normalizedMsg,
-        botUsername,
-        nativeCommandNames: handlerParams.nativeCommandNames,
-      });
+      // Forwarded text is someone else's: it never stops, steers or jumps the sender's queue.
+      const messageText = normalizedMsg.forward_origin
+        ? ""
+        : resolveTelegramCommandText({
+            msg: normalizedMsg,
+            botUsername,
+            nativeCommandNames: handlerParams.nativeCommandNames,
+          });
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
       const bypassTextBuffer =
         isTelegramControlLaneText({ rawText: messageText, botUsername }) ||

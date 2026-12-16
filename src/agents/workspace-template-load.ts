@@ -20,6 +20,16 @@ import { resolveWorkspaceTemplateSearchDirs } from "./workspace-templates.js";
 const workspaceTemplateCache = new Map<string, Promise<string>>();
 class MissingWorkspaceTemplateError extends Error {}
 
+const FILE_MEMORY_STARTERS: Readonly<Record<string, string>> = {
+  [DEFAULT_AGENTS_FILENAME]: "e6f1cabc10593570dd129b07f8b7e5e53f41248ec7b1a17b7526c712772c0cfb",
+  [DEFAULT_USER_FILENAME]: "ef6345cb0a37ba8e6f735ff22d6a8d76a172927a5a5596765ab19bb37b98de8d",
+};
+
+export function isFileMemoryStarter(name: string, content: string): boolean {
+  const hash = FILE_MEMORY_STARTERS[name];
+  return Boolean(hash) && sha256Hex(content) === hash;
+}
+
 const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string[]>> = {
   [DEFAULT_AGENTS_FILENAME]: [
     "1e17784e422c0e47e44c5214d0b37092f7b378bb2d3746976032be3075203c88",
@@ -67,17 +77,26 @@ export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string
   });
 }
 
-export async function isGeneratedTemplateHash(fileName: string, hash: string): Promise<boolean> {
+export async function loadOptionalWorkspaceTemplate(name: string): Promise<string | undefined> {
   try {
-    if (hash === sha256Hex(await loadWorkspaceTemplate(fileName))) {
-      return true;
-    }
+    return await loadWorkspaceTemplate(name);
   } catch (error) {
-    if (!(error instanceof MissingWorkspaceTemplateError)) {
-      throw error;
+    if (error instanceof MissingWorkspaceTemplateError) {
+      return undefined;
     }
+    throw error;
   }
-  return RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true;
+}
+
+export async function isGeneratedTemplateHash(fileName: string, hash: string): Promise<boolean> {
+  if (hash === FILE_MEMORY_STARTERS[fileName]) {
+    return true;
+  }
+  const current = await loadOptionalWorkspaceTemplate(fileName);
+  return (
+    (current !== undefined && hash === sha256Hex(current)) ||
+    RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true
+  );
 }
 
 export async function fileDiffersFromTemplate(

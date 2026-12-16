@@ -45,10 +45,16 @@ export function telegramAllowEntries(allow: NormalizedAllowFrom): string[] {
 }
 
 export function resolveTelegramNativeCommandBody(params: {
-  msg: Pick<Message, "text" | "entities"> & { chat?: Pick<Message["chat"], "type"> };
+  msg: Pick<Message, "text" | "entities" | "forward_origin"> & {
+    chat?: Pick<Message["chat"], "type">;
+  };
   nativeCommandNames?: ReadonlyMap<string, string>;
   botUsername?: string;
 }): string | undefined {
+  // A forwarded command is someone else's text, never the sender's native command.
+  if (params.msg.forward_origin) {
+    return undefined;
+  }
   const entity = params.msg.entities?.find(
     (entry) => entry.type === "bot_command" && entry.offset === 0,
   );

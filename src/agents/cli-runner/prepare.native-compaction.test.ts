@@ -271,9 +271,13 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     prepare({ sessionId, version: 1, state: "known", authFingerprint: "a".repeat(64) }),
   ).rejects.toThrow("The current Claude account cannot read the selected conversation.");
 
+  const currentScreenshot = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
   const recover = async (boundary?: CliHistoryBoundary) => {
     const context = await prepare(boundary, {
       controlOperation: "fork",
+      images: [
+        { type: "image", data: currentScreenshot.toString("base64"), mimeType: "image/png" },
+      ],
       sessionKey: "agent:main:fork",
       cliSessionBinding: { sessionId: nativeSessionId, resumeCheckpointId: "missing-picture" },
       forkCliSessionOnResume: true,
@@ -290,6 +294,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   expect(retry?.promptContext?.forkInputImages?.map((image) => image.data)).toEqual([
     blue.toString("base64"),
     png.toString("base64"),
+    currentScreenshot.toString("base64"),
   ]);
   expect(retry?.prompt.includes("Discarded caption")).toBe(false);
   expect(retry?.prompt).toMatch(
