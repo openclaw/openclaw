@@ -18,6 +18,7 @@ it("includes every canonical table in the STRICT migration's read contract", () 
     .all()
     .map(({ name }) => name);
   const strictTables = STATE_SCHEMA_MIGRATION_READ_TABLES["strict-tables-v3"];
-  expect(strictTables.toSorted()).toEqual(canonicalTables.toSorted());
+  expect(strictTables).toHaveLength(canonicalTables.length);
+  expect(new Set(strictTables)).toEqual(new Set(canonicalTables));
   expect(STATE_SCHEMA_MIGRATION_READ_TABLES["strict-tables-v3"]).toBe(strictTables);
 });
