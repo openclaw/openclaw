@@ -12,7 +12,7 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
-import { expectCollected } from "../test-utils/retention.js";
+import { expectCollected, expectLiveObjects } from "../test-utils/retention.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
@@ -795,7 +795,12 @@ describe("committed source withdrawal", () => {
 });
 
 it("releases a settled mailbox claim and tool authority while the reply operation is still referenced", async () => {
-  const { operation, settledClaim, settledAuthority } = await (async () => {
+  const ownerWork = createDeferredCore();
+  const {
+    operation: completedOperation,
+    settledClaim,
+    settledAuthority,
+  } = await (async () => {
     const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
     const claim = await claimSessionControllerTask(input, () => {});
     const operation = activeOperation("settled-claim", { mailboxClaim: claim });
@@ -806,10 +811,9 @@ it("releases a settled mailbox claim and tool authority while the reply operatio
       project: () => "fingerprint",
     };
     await operation.bindToolAuthoritySnapshotAsync(authority);
-    operation.complete();
+    operation.completeWithAfterClearBarrier(ownerWork.promise);
     await releaseClaim(claim);
     await input.settlement.promise;
-    await operation.ownerSettlement;
     return {
       operation,
       settledClaim: new WeakRef(claim),
@@ -817,9 +821,15 @@ it("releases a settled mailbox claim and tool authority while the reply operatio
     };
   })();
 
+  try {
+    expect(completedOperation.result?.kind).toBe("completed");
+    await expectLiveObjects([settledAuthority], 1);
+  } finally {
+    ownerWork.resolve();
+  }
+  await completedOperation.ownerSettlement;
   await expectCollected(settledClaim, settledAuthority);
-  expect(operation.result?.kind).toBe("completed");
-  expect(operation.requesterPrincipalKey).toBe("requester");
+  expect(completedOperation.requesterPrincipalKey).toBe("requester");
 });
 
 describe("exact source cancellation authority", () => {
