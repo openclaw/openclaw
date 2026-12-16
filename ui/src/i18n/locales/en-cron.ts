@@ -215,7 +215,6 @@ const enCron = {
       onExitHelp: "Runs when a watched command exits. The schedule cannot be edited here.",
       every: "Every",
       at: "At",
-      cronOption: "Cron",
       runAt: "Run at",
       unit: "Unit",
       minutes: "Minutes",

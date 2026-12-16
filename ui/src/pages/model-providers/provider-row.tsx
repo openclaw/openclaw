@@ -186,7 +186,11 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
   );
 }
 
-export function createKeyReplacement(props: ModelProvidersViewProps, provider: () => string) {
+export function createKeyReplacement(
+  props: ModelProvidersViewProps,
+  provider: () => string,
+  target?: () => string | undefined,
+) {
   const keys = createMemo(() => {
     const id = normalizeProviderId(provider());
     if (!id || !props.canViewProfiles) {
@@ -227,8 +231,12 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
   const [choice, setChoice] = createSignal<string | undefined>((previous) =>
     provider() ? (previous ?? (keys().length === 1 ? keys()[0]!.value : undefined)) : undefined,
   );
-  const selected = createMemo(() => keys().find((key) => key.value === choice()));
-  const needsChoice = () => !selected() && (keys().length > 1 || choice() !== undefined);
+  const selected = createMemo(() => {
+    const profileId = target?.();
+    return keys().find((key) => (profileId ? key.profileId === profileId : key.value === choice()));
+  });
+  const needsChoice = () =>
+    !selected() && (target?.() !== undefined || keys().length > 1 || choice() !== undefined);
   return {
     profileId: () => (selected()?.configured ? undefined : selected()?.profileId),
     needsChoice,
@@ -237,12 +245,12 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
       if (!key) {
         return undefined;
       }
-      return key.named
+      return key.named || target?.()
         ? t("modelProviders.apiKey.replaceFor", { account: key.label })
         : t("modelProviders.apiKey.replaceNamed");
     },
     picker: (disabled: boolean) => (
-      <Show when={keys().length > 1 || needsChoice()}>
+      <Show when={!target?.() && (keys().length > 1 || needsChoice())}>
         <SettingsSelect
           aria-label={t("modelProviders.apiKey.replaceNamed")}
           disabled={disabled}

@@ -24,6 +24,7 @@ public final class OpenClawChatViewModel {
     }
 
     #if os(iOS)
+    var resolvedFailureRunID: String?
     let inlineVideos = ChatInlineVideos()
     let forwardedSharingChanges = PassthroughSubject<String?, Never>()
     final class PendingRewind {
@@ -409,7 +410,17 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var canonicalOutboxMessageKeys = CanonicalMessageKeys()
     @ObservationIgnored
-    var outboxFlushTask: Task<Void, Never>?
+    var outboxDeliveryTask: Task<Void, Never>?
+    @ObservationIgnored
+    var outboxConfirmationTask: Task<Void, Never>?
+    @ObservationIgnored
+    var pendingOutboxConfirmation: (
+        targets: [OutboxDeliveryTarget: Set<String>],
+        routeLease: OpenClawChatTransportRouteLease)?
+    var outboxFlushTask: Task<Void, Never>? {
+        self.outboxDeliveryTask ?? self.outboxConfirmationTask
+    }
+
     @ObservationIgnored
     var isOutboxFlushRequestedWhileActive = false
     @ObservationIgnored
@@ -624,6 +635,9 @@ public final class OpenClawChatViewModel {
         let sessionEntryKey: String?
         let selectionID: String
         let modelRef: String?
+        #if os(iOS)
+        var failureRunID: String?
+        #endif
     }
 
     private struct SettingsPatchTail {
@@ -1473,6 +1487,9 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
+        #if os(iOS)
+        self.resolvedFailureRunID = nil
+        #endif
         self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
@@ -1593,13 +1610,17 @@ extension OpenClawChatViewModel {
         self.modelSelectionID = next
         syncThinkingLevelOptions()
         self.errorText = nil
-        return ModelSelectionRequest(
+        var request = ModelSelectionRequest(
             id: requestID,
             target: target,
             session: session,
             sessionEntryKey: sessionEntryKey,
             selectionID: next,
             modelRef: nextModelRef)
+        #if os(iOS)
+        request.failureRunID = self.replyFailure?.latest.runID
+        #endif
+        return request
     }
 
     private func performSelectModel(
@@ -1625,6 +1646,13 @@ extension OpenClawChatViewModel {
                 sessionEntryKey: patchResult?.key ?? request.sessionEntryKey,
                 syncSelection: self.isCurrentSession(request.session),
                 patchResult: patchResult)
+            #if os(iOS)
+            if self.isCurrentSession(request.session), let runID = request.failureRunID,
+               self.replyFailure?.latest.runID == runID
+            {
+                self.resolvedFailureRunID = runID
+            }
+            #endif
             self.modelPickerStore.recordRecent(request.selectionID)
             self.modelPickerRecents = self.modelPickerStore.recents
         } catch {

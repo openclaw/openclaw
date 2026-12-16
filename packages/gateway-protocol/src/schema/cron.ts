@@ -23,7 +23,11 @@ const CronSessionTargetSchema = Type.Union([
   Type.Literal("current"),
   Type.String({ pattern: "^session:.+" }),
 ]);
-const CronWakeModeSchema = stringLiteralUnion(["next-heartbeat", "now"]);
+const CronWakeModeSchema = Type.Union([Type.Literal("next-heartbeat"), Type.Literal("now")], {
+  deprecated: true,
+  description:
+    "Deprecated. Scheduled jobs use their schedule for timing. Both values are accepted.",
+});
 function cronRunStatusSchema(options: Record<string, unknown> = {}) {
   return Type.Union([Type.Literal("ok"), Type.Literal("error"), Type.Literal("skipped")], options);
 }

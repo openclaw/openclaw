@@ -237,6 +237,31 @@ describe("xai tts", () => {
       },
     );
 
+    it.each([
+      [undefined, undefined, undefined, "en"],
+      ["de", undefined, undefined, "de"],
+      ["de", " FR ", undefined, "fr"],
+      ["de", "fr", "pt-BR", "pt-br"],
+    ] as const)(
+      "applies language from speech %s, Talk %s and request %s",
+      async (base, talk, override, expected) => {
+        const talkProviderConfig = { languageCode: talk };
+        const providerConfig = provider.resolveTalkConfig?.({
+          cfg: {},
+          timeoutMs: 5_000,
+          baseTtsConfig: { providers: { xai: { apiKey: "xai-key", languageCode: base } } },
+          talkProviderConfig,
+        });
+        const providerOverrides = provider.resolveTalkOverrides?.({
+          talkProviderConfig,
+          params: { language: override },
+        });
+        audioResponse();
+        await provider.synthesize(request({ providerConfig, providerOverrides }));
+        expect(await capturedRequest().json()).toMatchObject({ language: expected });
+      },
+    );
+
     it("streams alaw when requested by a compatible caller", async () => {
       const created = new Promise<InstanceType<typeof FakeWebSocket>>((resolve) => {
         FakeWebSocket.onCreate = resolve;
@@ -366,6 +391,32 @@ describe("xai tts", () => {
         "xAI TTS voices: malformed JSON response",
       );
     });
+  });
+
+  it.each([
+    [{}, "en"],
+    [{ language: " " }, "en"],
+    [{ language: " PT-BR " }, "pt-br"],
+    [{ language: "auto" }, "auto"],
+  ] as const)("sends the same language over HTTP and WebSocket for %j", async (input, expected) => {
+    audioResponse();
+    await synthesize(input);
+    expect(await capturedRequest().json()).toMatchObject({ language: expected });
+    const { result, ws } = await openStream(input);
+    try {
+      expect(new URL(ws?.url ?? "").searchParams.get("language")).toBe(expected);
+    } finally {
+      await result.release();
+    }
+  });
+
+  it("rejects malformed languages before either transport opens", async () => {
+    audioResponse();
+    const input = { language: "en_US" };
+    await expect(synthesize(input)).rejects.toThrow("xAI language");
+    await expect(stream(input).pending).rejects.toThrow("xAI language");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
   describe("xaiTTSStream", () => {

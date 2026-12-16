@@ -8,6 +8,7 @@ import {
 import { getMattermostRuntime } from "../runtime.js";
 import { createMattermostAccountClient, resolveMattermostAccount } from "./accounts.js";
 import { fetchMattermostMe, type MattermostUser } from "./client.js";
+import { createMattermostGroupHistory } from "./group-history.js";
 import {
   computeInteractionCallbackUrl,
   resolveInteractionCallbackPath,
@@ -205,7 +206,8 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     throw error;
   }
   const slashEnabled = getSlashCommandState(account.accountId) != null;
-  const handlePost = createMattermostPostHandler(monitor);
+  const groupHistory = createMattermostGroupHistory();
+  const handlePost = createMattermostPostHandler(monitor, groupHistory);
   const handleReactionEvent = createMattermostReactionHandler(monitor);
 
   type DebounceEntry = {
@@ -335,6 +337,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     nextSeq: () => sequence++,
     getBotUpdateAt: async () => (await fetchMattermostMe(client)).update_at ?? 0,
     onPosted: ingress.receive,
+    onEdited: groupHistory.edit,
     onReaction: handleReactionEvent,
   });
 
