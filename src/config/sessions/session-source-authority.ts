@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { WorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import type { SessionAdmissionTransition } from "./session-admission-transition.types.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
@@ -103,6 +104,8 @@ export type SessionSourceAssertion = (() => void) & {
     transition: SessionAdmissionTransition,
     entry: SessionEntry,
   ) => void;
+  /** A reset committed for this chat. The chat is addressed by its key; a different chat stays fenced. */
+  onSessionResetCommitted?: (chat: ChatRef, entry: SessionEntry) => void;
   retain?: () => () => void;
   assertScopeCurrent?: () => void;
   prepareSessionSource?: () => Promise<PreparedSessionSourceAuthority>;
@@ -240,6 +243,8 @@ export function captureExternalSessionCommitGuard(guard: SessionSourceAssertion 
         nativeSource: true,
         opaqueCommitGuard: true,
         prepareSessionSourceStorageEffect: guard.prepareSessionSourceStorageEffect?.bind(guard),
+        onSessionResetCommitted: (chat: ChatRef, entry: SessionEntry) =>
+          guard.onSessionResetCommitted?.(chat, entry),
       })
     : guard;
 }
@@ -350,6 +355,8 @@ export function createDynamicSessionSourceAssertion(
     {
       onSessionCompactionCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) =>
         select()?.onSessionCompactionCommitted?.(transition, entry),
+      onSessionResetCommitted: (chat: ChatRef, entry: SessionEntry) =>
+        select()?.onSessionResetCommitted?.(chat, entry),
       prepareSessionSource: () => prepareSelected(prepareSessionSourceAuthority),
       prepareSessionSourceScope: () => prepareSelected(prepareSessionSourceScope),
       prepareSessionSourceEffect: () =>
@@ -549,6 +556,11 @@ export function composeSessionSourceAssertion(
       ) => {
         for (const source of new Set(sources)) {
           source?.onSessionCompactionCommitted?.(transition, entry);
+        }
+      },
+      onSessionResetCommitted: (chat: ChatRef, entry: SessionEntry) => {
+        for (const source of new Set(sources)) {
+          source?.onSessionResetCommitted?.(chat, entry);
         }
       },
       prepareSessionSource: () => prepare(),
