@@ -155,7 +155,7 @@ describe("OpenClaw ID ingress listener", () => {
       await authorizeHttpGatewayConnect({
         req: received.req,
         ingressAttribution: received.attribution,
-        auth: { mode: "none" },
+        auth: { mode: "none", allowTailscale: false },
       }),
     ).toMatchObject({ ok: false, reason: "openclaw_id_not_admitted" });
     const ws = new WebSocket(`ws+unix:${listener.socketPath}:/`, { headers: bound });
@@ -180,7 +180,7 @@ describe("OpenClaw ID ingress listener", () => {
       await authorizeHttpGatewayConnect({
         req: received.req,
         ingressAttribution: received.attribution,
-        auth: { mode: "none" },
+        auth: { mode: "none", allowTailscale: false },
       }),
     ).toMatchObject({ ok: false, reason: "openclaw_id_not_admitted" });
   });
