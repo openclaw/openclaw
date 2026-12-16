@@ -174,8 +174,9 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
           validateUnchanged: validateSchema,
           diagnostics,
           reuseIntegrity,
-          // A requested check verifies a current-schema store in full; only migrations scope it.
-          integrity: integrityCheck ? { check: "full", tables: integrityTables } : undefined,
+          integrity: integrity
+            ? { ...integrity, tables: integrityTables ?? integrity.tables }
+            : undefined,
         },
       ));
     if (rebuiltIndexes.length > 0) {
