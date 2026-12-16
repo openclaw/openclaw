@@ -107,7 +107,6 @@ type AgentRunInputContext = Pick<
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
   media?: MediaFact[];
-  inputAttachmentMedia?: MediaFact[];
   bootstrapPromptWarningSignaturesSeen?: string[];
   bootstrapPromptWarningSignature?: string;
   bootstrapContextRunKind?: BootstrapContextRunKind;

@@ -143,17 +143,11 @@ describe("buildCliMcpGrantContext", () => {
   it("snapshots projectMoveMedia when eligible and omits it otherwise", () => {
     const workspaceDir = resolveAgentWorkspaceDir({}, "main");
     const media = [{ staged: true, path: "a.txt", url: "media://inbound/a" }];
-    const hydrated = [{ staged: true, path: "b.txt", url: "media://inbound/b" }];
-    const grant = buildGrant({
-      workspaceDir,
-      sessionEntry: session,
-      media,
-      inputAttachmentMedia: hydrated,
-    });
-    hydrated[0]!.path = "mutated.txt";
+    const grant = buildGrant({ workspaceDir, sessionEntry: session, media });
+    media[0]!.path = "mutated.txt";
     expect(grant.sessionProjectMoveEligible).toBe(true);
     expect(grant.projectMoveMedia).toEqual([
-      { staged: true, path: "b.txt", url: "media://inbound/b" },
+      { staged: true, path: "a.txt", url: "media://inbound/a" },
     ]);
     expect(buildGrant({ workspaceDir, sessionEntry: session })).not.toHaveProperty(
       "projectMoveMedia",

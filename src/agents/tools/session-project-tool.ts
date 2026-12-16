@@ -119,10 +119,7 @@ export function createSessionProjectTool(
         }
       }
       const inputs = options.projectMoveMedia?.filter(
-        (fact) =>
-          fact.staged === true &&
-          fact.source !== "quote" &&
-          Boolean(fact.path && fact.url?.startsWith("media://inbound/")),
+        (fact) => fact.staged === true && Boolean(fact.path),
       );
       const carrySandbox =
         input.checkout && initialSandbox?.enabled
@@ -207,7 +204,11 @@ export function createSessionProjectTool(
         formatResult: JSON.stringify,
         formatUndeliveredNotice: (result, workError) => {
           if (result?.status === "moved") {
-            return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+            const continuation =
+              "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+            return typeof result.attachmentError === "string"
+              ? `${result.attachmentError} ${continuation}`
+              : continuation;
           }
           if (workError instanceof ProjectMoveDeclinedError) {
             if (workError.reason === "project-unavailable") {

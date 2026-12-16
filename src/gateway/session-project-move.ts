@@ -263,15 +263,22 @@ export async function moveSessionIntoProject(params: {
           missingSessionMessage: "The conversation disappeared during the project move.",
         });
         emitSessionsChanged(context, { ...target, reason: "project" });
+        const attachmentErrorText =
+          "The conversation moved to the project, but the current request's attachments could not be transferred into the new workspace. Attach them again if they are still needed.";
+        const transferInputs =
+          params.inputs?.filter((fact) => fact.url?.startsWith("media://inbound/")) ?? [];
         let attachments: { fileName?: string; path: string; previousPath?: string }[] | undefined;
-        let attachmentError: string | undefined;
+        let attachmentError =
+          params.inputs && transferInputs.length < params.inputs.length
+            ? attachmentErrorText
+            : undefined;
         const nextWorkspaceDir = spawnedCwd ?? sessionRoot;
-        if (params.inputs?.length && nextWorkspaceDir) {
+        if (transferInputs.length > 0 && nextWorkspaceDir) {
           try {
             const { stageSandboxMedia } =
               await import("../auto-reply/reply/stage-sandbox-media.js");
             const ctx = {
-              media: params.inputs.map((fact) => ({ ...fact, path: fact.url })),
+              media: transferInputs.map((fact) => ({ ...fact, path: fact.url })),
               Provider: params.channel,
               Surface: params.channel,
               AccountId: params.accountId,
@@ -286,7 +293,7 @@ export async function moveSessionIntoProject(params: {
               abortSignal: signal,
               assertCurrent,
             });
-            const next = params.inputs.flatMap((fact, index) => {
+            const next = transferInputs.flatMap((fact, index) => {
               const stagedPath = staged.get(index);
               return stagedPath
                 ? [{ fileName: fact.fileName, path: stagedPath, previousPath: fact.path }]
@@ -295,13 +302,12 @@ export async function moveSessionIntoProject(params: {
             if (next.length > 0) {
               attachments = next;
             }
-          } catch (error) {
-            if (signal?.aborted) {
-              throw error;
+            if (next.length < transferInputs.length) {
+              attachmentError = attachmentErrorText;
             }
-            log.warn(`project move attachment staging failed: ${String(error)}`);
-            attachmentError =
-              "The conversation moved to the project, but the current request's attachments could not be transferred into the new workspace. Attach them again if they are still needed.";
+          } catch {
+            log.warn("project move attachment staging failed");
+            attachmentError = attachmentErrorText;
           }
         }
         return {

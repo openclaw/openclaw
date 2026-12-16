@@ -302,17 +302,25 @@ it.each([
               ["earlier.txt", "earlier turn"],
             ]);
             earlierPath = earlier?.path;
-            const projected = await stageUploadFixture(cfg, uploadTarget, "move-input", [
-              ["report.txt", "DUP_ONE"],
-              ["report.txt", "DUP_TWO"],
-            ]);
+            const [firstUpload, secondUpload, quotedUpload] = await stageUploadFixture(
+              cfg,
+              uploadTarget,
+              "move-input",
+              [
+                ["report.txt", "DUP_ONE"],
+                ["report.txt", "DUP_TWO"],
+                ["quoted.txt", "QUOTED_CURRENT"],
+              ],
+            );
+            assert(firstUpload && secondUpload && quotedUpload);
             moveMedia = [
-              ...projected,
-              ...(earlier ? [{ ...earlier, source: "quote" as const }] : []),
+              firstUpload,
+              secondUpload,
+              { ...quotedUpload, source: "quote" as const },
               {
                 staged: true,
-                workspaceDir: projected[0]?.workspaceDir,
-                path: `${path.posix.dirname(projected[0]?.path ?? "")}/outside.txt`,
+                workspaceDir: firstUpload.workspaceDir,
+                path: `${path.posix.dirname(firstUpload.path ?? "")}/outside.txt`,
                 url: pathToFileURL(victim).href,
                 fileName: "outside.txt",
               },
@@ -409,12 +417,24 @@ it.each([
                 attachments?: Array<{ fileName?: string; path: string; previousPath?: string }>;
                 attachmentError?: string;
               };
-              const [first, second] = moveMedia;
-              const [att0, att1] = parsed.attachments ?? [];
-              assert(first?.path && first.workspaceDir && second?.path && att0 && att1);
-              expect(parsed.attachmentError).toBeUndefined();
-              expect(parsed.attachments).toHaveLength(2);
-              expect([att0.previousPath, att1.previousPath]).toEqual([first.path, second.path]);
+              const [first, second, third] = moveMedia;
+              const [att0, att1, att2] = parsed.attachments ?? [];
+              assert(
+                first?.path &&
+                  first.workspaceDir &&
+                  second?.path &&
+                  third?.path &&
+                  att0 &&
+                  att1 &&
+                  att2,
+              );
+              expect(parsed.attachmentError).toEqual(expect.stringContaining("Attach them again"));
+              expect(parsed.attachments).toHaveLength(3);
+              expect([att0.previousPath, att1.previousPath, att2.previousPath]).toEqual([
+                first.path,
+                second.path,
+                third.path,
+              ]);
               expect(att0.path).not.toBe(att1.path);
               const checkout = loadSessionEntryReadOnly(target)?.spawnedCwd;
               assert(checkout && earlierPath);
@@ -437,6 +457,9 @@ it.each([
               expect(
                 await fs.readFile(path.join(next.workspace.workspaceDir, att1.path), "utf8"),
               ).toBe("DUP_TWO");
+              expect(
+                await fs.readFile(path.join(next.workspace.workspaceDir, att2.path), "utf8"),
+              ).toBe("QUOTED_CURRENT");
               for (const blocked of [earlierPath, `${path.posix.dirname(att0.path)}/outside.txt`]) {
                 await expect(
                   fs.stat(path.join(next.workspace.workspaceDir, blocked)),

@@ -216,12 +216,8 @@ export function buildCliMcpGrantContext(params: {
     )
       ? {
           sessionProjectMoveEligible: true,
-          ...((params.run.inputAttachmentMedia ?? params.run.media)?.length
-            ? {
-                projectMoveMedia: structuredClone(
-                  params.run.inputAttachmentMedia ?? params.run.media,
-                ),
-              }
+          ...(params.run.media?.length
+            ? { projectMoveMedia: structuredClone(params.run.media) }
             : {}),
         }
       : {}),
