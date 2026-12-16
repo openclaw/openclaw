@@ -122,7 +122,7 @@ Run these against both executors when changing the runtime:
 16. Export trajectory and assert nested calls are visible under the parent
     code-mode call.
 
-Docs-only changes to this page should still run `pnpm check:docs`.
+Docs-only Code Mode changes should still run `pnpm check:docs`.
 
 ## Engine performance qualification
 

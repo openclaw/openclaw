@@ -239,6 +239,10 @@
       "destination": "/tools/code-mode"
     },
     {
+      "source": "/tools/code-mode/maintainers",
+      "destination": "/tools/code-mode"
+    },
+    {
       "source": "/brave-search",
       "destination": "/tools/brave-search"
     },
@@ -2058,8 +2062,7 @@
                           "tools/code-mode/guest-api",
                           "tools/code-mode/output",
                           "tools/code-mode/internals",
-                          "tools/code-mode/troubleshooting",
-                          "tools/code-mode/maintainers"
+                          "tools/code-mode/troubleshooting"
                         ]
                       },
                       "tools/autoreview",

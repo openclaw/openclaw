@@ -712,8 +712,7 @@
                     "zh-TW/tools/code-mode/guest-api",
                     "zh-TW/tools/code-mode/output",
                     "zh-TW/tools/code-mode/internals",
-                    "zh-TW/tools/code-mode/troubleshooting",
-                    "zh-TW/tools/code-mode/maintainers"
+                    "zh-TW/tools/code-mode/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/autoreview",
