@@ -252,6 +252,7 @@ async function expectInstalledProfileDefault({
     name: "openclaw",
     version: hostVersion,
   });
+  fs.copyFileSync(path.join(repoRoot, "LICENSE"), path.join(root, "LICENSE"));
   fs.mkdirSync(packageDir, { recursive: true });
   for (const file of ["package.json", "openclaw.plugin.json"]) {
     fs.copyFileSync(path.join(sourcePackageDir, file), path.join(packageDir, file));
