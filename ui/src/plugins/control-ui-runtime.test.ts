@@ -243,9 +243,9 @@ it("retries a confirmed view after a failed first recovery catalog request", asy
   expect(runtime.selectedReplacement("workspace")?.key).toBe("review/personal");
 });
 
-it.each([true, false])(
-  "drops a recovered choice across duplicate delivery sources (bundled first: %s)",
-  async (bundledFirst) => {
+it.each(["bundled first", "gateway first", "bundled failed"])(
+  "transfers a choice only within one delivery source during recovery (%s)",
+  async (order) => {
     const { runtime, client, request, sync } = startRecoveryRuntime();
     await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
     runtime.selectReplacement("workspace", "review/personal");
@@ -259,7 +259,11 @@ it.each([true, false])(
     const pending = createDeferred();
     onTestFinished(() => pending.resolve());
     initializeWith(async (host, owner) => {
-      if (Boolean(owner.descriptor.bundledDistribution) !== bundledFirst) {
+      const isBundled = Boolean(owner.descriptor.bundledDistribution);
+      if (isBundled && order === "bundled failed") {
+        throw new Error("Bundled view unavailable");
+      }
+      if (isBundled === (order === "gateway first")) {
         await pending.promise;
       }
       host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
@@ -268,14 +272,22 @@ it.each([true, false])(
     });
     client.recoveryScopeReady = true;
     sync();
-    await vi.waitFor(() =>
-      expect(runtime.selectedReplacement("workspace")?.key).toBe(
-        bundledFirst ? "review/custom" : "review/personal",
-      ),
-    );
+    if (order === "bundled failed") {
+      await vi.waitFor(() =>
+        expect(runtime.errors).toContainEqual(diagnostic("Bundled view unavailable")),
+      );
+    } else {
+      await vi.waitFor(() =>
+        expect(runtime.selectedReplacement("workspace")?.key).toBe(
+          order === "bundled first" ? "review/custom" : "review/personal",
+        ),
+      );
+    }
     pending.resolve();
     await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
-    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+    expect(runtime.selectedReplacement("workspace")?.key).toBe(
+      order === "bundled failed" ? "review/personal" : "review/custom",
+    );
   },
 );
 

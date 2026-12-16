@@ -558,7 +558,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.disposeOwner(owner);
       if (current()) {
         for (const [surface, choice] of this.recoveringChoices) {
-          if (choice.pluginId === descriptor.pluginId) {
+          if (choice.pluginId === descriptor.pluginId && !this.isLoading(choice.pluginId)) {
             this.recoveringChoices.delete(surface);
           }
         }
