@@ -18,7 +18,7 @@ import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
   getTopicMetadata,
-  resolveTelegramDirectTopicNameCacheScope,
+  resolveTelegramAccountTopicCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -83,7 +83,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         },
       },
     };
-    const scope = resolveTelegramDirectTopicNameCacheScope(
+    const scope = resolveTelegramAccountTopicCacheScope(
       createContext().turn.storePath,
       "alerts",
     );
@@ -146,7 +146,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     "handles the $source after restart with a quoted creation of $quote",
     async ({ source, retry, quote }) => {
       const store = createContext().turn.storePath;
-      const scope = resolveTelegramDirectTopicNameCacheScope(store, "default");
+      const scope = resolveTelegramAccountTopicCacheScope(store, "default");
       const delayedCreation = source === "legacy manual title" || source === "legacy placeholder";
       const persisted = source === "v2026.12.13" || delayedCreation;
       const name = source === "legacy manual title" ? "Family" : "New Thread";
@@ -276,7 +276,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         {},
       ),
     );
-    const scope = resolveTelegramDirectTopicNameCacheScope(
+    const scope = resolveTelegramAccountTopicCacheScope(
       createContext().turn.storePath,
       "default",
     );
@@ -304,7 +304,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       if (failure === "Telegram error") {
         edit.mockRejectedValueOnce(new Error("edit unavailable"));
       }
-      const scope = resolveTelegramDirectTopicNameCacheScope(
+      const scope = resolveTelegramAccountTopicCacheScope(
         createContext().turn.storePath,
         "default",
       );

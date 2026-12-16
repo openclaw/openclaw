@@ -36,12 +36,11 @@ type TelegramCreateForumTopicParams = NonNullable<
   Parameters<TelegramApiContext["api"]["createForumTopic"]>[2]
 >;
 
-function topicScope(context: TelegramApiContext, chatId: string) {
+function topicScope(context: TelegramApiContext) {
   return resolveTelegramTopicNameCacheScope({
     cfg: context.cfg,
     accountId: context.account.accountId,
     ownerAgentId: context.ownerAgentId,
-    direct: resolveTelegramTargetChatType(chatId) === "direct",
   });
 }
 
@@ -161,9 +160,9 @@ export async function editForumTopicTelegram(
       chatId,
       messageThreadId,
       changes,
-      topicScope(context, chatId),
+      topicScope(context),
       "edit",
-      context.account.accountId,
+      "observe",
     ).catch((err: unknown) => {
       logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
     });
@@ -207,9 +206,9 @@ export async function controlForumTopicTelegram(
         chatId,
         threadId,
         change,
-        topicScope(context, chatId),
+        topicScope(context),
         "edit",
-        context.account.accountId,
+        "observe",
       );
       return result;
     } catch (err) {
@@ -303,8 +302,8 @@ export async function createForumTopicTelegram(
           iconColor: result.icon_color ?? opts.iconColor,
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
-        topicScope(context, normalizedChatId),
-        account.accountId,
+        topicScope(context),
+        "observe",
       ).catch((err: unknown) => {
         logVerbose(`telegram: topic metadata persistence failed after creation: ${String(err)}`);
       });

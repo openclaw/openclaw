@@ -38,7 +38,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     throw new Error("Select a Telegram forum or a private chat with topics.");
   }
   const inbox = kind === "direct-messages";
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, direct });
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
   const progress = openTelegramTopicProgress(assertCurrent);
   const scopeKey = `${accountId}\0${chatId}\0${kind}`;
   const backfillKey = sha256Hex(`backfill.v1\0${scopeKey}\0${agentId}`);
@@ -75,7 +75,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     }
   }
   for (const [id, topic] of snapshot ?? []) {
-    if (allowed(id) && (topic.observedBy?.[accountId] || (direct && !backfilled))) {
+    if (allowed(id) && (topic.observedAt || (direct && !backfilled))) {
       sources.set(id, "observed");
     }
   }
@@ -97,7 +97,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         threadId: String(id),
         name: topic?.name,
         source: sources.get(id),
-        observedAt: topic?.observedBy?.[accountId],
+        observedAt: topic?.observedAt,
         closed: topic?.closed,
         hidden: topic?.hidden,
       };

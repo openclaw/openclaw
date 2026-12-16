@@ -26,7 +26,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
   scope: string;
-  observedBy?: string;
+  observation?: "observe";
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
@@ -55,7 +55,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const replyCreated = reply?.forum_topic_created;
   const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
   const current = replyCreated
-    ? await getTopicMetadata(chatId, threadId, scope, params.observedBy)
+    ? await getTopicMetadata(chatId, threadId, scope, params.observation)
     : undefined;
   let topic = current;
   if (reply && replyCreated?.name && !historicalImplicit) {
@@ -77,7 +77,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
     topic = undefined;
   }
 
-  topic ??= await getTopicMetadata(chatId, threadId, scope, params.observedBy);
+  topic ??= await getTopicMetadata(chatId, threadId, scope, params.observation);
   return {
     topicName: topic?.name,
     nameSource: topic?.nameSource ?? (historicalImplicit ? ("quoted" as const) : undefined),

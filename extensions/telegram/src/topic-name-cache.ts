@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
@@ -25,7 +24,7 @@ type TopicEntry = {
   iconCustomEmojiId?: string;
   closed?: boolean;
   hidden?: boolean;
-  observedBy?: Record<string, number>;
+  observedAt?: number;
   updatedAt: number;
 };
 
@@ -46,7 +45,7 @@ function cacheKey(chatId: number | string, threadId: number | string): string {
   return `${chatId}:${threadId}`;
 }
 
-export function resolveTelegramDirectTopicNameCacheScope(scope: string, accountId: string): string {
+export function resolveTelegramAccountTopicCacheScope(scope: string, accountId: string): string {
   return scope + "\u0000telegram-account:" + accountId;
 }
 
@@ -54,7 +53,6 @@ export function resolveTelegramTopicNameCacheScope(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   ownerAgentId?: string;
-  direct: boolean;
 }): string {
   const accountId = normalizeAccountId(
     params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
@@ -64,7 +62,8 @@ export function resolveTelegramTopicNameCacheScope(params: {
       params.ownerAgentId?.trim() ||
       resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
   });
-  return params.direct ? resolveTelegramDirectTopicNameCacheScope(scope, accountId) : scope;
+  // Forum IDs identify a shared chat, but names and lifecycle observations belong to the bot that saw them.
+  return resolveTelegramAccountTopicCacheScope(scope, accountId);
 }
 
 function resolveTopicNameCacheNamespace(scope: string): string {
@@ -97,12 +96,10 @@ function isTopicEntry(value: unknown): value is TopicEntry {
   const entry = value as Partial<TopicEntry>;
   return (
     (entry.name === undefined || (typeof entry.name === "string" && entry.name.length > 0)) &&
-    (entry.observedBy === undefined ||
-      (isRecord(entry.observedBy) &&
-        Object.keys(entry.observedBy).length > 0 &&
-        Object.values(entry.observedBy).every((time) => Number.isSafeInteger(time) && time > 0))) &&
+    (entry.observedAt === undefined ||
+      (Number.isSafeInteger(entry.observedAt) && entry.observedAt > 0)) &&
     (entry.name !== undefined ||
-      entry.observedBy !== undefined ||
+      entry.observedAt !== undefined ||
       typeof entry.iconCustomEmojiId === "string" ||
       typeof entry.closed === "boolean" ||
       typeof entry.hidden === "boolean") &&
@@ -165,7 +162,7 @@ export async function updateTopicMetadata(
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
   source: "edit" | "creation" = "edit",
-  observedBy?: string,
+  observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
@@ -188,7 +185,7 @@ export async function updateTopicMetadata(
   };
   const merged: TopicEntry = {
     ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
-    ...(observedBy ? { observedBy: { ...existing?.observedBy, [observedBy]: Date.now() } } : {}),
+    ...(observation ? { observedAt: Date.now() } : {}),
     ...(applyTitle ? { name: patch.name, nameSource: patch.nameSource ?? "explicit" } : {}),
     updatedAt: nextUpdatedAt(scope),
   };
@@ -230,24 +227,23 @@ export async function observeTelegramTopic(params: {
   const scope = resolveTelegramTopicNameCacheScope({
     cfg: params.cfg,
     accountId: params.accountId,
-    direct: !String(params.chatId).startsWith("-"),
   });
-  await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", params.accountId);
+  await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }
 
 export async function getTopicMetadata(
   chatId: number | string,
   threadId: number | string,
   scope?: string,
-  observedBy?: string,
+  observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
-  if (!observedBy && !state.store.has(key)) {
+  if (!observation && !state.store.has(key)) {
     return undefined;
   }
-  const entry = await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observedBy);
+  const entry = await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation);
   if (entry?.iconCustomEmojiId === "") {
     const { iconCustomEmojiId: _cleared, ...topic } = entry;
     return topic;
@@ -267,7 +263,7 @@ export async function recordTopicCreation(
   threadId: number | string,
   creation: Omit<TopicEntry, "updatedAt" | "closed"> & { name: string },
   scope?: string,
-  observedBy?: string,
+  observation?: "observe",
 ): Promise<void> {
   await updateTopicMetadata(
     chatId,
@@ -275,6 +271,6 @@ export async function recordTopicCreation(
     { ...creation, closed: false },
     scope,
     "creation",
-    observedBy,
+    observation,
   );
 }

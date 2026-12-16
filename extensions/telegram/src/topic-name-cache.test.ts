@@ -9,7 +9,7 @@ import {
 } from "./runtime.test-support.js";
 import {
   getTopicMetadata,
-  resolveTelegramDirectTopicNameCacheScope,
+  resolveTelegramAccountTopicCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -199,8 +199,8 @@ describe("topic-name-cache", () => {
 
   it("isolates identical private bot topic coordinates by Telegram account", async () => {
     const sharedStore = "/state/sessions.json";
-    const firstAccount = resolveTelegramDirectTopicNameCacheScope(sharedStore, "first-account");
-    const secondAccount = resolveTelegramDirectTopicNameCacheScope(sharedStore, "second-account");
+    const firstAccount = resolveTelegramAccountTopicCacheScope(sharedStore, "first-account");
+    const secondAccount = resolveTelegramAccountTopicCacheScope(sharedStore, "second-account");
     await updateTopicMetadata(42001, 77, { name: "Work" }, firstAccount);
     await updateTopicMetadata(42001, 77, { name: "Personal" }, secondAccount);
     resetTelegramTopicNameCacheForTest();

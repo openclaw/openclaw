@@ -154,17 +154,16 @@ export const buildTelegramMessageContext = async ({
       : undefined;
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
-  const resolveTopicMetadata = async (threadId: number, direct = false) => {
+  const resolveTopicMetadata = async (threadId: number) => {
     const scope = resolveTelegramTopicNameCacheScope({
       cfg,
       accountId: account.accountId,
-      direct,
     });
     return resolveTelegramForumTopicMetadata({
       msg,
       threadId,
       scope,
-      observedBy: account.accountId,
+      observation: "observe",
     });
   };
   let topicName: string | undefined;
@@ -314,7 +313,7 @@ export const buildTelegramMessageContext = async ({
     isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
   }
   if (!isGroup && isDmTopic && dmThreadId != null) {
-    const topic = await resolveTopicMetadata(dmThreadId, true);
+    const topic = await resolveTopicMetadata(dmThreadId);
     topicName = topic.topicName;
     topicNameSource = topic.nameSource;
   }

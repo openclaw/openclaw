@@ -23,7 +23,7 @@ import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.j
 import { TelegramConfigSchema } from "./config-schema.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { createForumTopicTelegram } from "./send-forum-topics.js";
-import { getTopicMetadata } from "./topic-name-cache.js";
+import { getTopicMetadata, resolveTelegramAccountTopicCacheScope } from "./topic-name-cache.js";
 
 let updateId = 12_000;
 let storePath: string;
@@ -79,7 +79,7 @@ async function createTopic(cfg: OpenClawConfig, creatorToken?: string, agentId =
     ...(creatorToken ? { token: creatorToken } : {}),
   });
   await expect(
-    getTopicMetadata(groupChat.id, 99, resolveStorePath(cfg.session?.store, { agentId })),
+    getTopicMetadata(groupChat.id, 99, resolveTelegramAccountTopicCacheScope(resolveStorePath(cfg.session?.store, { agentId }), "default")),
   ).resolves.toMatchObject({
     creatorUserId: creatorToken ? 123456789 : telegramBotInfoForTest.id,
   });
