@@ -710,6 +710,7 @@ export function projectionOperations(
         }
       }
       if (accepted) {
+        const validatedAccepted = accepted;
         const validatedInputs = buildCacheInputs();
         const inputs = await validatedInputs;
         const acceptedManifest = parseWorkerWorkspaceManifest(accepted.raw, accepted.ref, inputs);
@@ -719,8 +720,8 @@ export function projectionOperations(
           (captureInputs) =>
             owner.worktree.removedAt !== undefined &&
             baseline !== undefined &&
-            accepted.raw === baseline.rawManifest &&
-            accepted.ref === baseline.manifestRef &&
+            validatedAccepted.raw === baseline.rawManifest &&
+            validatedAccepted.ref === baseline.manifestRef &&
             current().revision === selected.revision &&
             inputPaths === validatedInputs &&
             captureInputs === inputs
