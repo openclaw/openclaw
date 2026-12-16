@@ -8,8 +8,6 @@ import { iterateSessionContextEntries } from "../../../packages/agent-core/src/h
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import { createReplayAnswerPredicate } from "../../agents/embedded-agent-runner/replay-history-sanitization.js";
-import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
-import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import {
   handoffRecord,
   isLateMedia,
@@ -66,7 +64,7 @@ function missingHandoffGoal(
   payloads: ReadonlyMap<ContextEntry, SessionTreeEntry>,
   limits: SessionModelContextLimits,
   prefix?: ModelContextPrefix,
-): { group: ModelContextRequest[]; marker: ModelContextRequest } | undefined {
+): { group: ModelContextRequest[]; exchangeEntryId?: string } | undefined {
   const boundary =
     selected.find(({ entry }) => entry.type === "reset" || entry.type === "compaction")?.entry
       .seq ?? -1;
@@ -139,14 +137,14 @@ function missingHandoffGoal(
       previous = entry.seq;
       group.push({ entry, omitCheckpoint: false });
     }
-    return { group, marker: selected[index]! };
+    return { group, exchangeEntryId: anchor.exchangeEntryId };
   }
   return undefined;
 }
 
 function reserveHandoffGoal(
   window: ModelContextRequest[],
-  { group, marker }: { group: ModelContextRequest[]; marker: ModelContextRequest },
+  { group, exchangeEntryId }: { group: ModelContextRequest[]; exchangeEntryId?: string },
   payloads: ReadonlyMap<ContextEntry, SessionTreeEntry>,
   readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
   limits: SessionModelContextLimits,
@@ -166,46 +164,10 @@ function reserveHandoffGoal(
   if (selected.length <= maxEvents && bytes(selected) <= maxBytes) {
     return completeSuffix(selected);
   }
-  const marked = payloads.get(marker.entry);
-  if (marked?.type !== "message" || marked.message.role !== "assistant") {
-    return undefined;
-  }
-  const route = marked.message;
-  const answers = createReplayAnswerPredicate(
-    selected.flatMap(({ entry }) => {
-      const row = payloads.get(entry);
-      return row?.type === "message" ? [row.message] : [];
-    }),
+  const start = selected.findIndex(
+    ({ entry }) =>
+      entry.id === exchangeEntryId && entry.type === "message" && entry.message.role === "user",
   );
-  const requestBefore = (end: number) =>
-    selected.slice(0, end).findLastIndex(({ entry }) => {
-      const row = payloads.get(entry);
-      return (
-        row?.type === "message" &&
-        row.message.role === "user" &&
-        !isLateMedia(row.message) &&
-        !isSteeredTurnInput(row.message)
-      );
-    });
-  const opening = requestBefore(selected.indexOf(marker));
-  if (opening < 0) {
-    return undefined;
-  }
-  const previous = selected.slice(0, opening).findLastIndex(({ entry }) => {
-    const row = payloads.get(entry);
-    return (
-      row?.type === "message" &&
-      row.message.role === "assistant" &&
-      !isTranscriptArtifactProvider(row.message.provider) &&
-      (row.message.provider !== route.provider || row.message.model !== route.model) &&
-      !isSilentAssistantTranscriptMessage(row.message) &&
-      answers(row.message)
-    );
-  });
-  if (previous < 0) {
-    return undefined;
-  }
-  const start = requestBefore(previous);
   if (start < 0) {
     return undefined;
   }

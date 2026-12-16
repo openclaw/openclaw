@@ -280,18 +280,22 @@ export function replaysWholeHistory(params: {
   );
 }
 
-/** The model that wrote the newest answer, as `provider/model`. */
-function previousHandoffModel(
+function previousHandoffExchange(
   messages: readonly AgentMessage[],
   answers: (message: AgentMessage) => boolean,
-): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const route = messageRoute(messages[index]!);
-    if (route && answers(messages[index]!)) {
-      return route;
-    }
+) {
+  const last = messages.findLastIndex(
+    (message) => messageRoute(message) !== undefined && answers(message),
+  );
+  if (last < 0) {
+    return undefined;
   }
-  return undefined;
+  const request = messages
+    .slice(0, last)
+    .findLast(
+      (message) => message.role === "user" && !isLateMedia(message) && !isSteeredTurnInput(message),
+    );
+  return { route: messageRoute(messages[last]!), request };
 }
 
 /** A view's copy of an earlier reply drops the usage it measured against another prefix. */
@@ -930,7 +934,8 @@ export function selectSwitchView(params: {
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const lastModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
+  const exchange = previousHandoffExchange(messages.slice(first, historyEnd), replayedAnswers);
+  const lastModel = exchange?.route;
   const previousModel = lastModel === route ? undefined : lastModel;
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   const pointerMessage = (text: string): AgentMessage => ({
@@ -1030,7 +1035,14 @@ export function selectSwitchView(params: {
           record: {
             ...(previousModel ? { previousModel } : {}),
             omitted: selection.omitted,
-            ...(!idle && selection.anchor ? { anchor: selection.anchor } : {}),
+            ...(!idle && selection.anchor
+              ? {
+                  anchor: {
+                    ...selection.anchor,
+                    exchangeEntryId: exchange?.request && params.entryId(exchange.request),
+                  },
+                }
+              : {}),
             ...(idle ? { idle: true as const } : {}),
           },
         }

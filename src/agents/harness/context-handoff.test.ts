@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { filterHeartbeatTranscriptArtifacts } from "../../auto-reply/heartbeat-filter.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { projectSessionModelContext } from "../../config/sessions/session-model-context-read.js";
 import type { ContextEntry } from "../../config/sessions/session-model-context-window.js";
@@ -236,44 +237,55 @@ function projectWindow(
     .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
 }
 
-it("keeps the last replay-visible exchange when a silent reply precedes the switch", () => {
-  const visible = exchange(A, 1, 20);
-  const history = [
-    userTurn("goal"),
-    Object.assign(userTurn("attached"), { __openclaw: { lateMedia: true } }),
-    reply(A, "older"),
-    ...visible,
-    Object.assign(userTurn("R".repeat(80000)), { idempotencyKey: "large" }),
-    reply(A, "NO_REPLY"),
-  ];
-  const view = (recorded: AgentMessage[]) => {
-    const messages = normalizeAssistantReplayContent(recorded);
-    return selectView({
-      messages,
-      recorded,
-      pendingStart: messages.length,
-      route: B,
-      maxBytes: 20000,
-      now: clock,
-      cacheLifetimeMs: lifetime,
-      pointer: () => ({ sessionKey: "s", historyTool: false }),
-      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-    });
-  };
-  const original = view(history)!;
-  const reloaded = projectWindow(
-    [
-      ...history,
-      Object.assign(userTurn("switch"), { idempotencyKey: "next" }),
-      withContextHandoff(reply(B, "answer"), original.record!),
-    ],
-    6,
-  );
-  expect(reloaded.slice(0, 2)).toEqual(visible);
-  const sent = view(reloaded)?.messages;
-  expect(JSON.stringify(sent?.[0])).toContain("[OpenClaw context handoff]");
-  expect(JSON.stringify(sent)).not.toContain("R".repeat(80000));
-});
+it.each(["silent reply", "heartbeat"])(
+  "keeps the last visible exchange before a filtered %s",
+  (kind) => {
+    const visible = exchange(A, 1, 20);
+    if (kind === "heartbeat") {
+      visible[0] = userTurn("R".repeat(80000));
+    }
+    const history = [
+      userTurn("goal"),
+      Object.assign(userTurn("attached"), { __openclaw: { lateMedia: true } }),
+      reply(A, "older"),
+      ...visible,
+      Object.assign(
+        userTurn(kind === "heartbeat" ? "[OpenClaw heartbeat poll]" : "R".repeat(80000)),
+        { idempotencyKey: "large" },
+      ),
+      reply(A, kind === "heartbeat" ? "HEARTBEAT_OK" : "NO_REPLY"),
+    ];
+    const view = (recorded: AgentMessage[]) => {
+      const messages = filterHeartbeatTranscriptArtifacts(
+        normalizeAssistantReplayContent(recorded),
+      );
+      return selectView({
+        messages,
+        recorded,
+        pendingStart: messages.length,
+        route: B,
+        maxBytes: 20000,
+        now: clock,
+        cacheLifetimeMs: lifetime,
+        pointer: () => ({ sessionKey: "s", historyTool: false }),
+        entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+      });
+    };
+    const original = view(history)!;
+    const reloaded = projectWindow(
+      [
+        ...history,
+        Object.assign(userTurn("switch"), { idempotencyKey: "next" }),
+        withContextHandoff(reply(B, "answer"), original.record!),
+      ],
+      6,
+    );
+    expect(reloaded.slice(0, 2)).toEqual(visible);
+    const sent = view(reloaded)?.messages;
+    expect(JSON.stringify(sent?.[0])).toContain("[OpenClaw context handoff]");
+    expect(JSON.stringify(sent)).not.toContain("R".repeat(80000));
+  },
+);
 
 it("keeps the preceding exchange when a mixed fallback uses the last four slots", () => {
   const history = [

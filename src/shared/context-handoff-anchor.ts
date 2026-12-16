@@ -4,6 +4,7 @@ export const MAX_POINTER_IDS = 8;
 export type HandoffAnchor = {
   goalEntryIds: readonly string[];
   total: number;
+  exchangeEntryId?: string;
   lookupIds?: readonly string[];
   reservedBytes?: number;
 };
@@ -29,6 +30,9 @@ export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
     const reservedBytes = anchor?.reservedBytes;
     return {
       goalEntryIds: ids,
+      ...(typeof anchor?.exchangeEntryId === "string"
+        ? { exchangeEntryId: anchor.exchangeEntryId }
+        : {}),
       total,
       ...(typeof reservedBytes === "number" &&
       Number.isSafeInteger(reservedBytes) &&
