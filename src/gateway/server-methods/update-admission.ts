@@ -93,10 +93,21 @@ export async function admitGatewayUpdateRequest(
     );
     return null;
   }
-  const run = await manager.start(
-    authority.assertCurrent,
-    params.channel ?? normalizeUpdateChannel(context.getRuntimeConfig().update?.channel),
-  );
+  const run = await manager.start(authority.assertCurrent, {
+    requested: params.channel,
+    configured: normalizeUpdateChannel(context.getRuntimeConfig().update?.channel),
+  });
+  if (!run) {
+    respond(true, {
+      runId: null,
+      ok: false,
+      code: "ocm-channel-unsupported",
+      message:
+        "OCM cannot apply the selected update channel while preserving this installation type.",
+      result: { status: "skipped", reason: "ocm-channel-unsupported" },
+    });
+    return null;
+  }
   respond(true, {
     runId: run.runId,
     ok: run.status === "running" || run.status === "succeeded" || run.status === "skipped",

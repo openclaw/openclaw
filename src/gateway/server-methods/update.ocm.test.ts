@@ -158,6 +158,32 @@ it("hands the requested release channel to OCM before a config reload", async ()
 });
 
 it.each([
+  { binding: "launcher", selectors: ["channel"], channel: "beta" },
+  { binding: "runtime", selectors: ["version"], channel: "beta" },
+  { binding: "runtime", selectors: ["channel"], channel: "dev" },
+])(
+  "refuses an unsupported $channel selection for $binding before starting a job",
+  async ({ binding, selectors, channel }) => {
+    await withManager(async ({ capability }) => {
+      capability.bindingKind = binding;
+      capability.operations = [binding === "launcher" ? "source-upgrade" : "packaged-upgrade"];
+      capability.selectors = selectors;
+      const respond = vi.fn();
+      await invokeUpdateRun({ channel }, respond, { update: { channel: "stable" } });
+      expect(respond).toHaveBeenCalledWith(true, {
+        runId: null,
+        ok: false,
+        code: "ocm-channel-unsupported",
+        message: expect.stringContaining("OCM cannot apply the selected update channel"),
+        result: { status: "skipped", reason: "ocm-channel-unsupported" },
+      });
+      expect(exec.mock.calls.some(([, args]) => args[2] === "start")).toBe(false);
+      expect(listUpdateRuns()).toEqual([]);
+    });
+  },
+);
+
+it.each([
   { binding: "runtime", outcome: "up-to-date", status: "skipped" },
   { binding: "launcher", outcome: "source-updated", status: "succeeded" },
   { binding: "launcher", outcome: "local-command", status: "skipped" },
