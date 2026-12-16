@@ -1713,7 +1713,7 @@ describe("systemd service install and uninstall", () => {
       ...(savedProfile ? [`OPENCLAW_PROFILE=${savedProfile}`] : []),
     ];
     const runtimeEnv = path.join(env.HOME!, "runtime.env");
-    const programArguments =
+    const gatewayProgramArguments =
       kind === "runtime env gateway"
         ? [
             process.execPath,
@@ -1729,7 +1729,7 @@ describe("systemd service install and uninstall", () => {
     const contents = gateway
       ? legacyGatewayUnit(
           "2026.6.35",
-          `ExecStart=${programArguments.map((arg) => JSON.stringify(arg)).join(" ")}`,
+          `ExecStart=${gatewayProgramArguments.map((arg) => JSON.stringify(arg)).join(" ")}`,
           ...environment.map((entry) => `Environment=${JSON.stringify(entry)}`),
         )
       : [
@@ -1754,7 +1754,11 @@ describe("systemd service install and uninstall", () => {
     if (gateway) {
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({ ...account, homedir: env.HOME! });
-      mockManager({ programArguments, fragmentPath: installed, environment });
+      mockManager({
+        programArguments: gatewayProgramArguments,
+        fragmentPath: installed,
+        environment,
+      });
       const manager = expectDefined(
         execFileMock.getMockImplementation(),
         "Gateway manager fixture",
