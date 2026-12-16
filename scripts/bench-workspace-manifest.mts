@@ -78,7 +78,9 @@ for (const depth of [1, 4, 8, 32]) {
   for (let group = 0; group < 100; group++) {
     let prefix = `group${String(group).padStart(3, "0")}`;
     for (let level = 0; level < depth; level++) {
-      if (level) prefix += `/dir${level}`;
+      if (level) {
+        prefix += `/dir${level}`;
+      }
       entries.push({ path: prefix, type: "directory", mode: 0o700 });
     }
     for (let index = 0; index < leafCount / 100; index++) {
@@ -118,7 +120,9 @@ for (const depth of [1, 4, 8, 32]) {
       const started = performance.now();
       for (let iteration = 0; iteration < iterations; iteration++) {
         const parsed = parse(module);
-        if (parsed.entries.length !== leafCount) throw new Error("Manifest leaves changed");
+        if (parsed.entries.length !== leafCount) {
+          throw new Error("Manifest leaves changed");
+        }
       }
       const wallMs = (performance.now() - started) / iterations;
       const usage = process.cpuUsage(cpu);
