@@ -653,7 +653,7 @@ function renderCliPreservedTurns(
   let imageNumber = 0;
   const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
   const messages = included.map(({ entry, message, images }, index) => {
-    const reference = freshOpening ? `[Image message ${index + 1}]` : undefined;
+    const reference = copiedOpening && images?.length ? `[Image message ${index + 1}]` : undefined;
     handoffEntries.set(entry, reference);
     return {
       ...message,
@@ -820,7 +820,7 @@ export async function loadCliSessionPromptContext(
       : undefined
     : handoff?.context;
   const resume = {
-    freshForkImageContext: loaded?.images.length ? handoff?.freshForkImageContext : undefined,
+    freshForkImageContext: handoff?.freshForkImageContext,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
         ? [imageContext, "[Some requester images could not be included.]"]
@@ -969,10 +969,7 @@ export async function loadCliSessionPromptContext(
         message.role === "user" ||
         message.role === "assistant" ||
         message.role === "toolResult",
-    ) ??
-    (hasSummary
-      ? [summary, ...history.slice(-(MAX_CLI_SESSION_HISTORY_MESSAGES - 1))]
-      : history.slice(-MAX_CLI_SESSION_HISTORY_MESSAGES));
+    ) ?? (hasSummary ? [summary, ...history] : history);
   const reseedMessages = selected.map((message): CliSessionReseedMessage => {
     const timestamp = timestampMsToIsoString(message.timestamp);
     return message.role === "compactionSummary"

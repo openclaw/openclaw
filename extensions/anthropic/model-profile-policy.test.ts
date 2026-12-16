@@ -96,3 +96,105 @@ describe("Anthropic model profile identity classes", () => {
     expect(resolveArtifactClasses).toBe(resolveModelProfileClasses);
   });
 });
+
+describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
+  const route = { ...context, classes: Object.freeze(["existing:class"]) };
+  const classId = "openclaw:anthropic-opus-sonnet-5";
+
+  it.each([
+    "claude-opus-5",
+    "opus-5",
+    "claude-sonnet-5",
+    " SONNET-5 ",
+    "anthropic/CLAUDE.OPUS.5",
+    "claude-opus-5-20260724",
+    "team/claude-sonnet-5-20261101",
+    "us.anthropic.claude-opus-5-v1:0",
+    "global.anthropic.claude-sonnet-5-20261101-v1:0",
+  ])("classifies the exact release %s", (modelId) => {
+    expect(resolveModelProfileClasses({ ...route, modelId })).toEqual([...route.classes, classId]);
+    expect(route.classes).toEqual(["existing:class"]);
+  });
+
+  it.each([
+    "opus",
+    "sonnet",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-5-1",
+    "claude-sonnet-5-50",
+    "claude-opus-50",
+    "claude-sonnet-5x",
+    "claude-opus-5-preview",
+    "claude-sonnet-5-20261101-extra",
+    "team/claude-opus-5/other",
+  ])("does not claim another identity %s", (modelId) => {
+    expect(resolveModelProfileClasses({ ...route, modelId }) ?? []).not.toContain(classId);
+  });
+
+  it.each([
+    ["anthropic", "claude-cli"],
+    ["claude-cli", "embedded"],
+    ["amazon-bedrock", "embedded"],
+    ["google-vertex", "embedded"],
+    ["openrouter", "embedded"],
+  ])("leaves %s/%s eligibility to profile applicability", (provider, runtime) => {
+    expect(
+      resolveModelProfileClasses({ ...route, provider, runtime, modelId: "claude-opus-5" }),
+    ).toEqual([...route.classes, classId]);
+  });
+
+  it("leaves task eligibility to profile applicability", () => {
+    const input = { ...route, modelId: "claude-opus-5" };
+    Object.assign(input, { task: "decision" });
+    expect(resolveModelProfileClasses(input)).toEqual([...route.classes, classId]);
+  });
+
+  it.each(["claude-opus-5", "claude-sonnet-5"])(
+    "preserves shared GPT selection over the release identity %s",
+    (modelId) => {
+      expect(resolveModelProfileClasses({ ...context, modelId })).toBeUndefined();
+      expect(context.classes).toEqual(["openclaw:gpt-5-prompt", "existing:class"]);
+    },
+  );
+
+  it.each([
+    ["opus-5", "anthropic/CLAUDE.OPUS.5"],
+    ["global.anthropic.claude-sonnet-5-20261101-v1:0", "sonnet-5"],
+  ])("admits matching 5.0 identities %s and %s", (modelId, catalogCanonicalModelId) => {
+    expect(resolveModelProfileClasses({ ...route, modelId, catalogCanonicalModelId })).toEqual([
+      ...route.classes,
+      classId,
+    ]);
+  });
+
+  it.each([
+    ["deployment", "claude-opus-5"],
+    ["deployment", "claude-sonnet-5-20261101"],
+    ["opus", "claude-opus-5"],
+    ["sonnet", "sonnet-5"],
+    ["claude-opus-5-1", "claude-opus-5"],
+  ])("declines a 5.0 match from metadata alone for %s/%s", (modelId, catalogCanonicalModelId) => {
+    expect(
+      resolveModelProfileClasses({ ...route, modelId, catalogCanonicalModelId }),
+    ).toBeUndefined();
+  });
+
+  it.each(["", "   ", "claude-opus-5-1", "claude-sonnet-5-5", "sonnet", "gpt-5.5"])(
+    "does not fall back from declared identity %j to the 5.0 wire name",
+    (catalogCanonicalModelId) => {
+      expect(
+        resolveModelProfileClasses({
+          ...route,
+          modelId: "claude-opus-5",
+          catalogCanonicalModelId,
+        }) ?? [],
+      ).not.toContain(classId);
+    },
+  );
+
+  it("preserves an existing class and the caller's source", () => {
+    const classes = Object.freeze([...route.classes, classId]);
+    expect(resolveModelProfileClasses({ ...route, modelId: "sonnet-5", classes })).toBe(classes);
+  });
+});
