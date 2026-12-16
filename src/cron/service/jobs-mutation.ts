@@ -111,6 +111,10 @@ export function finalizeUpdatedJob(params: {
         name: job.name,
         displayName: job.displayName,
         description: job.description,
+        activeHours:
+          resolveForcePreservedOneShotAtMs(job) === undefined
+            ? nextJob.activeHours
+            : job.activeHours,
       })
   ) {
     delete nextJob.state.restartRetryConsumed;
