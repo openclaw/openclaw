@@ -701,7 +701,7 @@ export function listAgentDatabaseAdmissionRefusals(
 export class AgentDatabaseAdmissionError extends Error {
   constructor(readonly refusal: AgentDatabaseAdmissionRefusal) {
     super(
-      `Agent ${refusal.agentId} (${refusal.paths.join(", ")}): ${refusal.reason}${isAgentDatabaseCorruptionRefusal(refusal) ? "" : `\n${refusal.repairHint}`}`,
+      `Agent ${refusal.agentId} (${refusal.paths.join(", ")}): ${refusal.reason}\n${refusal.repairHint}`,
       { cause: refusalCauses.get(refusal) },
     );
     this.name = "AgentDatabaseAdmissionError";

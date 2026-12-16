@@ -8,7 +8,6 @@ import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import type { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
@@ -27,10 +26,7 @@ import {
   AgentDatabaseExecutionAdmissionClosedError,
   AgentDatabaseSchemaAdmissionChangedError,
 } from "./agent-database-admission-error.js";
-import {
-  captureAgentDatabasePreparationJournal,
-  recordAgentDatabaseCorruption,
-} from "./agent-database-admission.js";
+import { captureAgentDatabasePreparationJournal } from "./agent-database-admission.js";
 import { captureAgentDeletionCleanupAdmission } from "./agent-deletion-cleanup-admission.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import {
@@ -511,12 +507,6 @@ export function createAgentDatabaseNativeGeneration(
             ) {
               openingFailure = "open-refused";
             }
-          }
-          if (isSqliteCorruptionError(error)) {
-            recordAgentDatabaseCorruption(
-              { agentId, path: pathname, cause: error },
-              { env: context.environment },
-            );
           }
           if (lease) {
             try {
