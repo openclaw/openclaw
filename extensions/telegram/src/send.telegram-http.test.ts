@@ -11,6 +11,11 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { sendTextMediaPayload } from "openclaw/plugin-sdk/reply-payload";
+import {
+  getSessionEntryAsync,
+  recordSessionMetaFromInbound,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
@@ -676,6 +681,55 @@ describe("Telegram physical send acceptance over HTTP", () => {
     ).rejects.toThrow("Platform request authority revoked");
     expect(requests).toEqual([{ method: "getChat", fields: { chat_id: "@platformbound" } }]);
   });
+
+  it.each([false, true])(
+    "persists a manual rename after a failed automatic title (already applied %s)",
+    async (alreadyApplied) => {
+      await withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async () => {
+        const storePath = resolveStorePath(undefined, { agentId: "main" });
+        const scope = (accountId: string, id: number) => ({
+          storePath,
+          sessionKey: `agent:main:telegram:${accountId}:direct:123:thread:123:${id}`,
+        });
+        const opts = {
+          cfg: { ...cfg, session: { dmScope: "per-account-channel-peer" as const } },
+          api: bot.api,
+          accountId: "alerts",
+        };
+        const before = await recordSessionMetaFromInbound({
+          ...scope("alerts", 77),
+          ctx: {
+            Provider: "telegram",
+            ChatType: "direct",
+            From: "telegram:direct:123",
+            To: "telegram:123",
+            AccountId: "alerts",
+            MessageThreadId: 77,
+            ThreadLabel: "Review an i...",
+            ThreadLabelSource: "automatic",
+          },
+        });
+        expect(before?.topicNameSource).toBe("automatic");
+        if (alreadyApplied) {
+          rejections.push("Bad Request: TOPIC_NOT_MODIFIED");
+        }
+        await editForumTopicTelegram("123", 77, { ...opts, name: "Invoices" });
+        const saved = await getSessionEntryAsync(scope("alerts", 77));
+        expect(saved).toMatchObject({
+          topicName: "Invoices",
+          topicNameSource: "explicit",
+          sessionId: before?.sessionId,
+          updatedAt: before?.updatedAt,
+        });
+        expect(saved?.delivery).toEqual(before?.delivery);
+        await editForumTopicTelegram("123", 77, { ...opts, iconCustomEmojiId: "123" });
+        expect((await getSessionEntryAsync(scope("alerts", 77)))?.topicName).toBe("Invoices");
+        await editForumTopicTelegram("123", 78, { ...opts, name: "Unseen" });
+        expect(await getSessionEntryAsync(scope("alerts", 78))).toBeUndefined();
+        expect(await getSessionEntryAsync(scope("default", 77))).toBeUndefined();
+      });
+    },
+  );
 
   it("renames General without treating private topic 1 as General", async () => {
     const opts = { cfg, api: bot.api, name: "Planning" };
