@@ -171,7 +171,6 @@ export async function runGatewayConversationList(params: {
             operatorId: params.operatorId,
             assertCurrent: assertMutationCurrent,
           });
-          assertMutationCurrent();
           return { conversations: [] };
         }
         if (threads) {
@@ -430,7 +429,7 @@ export async function runGatewayConversationList(params: {
         result.threads.notice = notice;
       }
     }
-    assertMutationCurrent();
+    assertScopeCurrent();
     return result;
   }
   const selected = eligible.slice(0, params.limit);

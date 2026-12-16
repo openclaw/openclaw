@@ -382,6 +382,39 @@ describe("runGatewayConversationList", () => {
     expect(fixture.resolveRoute).not.toHaveBeenCalled();
   });
 
+  it("returns a committed notice acknowledgement across a config change and checks before writing", async () => {
+    const config = {};
+    let current = config;
+    let saved = false;
+    let replaceBeforeCommit = true;
+    const fixture = directoryFixture(
+      "reef",
+      {
+        acknowledgeThreadNotice: async ({ assertCurrent }) => {
+          if (replaceBeforeCommit) {
+            current = {};
+          }
+          assertCurrent();
+          saved = true;
+          current = {};
+        },
+      },
+      async ({ target }) => outboundRoute("reef", target),
+    );
+    const acknowledge = () => fixture.run({
+      config,
+      readCurrentConfig: () => current,
+      operatorId: "op",
+      threads: { parent: "chat", accountId: "default", notice: "acknowledge" },
+    });
+    await expect(acknowledge()).rejects.toThrow(/directory changed/);
+    expect(saved).toBe(false);
+    current = config;
+    replaceBeforeCommit = false;
+    await expect(acknowledge()).resolves.toEqual({ conversations: [] });
+    expect(saved).toBe(true);
+  });
+
   it("registers only selected thread addresses and rejects config changes before a delayed listing completes", async () => {
     const onRegistered = vi.fn(async () => {});
     const config = {};
