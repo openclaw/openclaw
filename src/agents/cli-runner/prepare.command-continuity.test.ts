@@ -254,7 +254,7 @@ describe("direct CLI command continuity", () => {
       return createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" });
     });
     let binding: ReturnType<typeof nativeBinding> | undefined;
-    const turn = async (modelProfile: string, personality: string = "friendly") => {
+    const turn = async (modelProfile: string, personality = "friendly") => {
       const context = await cli.prepare({
         model: "gpt-5",
         modelProvider: "openai",
