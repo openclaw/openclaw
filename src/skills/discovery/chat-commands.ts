@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
@@ -14,7 +13,6 @@ import {
 import { listReservedChatSlashCommandNames } from "../../auto-reply/commands-registry.data.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
@@ -206,18 +204,6 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
     const remote = allowRemote
       ? Boolean(getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills)
       : hasRemoteWorkspace(workspaceDir);
-    if (!remote) {
-      if (!fs.existsSync(workspaceDir)) {
-        logVerbose(`Skipping agent "${agentId}": workspace does not exist: ${workspaceDir}`);
-        continue;
-      }
-      try {
-        fs.realpathSync(workspaceDir);
-      } catch {
-        logVerbose(`Skipping agent "${agentId}": cannot resolve workspace: ${workspaceDir}`);
-        continue;
-      }
-    }
     workspaceAgents.push({
       agentId,
       workspaceDir,

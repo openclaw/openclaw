@@ -4,12 +4,14 @@ import {
   errorShape,
   validateCommandsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { projectRequesterForClient } from "../project-access.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
+import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import { buildCommandsListResult } from "./commands-list-result.js";
 import { withSessionDiscoveryAccess } from "./session-discovery-access.js";
@@ -93,6 +95,28 @@ export const commandsHandlers: GatewayRequestHandlers = {
       if (!resolved) {
         return;
       }
+      const discover = async (
+        sessionEntry?: SessionEntry,
+        projectSkillRoot?: ExecutionSkillWorkspace,
+      ) => {
+        const skillScope =
+          sessionEntry ??
+          (await prepareSkillLibrarySessionCreation(
+            client,
+            context.getRuntimeConfig,
+            resolveOperatorSessionCreation(client),
+          ));
+        return buildCommandsListResult({
+          cfg: resolved.cfg,
+          agentId: resolved.agentId,
+          provider: params.provider,
+          scope: params.scope,
+          includeArgs: params.includeArgs,
+          sessionKey: sessionEntry ? params.sessionKey : undefined,
+          sessionEntry: skillScope,
+          projectSkillRoot,
+        });
+      };
       if (params.projectId) {
         const projectChanged = errorShape(
           ErrorCodes.UNAVAILABLE,
@@ -109,14 +133,7 @@ export const commandsHandlers: GatewayRequestHandlers = {
             signal,
             hasCurrentClientAuthority,
           });
-          const result = await buildCommandsListResult({
-            cfg: resolved.cfg,
-            agentId: resolved.agentId,
-            projectSkillRoot: scope?.root,
-            provider: params.provider,
-            scope: params.scope,
-            includeArgs: params.includeArgs,
-          });
+          const result = await discover(undefined, scope?.root);
           await scope?.assertDisclosable();
           respond(true, result, undefined);
         } catch (error) {
@@ -141,16 +158,7 @@ export const commandsHandlers: GatewayRequestHandlers = {
             "Session changed while preparing its commands. Retry the request.",
           ),
         },
-        (sessionEntry) =>
-          buildCommandsListResult({
-            cfg: resolved.cfg,
-            agentId: resolved.agentId,
-            provider: params.provider,
-            scope: params.scope,
-            includeArgs: params.includeArgs,
-            sessionKey: sessionEntry ? params.sessionKey : undefined,
-            sessionEntry,
-          }),
+        discover,
       );
     },
   ),

@@ -5,6 +5,7 @@ import type {
 import type { EventLogEntry } from "../api/event-log.ts";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import { invalidateChatMetadataStore } from "../lib/chat/chat-metadata-cache.ts";
+import { clearSlashCommandCache } from "../lib/chat/slash-command-catalog.ts";
 import {
   bindCronInventory,
   clearCronInventory,
@@ -138,6 +139,7 @@ export function createGatewayMetadataObserver(
         clearCronInventory(previous.client);
         invalidateModelAuthStatusRequests(previous.client);
         clearModelCatalogCache(previous.client);
+        clearSlashCommandCache(previous.client);
         invalidateChatMetadataStore(previous.client);
         if (!isCurrent(next)) {
           return false;

@@ -3,7 +3,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import { i18n } from "../../i18n/index.ts";
-import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { beginChatMetadataPublication } from "../../lib/chat/chat-metadata-store.ts";
 import {
   SLASH_COMMANDS,
@@ -11,7 +10,7 @@ import {
   getSlashCommandDescription,
 } from "../../lib/chat/commands.ts";
 import {
-  applyRemoteSlashCommandsResult,
+  clearSlashCommandCache,
   invalidateSessionSlashCommands,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
@@ -102,7 +101,9 @@ describe("refreshSlashCommands", () => {
     const { client, request } = catalogFixture();
     request
       .mockResolvedValueOnce(commandResult("alpha_skill"))
-      .mockResolvedValueOnce(commandResult("beta_skill"));
+      .mockResolvedValueOnce(commandResult("beta_skill"))
+      .mockResolvedValueOnce(commandResult("personal_skill"))
+      .mockResolvedValueOnce(commandResult("alpha_skill"));
     beginChatMetadataPublication(client, { agentId: "main" }).publish(commandResult("agent_only"));
     const refreshProject = (projectId?: string) =>
       refreshSlashCommands({ client, agentId: "main", projectId });
@@ -112,7 +113,8 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("beta_skill")).toBeDefined();
     expect(commandByName("alpha_skill")).toBeUndefined();
     await refreshProject();
-    expect(commandByName("agent_only")).toBeDefined();
+    expect(commandByName("personal_skill")).toBeDefined();
+    expect(commandByName("agent_only")).toBeUndefined();
     expect(commandByName("beta_skill")).toBeUndefined();
     await refreshProject("project-alpha");
     expect(commandByName("alpha_skill")).toBeDefined();
@@ -123,12 +125,15 @@ describe("refreshSlashCommands", () => {
     expect(request.mock.calls).toEqual([
       projectRequest("project-alpha"),
       projectRequest("project-beta"),
+      ["commands.list", { agentId: "main", includeArgs: true, scope: "text" }],
+      projectRequest("project-alpha"),
     ]);
   });
 
-  it("reads a project session's own catalog instead of agent-scoped metadata", async () => {
+  it("reads pinned session commands and refreshes them when its workspace changes", async () => {
     const { client, request } = catalogFixture();
     request
+      .mockResolvedValueOnce(commandResult("pinned_skill"))
       .mockResolvedValueOnce(commandResult("alpha_session_skill"))
       .mockResolvedValueOnce(commandResult("rebound_session_skill"));
     const sessionKey = "agent:main:project-session";
@@ -137,8 +142,8 @@ describe("refreshSlashCommands", () => {
     );
     const projectId = "project-alpha";
     await refreshSlashCommands({ client, agentId: "main", sessionKey, projectId });
-    expect(commandByName("agent_only")).toBeDefined();
-    expect(request).not.toHaveBeenCalled();
+    expect(commandByName("pinned_skill")).toBeDefined();
+    expect(commandByName("agent_only")).toBeUndefined();
     const refreshScoped = (sessionSkillScope: string) =>
       refreshSlashCommands({ client, agentId: "main", sessionKey, projectId, sessionSkillScope });
     await refreshScoped('[null,"/alpha"]');
@@ -152,7 +157,7 @@ describe("refreshSlashCommands", () => {
     });
     await refreshScoped('["wt",null]');
     expect(commandByName("rebound_session_skill")).toBeDefined();
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("resolves localized UI command metadata", () => {
@@ -196,25 +201,37 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("pair")).toBeDefined();
   });
 
-  it.each(["expired", "invalidated"])("uses the metadata owner with a %s catalog", async (mode) => {
-    vi.useFakeTimers();
+  it("refreshes draft defaults without substituting cached commands or agent metadata", async () => {
     const { client, request, refresh } = catalogFixture();
-    request.mockResolvedValue(commandResult("requested-command"));
-    if (mode === "expired") {
-      await refresh();
-      vi.advanceTimersByTime(60_001);
-    }
-    const metadata = commandResult("metadata-command");
-    beginChatMetadataPublication(client, { agentId: "main" }).publish(metadata);
-    if (mode === "invalidated") {
-      applyRemoteSlashCommandsResult(metadata);
-      invalidateChatMetadataStore(client);
-    }
+    request
+      .mockResolvedValueOnce(commandResult("previous_skill"))
+      .mockResolvedValueOnce(commandResult("current_skill"));
     await refresh();
-    expect(request).toHaveBeenCalledOnce();
-    expect(
-      commandByName(mode === "expired" ? "metadata-command" : "requested-command"),
-    ).toBeDefined();
+    beginChatMetadataPublication(client, { agentId: "main" }).publish(commandResult("agent_only"));
+    await refresh();
+    expect(commandByName("current_skill")).toBeDefined();
+    expect(commandByName("previous_skill")).toBeUndefined();
+    expect(commandByName("agent_only")).toBeUndefined();
+  });
+
+  it("clears private commands and ignores late replies when the connection identity changes", async () => {
+    const { client, request, refresh } = catalogFixture();
+    const pending = createDeferred<ReturnType<typeof commandResult>>();
+    request
+      .mockResolvedValueOnce(commandResult("private_skill"))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(commandResult("current_profile_skill"));
+    await refresh();
+    const onResolved = vi.fn();
+    const previous = refreshSlashCommands({ client, agentId: "main", onResolved });
+    clearSlashCommandCache(client);
+    expect(commandByName("private_skill")).toBeUndefined();
+    await refresh();
+    pending.resolve(commandResult("previous_profile_skill"));
+    await previous;
+    expect(onResolved).not.toHaveBeenCalled();
+    expect(commandByName("current_profile_skill")).toBeDefined();
+    expect(commandByName("previous_profile_skill")).toBeUndefined();
   });
 });
 

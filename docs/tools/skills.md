@@ -206,6 +206,9 @@ first and stable ID ordering within each group. If the library exceeds that
 limit, the Skills page explains how to detach a selected skill and attach
 another. Enablement does not bypass agent allowlists, required binaries,
 operating-system restrictions, or other prerequisites.
+The Control UI slash menu previews these defaults before the first message,
+including when a project is selected. Existing chats show their pinned skills,
+not the current viewer's new-session defaults.
 
 A managed bundle is limited to 256 files, 1 MiB per file, and 8 MiB total.
 Worker resource delivery also has an 8 MiB aggregate limit. If the selected

@@ -268,10 +268,19 @@ describe("new-session composer keyboard submission", () => {
   it("requests the new project's slash catalog while the previous project's is pending", async () => {
     const first = createDeferred<CommandsListResult>();
     const second = createDeferred<CommandsListResult>();
-    const request = vi
-      .fn()
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise);
+    const request = vi.fn((_method: string, params?: unknown) => {
+      const projectId =
+        typeof params === "object" && params !== null && "projectId" in params
+          ? params.projectId
+          : undefined;
+      if (projectId === "project-alpha") {
+        return first.promise;
+      }
+      if (projectId === "project-beta") {
+        return second.promise;
+      }
+      throw new Error("Unexpected command project");
+    });
     const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
     vi.spyOn(client, "request").mockImplementation(request);
     vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
