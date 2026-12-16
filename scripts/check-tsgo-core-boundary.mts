@@ -2,6 +2,7 @@
 
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import { runTasksWithConcurrency } from "../src/utils/run-with-concurrency.ts";
 import { reportLimitViolations } from "./lib/check-limits.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveRepoToolBinPath, resolveTypeCheckTool } from "./lib/local-check-runtime.mts";
@@ -186,8 +187,20 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
   }
   const violations: string[] = [];
   const graphs: CoreTsgoGraph[] = [];
-  for (const graph of TSGO_CORE_GRAPHS) {
-    const files = (await readTsconfigFileMembership(graph.config, cwd)).map(normalize);
+  const memberships = await runTasksWithConcurrency({
+    tasks: TSGO_CORE_GRAPHS.map(
+      ({ config }) =>
+        () =>
+          readTsconfigFileMembership(config, cwd),
+    ),
+    limit: 2,
+    errorMode: "stop",
+  });
+  if (memberships.hasError) {
+    throw memberships.firstError;
+  }
+  for (const [index, graph] of TSGO_CORE_GRAPHS.entries()) {
+    const files = memberships.results[index]!.map(normalize);
     graphs.push({
       ...graph,
       files,
