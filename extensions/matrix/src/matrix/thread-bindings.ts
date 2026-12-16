@@ -114,16 +114,22 @@ async function loadBindingsFromPluginState(params: {
   assertCurrent?: () => void;
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
-}): Promise<MatrixThreadBindingRecord[]> {
+}): Promise<{
+  bindings: MatrixThreadBindingRecord[];
+  nonAccountRowCount: number;
+}> {
   const store = createThreadBindingStore(params);
-  const loaded: MatrixThreadBindingRecord[] = [];
+  const bindings: MatrixThreadBindingRecord[] = [];
+  let nonAccountRowCount = 0;
   for (const entry of await store.entries()) {
     const record = normalizeBindingRecord(entry.value, params.accountId);
     if (record) {
-      loaded.push(record);
+      bindings.push(record);
+    } else {
+      nonAccountRowCount += 1;
     }
   }
-  return loaded;
+  return { bindings, nonAccountRowCount };
 }
 
 function toPluginJsonValue<T>(value: T): T {
@@ -135,21 +141,63 @@ async function persistBindingsSnapshot(params: {
   runtime: PluginRuntime;
   accountId: string;
   bindings: MatrixThreadBindingRecord[];
+  committedBindings: ReadonlyMap<string, MatrixThreadBindingRecord>;
+  assertCurrent?: () => void;
+  env?: NodeJS.ProcessEnv;
+  stateDir?: string;
+}): Promise<{
+  bindings: MatrixThreadBindingRecord[];
+  nonAccountRowCount: number;
+}> {
+  const store = createThreadBindingStore(params);
+  const nextByKey = new Map(params.bindings.map((record) => [resolveBindingKey(record), record]));
+  const liveStoreKeys = new Set(
+    params.bindings.map((record) => buildThreadBindingStoreKey(record)),
+  );
+  const presentAccountStoreKeys = new Set<string>();
+  let nonAccountRowCount = 0;
+  for (const entry of await store.entries()) {
+    const record = normalizeBindingRecord(entry.value, params.accountId);
+    if (!record) {
+      nonAccountRowCount += 1;
+      continue;
+    }
+    if (!liveStoreKeys.has(entry.key)) {
+      await store.delete(entry.key);
+    } else {
+      presentAccountStoreKeys.add(entry.key);
+    }
+  }
+  for (const [key, record] of nextByKey) {
+    const storeKey = buildThreadBindingStoreKey(record);
+    if (!presentAccountStoreKeys.has(storeKey) || params.committedBindings.get(key) !== record) {
+      await store.register(storeKey, toPluginJsonValue(record));
+    }
+  }
+  return { bindings: params.bindings, nonAccountRowCount };
+}
+
+async function persistBindingsDelta(params: {
+  runtime: PluginRuntime;
+  accountId: string;
+  bindings: MatrixThreadBindingRecord[];
+  committedBindings: ReadonlyMap<string, MatrixThreadBindingRecord>;
   assertCurrent?: () => void;
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
 }): Promise<MatrixThreadBindingRecord[]> {
   const store = createThreadBindingStore(params);
-  const liveKeys = new Set(params.bindings.map((record) => buildThreadBindingStoreKey(record)));
-  for (const entry of await store.entries()) {
-    const record = normalizeBindingRecord(entry.value, params.accountId);
-    if (record && !liveKeys.has(entry.key)) {
-      await store.delete(entry.key);
+  const nextByKey = new Map(params.bindings.map((record) => [resolveBindingKey(record), record]));
+  for (const [key, previous] of params.committedBindings) {
+    const next = nextByKey.get(key);
+    if (!next || buildThreadBindingStoreKey(next) !== buildThreadBindingStoreKey(previous)) {
+      await store.delete(buildThreadBindingStoreKey(previous));
     }
   }
-  for (const record of params.bindings) {
-    const key = buildThreadBindingStoreKey(record);
-    await store.register(key, toPluginJsonValue(record));
+  for (const [key, record] of nextByKey) {
+    if (params.committedBindings.get(key) !== record) {
+      await store.register(buildThreadBindingStoreKey(record), toPluginJsonValue(record));
+    }
   }
   return params.bindings;
 }
@@ -189,17 +237,29 @@ export async function createMatrixThreadBindingManager(params: {
     await existingEntry.manager.stop();
   }
   const runtime = getMatrixRuntime();
-  const loaded = await loadBindingsFromPluginState({
+  const initialLoad = await loadBindingsFromPluginState({
     runtime,
     accountId: params.accountId,
     env: params.env,
     stateDir: sqliteStateDir,
   });
-  for (const record of loaded) {
+  let nonAccountRowCount = initialLoad.nonAccountRowCount;
+  for (const record of initialLoad.bindings) {
     setBindingRecord(record);
   }
 
-  const committedBindings = new Map(loaded.map((record) => [resolveBindingKey(record), record]));
+  const committedBindings = new Map(
+    initialLoad.bindings.map((record) => [resolveBindingKey(record), record]),
+  );
+  let tokenStorageClaimed = false;
+  const claimTokenStorageOnce = async () => {
+    if (tokenStorageClaimed) {
+      return;
+    }
+    if (await claimCurrentTokenStorageState({ rootDir: sqliteStateDir })) {
+      tokenStorageClaimed = true;
+    }
+  };
   let persistQueue: Promise<void> = Promise.resolve();
   const publishCommittedBindings = (
     committed: MatrixThreadBindingRecord[],
@@ -230,15 +290,35 @@ export async function createMatrixThreadBindingManager(params: {
     assertCurrent: () => void,
   ) => {
     try {
-      const committed = await persistBindingsSnapshot({
-        runtime,
-        accountId: params.accountId,
-        bindings,
-        env: params.env,
-        stateDir: sqliteStateDir,
-        assertCurrent,
-      });
-      assertCurrent();
+      const shouldUseFullSnapshot =
+        committedBindings.size + nonAccountRowCount >= THREAD_BINDINGS_MAX_ENTRIES ||
+        bindings.length + nonAccountRowCount >= THREAD_BINDINGS_MAX_ENTRIES;
+      let committed: MatrixThreadBindingRecord[];
+      if (shouldUseFullSnapshot) {
+        const result = await persistBindingsSnapshot({
+          runtime,
+          accountId: params.accountId,
+          bindings,
+          committedBindings,
+          env: params.env,
+          stateDir: sqliteStateDir,
+          assertCurrent,
+        });
+        assertCurrent();
+        nonAccountRowCount = result.nonAccountRowCount;
+        committed = result.bindings;
+      } else {
+        committed = await persistBindingsDelta({
+          runtime,
+          accountId: params.accountId,
+          bindings,
+          committedBindings,
+          env: params.env,
+          stateDir: sqliteStateDir,
+          assertCurrent,
+        });
+        assertCurrent();
+      }
       return committed;
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {
@@ -249,7 +329,7 @@ export async function createMatrixThreadBindingManager(params: {
         );
       }
       try {
-        const committed = await loadBindingsFromPluginState({
+        const reloaded = await loadBindingsFromPluginState({
           runtime,
           accountId: params.accountId,
           env: params.env,
@@ -257,7 +337,8 @@ export async function createMatrixThreadBindingManager(params: {
           assertCurrent: assertManagerCurrent,
         });
         assertManagerCurrent();
-        publishCommittedBindings(committed, before);
+        nonAccountRowCount = reloaded.nonAccountRowCount;
+        publishCommittedBindings(reloaded.bindings, before);
       } catch (reconciliationError) {
         stopping = true;
         throw new AggregateError(
@@ -277,7 +358,7 @@ export async function createMatrixThreadBindingManager(params: {
         const snapshot = listBindingsForAccount(params.accountId);
         const committed = await persistSnapshot(snapshot, snapshot, assertManagerCurrent);
         publishCommittedBindings(committed, snapshot);
-        await claimCurrentTokenStorageState({ rootDir: sqliteStateDir });
+        await claimTokenStorageOnce();
       });
     persistQueue = next;
     return next;
@@ -387,7 +468,7 @@ export async function createMatrixThreadBindingManager(params: {
         };
         const committed = await persistSnapshot(next, before, assertCurrent);
         publishCommittedBindings(committed, before);
-        await claimCurrentTokenStorageState({ rootDir: sqliteStateDir });
+        await claimTokenStorageOnce();
         return committed;
       });
     persistQueue = operation.then(() => {});
