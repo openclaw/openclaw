@@ -33,7 +33,7 @@ describe("shrink-ratchet", () => {
       git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base");
       const resolve = (ref: string) =>
         execFileSync("git", ["rev-parse", ref], { cwd: root, encoding: "utf8" }).trim();
-      const run = (base: string) =>
+      const run = (base: string, ...args: string[]) =>
         execFileSync(
           process.execPath,
           [
@@ -42,6 +42,7 @@ describe("shrink-ratchet", () => {
             path.resolve("scripts/perf/ci-ratchet-source-read-measure.mts"),
             "--base",
             base,
+            ...args,
           ],
           { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
         );
@@ -51,6 +52,9 @@ describe("shrink-ratchet", () => {
         identical: 1,
         changedBytes: 0,
       });
+      expect(JSON.parse(run(resolve("HEAD"), "--all-changed"))).toMatchObject({ identical: 0 });
+      fs.writeFileSync(path.join(root, "src/value.ts"), "export const value = 1;");
+      expect(() => run(resolve("HEAD"), "--all-changed")).toThrow(/still match the base/u);
     },
   );
 

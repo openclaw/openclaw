@@ -50,6 +50,9 @@ for (const [file, text] of sources) {
   }
   digest.update(`${Buffer.byteLength(file)}:${file}${size}:`).update(text);
 }
+if (values["all-changed"] && identical !== 0) {
+  throw new Error(`Invalid all-changed sample: ${identical} sources still match the base`);
+}
 console.log(
   JSON.stringify({
     mode: values.full ? "full" : "reuse",
