@@ -187,6 +187,7 @@ describe("Gateway catalog worker pool", () => {
   it.skipIf(Boolean(process.versions.bun))(
     "removes live nested worker routes on catalog retirement",
     async () => {
+      vi.stubEnv("ESBUILD_WORKER_THREADS", "0");
       const probe = installCatalogWorkerProbe(`
       const { getEnvironmentData, setEnvironmentData, threadId, workerData, isInternalThread } = require("node:worker_threads");
       if (!isInternalThread) {
