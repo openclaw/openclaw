@@ -120,7 +120,11 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
         readSessionHistoryRequest(
           {
             kind: "message-by-id",
-            params: { target: target.transcript, messageId, options: { currentOnly: true } },
+            params: {
+              target: target.transcript,
+              messageId,
+              options: { currentOnly: true, maxBytes: 64 * 1024 },
+            },
           },
           target,
         );
