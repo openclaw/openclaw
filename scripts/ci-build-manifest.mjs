@@ -1352,6 +1352,18 @@ const runBuildArtifacts =
       runDiscordComponentProof ||
       runGatewayWatch ||
       selectedTuiPty));
+const shareDockerPackage =
+  ordinaryPullRequest &&
+  isCanonicalRepository &&
+  process.env.OPENCLAW_CI_HEAD_REPOSITORY === process.env.OPENCLAW_CI_REPOSITORY &&
+  process.env.GITHUB_RUN_ATTEMPT === "1" &&
+  /^[0-9a-f]{40}$/u.test(checkoutRevision) &&
+  checkoutRevision === process.env.GITHUB_SHA &&
+  !frozenTarget &&
+  !compatibilityTarget &&
+  runBuildArtifacts &&
+  dockerSeedLanes.length > 0 &&
+  publishedDriverUpdate;
 const reuseBrowserExtensionBuild =
   runBrowserExtensionE2e && runBuildArtifacts && !frozenTarget && !compatibilityTarget;
 const reuseControlUiI18nSetup =
@@ -2026,6 +2038,7 @@ const manifest = {
       : [],
   },
   run_docker_seed_e2e: dockerSeedLanes.length > 0,
+  share_docker_package: shareDockerPackage,
   docker_seed_lanes: dockerSeedLanes.join(" "),
   run_published_driver_update: publishedDriverUpdate,
   run_macos: runMacos,

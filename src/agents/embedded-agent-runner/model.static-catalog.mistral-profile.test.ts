@@ -64,9 +64,17 @@ vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
 }));
 
 const provider = "mistral";
-const modelId = "mistral-medium-3-5";
-const route = { provider, model: modelId, agentRuntime: "openclaw" };
-const identity = { provider, modelId, wireModelId: modelId };
+const profiles = [
+  { modelId: "mistral-medium-3-5", profileId: "openclaw/mistral-medium-3-5", alias: "my-medium" },
+  { modelId: "mistral-small-latest", profileId: "openclaw/mistral-small-4", alias: "my-small" },
+  { modelId: "mistral-small-2603", profileId: "openclaw/mistral-small-4", alias: "my-pinned" },
+].map(({ modelId, profileId, alias }) => ({
+  modelId,
+  profileId,
+  alias,
+  route: { provider, model: modelId, agentRuntime: "openclaw" },
+  identity: { provider, modelId, wireModelId: modelId },
+}));
 registerAgentSessionLoopTestLifecycle();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -155,7 +163,8 @@ async function registerMistral(bundledRoot: string) {
   return { owner, defaults, result, registered: runtimeRows(result.provider) };
 }
 
-it("inherits off only when the configured Medium row omits its own default", () => {
+it.each(profiles)("inherits off only if $modelId omits its configured default", (target) => {
+  const { modelId, route, identity } = target;
   installColdManifest();
   const preparedModelProfile = prepareCandidateModelProfile({ ...identity, runtime: "openclaw" });
   for (const level of [undefined, "off", "high"] as const) {
@@ -163,7 +172,7 @@ it("inherits off only when the configured Medium row omits its own default", () 
       api: "openai-completions",
       baseUrl: "https://api.mistral.ai/v1",
       models: [
-        configuredModel(modelId, "Configured Medium", {
+        configuredModel(modelId, "Configured Mistral", {
           reasoning: true,
           ...(level === undefined ? {} : { compat: { defaultThinkingLevel: level } }),
         }),
@@ -182,8 +191,8 @@ it("inherits off only when the configured Medium row omits its own default", () 
   }
 });
 
-it("selects Medium through a configured alias and rejects sibling identities", () => {
-  const alias = "my-medium";
+it.each(profiles)("resolves $modelId aliases and reselects on model changes", (target) => {
+  const { modelId, profileId, alias, identity } = target;
   const cfg = { agents: { defaults: { models: { [`${provider}/${modelId}`]: { alias } } } } };
   const resolved = resolveModelRefWithConfiguredAliases({
     cfg,
@@ -200,7 +209,16 @@ it("selects Medium through a configured alias and rejects sibling identities", (
     wireModelId: modelId,
     runtime: "openclaw",
   });
-  expect(selected.modelProfile.resolved.profileId).toBe("openclaw/mistral-medium-3-5");
+  expect(selected.modelProfile.resolved.profileId).toBe(profileId);
+  for (const sibling of profiles) {
+    const next = prepareCandidateModelProfile({
+      ...sibling.identity,
+      runtime: "openclaw",
+      previous: selected,
+    });
+    expect(next.modelProfile.resolved.profileId).toBe(sibling.profileId);
+    expect(next.modelProfile.resolved.context.wireModelId).toBe(sibling.modelId);
+  }
   for (const other of [
     { modelId: alias },
     { modelId: modelId.toUpperCase() },
@@ -217,19 +235,17 @@ it("selects Medium through a configured alias and rejects sibling identities", (
   }
 });
 
-it("sends Medium's selected effort through cold, registered and live catalogs", async () => {
+it.each(profiles)("sends $modelId effort from cold, static and live catalogs", async (target) => {
+  const { modelId, profileId, route, identity } = target;
   const bundledRoot = installColdManifest();
   const preparedModelProfile = prepareCandidateModelProfile({ ...identity, runtime: "openclaw" });
   const { resolved } = preparedModelProfile.modelProfile;
-  expect(resolved.profileId).toBe("openclaw/mistral-medium-3-5");
+  expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe("model");
-  expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
-    "openclaw/base",
-    "openclaw/mistral-medium-3-5",
-  ]);
+  expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual(["openclaw/base", profileId]);
   expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "off" });
   expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-    profileId: "openclaw/mistral-medium-3-5",
+    profileId,
     packIdentity: "openclaw/built-in",
     inherited: false,
   });
@@ -246,23 +262,28 @@ it("sends Medium's selected effort through cold, registered and live catalogs", 
   expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
   const { owner, defaults, result, registered } = await registerMistral(bundledRoot);
   const sources = captureProfileDefaultSources(registered.map((row) => row.compat));
-  expect(sources).toEqual([
-    {
-      profileId: "openclaw/mistral-medium-3-5",
-      pluginId: provider,
-      provider,
-      model: modelId,
-      scope: "catalog",
-      defaultThinkingLevel: "off",
-    },
-  ]);
+  expect(sources).toHaveLength(profiles.length);
+  const source = expectDefined(
+    sources.find((entry) => entry.model === modelId),
+    "model source",
+  );
+  expect(source).toEqual({
+    profileId,
+    pluginId: provider,
+    provider,
+    model: modelId,
+    scope: "catalog",
+    defaultThinkingLevel: "off",
+  });
   const defaultRow = expectDefined(
     defaults.mistral?.models.find((row) => row.id === modelId),
-    "captured Medium default",
+    "captured Mistral default",
   );
-  expect(sources[0]).toBe(captureProfileDefaultSources([defaultRow.compat])[0]);
+  expect(source).toBe(captureProfileDefaultSources([defaultRow.compat])[0]);
   for (const row of registered) {
-    expect(hasProfileDefaultOrigin(row.compat), row.id).toBe(row.id === modelId);
+    expect(hasProfileDefaultOrigin(row.compat), row.id).toBe(
+      profiles.some((entry) => entry.modelId === row.id),
+    );
   }
   const preview = `${modelId}-preview`;
   const url = `${result.provider.baseUrl}/models`;
@@ -283,14 +304,14 @@ it("sends Medium's selected effort through cold, registered and live catalogs", 
   const listed = normalizePluginDiscoveryResult({ provider: owner, result: listing });
   const live = runtimeRows(expectDefined(listed[provider], "live Mistral catalog"));
   expect(live.map((row) => row.id)).toEqual([modelId, preview]);
-  const liveMedium = expectDefined(live[0], "listed Medium");
-  expect(captureProfileDefaultSources([liveMedium.compat])[0]).toBe(sources[0]);
+  const listedModel = expectDefined(live[0], "listed Mistral model");
+  expect(captureProfileDefaultSources([listedModel.compat])[0]).toBe(source);
   expect(hasProfileDefaultOrigin(live[1]?.compat)).toBe(false);
   expect(
     resolveThinkingSelectionCore({
       ...route,
       cfg: {},
-      catalogResolver: () => ({ ...liveMedium, id: "changed-wire-id" }),
+      catalogResolver: () => ({ ...listedModel, id: "changed-wire-id" }),
       preparedModelProfile: alternate,
     }),
   ).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
@@ -316,17 +337,18 @@ it("sends Medium's selected effort through cold, registered and live catalogs", 
     [registered, registered.find((row) => row.id === modelId)],
     [live, live.find((row) => row.id === modelId)],
   ] as const) {
-    const medium = expectDefined(runtimeModel, "Medium runtime model");
+    const model = expectDefined(runtimeModel, "Mistral runtime model");
     const normalized = expectDefined(
-      owner.normalizeResolvedModel?.({ provider, modelId, model: medium }),
+      owner.normalizeResolvedModel?.({ provider, modelId, model }),
       "registered Mistral transport",
     );
     expect(normalized.api).toBe("openai-completions");
     expect(normalized.thinkingLevelMap).toMatchObject({ off: "none", high: "high" });
     expect(hasProfileDefaultOrigin(normalized.compat)).toBe(true);
+    expect(captureProfileDefaultSources([normalized.compat])).toEqual([source]);
     expect(captureProfileDefaultSources([normalized.compat])[0]?.scope).toBe("catalog");
     expect(captureProfileDefaultSources([normalized.compat])[0]).toBe(
-      captureProfileDefaultSources([medium.compat])[0],
+      captureProfileDefaultSources([model.compat])[0],
     );
     for (const [profile, override, level, effort] of [
       [preparedModelProfile, undefined, "off", "none"],
@@ -358,7 +380,7 @@ it("sends Medium's selected effort through cold, registered and live catalogs", 
       expect(wire).toContain(`"model":"${modelId}"`);
       expect(wire).toContain(`"reasoning_effort":"${effort}"`);
       expect(wire).not.toMatch(/"(?:thinking|reasoning|reasoningEffort|defaultThinkingLevel)":/u);
-      expect(wire).not.toContain("openclaw/mistral-medium-3-5");
+      expect(wire).not.toContain(profileId);
     }
     const row = catalog.find((entry) => entry.id === modelId);
     expect(row?.compat?.defaultThinkingLevel).toBe("off");
@@ -366,7 +388,8 @@ it("sends Medium's selected effort through cold, registered and live catalogs", 
   }
 });
 
-it("honors an account reasoning opt-out without lending Medium's default to a preview", async () => {
+it.each(profiles)("honors $modelId opt-out and leaves previews unowned", async (target) => {
+  const { modelId, route, identity } = target;
   const { owner, result } = await registerMistral(installColdManifest());
   const preview = `${modelId}-preview`;
   const models = buildOpenAICompatibleLiveModels(
@@ -405,15 +428,16 @@ it("honors an account reasoning opt-out without lending Medium's default to a pr
   ).not.toHaveProperty("reasoning_effort");
 });
 
-it("records the admitted Medium level and sends the mapped effort through a session", async () => {
+it.each(profiles)("records $modelId session levels and sends mapped efforts", async (target) => {
+  const { modelId, profileId, route, identity } = target;
   const { owner, registered } = await registerMistral(installColdManifest());
-  const medium = expectDefined(
+  const registeredModel = expectDefined(
     registered.find((row) => row.id === modelId),
-    "registered Medium",
+    "registered Mistral model",
   );
   const normalized = expectDefined(
-    owner.normalizeResolvedModel?.({ provider, modelId, model: medium }),
-    "Medium transport",
+    owner.normalizeResolvedModel?.({ provider, modelId, model: registeredModel }),
+    "Mistral transport",
   );
   const prepared = prepareCandidateModelProfile({
     ...identity,
@@ -426,7 +450,7 @@ it("records the admitted Medium level and sends the mapped effort through a sess
     ...normalized,
     thinkingLevelMap: { ...normalized.thinkingLevelMap, off: null },
   };
-  const named = { modelProfile: "openclaw/mistral-medium-3-5" };
+  const named = { modelProfile: profileId };
   const defaults = prepareCandidateModelProfile({
     ...identity,
     runtime: route.agentRuntime,

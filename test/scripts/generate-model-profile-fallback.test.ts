@@ -98,14 +98,16 @@ it.each([
     "extensions/synthetic/model-profiles/cache.generated.ts",
     "extensions/synthetic/model-profiles/thinking.generated.ts",
     "src/agents/model-profiles/base.generated.ts",
-    "src/agents/model-profiles/providers.generated.ts",
+    "src/agents/model-profiles/synthetic-cache.generated.ts",
+    "src/agents/model-profiles/synthetic-thinking.generated.ts",
     "src/plugins/provider-manifest-defaults.generated.ts",
   ]);
-  const hostProfiles = outputs.get("src/agents/model-profiles/providers.generated.ts");
-  expect(hostProfiles).toContain("export const FAST_MODEL_PROFILE = JSON.parse(");
-  expect(hostProfiles).toContain(JSON.stringify(cached));
-  expect(hostProfiles).toContain("export const DEEP_MODEL_PROFILE = JSON.parse(");
-  expect(hostProfiles).toContain(JSON.stringify(reasoned));
+  const hostCache = outputs.get("src/agents/model-profiles/synthetic-cache.generated.ts");
+  const hostThinking = outputs.get("src/agents/model-profiles/synthetic-thinking.generated.ts");
+  expect(hostCache).toContain("export const FAST_MODEL_PROFILE = JSON.parse(");
+  expect(hostCache).toContain(JSON.stringify(cached));
+  expect(hostThinking).toContain("export const DEEP_MODEL_PROFILE = JSON.parse(");
+  expect(hostThinking).toContain(JSON.stringify(reasoned));
   expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
     `export const FAST_CACHE_RETENTION = "${retention}" as const;`,
   );
@@ -119,8 +121,19 @@ it.each([
 
 it("keeps an unassociated chat profile host-only", async () => {
   const outputs = await generateModelProfileModules([["FAST", cacheSource]]);
-  expect(outputs.has("src/agents/model-profiles/providers.generated.ts")).toBe(true);
+  expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(true);
   expect(outputs.has("extensions/synthetic/model-profiles/cache.generated.ts")).toBe(false);
+});
+
+it("preserves profiles whose former output path matches the aggregate", async () => {
+  files.clear();
+  const source = "extensions/qwen/model-profiles/token-plan-glm-5-1.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...profile, metadata: { ...profile.metadata, name: "providers" } });
+  const outputs = await generateModelProfileModules();
+  const modules = [...outputs.values()].join("\n");
+  expect(modules).toContain("export const QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE = JSON.parse(");
+  expect(modules).toContain("export const OPENAI_MODEL_PROFILE = JSON.parse(");
 });
 
 it.each([
@@ -340,6 +353,7 @@ it("rejects a fallback that would overwrite another host profile", async () => {
 it("publishes a defaults-named fallback beside a manifest binding", async () => {
   const scalar = "extensions/synthetic/model-profiles/defaults.yml";
   put(scalar, cacheLeaf);
+  put("extensions/synthetic/package.json", { openclaw: { extensions: ["./index.ts"] } });
   const plugin = { ...manifest, providerCatalogEntry: "./catalog.ts" };
   put(manifestSource, {
     ...plugin,
@@ -355,7 +369,8 @@ it("publishes a defaults-named fallback beside a manifest binding", async () => 
     fallback,
     manifestSource,
     "src/agents/model-profiles/base.generated.ts",
-    "src/agents/model-profiles/providers.generated.ts",
+    "src/agents/model-profiles/synthetic-cache.generated.ts",
+    "src/agents/model-profiles/synthetic-thinking.generated.ts",
     table,
   ]);
   expect(outputs.get(fallback)).toBe(
@@ -380,6 +395,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "openclaw/synthetic-thinking",
     pluginId: "synthetic",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "synthetic-chat",
     model: "example",
     defaultThinkingLevel: "high",

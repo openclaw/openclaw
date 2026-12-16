@@ -5,12 +5,14 @@ type Reasoning = NonNullable<
 export type ProfileSource = readonly [
   exportStem: string,
   source: string,
-  defaults?:
+  binding?:
+    | { selector: { classId: string } | { canonicalModelId: string | readonly string[] } }
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
     | {
         provider: string;
         classId?: string;
         runtime?: "muse";
+        canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
       }
     | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
@@ -31,6 +33,7 @@ export type ProfileSource = readonly [
         classId: string;
         mode?: never;
         segmentation?: "endpointing" | "commit-strategy" | "provider";
+        inputAudio?: true;
       }
     | {
         provider: string;

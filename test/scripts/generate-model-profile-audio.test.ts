@@ -296,6 +296,21 @@ it("rejects a host speech constant that would overwrite the base profile", async
   ).rejects.toThrow("Duplicate model profile output src/agents/model-profiles/base.generated.ts");
 });
 
+it("keeps a host speech table from replacing the plugin chat bindings", async () => {
+  const speech = resource("plugin-bindings", {
+    extends: "openclaw/base",
+    appliesTo: { providers: ["gradium"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
+    spec: speechSpec(synthesis),
+  });
+  files.set(
+    new URL("extensions/gradium/model-profiles/speech.yml", root).href,
+    JSON.stringify(speech),
+  );
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Duplicate model profile output src/agents/model-profiles/plugin-bindings.generated.ts",
+  );
+});
+
 it("rejects arbitrary speech output paths and host targets for transcription", async () => {
   for (const [source, target] of [
     [sources[0], "../elsewhere"],
@@ -800,6 +815,10 @@ it("keeps an audio defaults module alongside the packaged chat manifest and priv
   const audioSource = "extensions/openai/model-profiles/defaults.yml";
   const chatSource = "extensions/openai/model-profiles/chat.yml";
   files.set(
+    new URL("extensions/openai/package.json", root).href,
+    JSON.stringify({ openclaw: { extensions: ["./index.ts"] } }),
+  );
+  files.set(
     new URL(audioSource, root).href,
     JSON.stringify(
       resource("audio-collision", {
@@ -837,7 +856,7 @@ it("keeps an audio defaults module alongside the packaged chat manifest and priv
     audio,
     manifest,
     "src/agents/model-profiles/base.generated.ts",
-    "src/agents/model-profiles/providers.generated.ts",
+    "src/agents/model-profiles/synthetic-chat.generated.ts",
     table,
   ]);
   expect(outputs.get(audio)).toBe(
@@ -865,6 +884,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "openclaw/synthetic-chat",
     pluginId: "openai",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "openai",
     model: "synthetic-chat",
     defaultThinkingLevel: "high",
@@ -874,49 +894,24 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
   );
 });
 
-it.each([
-  {
-    collision: "per-profile output targets",
-    inputs: [
-      ["FIRST", "extensions/first/model-profiles/chat.yml"],
-      ["SECOND", "extensions/second/model-profiles/chat.yml"],
-    ],
-    error:
-      "Duplicate model profile output src/agents/model-profiles/chat.generated.ts from extensions/second/model-profiles/chat.yml",
-  },
-  {
-    collision: "the aggregate and a standalone core profile",
-    inputs: [
-      ["FIRST", "src/agents/model-profiles/providers.yml"],
-      ["SECOND", "extensions/second/model-profiles/chat.yml"],
-    ],
-    error: "Duplicate model profile output src/agents/model-profiles/providers.generated.ts",
-  },
-  {
-    collision: "provider export names",
-    inputs: [
-      ["SHARED", "extensions/first/model-profiles/first.yml"],
-      ["SHARED", "extensions/second/model-profiles/second.yml"],
-    ],
-    error: "Duplicate model profile export SHARED from extensions/second/model-profiles/second.yml",
-  },
-] as const)("rejects collisions in $collision", async ({ inputs, error }) => {
-  const entries = inputs.map(([exportStem, source], index) => {
-    const namespace = index === 0 ? "first" : "second";
-    const name = source.slice(source.lastIndexOf("/") + 1, -4);
+it("rejects distinct namespaced profiles targeting the same chat module", async () => {
+  const entries = ["first", "second"].map((namespace) => {
+    const source = `extensions/${namespace}/model-profiles/chat.yml`;
     files.set(
       new URL(source, root).href,
       JSON.stringify(
         resource("chat", {
-          metadata: { namespace, name },
+          metadata: { namespace, name: "chat" },
           extends: "openclaw/base",
           spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
         }),
       ),
     );
-    return [exportStem, source] as const;
+    return [namespace.toUpperCase(), source] as const;
   });
-  await expect(generateAudio({}, entries)).rejects.toThrow(error);
+  await expect(generateAudio({}, entries)).rejects.toThrow(
+    "Duplicate model profile output src/agents/model-profiles/chat.generated.ts from extensions/second/model-profiles/chat.yml",
+  );
 });
 
 function projectedDefaults(outputs: Map<string, string>, source: ProfileSource): unknown {
@@ -1145,6 +1140,49 @@ it.each([
 });
 
 it.each([
+  { source: stt, settings: endpointing },
+  { source: commit, settings: commitStrategy },
+])(
+  "requires opted-in streaming audio to match the relay and originate in the leaf: %#",
+  async ({ source, settings }) => {
+    const inventory = [
+      [source[0], source[1], { ...source[2], inputAudio: true }],
+    ] as const satisfies readonly ProfileSource[];
+    const { inputAudio } = transcription;
+    const complete = { ...settings, inputAudio };
+    expect(
+      projectedDefaults(await generateStream(source, complete, { inventory }), source),
+    ).toEqual({
+      inputAudio,
+      segmentation: settings.segmentation,
+    });
+    await expect(generateStream(source, complete)).rejects.toThrow("Unsupported audio defaults");
+    await expect(generateStream(source, settings, { inventory })).rejects.toThrow(
+      "Unsupported audio defaults",
+    );
+    await expect(generateStream(source, settings, { inventory, parent: complete })).rejects.toThrow(
+      "non-leaf origin",
+    );
+    for (const invalid of [{ encoding: "pcm16" }, { sampleRateHz: 16000 }, { channels: 2 }]) {
+      await expect(
+        generateStream(
+          source,
+          {
+            ...settings,
+            inputAudio: { ...inputAudio, ...invalid },
+          },
+          { inventory },
+        ),
+      ).rejects.toThrow();
+    }
+  },
+);
+
+it.each([
+  { source: batch, settings: batchPrompt, metadata: { inputAudio: true } },
+  { source: inputOnly, settings: streamingInput, metadata: { inputAudio: true } },
+  { source: commit, settings: commitStrategy, metadata: { inputAudio: false } },
+  { source: stt, settings: endpointing, metadata: { inputAudio: "true" } },
   { source: batch, settings: batchPrompt, metadata: { segmentation: "commit-strategy" } },
   { source: batch, settings: batchPrompt, metadata: { mode: "streaming" } },
   { source: batch, settings: batchPrompt, metadata: { mode: "unknown" } },
