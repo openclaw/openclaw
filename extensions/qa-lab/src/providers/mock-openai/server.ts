@@ -1461,7 +1461,10 @@ async function buildResponsesPayload(
       });
     }
   }
-  if (/memory tools check/i.test(allInputText)) {
+  if (
+    /memory tools check/i.test(allInputText) &&
+    canCallScenarioTool(toolDeclarationBody, "memory_search")
+  ) {
     if (!scenarioToolOutput) {
       return buildToolCallEventsWithArgs("memory_search", {
         query: "hidden project codename",

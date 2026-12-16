@@ -108,7 +108,7 @@ type ScheduledInferenceAccount =
 export type ScheduledExecutionFacts = Readonly<{
   version: 1;
   jobId: string;
-  declarationKey?: string;
+  systemDeclaration?: string;
   occurrence: Readonly<{ runId: string; executionRevision: string }>;
   principal: ScheduledPrincipal;
   placement: ScheduledPlacement;
@@ -406,6 +406,14 @@ export function buildScheduledExecutionContext(
   });
   const childOfParent = principal.kind === "parent" && placement === "child";
   const detached = placement === "detached";
+  const systemDeclaration =
+    detached &&
+    principal.kind === "operator" &&
+    authority.admissionSource === "operator-schedule" &&
+    !job.createdActor &&
+    !job.ownerProfileId
+      ? job.declarationKey
+      : undefined;
   const resourceSessionKey = childOfParent ? principal.parent.sessionKey : facts.runSessionKey;
 
   const sandboxBasis: ("agent-config" | "creator-role" | "parent-row")[] = [];
@@ -450,7 +458,7 @@ export function buildScheduledExecutionContext(
     facts: {
       version: 1,
       jobId: job.id,
-      ...(job.declarationKey ? { declarationKey: job.declarationKey } : {}),
+      ...(systemDeclaration ? { systemDeclaration } : {}),
       occurrence: facts.occurrence,
       principal,
       placement,

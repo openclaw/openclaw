@@ -7,29 +7,14 @@ import type {
 } from "./execution-context.js";
 import type { ScheduledExecutionContext } from "./scheduled-occurrence.js";
 
-type ScheduledHookJob = Readonly<{ id: string; systemDeclaration?: string }>;
 type ScheduledRunRegistration = Readonly<{
-  hookJob: ScheduledHookJob;
+  systemDeclaration?: string;
   context?: ScheduledExecutionContext;
 }>;
 
 const contextsByRun = new WeakMap<OperationalRunInstanceRef, ScheduledRunRegistration>();
 
-function projectScheduledHookJob(context: ScheduledExecutionFacts): ScheduledHookJob {
-  const systemDeclaration =
-    context.principal.kind === "operator" &&
-    context.principal.basis !== "operator-source" &&
-    context.authority.basis === "legacy" &&
-    context.placement === "detached"
-      ? context.declarationKey
-      : undefined;
-  return Object.freeze({
-    id: context.jobId,
-    ...(systemDeclaration ? { systemDeclaration } : {}),
-  });
-}
-
-function bindScheduledRunRegistration(
+export function bindScheduledRunRegistration(
   run: OperationalRunInstanceRef,
   registration: ScheduledRunRegistration,
 ): () => void {
@@ -41,25 +26,20 @@ function bindScheduledRunRegistration(
   };
 }
 
-export function bindScheduledHookJob(
-  run: OperationalRunInstanceRef,
-  facts: ScheduledExecutionFacts,
-): () => void {
-  return bindScheduledRunRegistration(run, { hookJob: projectScheduledHookJob(facts) });
-}
-
 export function bindScheduledExecutionContext(
   run: OperationalRunInstanceRef,
   context: ScheduledExecutionContext,
 ): () => void {
-  return bindScheduledRunRegistration(run, { hookJob: projectScheduledHookJob(context), context });
+  return bindScheduledRunRegistration(run, {
+    systemDeclaration: context.systemDeclaration,
+    context,
+  });
 }
 
-export function readScheduledHookJob(
-  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
-): ScheduledHookJob | undefined {
-  const run = owner?.operationalRunInstance;
-  return run ? contextsByRun.get(run)?.hookJob : undefined;
+export function readScheduledSystemDeclaration(
+  run: OperationalRunInstanceRef | undefined,
+): string | undefined {
+  return run ? contextsByRun.get(run)?.systemDeclaration : undefined;
 }
 
 export type ScheduledToolTargets = Readonly<{

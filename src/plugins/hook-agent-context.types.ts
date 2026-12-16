@@ -29,7 +29,7 @@ export type PluginHookExecRequestOwner = Readonly<{
 export type PluginHookAgentContext = PluginHookContextWindow & {
   runId?: string;
   jobId?: string;
-  scheduledJob?: Readonly<{ id: string; systemDeclaration?: string }>;
+  systemDeclaration?: string;
   trace?: DiagnosticTraceContext;
   agentId?: string;
   sessionKey?: string;

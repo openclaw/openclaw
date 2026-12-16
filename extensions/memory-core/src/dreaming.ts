@@ -648,10 +648,8 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
         if (!includesSystemEventToken(event.cleanedBody, DREAMING_SYSTEM_EVENT_TEXT)) {
           return undefined;
         }
-        const managed =
-          ctx.trigger === "cron" &&
-          ctx.scheduledJob?.systemDeclaration === MANAGED_DREAMING_DECLARATION_KEY;
-        if (ctx.trigger === "cron" && !managed) {
+        const scheduled = ctx.trigger === "cron";
+        if (scheduled && ctx.systemDeclaration !== MANAGED_DREAMING_DECLARATION_KEY) {
           return undefined;
         }
         const currentConfig = resolveCurrentConfig();
@@ -660,15 +658,15 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
           cfg: currentConfig,
         });
         if (!config.enabled) {
-          return ctx.trigger === "cron"
+          return scheduled
             ? { handled: true, reason: "memory-core: short-term dreaming disabled" }
             : undefined;
         }
         const run = () =>
           runShortTermDreamingPromotion({
             invocation: ctx.hookInvocation,
-            reportFailure: managed,
-            runInBackground: ctx.trigger === "cron" ? trackDreamingTask : undefined,
+            reportFailure: scheduled,
+            runInBackground: scheduled ? trackDreamingTask : undefined,
             agentId: ctx.agentId,
             workspaceDir: ctx.workspaceDir,
             cfg: currentConfig,

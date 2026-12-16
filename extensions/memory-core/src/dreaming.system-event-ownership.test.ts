@@ -40,14 +40,8 @@ function createHook(enabled = true) {
         agentId: "main",
         trigger: "heartbeat",
         workspaceDir: ".",
-        ...(context.trigger === "cron"
-          ? {
-              scheduledJob: {
-                id: "dreaming",
-                systemDeclaration: MANAGED_DREAMING_DECLARATION_KEY,
-              },
-            }
-          : {}),
+        systemDeclaration:
+          context.trigger === "cron" ? MANAGED_DREAMING_DECLARATION_KEY : undefined,
         ...context,
       },
     );
@@ -78,5 +72,6 @@ it.each(["heartbeat", "cron"] as const)(
 it("requires a supported trigger and the managed dreaming token", async () => {
   const beforeReply = createHook();
   expect(await beforeReply({ trigger: "user" })).toBeUndefined();
+  expect(await beforeReply({ trigger: "cron", systemDeclaration: undefined })).toBeUndefined();
   expect(await beforeReply({ trigger: "cron" }, "ordinary reminder")).toBeUndefined();
 });

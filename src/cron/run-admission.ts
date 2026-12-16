@@ -31,7 +31,10 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
-import { bindScheduledHookJob, resolveScheduledSenderBit } from "./execution-context-registry.js";
+import {
+  bindScheduledRunRegistration,
+  resolveScheduledSenderBit,
+} from "./execution-context-registry.js";
 import {
   SCHEDULED_PARENT_UNAVAILABLE_ERROR,
   type MintedScheduledExecution,
@@ -98,12 +101,15 @@ export function prepareCronRunAdmission(params: {
       params.scheduledExecution.bind(admitted.operationalRunInstance, () => readAdmittedSource()());
     },
   });
-  const unbindHookJob = bindScheduledHookJob(operationalRunInstance, result.facts);
+  const { systemDeclaration } = result.facts;
+  const unbindDeclaration = systemDeclaration
+    ? bindScheduledRunRegistration(operationalRunInstance, { systemDeclaration })
+    : undefined;
   const scheduledPreparedRunAdmission = Object.freeze({
     ...basePreparedRunAdmission,
     close: () => {
       params.scheduledExecution.release();
-      unbindHookJob();
+      unbindDeclaration?.();
       basePreparedRunAdmission.close();
     },
   });

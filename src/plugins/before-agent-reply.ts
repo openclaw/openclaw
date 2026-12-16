@@ -3,7 +3,7 @@ import { outsideExecutionCapacity } from "../agents/embedded-agent-runner/run/ex
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
-import { readScheduledHookJob } from "../cron/execution-context-registry.js";
+import { readScheduledSystemDeclaration } from "../cron/execution-context-registry.js";
 import { runOncePerAgentRun } from "../infra/agent-events.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
 import { emitCoreSemanticRunProgressDiagnosticEvent } from "../infra/diagnostic-semantic-run-progress.js";
@@ -72,7 +72,7 @@ export function runBeforeAgentReplyForTurn(params: {
   const context: PluginHookAgentContext = {
     ...params.context,
     trigger,
-    scheduledJob: readScheduledHookJob(params),
+    systemDeclaration: readScheduledSystemDeclaration(params.operationalRunInstance),
   };
   const inherited = readClaimingHookAdmission(context);
   const assertCurrent = params.assertCurrent

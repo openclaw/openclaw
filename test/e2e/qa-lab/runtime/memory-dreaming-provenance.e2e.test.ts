@@ -17,7 +17,6 @@ import {
   disconnectGatewayClient,
 } from "../../../../src/gateway/test-helpers.e2e.js";
 import type { OpenClawConfig } from "../../../../src/plugin-sdk/config-contracts.js";
-import { MEMORY_DREAMING_SYSTEM_EVENT_TEXT } from "../../../../src/plugin-sdk/memory-core-host-status.js";
 import { readMemoryHostEventRecords } from "../../../../src/plugin-sdk/memory-host-events.js";
 import { appendSessionTranscriptMessagesByIdentity } from "../../../../src/plugin-sdk/session-transcript-runtime.js";
 import { withinTest } from "../../../helpers/promise.js";
@@ -199,6 +198,17 @@ async function requestCursor(): Promise<number> {
   return result.cursor as number;
 }
 
+async function waitForDreamingJob(signal: AbortSignal, activeGateway: GatewayHandle) {
+  return waitFor(signal, "managed dreaming cron", async () => {
+    const payload = (await activeGateway.call("cron.list", { includeDisabled: true })) as {
+      jobs?: Array<{ id: string; declarationKey?: string }>;
+    };
+    return payload.jobs?.find(
+      (job) => job.declarationKey === "memory-core:memory-dreaming-promotion",
+    );
+  });
+}
+
 async function runDreaming(signal: AbortSignal, activeGateway: GatewayHandle, id: unknown) {
   expect(typeof id).toBe("string");
   const started = (await activeGateway.call("cron.run", { id, mode: "force" })) as {
@@ -253,13 +263,10 @@ describe("memory provenance through a real Gateway", () => {
       expect(sourceCount * messageCount * messageBytes).toBeLessThanOrEqual(4 * 1024 ** 3);
       progressObserverDir = await fs.mkdtemp(path.join(os.tmpdir(), "dreaming-progress-"));
       const observerPath = path.join(progressObserverDir, "observer.mjs");
+      const diagnostics = path.join(repoRoot, "dist/plugin-sdk/diagnostic-runtime.js");
       await fs.writeFile(
         observerPath,
-        `import { createRequire } from "node:module";
-const root = ${JSON.stringify(pathToFileURL(path.join(repoRoot, "package.json")).href)};
-const { tsImport } = createRequire(root)("tsx/esm/api");
-const { onInternalDiagnosticEvent } = await tsImport(
-  ${JSON.stringify(pathToFileURL(path.join(repoRoot, "src/infra/diagnostic-events.ts")).href)}, root);
+        `import { onInternalDiagnosticEvent } from ${JSON.stringify(pathToFileURL(diagnostics).href)};
 const runs = new Map();
 onInternalDiagnosticEvent((event) => {
   if (!event.reason?.startsWith("before_agent_reply:dreaming:") || !event.sessionKey?.includes(":cron:")) return;
@@ -349,14 +356,7 @@ onInternalDiagnosticEvent((event) => {
           ),
         ).rejects.toMatchObject({ code: "ENOENT" });
       });
-      const managed = await waitFor(signal, "managed SQLite dreaming cron", async () => {
-        const payload = (await activeGateway.call("cron.list", { includeDisabled: true })) as {
-          jobs?: Array<{ id: string; declarationKey?: string }>;
-        };
-        return payload.jobs?.find(
-          (job) => job.declarationKey === "memory-core:memory-dreaming-promotion",
-        );
-      });
+      const managed = await waitForDreamingJob(signal, activeGateway);
       const startedAt = Date.now();
       const completed = await runDreaming(signal, activeGateway, managed.id);
       expect(typeof completed.sessionKey).toBe("string");
@@ -425,7 +425,7 @@ onInternalDiagnosticEvent((event) => {
   );
 
   test(
-    "carries restricted session memory across enabling a memory provider",
+    "keeps restricted session memory out of the diary after resuming Dreaming",
     { timeout: 180_000 },
     async ({ signal }) => {
       gateway = await startMemoryGateway(configureMemoryProof);
@@ -465,26 +465,18 @@ onInternalDiagnosticEvent((event) => {
       await gateway.restartAfterStateMutation(async ({ configPath }) => {
         const config = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
         ((config.plugins ??= {}).slots ??= {}).memory = "memory-core";
+        ((config.agents ??= {}).defaults ??= {}).systemAgent = { agentId: "qa" };
         await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
       });
 
       const cursor = await requestCursor();
 
-      const dreamingJob = (await gateway.call("cron.add", {
-        name: "Memory provenance E2E",
-        agentId: "qa",
-        enabled: true,
-        schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: {
-          kind: "agentTurn",
-          message: MEMORY_DREAMING_SYSTEM_EVENT_TEXT,
-          lightContext: true,
-        },
-        delivery: { mode: "none" },
-      })) as { id?: unknown };
+      const dreamingJob = await waitForDreamingJob(signal, gateway);
+      await gateway.runCli(["cron", "disable", dreamingJob.id]);
+      await gateway.runCli(["cron", "enable", dreamingJob.id]);
       await runDreaming(signal, gateway, dreamingJob.id);
+      const diary = await fs.readFile(path.join(gateway.workspaceDir, "DREAMS.md"), "utf8");
+      expect(diary).toContain("<!-- openclaw:dreaming:diary:start -->\n---\n");
       const narrativeRequest = await waitForRequest(
         signal,
         cursor,
@@ -544,14 +536,7 @@ onInternalDiagnosticEvent((event) => {
 
       const cursor = await requestCursor();
 
-      const dreamingJob = await waitFor(signal, "managed researcher dreaming cron", async () => {
-        const cron = (await activeGateway.call("cron.list", {
-          includeDisabled: true,
-        })) as {
-          jobs?: Array<{ id?: unknown; name?: unknown; agentId?: unknown }>;
-        };
-        return cron.jobs?.find((job) => job.name === "Memory Dreaming Promotion");
-      });
+      const dreamingJob = await waitForDreamingJob(signal, activeGateway);
       await runDreaming(signal, activeGateway, dreamingJob.id);
       const consolidationRequest = await waitForRequest(
         signal,

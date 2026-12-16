@@ -134,7 +134,7 @@ describe("before_agent_reply runner boundary", () => {
 
   it("uses the validated turn trigger when context disagrees", async () => {
     const runId = "mismatch";
-    const context = { runId, trigger: "heartbeat" };
+    const context = { runId, trigger: "heartbeat", systemDeclaration: "copied" };
     await runHook(runId, { context });
 
     expect(hookRunner.runBeforeAgentReply).toHaveBeenCalledWith(
@@ -142,7 +142,7 @@ describe("before_agent_reply runner boundary", () => {
       {
         ...context,
         trigger: "user",
-        scheduledJob: undefined,
+        systemDeclaration: undefined,
         hookInvocation: expect.objectContaining({
           assertActive: expect.any(Function),
           signal: expect.any(AbortSignal),

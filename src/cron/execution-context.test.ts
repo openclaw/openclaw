@@ -78,7 +78,8 @@ function ready(j: CronStoredJob, f: ScheduledAdmissionFacts): ScheduledExecution
 
 describe("buildScheduledExecutionContext principals", () => {
   it("makes an exactly linked isolated job a child of its creating conversation", () => {
-    const context = ready(parentLinked(), facts());
+    const context = ready(parentLinked({ declarationKey: "test:daily" }), facts());
+    expect(context.systemDeclaration).toBeUndefined();
     expect(context.principal).toEqual({
       kind: "parent",
       parent: { agentId: "main", ...SOURCE },
@@ -258,8 +259,14 @@ describe("buildScheduledExecutionContext principals", () => {
   });
 
   it("treats a trusted isolated job without owner fields as an operator job", () => {
-    const stored = job({ scheduledToolPolicy: { version: 1, mode: "trusted" } });
+    const stored = job({
+      declarationKey: "test:daily",
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+    });
     const context = ready(stored, facts({ parentRow: undefined }));
+    expect(context.systemDeclaration).toBe("test:daily");
+    const copy = ready({ ...stored, createdActor: PROFILE_ACTOR }, facts());
+    expect(copy.systemDeclaration).toBeUndefined();
     expect(context.principal).toEqual({ kind: "operator", basis: "trusted-policy" });
     expect(context.authority.admissionSource).toBe("operator-schedule");
     expect(context.placement).toBe("detached");

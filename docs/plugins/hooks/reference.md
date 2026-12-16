@@ -163,12 +163,10 @@ For concurrent work, wrap `Promise.all(...)` in a single `waitFor` call.
 Even after a handler timeout, the runner reacquires that slot before it starts
 the next handler. The wait doesn't extend fixed deadlines or the handler timeout.
 
-For scheduled runs, `ctx.scheduledJob` comes from the host-admitted scheduled
-occurrence and is bound to the operational run before model admission. This
-identity projection does not expose scheduled tool or resource authority.
-Its optional `systemDeclaration` is supplied only for a detached system job,
-not a conversation-owned job or an ordinary caller-supplied declaration. Neither
-the prompt token nor `ctx.jobId` establishes that identity.
+For a detached system job, `ctx.systemDeclaration` identifies the declaration
+that scheduled the run. Pausing and resuming the job preserves that identity.
+OpenClaw omits the field for conversation-owned and user-created jobs, even
+when they copy the prompt or declaration key. The field grants no tool access.
 
 `before_model_request` can also screen injected instructions or leaked credentials before
 they reach the provider; see

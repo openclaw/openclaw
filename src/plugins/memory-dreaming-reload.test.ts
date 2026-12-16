@@ -140,10 +140,7 @@ it("keeps successor sweeps and diary publication owned after another registratio
             trigger: "cron",
             agentId: "main",
             workspaceDir: state.workspaceDir,
-            scheduledJob: {
-              id: "dreaming",
-              systemDeclaration: "memory-core:memory-dreaming-promotion",
-            },
+            systemDeclaration: "memory-core:memory-dreaming-promotion",
           },
         ),
     };
