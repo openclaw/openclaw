@@ -166,7 +166,7 @@ const profileSources = /** @type {const} */ ([
   [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
-    { provider: "volcengine", task: "speech-synthesis" },
+    { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
   ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
