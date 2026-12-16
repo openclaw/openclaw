@@ -6,8 +6,7 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 
-export type CronJobReview = NonNullable<CronJob["state"]["review"]>;
-export type CronReviewOffer = NonNullable<CronJobReview["offer"]>;
+export type CronReviewOffer = NonNullable<NonNullable<CronJob["state"]["review"]>["offer"]>;
 
 /** A successful automation run, still holding its authority for a follow-up review. */
 export type CronCompletedRun = {
