@@ -153,8 +153,10 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       configfile: { command: "notes", args: ["--config=/opt/notes/config.json"] },
       local: { command: "/home/author/only-on-this-machine" },
       loose: { command: "npx", args: ["-y", "@example/notes", "."] },
+      floating: { command: "npm", args: ["exec", "--yes", "--", "@example/notes"] },
       unpinned: { command: "uvx", args: ["notes-server"] },
       pinned: { command: "pnpm", args: ["dlx", "@example/notes@1.2.3"] },
+      selected: { command: "npm", args: ["x", "notes", "--package=@example/notes@1.2.3"] },
     },
   };
   writeFileSync(join(workspace, "fixture.json"), JSON.stringify(cliResults));
@@ -245,6 +247,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       expect.stringMatching(/Interval.*schedule/),
       expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),
+      expect.stringMatching(/floating.*exact package version/),
       expect.stringMatching(/unpinned.*package version/),
     ]),
   );
@@ -269,6 +272,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   expect(review.items.filter((item) => item.kind === "mcp").map((item) => item.label)).toEqual([
     "notes",
     "pinned",
+    "selected",
   ]);
   expect(review).toMatchObject({
     name: "@maker/demo",

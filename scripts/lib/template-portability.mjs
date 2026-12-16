@@ -7,14 +7,19 @@ export function isExactSemVer(value) {
   return EXACT_VERSION_PATTERN.test(value);
 }
 
-function packageManagerArtifacts(command, args) {
+function packageManagerArtifacts(command, args, purpose) {
   const executable = command
     .split(/[\\/]/)
     .at(-1)
     ?.replace(/\.(?:cmd|exe)$/i, "")
     .toLowerCase();
   let start = 0;
-  if (executable === "pnpm" || executable === "yarn") {
+  if (purpose === "capture" && executable === "npm") {
+    if (args[0] !== "exec" && args[0] !== "x") {
+      return [""];
+    }
+    start = 1;
+  } else if (executable === "pnpm" || executable === "yarn") {
     if (args[0] !== "dlx") {
       return undefined;
     }
@@ -30,10 +35,10 @@ function packageManagerArtifacts(command, args) {
       continue;
     }
     if (value === "--") {
-      positional = args[index + 1] ?? "";
+      positional ??= args[index + 1] ?? "";
       break;
     }
-    if (value === "-p" || value === "--package") {
+    if ((value === "-p" && executable !== "npm") || value === "--package") {
       selected.push(args[index + 1] ?? "");
       index += 1;
       continue;
@@ -42,16 +47,24 @@ function packageManagerArtifacts(command, args) {
       selected.push(value.slice("--package=".length));
       continue;
     }
-    if (positional === undefined && !value.startsWith("-")) {
+    if (value.startsWith("-")) {
+      if (purpose === "capture" && value !== "-y" && value !== "--yes") {
+        return [""];
+      }
+      continue;
+    }
+    if (positional === undefined) {
       positional = value;
-      break;
+      if (executable !== "npm") {
+        break;
+      }
     }
   }
   return selected.length > 0 ? selected : [positional ?? ""];
 }
 
-export function isTemplatePackageManagerArtifactPinned(command, args) {
-  const artifacts = packageManagerArtifacts(command, args);
+export function isTemplatePackageManagerArtifactPinned(command, args, purpose) {
+  const artifacts = packageManagerArtifacts(command, args, purpose);
   if (artifacts === undefined) {
     return undefined;
   }

@@ -385,7 +385,9 @@ const stdioMcpServerSchema = z
   })
   .strict()
   .superRefine((server, ctx) => {
-    if (isTemplatePackageManagerArtifactPinned(server.command, server.args ?? []) === false) {
+    if (
+      isTemplatePackageManagerArtifactPinned(server.command, server.args ?? [], "read") === false
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["args"],
