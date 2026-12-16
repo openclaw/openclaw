@@ -277,8 +277,8 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   );
   await using archive = await extractBuiltTemplateArtifact(review.artifact);
   if (process.platform !== "win32") {
-    for (const script of ["scripts/brief", "skills/local/collect.sh"]) {
-      expect(statSync(join(archive.packageRoot, "template-scripts", script)).mode & 0o100).toBe(
+    for (const helper of ["scripts/brief", "skills/local/collect.sh"]) {
+      expect(statSync(join(archive.packageRoot, "template-scripts", helper)).mode & 0o100).toBe(
         0o100,
       );
     }
