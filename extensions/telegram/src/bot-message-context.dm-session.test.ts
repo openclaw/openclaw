@@ -649,7 +649,7 @@ describe("Telegram recorded session destinations", () => {
     const bot = await createBot(false, true, cfg);
     await receive(bot, {
       ...groupCommand("first topic message"),
-      reply_to_message: topicReply("Deployments", 3),
+      reply_to_message: topicReply("Deployments", 99),
     });
     expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
       RawBody: "first topic message",
