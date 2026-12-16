@@ -177,14 +177,11 @@ Standard value: `reference_audio`.
 </ParamField>
 
 <Note>
-Bundled video providers declare their supported image roles in
-`supportedImageRoles`. Unsupported roles skip that candidate before submission;
-if no configured candidate supports the role, the request fails instead of
-silently using the image in a different way. For providers with a declaration,
-standard image roles are trimmed and normalized to lowercase; provider-specific
-roles keep their spelling. Video and audio roles are forwarded unchanged.
-Third-party providers without a declaration retain their existing role
-pass-through behavior. `*Roles` arrays must not have more entries than the
+Unsupported image roles skip incompatible providers before submission; generation
+fails if none support the role. Unlabeled inputs and third-party providers without
+role declarations keep existing behavior. For declared providers, standard image
+roles are trimmed and lowercased; custom image roles and video/audio roles pass
+through unchanged. `*Roles` arrays must not have more entries than the
 corresponding reference list; off-by-one mistakes fail with a clear error.
 Use an empty string to leave a slot unset. For xAI, set every image role to
 `reference_image` to use its `reference_images` generation mode; omit the
@@ -535,13 +532,8 @@ When one model in a provider has wider reference-input support than the
 rest, use `maxInputImagesByModel`, `maxInputVideosByModel`, or
 `maxInputAudiosByModel` instead of raising the mode-wide limit.
 
-Declare `supportedImageRoles` in each mode that accepts explicitly labeled
-images, and return model-specific role lists from `resolveModelCapabilities`
-when models differ. List only roles the adapter preserves in its provider
-request. An empty list overrides inherited support and rejects every explicit
-image role. Omitting the declaration preserves legacy third-party pass-through
-behavior. Providers should declare support to receive shared role validation.
-Unlabeled images are unchanged; providers still validate role combinations.
+See [provider role capabilities](/plugins/sdk-provider-plugins/media-and-search)
+for declarations and adapter-owned combination checks.
 
 ## Live tests
 
