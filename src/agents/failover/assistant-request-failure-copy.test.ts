@@ -5,6 +5,7 @@ import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failove
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
   appendFailoverErrorDetail,
+  appendProviderErrorDetail,
   ERROR_DETAILS_HINT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantRequestFailureCopy,
@@ -383,4 +384,63 @@ it("strips account identifiers from the provider's reason", () => {
   expect(live("Quota exceeded for proj_Ab12Cd34Ef. Contact owner@example.com.")).toBe(
     "Quota exceeded for [id]. Contact [email].",
   );
+});
+
+it("strips IPv6, bracketed hosts, host ports and single-segment private paths", () => {
+  for (const identifier of [
+    "::1",
+    "::1.",
+    "2001:db8::",
+    "2001:db8::1",
+    "fe80::1%eth0",
+    "::ffff:192.0.2.1",
+    "[::1]:8080",
+    "[2001:db8::1]:443",
+    "[private-host]:8080",
+    "localhost:11434",
+    "api.example.com:443",
+    "C:\\secret",
+    "C:/secret",
+    "C:\\Users\\private\\key.txt",
+    "\\\\server\\share\\secret",
+    "~/secret",
+    "~\\secret",
+    "/secret",
+  ]) {
+    const raw = JSON.stringify({ error: { message: "Upstream failed at " + identifier } });
+    for (const shared of [false, true]) {
+      const text = appendProviderErrorDetail("Failed.", raw, "server_error", undefined, shared);
+      expect(text).toContain("Error details: Upstream failed at");
+      expect(text).not.toContain(identifier);
+    }
+  }
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Upstream failed at 2001:db8:abcd:1234:5678:9abc:def0:1234: unavailable",
+      "server_error",
+    ),
+  ).toBe("Failed.\n\nError details: Upstream failed at [ip]: unavailable");
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Upstream returned 429: Rate limit reached",
+      "server_error",
+    ),
+  ).toContain("429: Rate limit reached");
+  expect(
+    appendProviderErrorDetail("Failed.", "Overloaded. Retry after 12:30", "server_error"),
+  ).toBe("Failed.\n\nError details: Overloaded. Retry after 12:30");
+});
+
+it("preserves provider details in shared formatting when direct delivery opts out", () => {
+  const message = makeAssistant({
+    errorMessage: '502 {"error":{"message":"Upstream refused this request"}}',
+  });
+  expect(formatUserFacingAssistantErrorText(message)).toContain("Error details:");
+  expect(
+    formatUserFacingAssistantErrorText(message, {
+      cfg: { messages: { providerErrorDetails: { direct: false } } },
+    }),
+  ).toBe(formatUserFacingAssistantErrorText(message));
 });
