@@ -65,6 +65,7 @@ import {
   editMessageReplyMarkupTelegram,
   editMessageTelegram,
   getTelegramAllowedReactions,
+  getTelegramForumTopicIcons,
   reactMessageTelegram,
   sendPollTelegram,
   sendStickerTelegram,
@@ -197,6 +198,13 @@ export async function handleTelegramAction(
       readTelegramPositiveIntegerParam(params, "limit") ?? TELEGRAM_EMOJI_LIST_LIMIT,
       TELEGRAM_EMOJI_LIST_LIMIT,
     );
+    if (readBooleanParam(params, "topicIcons")) {
+      if (!isActionEnabled("createForumTopic") && !isActionEnabled("editForumTopic")) {
+        throw new Error("Enable topic creation or editing to list Telegram topic icons.");
+      }
+      const icons = await getTelegramForumTopicIcons({ ...apiOptions, token });
+      return jsonResult({ ok: true, topicIcons: icons.slice(0, limit), total: icons.length });
+    }
     const allowed = await getTelegramAllowedReactions(chatId, {
       cfg,
       token,

@@ -13,6 +13,14 @@ import {
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
+export async function getTelegramForumTopicIcons(opts: TelegramApiCallOpts) {
+  return withTelegramApiContext(opts, async ({ api }) =>
+    (await api.getForumTopicIconStickers()).flatMap((sticker) =>
+      sticker.custom_emoji_id ? [{ identifier: sticker.custom_emoji_id, name: sticker.emoji }] : [],
+    ),
+  );
+}
+
 type TelegramCreateForumTopicParams = NonNullable<
   Parameters<TelegramApiContext["api"]["createForumTopic"]>[2]
 >;

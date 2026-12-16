@@ -77,6 +77,8 @@ describe("telegram actions contract", () => {
     const emoji = entries.find((entry) => Object.hasOwn(entry.properties, "iconCustomEmojiId"));
     expect(colors?.actions).toEqual(createForumTopic ? ["topic-create"] : undefined);
     expect(Boolean(emoji)).toBe(createForumTopic || editForumTopic);
+    const icons = entries.find((entry) => Object.hasOwn(entry.properties, "topicIcons"));
+    expect(icons?.actions).toEqual(createForumTopic || editForumTopic ? ["emoji-list"] : undefined);
     if (emoji) {
       expect(emoji.actions).toEqual(["topic-create", "topic-edit"]);
     }
@@ -203,6 +205,21 @@ describe("telegram actions contract", () => {
       create: "topic-create",
       edit: "topic-edit",
       reply: "send",
+    });
+  });
+
+  it("requires a forum or bot DM address before a CLI edit", () => {
+    const edit = (target: string) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "topic-edit",
+        args: { target, iconCustomEmojiId: "" },
+      });
+    for (const target of ["-1001", "-1001:topic:0", "-1001:direct-topic:77"]) {
+      expect(() => edit(target)).toThrow("topic target");
+    }
+    expect(edit("-1001:topic:77")).toEqual({
+      action: "topic-edit",
+      args: { target: "-1001", threadId: 77, iconCustomEmojiId: "" },
     });
   });
 

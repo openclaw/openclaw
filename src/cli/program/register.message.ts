@@ -136,7 +136,7 @@ function isGatewayOwnedMessageAction(
 async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
   let action = requestedAction;
   let args = options;
-  if (action === "thread-create" || action === "thread-reply") {
+  if (action === "thread-create" || action === "thread-reply" || action === "topic-edit") {
     const { channel } = resolveMessageSecretScope(args);
     let plugin = channel ? getChannelPlugin(channel) : undefined;
     if (!channel) {
@@ -559,7 +559,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--message-id <id>", "Message id (optional)")
     .option("-m, --message <text>", "Initial thread message text")
     .option("--auto-archive-min <n>", "Thread auto-archive minutes")
+    .option("--icon-color <number>", "Topic color (Telegram)")
+    .option("--icon-custom-emoji-id <id>", "Topic emoji ID (Telegram)")
     .action((opts) => helpers.runMessageAction("thread-create", opts));
+
+  register(thread, "edit", "Edit a topic", "topic-edit", ["target"])
+    .option("--thread-name <name>", "New topic name")
+    .option("--icon-custom-emoji-id <id>", "Topic emoji ID, or an empty string to remove it");
 
   register(thread, "list", "List threads", "thread-list", ["guild"])
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")
@@ -582,6 +588,8 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   helpers
     .withMessageBase(emoji.command("list").description("List emojis"))
     .option("--guild-id <id>", "Guild id (Discord)")
+    .option("--channel-id <id>", "Chat ID (Telegram)")
+    .option("--topic-icons", "List available topic icons (Telegram)")
     .action((opts) => helpers.runMessageAction("emoji-list", opts));
 
   register(emoji, "upload", "Upload an emoji", "emoji-upload", ["guild"])

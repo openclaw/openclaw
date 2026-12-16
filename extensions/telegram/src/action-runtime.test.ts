@@ -501,6 +501,33 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it("lists bounded topic icons separately from reactions within the current account", async () => {
+    fixture.responseFor = () => [
+      { emoji: "🎉", custom_emoji_id: "111" },
+      { emoji: "🦊" },
+      { emoji: "⭐", custom_emoji_id: "222" },
+    ];
+    const params = { topicIcons: true, limit: 1 };
+    await expect(invoke("emoji-list", { ...params, chatId: "-1002" }, trusted)).rejects.toThrow(
+      /exact current chat and account/,
+    );
+    await expect(invoke("emoji-list", params, trusted)).resolves.toMatchObject({
+      details: { ok: true, topicIcons: [{ identifier: "111", name: "🎉" }], total: 2 },
+    });
+    cfg = {
+      channels: {
+        telegram: {
+          ...fixture.cfg.channels.telegram,
+          actions: { createForumTopic: false, editForumTopic: false },
+        },
+      },
+    };
+    await expect(invoke("emoji-list", params, trusted)).rejects.toThrow(
+      /topic creation or editing/,
+    );
+    expect(requests.map(({ method }) => method)).toEqual(["getForumTopicIconStickers"]);
+  });
+
   it("discovers only the delegated current chat and bounds provider reaction lists", async () => {
     fixture.responseFor = () => ({
       id: -1001,

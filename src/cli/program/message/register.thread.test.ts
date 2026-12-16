@@ -42,6 +42,31 @@ describe("registerMessageThreadCommands", () => {
     messageCliMocks.command.mockClear();
   });
 
+  it("passes explicit icon removal and a rename to topic editing", async () => {
+    await createMessageCliProgram("topic-chat").parseAsync(
+      [
+        "message",
+        "thread",
+        "edit",
+        "--channel",
+        "topic-chat",
+        "-t",
+        "room-1:topic:77",
+        "--thread-name",
+        "Builds",
+        "--icon-custom-emoji-id",
+        "",
+        "--dry-run",
+      ],
+      { from: "user" },
+    );
+    expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
+      action: "topic-edit",
+      threadName: "Builds",
+      iconCustomEmojiId: "",
+    });
+  });
+
   it("selects the configured channel before adapting replies and normalizes attachment paths", async () => {
     const plugin = getChannelPlugin("topic-chat");
     if (!plugin) {

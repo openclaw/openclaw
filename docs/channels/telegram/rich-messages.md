@@ -158,6 +158,7 @@ Rich Telegram surfaces: formatted messages, inline keyboards, agent message acti
     - `emoji-list` (optional `chatId`, `limit`)
     - `deleteMessage` (`chatId`, `messageId`)
     - `editMessage` (`chatId`, `messageId`, plus `content`, `caption`, or a button `presentation`)
+    - `emoji-list` with `topicIcons: true` returns available topic icons. Pass a returned `identifier` as `iconCustomEmojiId`.
     - `createForumTopic` (`chatId`, `name`, optional `iconColor`, `iconCustomEmojiId`)
     - `editForumTopic` (`chatId`, `threadId`, and at least one of `name` or `iconCustomEmojiId`). Set `iconCustomEmojiId` to `""` to remove the custom emoji. Omit it to keep the current icon. For General in a forum group, use `threadId: 1` and a name only.
 

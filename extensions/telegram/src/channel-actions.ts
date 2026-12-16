@@ -176,6 +176,17 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       });
     }
     if (reactionsEnabled) {
+      if (actions.includes("topic-create") || actions.includes("topic-edit")) {
+        schema.push({
+          actions: ["emoji-list"],
+          visibility: "all-configured",
+          properties: {
+            topicIcons: optionalBoolean(
+              "List Telegram topic icons. Use an identifier as iconCustomEmojiId.",
+            ),
+          },
+        });
+      }
       schema.push({
         properties: {
           emoji: Type.Optional(
@@ -278,6 +289,18 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
         throw new Error("Telegram thread replies need a topic target such as -1001:topic:23.");
       }
       return { action: threadActions.reply, args };
+    }
+    if (action === threadActions.edit) {
+      const target = parseTelegramTarget(readStringParam(args, "target", { required: true }));
+      if (target.messageThreadId === undefined) {
+        throw new Error(
+          "Telegram topic edits need a forum or private topic target such as -1001:topic:23.",
+        );
+      }
+      if (!readStringValue(args.threadName) && args.iconCustomEmojiId === undefined) {
+        throw new Error("Provide --thread-name or --icon-custom-emoji-id to edit a topic.");
+      }
+      return { action, args: { ...args, target: target.chatId, threadId: target.messageThreadId } };
     }
     if (action !== "thread-create") {
       return { action, args };

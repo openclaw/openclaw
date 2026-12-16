@@ -289,6 +289,18 @@ openclaw message thread create --channel telegram --target=-1001 --thread-name "
 openclaw message thread reply --channel telegram --target=-1001:topic:23 --message "Build passed"
 ```
 
+To rename a topic, choose an icon or remove the current icon, use the same topic address.
+
+```bash
+openclaw message thread edit --channel telegram --target=-1001:topic:23 --thread-name "Releases"
+openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons
+openclaw message thread edit --channel telegram --target=-1001:topic:23 --icon-custom-emoji-id ""
+```
+
+Use a returned icon identifier with `--icon-custom-emoji-id` on create or edit.
+Icon lookup requires reactions and either topic creation or editing to be enabled.
+General supports renaming only. Channel inbox topics support replies only.
+
 A Telegram thread reply requires a topic address. Use [configured topics](/channels/telegram/threads-and-sessions#find-configured-topics) to find a known address.
 
 Discord supports the following commands.
