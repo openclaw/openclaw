@@ -43,6 +43,9 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { checkGatewayReleasePin } from "../../update/preflight.js";
+import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -214,6 +217,10 @@ async function plannedUpdatePreview(params: {
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
+    const reportRefusal = (failure: UpdateDryRunFailure) => {
+      preflight.preflightFailures.push(failure);
+      preflight.preflightNotes.push(`Would refuse update: ${failure.message}`);
+    };
     if (
       target.packageInstallTarget &&
       !target.previewFrontend &&
@@ -226,7 +233,7 @@ async function plannedUpdatePreview(params: {
           DEFAULT_PACKAGE_NAME,
       );
       if (admission?.stderrTail) {
-        preflight.preflightFailures.push({
+        reportRefusal({
           reason:
             admission.name === "package-permissions"
               ? UPDATE_GLOBAL_PERMISSION_REASON
@@ -234,8 +241,25 @@ async function plannedUpdatePreview(params: {
           message: admission.stderrTail,
           failureFacts: admission.failureFacts,
         });
-        preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
+    }
+    const env = opts.run?.env ?? process.env;
+    const pin =
+      target.previewFrontend && !target.packageAlreadyCurrent
+        ? await checkGatewayReleasePin(resolvePrefix(env), env)
+        : undefined;
+    if (pin) {
+      reportRefusal(pin);
+    } else if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
+      await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
+        (error: unknown) => {
+          if (!(error instanceof UpdatePreMutationError)) {
+            throw error;
+          }
+          const { reason, message, failureFacts } = error;
+          reportRefusal({ reason, message, failureFacts });
+        },
+      );
     }
     const mode = target.mode;
 
@@ -354,7 +378,7 @@ async function plannedUpdatePreview(params: {
       downgradeRisk: preflight.gitPin
         ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
         : target.downgradeRisk,
-      actions,
+      actions: pin ? [] : actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
     };
@@ -417,6 +441,9 @@ export async function renderUpdateDryRun(
       }
 
       const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
+        if (lines.length === 0) {
+          return;
+        }
         defaultRuntime.log("");
         defaultRuntime.log(theme.heading(heading));
         for (const line of lines) {
@@ -428,9 +455,7 @@ export async function renderUpdateDryRun(
         planned ? preview.actions : ["None (updates are managed by an external supervisor)."],
         planned ? undefined : theme.muted,
       );
-      if (preview.notes.length > 0) {
-        printSection("Notes:", preview.notes, theme.muted);
-      }
+      printSection("Notes:", preview.notes, theme.muted);
       await printResult(
         {
           runId: planned ? preview.runId : undefined,

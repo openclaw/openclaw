@@ -120,16 +120,19 @@ describe("model-authored details blocks", () => {
     expect(code?.textContent?.match(/<\/details>/g)).toHaveLength(count);
   });
 
+  function expectDepthCap(markdown: string) {
+    const { fragment } = renderDetails(markdown);
+    expect(fragment.querySelectorAll("details")).toHaveLength(32);
+    expect(fragment.textContent).toContain("<details>");
+  }
+
   it("caps deeply nested details at 32 tags on one line", () => {
     let markdown = "deep body";
     for (let index = 0; index < 48; index += 1) {
       markdown = `<details><summary>Level ${index}</summary>${markdown}</details>`;
     }
 
-    const { fragment } = renderDetails(markdown);
-
-    expect(fragment.querySelectorAll("details")).toHaveLength(32);
-    expect(fragment.textContent).toContain("<details>");
+    expectDepthCap(markdown);
   });
 
   it("caps deeply nested details across lines", () => {
@@ -142,18 +145,12 @@ describe("model-authored details blocks", () => {
       lines.push("", "</details>");
     }
 
-    const { fragment } = renderDetails(lines.join("\n"));
-
-    expect(fragment.querySelectorAll("details")).toHaveLength(32);
-    expect(fragment.textContent).toContain("<details>");
+    expectDepthCap(lines.join("\n"));
   });
 
   it("applies the depth cap to every opener on a matched line", () => {
     const markdown = `${Array.from({ length: 24 }, () => "<details><details>").join("\n\n")}\n\ndeep body`;
-    const { fragment } = renderDetails(markdown);
-
-    expect(fragment.querySelectorAll("details")).toHaveLength(32);
-    expect(fragment.textContent).toContain("<details>");
+    expectDepthCap(markdown);
   });
 
   it("escapes unsupported openers while continuing to scan later valid tags", () => {

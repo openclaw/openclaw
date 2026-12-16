@@ -7,9 +7,11 @@ import {
   buildPluginDependencyStatus,
   normalizePluginDependencySpecs,
 } from "./status-dependencies-core.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
+const createPluginRoot = usePluginTempDir(afterEach, "openclaw-plugin-dependency-status", () => {
+  vi.restoreAllMocks();
+});
 const required = { "required-runtime": "1.0.0" };
 const packageManifest = (name: string) => JSON.stringify({ name, version: "1.0.0" });
 
@@ -24,15 +26,6 @@ function expectRequired(
 
 function dependencyStatus(rootDir: string, dependencyRootDir?: string) {
   return buildPluginDependencyStatus({ rootDir, dependencyRootDir, dependencies: required });
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanupTrackedTempDirs(tempDirs);
-});
-
-function createPluginRoot() {
-  return makeTrackedTempDir("openclaw-plugin-dependency-status", tempDirs);
 }
 
 function writeDependency(rootDir: string, name: string) {

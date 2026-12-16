@@ -116,6 +116,10 @@ export type WorktreeSourceStage = <T>(
   acquisition?: { waitMs?: number },
 ) => Promise<T>;
 
+export type ManagedWorktreeCreationTarget = Readonly<
+  Pick<ManagedWorktreeRecord, "repoRoot" | "path" | "name" | "branch" | "ownerKind" | "ownerId">
+>;
+
 export type CreateManagedWorktreeParams = {
   repoRoot: string;
   name?: string;
@@ -125,6 +129,7 @@ export type CreateManagedWorktreeParams = {
   checkoutCommit?: string;
   ownerKind?: ManagedWorktreeOwnerKind;
   ownerId?: string;
+  admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
   runSetupScript?: boolean;
   provisionIgnoredFiles?: boolean;
   prepareCheckout?: (path: string, guard: WorktreeMutationGuard) => Promise<void>;
@@ -182,6 +187,7 @@ export type ManagedWorktreeGcResult = {
   orphansDeleted: number;
   orphansRetired: number;
   retiredCheckoutPaths: string[];
+  retiredCheckoutBacklog?: import("./retired-worktree-cleanup-contract.js").RetiredCheckoutBacklog;
   snapshotsPruned: number;
   scratch?: import("../../infra/scratch-cleanup.js").ScratchCleanupResult;
   scratchDeferred?: "io-pressure";

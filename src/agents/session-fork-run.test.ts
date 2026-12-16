@@ -16,7 +16,7 @@ import { listSessionForkTools } from "./embedded-agent-runner/session-fork-reque
 import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
-import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
+import { forkSessionLatestTurn, prepareSessionFork, runSessionFork } from "./session-fork-run.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
@@ -58,8 +58,24 @@ it("admits a fork only when the source group's policy exposes every fork tool", 
 
   await expect(fork(groupTools(["exec"]))).resolves.toEqual({
     workspaceDir: state.workspaceDir,
+    tools,
   });
   await expect(fork(groupTools(["skill_workshop"]))).resolves.toBeUndefined();
+});
+
+it("adds only the optional tools the source policy allows", async () => {
+  const source = await groupSession();
+
+  await expect(
+    prepareSessionFork({
+      config: groupTools(["read"]),
+      source,
+      tools: [],
+      optionalTools: ["read", "ls"],
+      model,
+      workspaceDir: state.workspaceDir,
+    }),
+  ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools: ["ls"], optionalTools: ["ls"] });
 });
 
 it("applies wildcard sender restrictions although a fork has no sender", async () => {
@@ -103,8 +119,129 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
         models: { providers: { "acp-antigravity": { baseUrl: "http://127.0.0.1:1", models: [] } } },
       },
     ),
-  ).resolves.toEqual({ workspaceDir: state.workspaceDir });
-  await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir });
+  ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
+  await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
+});
+
+it("forks on the caller's current model with the session's selected auth profile", async () => {
+  await withSessionState("current-model-fork", async ({ scope }) => {
+    const entry = {
+      sessionId: scope.sessionId,
+      updatedAt: 1,
+      providerOverride: "openai",
+      modelOverride: "gpt-stored",
+      authProfileOverride: "openai:work",
+    };
+    await upsertSessionEntryCore(scope, entry);
+    const manager = SessionManager.open(scope);
+    await manager.appendMessageAsync({ role: "user", content: "hello", timestamp: 100 });
+    await manager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-turn",
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 200,
+    });
+    const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+      payloads: [{ text: "answer" }],
+      meta: {
+        durationMs: 1,
+        agentMeta: { sessionId: "fork", provider: "openai", model: "gpt-channel" },
+      },
+    });
+    onTestFinished(() => spy.mockRestore());
+    const fork = (runId: string, auth?: { profileId?: string; source?: "auto" | "user" }) =>
+      forkSessionLatestTurn({
+        cfg: {},
+        agentId: scope.agentId,
+        owner: "btw",
+        session: {
+          key: scope.sessionKey,
+          storePath: scope.storePath,
+          sessionId: scope.sessionId,
+          entry,
+        },
+        prompt: "what changed?",
+        tools: [],
+        currentModel: { provider: "openai", model: "gpt-channel", ...(auth ? { auth } : {}) },
+        operatorAuthority: undefined,
+        runId,
+        timeoutMs: 30_000,
+        abortSignal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: (work) => work(),
+        onSettled: (outcome) => outcome,
+      });
+    expect((await fork("current-model-fork-run")).status).toBe("settled");
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({
+      provider: "openai",
+      model: "gpt-channel",
+      authProfileId: "openai:work",
+    });
+
+    await fork("resolved-auth-fork-run", { profileId: "openai:primary", source: "auto" });
+    expect(spy.mock.calls[1]?.[0]).toMatchObject({
+      authProfileId: "openai:primary",
+      authProfileIdSource: "auto",
+    });
+    await fork("resolved-no-auth-fork-run", {});
+    expect(spy.mock.calls[2]?.[0]?.authProfileId).toBeUndefined();
+  });
+});
+
+it("forwards the tool refusal note to the fork run", async () => {
+  await withSessionState("refusal-note-fork", async ({ scope }) => {
+    const entry = { sessionId: scope.sessionId, updatedAt: 1 };
+    await upsertSessionEntryCore(scope, entry);
+    await SessionManager.open(scope).appendMessageAsync({
+      role: "user",
+      content: "hello",
+      timestamp: 100,
+    });
+    const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+      payloads: [{ text: "answer" }],
+      meta: { durationMs: 1, agentMeta: { sessionId: "fork", ...model } },
+    });
+    onTestFinished(() => spy.mockRestore());
+    const forked = await forkSessionLatestTurn({
+      cfg: {},
+      agentId: scope.agentId,
+      owner: "btw",
+      session: {
+        key: scope.sessionKey,
+        storePath: scope.storePath,
+        sessionId: scope.sessionId,
+        entry,
+      },
+      prompt: "what is it doing?",
+      tools: [],
+      currentModel: model,
+      toolRefusalNote: "Do not continue the task.",
+      operatorAuthority: undefined,
+      runId: "refusal-note-fork-run",
+      timeoutMs: 30_000,
+      abortSignal: new AbortController().signal,
+      assertCurrent: () => {},
+      run: (work) => work(),
+      onSettled: (outcome) => outcome,
+    });
+    expect(forked.status).toBe("settled");
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({
+      prompt: "what is it doing?",
+      sessionForkRequest: { toolRefusalNote: "Do not continue the task." },
+    });
+    expect(spy.mock.calls[0]?.[0]?.silentExpected).toBe(true);
+  });
 });
 
 describe("assertSessionForkRunSucceeded", () => {
@@ -152,6 +289,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
     permissionMode?: "full" | "read-only";
     boundaryCount: number;
     routePeerId?: string;
+    turnInput?: Pick<
+      Parameters<typeof runSessionFork>[0],
+      "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak"
+    >;
     execution?: { tools: string[]; unresolvedToolNames: string[] };
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
@@ -231,6 +372,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
           workspaceDir: fixtureState.workspaceDir,
           ...(params.execution ? {} : { cachePrewarm: true }),
           timeoutMs: 30_000,
+          ...params.turnInput,
         },
         async (res) => res,
       );
@@ -295,6 +437,26 @@ describe("settled fork cache identity and fastMode propagation", () => {
       prefix: "Pinned system prompt",
       sessionId: sourceSessionId,
     });
+  });
+
+  it("sends current-turn images and block replies with the forked history", async () => {
+    const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };
+    const onBlockReply = vi.fn();
+    const blockReplyChunking = {
+      minChars: 10,
+      maxChars: 100,
+      breakPreference: "paragraph" as const,
+    };
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "settled-turn-input",
+      boundaryCount: 3,
+      turnInput: { images: [image], onBlockReply, blockReplyChunking, blockReplyBreak: "text_end" },
+    });
+    expect(capturedCall?.images).toEqual([image]);
+    expect(capturedCall?.onBlockReply).toBe(onBlockReply);
+    expect(capturedCall?.blockReplyChunking).toEqual(blockReplyChunking);
+    expect(capturedCall?.blockReplyBreak).toBe("text_end");
+    expect(capturedCall?.silentExpected).toBe(false);
   });
 
   it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {

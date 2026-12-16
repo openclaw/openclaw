@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VitestBatchRunParams } from "../../scripts/lib/vitest-batch-runner.mts";
 import {
   listVitestRuntimeConsumerFiles,
+  prepareVitestControlUi,
   resolveVitestCliEntry,
 } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
@@ -17,6 +18,7 @@ import { createDeferred, withTestTimeout } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createInfraVitestConfig } from "../vitest/vitest.infra.config.ts";
 import { createToolingVitestConfig } from "../vitest/vitest.tooling.config.ts";
+import * as uiPathInventory from "../vitest/vitest.ui-paths.mjs";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 import { createControlledWorkerCompiler } from "./vitest-worker-artifacts.test-support.js";
 
@@ -1239,6 +1241,18 @@ describe("test-projects build admission", () => {
   const uiConfig = configPath("ui-e2e");
   const avatarTarget = "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts";
   const mockUiTarget = "ui/src/e2e/chat-code-block-fences.e2e.test.ts";
+
+  it("prepares Doctor UI assets without resolving the real-Gateway catalog", async () => {
+    const inventory = vi.spyOn(uiPathInventory, "getUiE2eRealGatewayTestFiles");
+    expect(
+      await prepareVitestControlUi(
+        [{ includePatterns: ["test/doctor-guest-session-upgrade.e2e.test.ts"] }],
+        {},
+      ),
+    ).toBe(0);
+    expect(commands.uiAssets).toHaveBeenCalledOnce();
+    expect(inventory).not.toHaveBeenCalled();
+  });
 
   it.each([
     "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",

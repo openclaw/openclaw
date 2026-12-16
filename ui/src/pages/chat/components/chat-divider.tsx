@@ -229,6 +229,11 @@ function ModelChangeLabel(props: {
   );
 }
 
+// A recorded handoff carries its inline sizes, or its hover detail when no sizes are known.
+function isHandoff(item: ChatNoticeProps["item"]) {
+  return Boolean(item.handoffMetric || item.handoffDetail);
+}
+
 function OrdinaryNotice(props: ChatNoticeProps) {
   return (
     <div
@@ -243,16 +248,23 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     >
       <Show when={props.item.label}>
         <SystemLine
-          icon={props.item.modelChange && !props.item.handoffDetail ? undefined : props.item.icon}
+          icon={props.item.modelChange && !isHandoff(props.item) ? undefined : props.item.icon}
           label={props.item.label!}
-          metric={props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined}
+          metric={
+            [
+              props.item.handoffMetric,
+              props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined,
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
           title={props.item.handoffDetail}
         >
           <Show when={props.item.modelChange} fallback={props.item.label}>
             {(change) => (
               <ModelChangeLabel
                 change={change()}
-                handoff={Boolean(props.item.handoffDetail)}
+                handoff={isHandoff(props.item)}
                 catalog={props.modelCatalog}
               />
             )}

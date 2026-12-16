@@ -1,6 +1,5 @@
 import Foundation
 
-/// Ingress authorization belongs to the app, independently from Gateway device credentials.
 public struct GatewayExternalAuthorizationError: Error, LocalizedError, Sendable {
     public init() {}
 
@@ -150,8 +149,6 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
         }
     }
 
-    /// The Gateway command is the fix itself, not an alternate route: a network problem's command (a new
-    /// setup code for a refused port) stays secondary to retrying from the app.
     public var commandIsTheFix: Bool {
         self.actionCommand != nil && self.owner != .network
     }
@@ -428,7 +425,6 @@ public enum GatewayConnectionProblemMapper {
                 identityKind: .deviceIdMismatch,
                 message: "The gateway rejected the device identity because the device ID did not match.")
         default:
-            // The exhaustive dispatcher admits only signature, public-key, and device-ID failures.
             AuthProblemDefaults(
                 identityKind: .deviceSignatureInvalid,
                 message: "The gateway could not verify the identity this device presented.")
@@ -455,7 +451,6 @@ public enum GatewayConnectionProblemMapper {
                 message: "The gateway could not verify this Tailscale client identity.",
                 actionLabel: "Review Tailscale setup")
         default:
-            // The exhaustive dispatcher admits only the four Tailscale identity failures.
             AuthProblemDefaults(
                 tailscaleKind: .tailscaleIdentityMismatch,
                 message: "The forwarded Tailscale identity did not match the verified identity.",
@@ -488,7 +483,6 @@ extension GatewayConnectionProblemMapper {
                 : " This device could not verify the new certificate."
             let message = "The saved TLS certificate pin for \(failure.host) "
                 + "no longer matches the gateway certificate.\(trustedSuffix)"
-            // Keep the extraction keys contiguous for the native localization inventory.
             // swiftlint:disable line_length
             let messagePresentation: GatewayConnectionProblem.PresentationText = failure.systemTrustOk
                 ? .localizedFormat(

@@ -53,6 +53,7 @@ import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.
 export function createSessionAccessProgramValidation(params: {
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   entry: SessionEntry;
+  accessContext?: "model-change";
   validateModelSelection?: () => ErrorShape | undefined;
 }): () => ErrorShape | undefined {
   return () => {
@@ -61,7 +62,11 @@ export function createSessionAccessProgramValidation(params: {
       return modelError;
     }
     try {
-      assertOperatorAccessProgramAllowed(params.operatorAuthority, params.entry.cyberAccessProgram);
+      assertOperatorAccessProgramAllowed(
+        params.operatorAuthority,
+        params.entry.cyberAccessProgram,
+        params.accessContext,
+      );
       return undefined;
     } catch (error) {
       return errorShape(ErrorCodes.FORBIDDEN, formatErrorMessage(error));

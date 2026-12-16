@@ -8,7 +8,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { createWorkerSqliteIntegrityGate } from "../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js";
+import { createWorkerSqliteSchemaBirthGate } from "../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import * as sessionReaders from "../config/sessions/session-transcript-worker-resources.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -22,20 +22,20 @@ import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { onceMessage, type rpcReq, testState } from "./test-helpers.js";
 
 const worker = vi.hoisted(() => ({
-  gate: undefined as ReturnType<typeof createWorkerSqliteIntegrityGate> | undefined,
+  gate: undefined as ReturnType<typeof createWorkerSqliteSchemaBirthGate> | undefined,
 }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
-  const { observeWorkerSqliteIntegrity } =
+  const { observeWorkerSqliteSchemaBirth } =
     await import("../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js");
   return {
     ...actual,
-    Worker: observeWorkerSqliteIntegrity(actual.Worker, () => worker.gate),
+    Worker: observeWorkerSqliteSchemaBirth(actual.Worker, () => worker.gate),
   };
 });
 
-worker.gate = createWorkerSqliteIntegrityGate();
+worker.gate = createWorkerSqliteSchemaBirthGate();
 const { openClient } = setupSessionCreateTestHarness();
 type CreateSessionReply = Awaited<ReturnType<typeof rpcReq<{ key: string; sessionId: string }>>>;
 
@@ -114,7 +114,7 @@ test.for(["new database", "interrupted empty database"])(
       await beforeSettlement(
         gate.entered,
         opening,
-        "Agent schema creation did not reach its integrity gate",
+        "Agent schema creation did not reach its empty database gate",
       );
       expect(hasSqliteDatabaseSchemaAdmissionForPath(databasePath)).toBe(true);
       const key = `agent:${agentId}:dashboard:first-birth`;

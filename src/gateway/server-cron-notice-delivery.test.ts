@@ -29,10 +29,7 @@ installRequesterCronAuthorityTestHooks();
 
 const NOTICE = '⚠️ Automation "Health check" was auto-disabled: proof notice.';
 
-async function shownNoticeRoles(
-  sessionKey: string = SESSION,
-  noticeTail = "was auto-disabled: proof notice.",
-): Promise<unknown[]> {
+async function readProjectedMessages(sessionKey: string) {
   const generation = await captureSessionGeneration({
     config: getRuntimeConfigSnapshot()!,
     agentId: "main",
@@ -44,7 +41,14 @@ async function shownNoticeRoles(
     sessionId: generation?.sessionId ?? SESSION_ID,
     ...(generation ? { storePath: generation.storePath } : {}),
   });
-  return projectChatDisplayMessages(entries.map((entry) => entry.message))
+  return projectChatDisplayMessages(entries.map((entry) => entry.message));
+}
+
+async function shownNoticeRoles(
+  sessionKey: string = SESSION,
+  noticeTail = "was auto-disabled: proof notice.",
+): Promise<unknown[]> {
+  return (await readProjectedMessages(sessionKey))
     .filter((message) => JSON.stringify(message).includes(noticeTail))
     .map((message) => message.role);
 }
@@ -95,8 +99,23 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   });
   await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
   await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
-  expect(await shownNoticeRoles(SESSION, "Couldn't sign in to the AI service.")).toEqual([
-    "assistant",
+  const text = [
+    'Automation "Health check" failed',
+    "OpenClaw couldn’t sign in to the model provider.",
+    "Check the provider account under Models in the OpenClaw app.",
+    "OpenClaw will check again on a later scheduled run.",
+  ].join("\n");
+  expect(enqueue).toHaveBeenCalledWith(
+    text,
+    expect.objectContaining({
+      agentId: "main",
+      sessionKey: SESSION,
+      jobId: job.id,
+      skipRepairAfterPost: true,
+    }),
+  );
+  expect(await readProjectedMessages(SESSION)).toMatchObject([
+    { role: "assistant", content: [{ type: "text", text }] },
   ]);
   expect(handoff).not.toHaveBeenCalled();
 });

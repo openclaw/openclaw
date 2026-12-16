@@ -110,6 +110,8 @@ export async function resolveGatewayScopedTools(
     senderIsOwner?: boolean;
     admittedRunContext?: AdmittedRunContext;
     sessionEventSourcePolicy?: SessionEventSourcePolicy;
+    sessionEventSteerEligible?: true;
+    sessionEventSteerNarrowed?: true;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     allowGatewaySubagentBinding?: boolean;
     allowMediaInvokeCommands?: boolean;
@@ -554,6 +556,8 @@ export async function resolveGatewayScopedTools(
           sandbox,
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+          sessionEventSteerEligible: params.sessionEventSteerEligible,
+          ...(params.sessionEventSteerNarrowed ? { sessionEventSteerNarrowed: () => true } : {}),
           agentId: policyAgentId,
           sessionKey: runtimePolicySessionKey,
           runSessionKey: params.sessionKey,
@@ -798,7 +802,10 @@ export async function resolveGatewayScopedTools(
           const grantedTools = filterToolOperations(inheritableTools, (name) =>
             callableToolNames.has(name.trim()),
           );
-          if (params.toolsAllow !== undefined) {
+          if (
+            params.toolsAllow !== undefined &&
+            (params.toolsAllowCatalogOnly !== true || shouldInheritEffectiveToolAllowlist)
+          ) {
             replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
               ...grantedTools,
               ...nativeCreatorTools,

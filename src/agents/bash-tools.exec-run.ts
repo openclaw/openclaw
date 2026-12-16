@@ -37,6 +37,7 @@ import {
   hasExitWake,
   MAX_EXEC_YIELD_MS,
 } from "./bash-tools.exec-output.js";
+import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import {
   assertSupportedExecParams,
   createExecRequestPreparation,
@@ -65,7 +66,7 @@ import {
   resolveExecElevatedMode,
   resolveExecHost,
 } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
@@ -96,7 +97,7 @@ function waitForExecOutcome(outcome: ExecProcessHandle["promise"]) {
   });
 }
 
-export function createExecTool(defaults?: ExecToolDefaults) {
+export function createExecTool(defaults?: RunnerExecToolDefaults) {
   const secretEgressEnabled = isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
   const processOwnership = captureExecRequestProcessOwnership(defaults);
@@ -158,6 +159,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
   });
   const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
     name: "exec",
+    ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {
@@ -211,11 +213,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return createModelExecAutoReviewer(reviewerParams)(input);
         };
       }
-      const reviewCommand = autoReviewer;
-      autoReviewer = (input) => {
-        const transcript = defaults?.reviewTranscript?.();
-        return reviewCommand(transcript ? { ...input, transcript } : input);
-      };
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
       const required = params.awaitResults === true;
@@ -424,21 +421,27 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
-        const { env, requestedEnv, hostAddedEnvKeys, legacyScratchRequestedEnv, executionContext } =
-          resolvePreparedExecEnvironment({
-            execParams: params,
-            host,
-            sandbox,
-            channelContext: defaults?.channelContext,
-            subagentExecution,
-            defaultPathPrepend,
-            pluginEnv: resolvedExecEnvState?.pluginEnv,
-            storeEnv: host === "gateway" ? storeEnv.env : undefined,
-            storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
-            ...preparedRunEnvironment,
-            scratchEnv: await requestPreparation.prepareScratchEnv(host),
-            warnings,
-          });
+        const {
+          env,
+          shellPathBaseline,
+          requestedEnv,
+          hostAddedEnvKeys,
+          legacyScratchRequestedEnv,
+          executionContext,
+        } = resolvePreparedExecEnvironment({
+          execParams: params,
+          host,
+          sandbox,
+          channelContext: defaults?.channelContext,
+          subagentExecution,
+          defaultPathPrepend,
+          pluginEnv: resolvedExecEnvState?.pluginEnv,
+          storeEnv: host === "gateway" ? storeEnv.env : undefined,
+          storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
+          ...preparedRunEnvironment,
+          scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          warnings,
+        });
 
         const hostApprovalParams = () => ({
           admitShellDispatch,
@@ -534,6 +537,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            shellPathBaseline,
             title,
             legacyScratchRequestedEnv,
             hostAddedEnvKeys,
@@ -583,6 +587,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           execCommand: execCommandOverride,
           workdir,
           env,
+          shellPathBaseline,
           secretEgressBindings,
           durable: durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,
@@ -601,6 +606,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           sessionsYieldAvailable: defaults?.sessionsYieldAvailabilityRef?.value === true,
           notifyOnExitEmptySuccess,
           ...processOwnership(params.background === true),
+          runWaitsForExit: defaults?.runWaitsForJobs === true && params.background !== true,
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
           startedByRunId: defaults?.runId,

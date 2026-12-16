@@ -36,6 +36,7 @@ export const SystemInfoResultSchema = closedObject({
   pid: Type.Integer(),
   processInstanceId: Type.Optional(Type.String({ minLength: 1 })),
   uptimeMs: Type.Integer(),
+  hostUptimeMs: Type.Optional(Type.Integer({ minimum: 0 })),
   cpuCount: Type.Integer(),
   cpuModel: Type.Optional(Type.String()),
   loadAverage: Type.Optional(Type.Tuple([Type.Number(), Type.Number(), Type.Number()])),
@@ -60,3 +61,39 @@ export const SystemInfoResultSchema = closedObject({
 
 export type SystemInfoParams = Static<typeof SystemInfoParamsSchema>;
 export type SystemInfoResult = Static<typeof SystemInfoResultSchema>;
+
+export const SYSTEMS_HISTORY_MAX_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+export const SystemsHistoryParamsSchema = closedObject({
+  windowMs: Type.Optional(
+    Type.Integer({ minimum: 60_000, maximum: SYSTEMS_HISTORY_MAX_WINDOW_MS }),
+  ),
+  sinceMs: Type.Optional(Type.Integer({ minimum: 0 })),
+});
+
+export const SystemsHostSampleSchema = closedObject({
+  atMs: Type.Integer({ minimum: 0 }),
+  loadAverage: Type.Optional(Type.Tuple([Type.Number(), Type.Number(), Type.Number()])),
+  memoryTotalBytes: Type.Integer({ minimum: 0 }),
+  memoryFreeBytes: Type.Integer({ minimum: 0 }),
+  diskTotalBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  diskAvailableBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  networkRxBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  networkTxBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+});
+
+export const SystemsHistoryResultSchema = closedObject({
+  sampledAtMs: Type.Integer({ minimum: 0 }),
+  intervalMs: Type.Integer({ minimum: 1 }),
+  gateway: Type.Array(SystemsHostSampleSchema),
+  nodes: Type.Array(
+    closedObject({
+      nodeId: Type.String({ minLength: 1 }),
+      samples: Type.Array(SystemsHostSampleSchema),
+    }),
+  ),
+});
+
+export type SystemsHistoryParams = Static<typeof SystemsHistoryParamsSchema>;
+export type SystemsHostSample = Static<typeof SystemsHostSampleSchema>;
+export type SystemsHistoryResult = Static<typeof SystemsHistoryResultSchema>;

@@ -568,6 +568,78 @@ describe("Bedrock prompt cache ownership", () => {
     }
   });
 
+  it.each([
+    [undefined, undefined, undefined, "short"],
+    ["long", undefined, undefined, "long"],
+    ["none", undefined, undefined, "none"],
+    ["none", "long", undefined, "long"],
+    ["long", "long", "none", "none"],
+    ["none", "long", "short", "short"],
+    ["none", undefined, "long", "long"],
+  ] as const)(
+    "builds Claude checkpoints for profile=%s env=%s explicit=%s",
+    async (selected, env, explicit, expected) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", env);
+      const target = claudeModel("us.anthropic.claude-opus-4-6-v1:0");
+      const payload = await capturePayload(target, cacheContext(), {
+        ...(selected && { cacheRetentionDefault: selected }),
+        ...(explicit && { cacheRetention: explicit }),
+      });
+      const point = expected === "long" ? longPoint : checkpoint;
+      expect(payload.system).toEqual(
+        expected === "none"
+          ? [wireText("Stable workspace\nToday: Monday")]
+          : [wireText("Stable workspace"), point, wireText("\nToday: Monday")],
+      );
+      expect(payload.messages?.[0]?.content).toEqual(
+        expected === "none" ? [wireText("Hello")] : [wireText("Hello"), point],
+      );
+      expect(payload).not.toHaveProperty("cacheRetentionDefault");
+    },
+  );
+
+  it.each([
+    { id: "anthropic.claude-3-7-sonnet-20250219-v1:0" },
+    { id: "deployment", name: "Claude Sonnet 5" },
+    { id: opaqueProfile, params: { canonicalModelId: "claude-sonnet-5" } },
+    { id: "anthropic.claude-sonnet-5", provider: "amazon-bedrock-custom" },
+    { id: "anthropic.claude-sonnet-5", params: { canonicalModelId: "claude-3-7-sonnet" } },
+  ])("keeps existing short checkpoints outside the native class %j", async (overrides) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const payload = await capturePayload(bedrockModel(overrides), cacheContext(), {
+      cacheRetentionDefault: "none",
+    });
+    expect(payload.messages?.[0]?.content).toEqual([wireText("Hello"), checkpoint]);
+  });
+
+  it.each([
+    "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "us-gov.anthropic.claude-sonnet-5-5",
+    "global.anthropic.claude-opus-5",
+    "us.anthropic.claude-opus-4.8-v1:0",
+  ])("keeps the regional wire ID and native long checkpoints for %s", async (id) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const payload = await capturePayload(claudeModel(id), cacheContext(), {
+      cacheRetentionDefault: "long",
+    });
+    expect(payload.modelId).toBe(id);
+    expect(payload.system).toEqual([
+      wireText("Stable workspace"),
+      longPoint,
+      wireText("\nToday: Monday"),
+    ]);
+    expect(payload.messages?.[0]?.content).toEqual([wireText("Hello"), longPoint]);
+    expect(payload).not.toHaveProperty("cacheRetentionDefault");
+  });
+
+  it("keeps Nova opt-in even with a prepared default", async () => {
+    const payload = await capturePayload(bedrockModel({ id: nova }), cacheContext(), {
+      cacheRetentionDefault: "long",
+    });
+    expect(payload.system).toEqual([wireText("Stable workspace\nToday: Monday")]);
+    expect(payload.messages?.[0]?.content).toEqual([wireText("Hello")]);
+  });
+
   it("advances the retained-carrier checkpoint through a tool loop", async () => {
     const model = bedrockModel({
       id: "anthropic.claude-fable-5-1-v1:0",

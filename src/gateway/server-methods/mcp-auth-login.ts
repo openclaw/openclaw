@@ -252,7 +252,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
                 method: "mcp.authLogin",
                 attemptId: params.sessionId,
                 resource: params.serverName,
-                message: `Sign-in to the MCP server ${params.serverName} from the plugin card in this chat succeeded. Continue the user's request that needed this connection. Use the connected tools as needed. Do not ask the user to repeat the request. This sign-in does not grant access to a separate app account; leave its consent to the user.`,
+                outcome: `Sign-in to the MCP server ${params.serverName} from the plugin card in this chat succeeded. This sign-in does not grant access to a separate app account; leave its consent to the user.`,
               });
             } catch (error) {
               context.logGateway.warn(

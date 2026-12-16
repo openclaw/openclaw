@@ -50,6 +50,7 @@ import { useCloudWorkerConfig } from "./use-cloud-worker-config.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 const CLOUD_WORKERS_DOCS_URL = "https://docs.openclaw.ai/gateway/cloud-workers";
+const PROFILE_SAVE_REFUSAL_KEY = "cloud workers: profile save";
 type ProfileSummary = NonNullable<EnvironmentsListResult["profiles"]>[number];
 type EditorState = { kind: "add" } | { kind: "edit"; profileId: string } | null;
 
@@ -183,6 +184,7 @@ export function CloudWorkersPage() {
       profileLink.openInAdvanced(profile.id);
       return false;
     }
+    configSave.dismissRefusal(PROFILE_SAVE_REFUSAL_KEY);
     setView((state) => {
       state.editor = profile ? { kind: "edit", profileId: profile.id } : { kind: "add" };
       state.draft = createCloudWorkerDraft(profile);
@@ -192,6 +194,7 @@ export function CloudWorkersPage() {
   }
 
   function dismissEditor() {
+    configSave.dismissRefusal(PROFILE_SAVE_REFUSAL_KEY);
     setView((state) => {
       state.editor = null;
     });
@@ -231,7 +234,9 @@ export function CloudWorkersPage() {
     await configSave.save({
       build: (base) => buildCloudWorkerUpsertPatch(base, draft, editingId),
       note: `cloud workers: ${editingId ? "update" : "add"} ${profileId}`,
+      refusalKey: PROFILE_SAVE_REFUSAL_KEY,
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.profileSaveNotStarted"),
       success: () => {
         dismissEditor();
         return t("cloudWorkersPage.profileSaved");
@@ -271,6 +276,8 @@ export function CloudWorkersPage() {
       build: (base) => buildCloudWorkerDeletePatch(base, profile.id),
       note: `cloud workers: delete ${profile.id}`,
       failed: () => t("cloudWorkersPage.errors.deleteFailed"),
+      notStarted: () =>
+        t("cloudWorkersPage.errors.profileDeleteNotStarted", { profile: profile.id }),
       success: () => {
         if (view.editor?.kind === "edit" && view.editor.profileId === profile.id) {
           dismissEditor();

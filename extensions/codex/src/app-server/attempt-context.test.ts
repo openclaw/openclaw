@@ -61,6 +61,7 @@ function workspaceContext(
     sessionKey: "agent:main:session-1",
     sessionAgentId: "main",
     tools: memoryTools,
+    nativeFileTools: [],
     ringZeroActive: false,
     ...options,
   });

@@ -6,7 +6,7 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { tokenFingerprint } from "./auth-bridge.js";
 import { createCopilotByokProxy } from "./byok-proxy.js";
 import { buildAssistantMessage } from "./event-bridge-transcript.js";
-import { resolveCopilotSessionModel } from "./model-selection.js";
+import { resolveCopilotReasoningEffort, resolveCopilotSessionModel } from "./model-selection.js";
 import { createCopilotAbortError } from "./prompt-error.js";
 import { resolveCopilotProvider } from "./provider-bridge.js";
 import type { CopilotClientPool, PooledClient } from "./runtime.js";
@@ -36,17 +36,6 @@ function startBestEffortCleanup(cleanup: () => Promise<void>): void {
   try {
     void cleanup().catch(() => undefined);
   } catch {}
-}
-
-function resolveReasoningEffort(
-  thinkLevel: AgentHarnessIsolatedCompletionParams["thinkLevel"],
-): SessionConfig["reasoningEffort"] {
-  return thinkLevel === "low" ||
-    thinkLevel === "medium" ||
-    thinkLevel === "high" ||
-    thinkLevel === "xhigh"
-    ? thinkLevel
-    : undefined;
 }
 
 function createTimeoutError(timeoutMs: number): Error {
@@ -121,7 +110,7 @@ export async function runCopilotIsolatedCompletion(
   message?: CopilotSideQuestionRequest,
   prepareRequest?: (request: CopilotSideQuestionRequest) => Promise<CopilotSideQuestionRequest>,
 ): Promise<AgentHarnessIsolatedCompletionResult> {
-  const reasoningEffort = resolveReasoningEffort(params.thinkLevel);
+  const reasoningEffort = resolveCopilotReasoningEffort(params.thinkLevel);
   if (params.thinkLevel !== undefined && reasoningEffort === undefined) {
     throw new Error(
       `[copilot] isolated completion does not support thinking level ${params.thinkLevel}`,

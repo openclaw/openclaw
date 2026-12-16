@@ -129,6 +129,19 @@ describe("headless Code Mode", () => {
     }
   });
 
+  it("uses Code Mode search defaults without an embedded chat profile", async () => {
+    const tools = Array.from({ length: 9 }, (_, index) =>
+      fakeTool(`fixture_${index}`, async () => jsonResult({})),
+    );
+    const result = await complete(
+      tools,
+      `return [(await catalog.search("fixture")).length,
+               (await catalog.search("fixture", { limit: 9 })).length];`,
+    );
+    expect(result.value).toEqual([8, 9]);
+    expectToolCalls(0, ...tools);
+  });
+
   it("completes multi-round tool calls without publishing active runs", async () => {
     const first = fakeTool("headless_first", async () => {
       expect(testing.activeRuns.size).toBe(0);

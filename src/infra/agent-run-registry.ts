@@ -148,6 +148,12 @@ export function registerAgentRunContext(
     existing.sessionEventDelivery = false;
   }
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
+  if (!existing.sessionEventRequesterOrigin) {
+    existing.sessionEventRequesterOrigin = context.sessionEventRequesterOrigin;
+    existing.sessionEventRequesterSteerEligible = context.sessionEventRequesterOrigin
+      ? context.sessionEventRequesterSteerEligible
+      : undefined;
+  }
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
