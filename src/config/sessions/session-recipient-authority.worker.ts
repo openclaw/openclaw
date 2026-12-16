@@ -39,14 +39,12 @@ function readElectingRecoveryPrincipalInDatabase(
 ): string | undefined {
   try {
     const row = database.db
-      .prepare(`SELECT owner_actor_id, created_actor_id FROM session_nodes WHERE session_key = ?`)
-      .get(sessionKey) as
-      | { owner_actor_id?: string | null; created_actor_id?: string | null }
-      | undefined;
+      .prepare(`SELECT owner_actor_id FROM session_nodes WHERE session_key = ?`)
+      .get(sessionKey) as { owner_actor_id?: string | null } | undefined;
     const candidate =
-      (typeof row?.owner_actor_id === "string" && row.owner_actor_id.trim()) ||
-      (typeof row?.created_actor_id === "string" && row.created_actor_id.trim()) ||
-      undefined;
+      typeof row?.owner_actor_id === "string" && row.owner_actor_id.trim()
+        ? row.owner_actor_id.trim()
+        : undefined;
     return candidate;
   } catch {
     return undefined;

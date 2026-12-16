@@ -1145,3 +1145,97 @@ it("C13_item1_legacy_f9fcd3a5_entry_without_recoveryPrincipalId_parses_and_stays
     expect(prompts).toEqual([]);
   });
 });
+
+it("C13_item1_ownerless_session_with_creator_C_does_not_confer_recoveryPrincipalId", async () => {
+  await withWakeFixture("c13-item1-ownerless-creator", async ({ sessionKey }) => {
+    const scope = { agentId: AGENT_ID, sessionKey };
+    const db = openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+      .db as import("node:sqlite").DatabaseSync;
+    // Session has created_actor_id = 'creator-C' but NO owner_actor_id (ownerless at election)
+    db.prepare(
+      `UPDATE session_nodes
+       SET created_actor_type = 'human', created_actor_id = 'creator-C',
+           owner_actor_type = NULL, owner_actor_id = NULL
+       WHERE session_key = ?`,
+    ).run(sessionKey);
+
+    const captured = await captureSessionRecipientAuthority(scope);
+    expect(captured.recoveryPrincipalId).toBeUndefined();
+  });
+});
+
+it("C13_item1_admin_scoped_recovery_succeeds_and_never_rewrites_recorded_recovery_principal", async () => {
+  await withWakeFixture("c13-item1-admin-recovery", async ({ sessionKey }) => {
+    const { recordInterruptedObligationWithDimensions } =
+      await import("../../state/continuation-lineage-adoption.js");
+    const { reelectInterruptedObligation } =
+      await import("../../state/continuation-owner-decisions.js");
+    const db = openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+      .db as import("node:sqlite").DatabaseSync;
+    const now = Date.now();
+
+    // 1. Ownerless obligation (recovery_principal_id = NULL)
+    recordInterruptedObligationWithDimensions(db, {
+      entryId: "e-ownerless",
+      sourceRecordId: null,
+      originSummaryJson: "{}",
+      turnRunId: "T_OWNERLESS",
+      agentId: AGENT_ID,
+      sessionKey,
+      ownerLineageId: "lin-ownerless",
+      recoveryPrincipalId: null,
+      authorityEpoch: 1,
+      lastProvenStage: "dispatch_initiated",
+      knownEffectsJson: "{}",
+      dimensions: ["model_dispatch"],
+      now,
+    });
+    // Non-admin caller MUST be refused
+    expect(() =>
+      reelectInterruptedObligation(db, {
+        entryId: "e-ownerless",
+        auth: { callerPrincipalId: "creator-C", isOperatorAdmin: false },
+        now: now + 1,
+      }),
+    ).toThrow(/unauthorized/i);
+
+    // Admitted admin recovery succeeds AND leaves recovery_principal_id = NULL (never manufactures ownership)
+    const adminOwnerless = reelectInterruptedObligation(db, {
+      entryId: "e-ownerless",
+      auth: { callerPrincipalId: "admin-1", isOperatorAdmin: true },
+      now: now + 2,
+    });
+    expect(adminOwnerless.status).toBe("re_elected");
+    const ownerlessRow = db
+      .prepare(`SELECT recovery_principal_id FROM agent_interrupted_obligations WHERE entry_id = ?`)
+      .get("e-ownerless") as { recovery_principal_id: string | null };
+    expect(ownerlessRow.recovery_principal_id).toBeNull();
+
+    // 2. Owned obligation (recovery_principal_id = 'owner-A') recovered by admin -> 'owner-A' NEVER rewritten
+    recordInterruptedObligationWithDimensions(db, {
+      entryId: "e-owned-A",
+      sourceRecordId: null,
+      originSummaryJson: "{}",
+      turnRunId: "T_OWNED_A",
+      agentId: AGENT_ID,
+      sessionKey,
+      ownerLineageId: "lin-A",
+      recoveryPrincipalId: "owner-A",
+      authorityEpoch: 1,
+      lastProvenStage: "dispatch_initiated",
+      knownEffectsJson: "{}",
+      dimensions: ["model_dispatch"],
+      now,
+    });
+    const adminOwned = reelectInterruptedObligation(db, {
+      entryId: "e-owned-A",
+      auth: { callerPrincipalId: "admin-1", isOperatorAdmin: true },
+      now: now + 3,
+    });
+    expect(adminOwned.status).toBe("re_elected");
+    const ownedRow = db
+      .prepare(`SELECT recovery_principal_id FROM agent_interrupted_obligations WHERE entry_id = ?`)
+      .get("e-owned-A") as { recovery_principal_id: string | null };
+    expect(ownedRow.recovery_principal_id).toBe("owner-A");
+  });
+});
