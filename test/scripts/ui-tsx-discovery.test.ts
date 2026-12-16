@@ -67,6 +67,7 @@ describe("TSX discovery", () => {
          };
          syncBuiltinESMExports();
          await import('./scripts/lib/ci-node-test-plan.mts');
+         await import('./scripts/lib/ci-changed-node-test-plan.mts');
          console.log(JSON.stringify({ queries }));`,
       ],
       { encoding: "utf8", env: createNestedGitEnv() },

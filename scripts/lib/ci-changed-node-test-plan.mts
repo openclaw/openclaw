@@ -63,7 +63,7 @@ import {
 } from "./ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "./ci-node-worker-e2e-inventory.mts";
 import { resolvePolicyTestTargets } from "./ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "./ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "./ci-proof-test-inventory.mts";
 import {
   isRuntimeTestFileIncluded,
   type RuntimeTestSelection,
@@ -418,7 +418,6 @@ const AGGRESSIVE_PR_SMOKE_TEST_FILES = [
   "src/config/io.load-async.test.ts",
   "src/plugins/loader.runtime-registry.test.ts",
 ];
-const protectedRuntimeTestFiles = new Set(PR_PROTECTED_RUNTIME_TEST_FILES);
 const CHANGED_TEST_ROOTS = ["src", "test", "extensions", "packages", "ui"];
 
 function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
@@ -492,6 +491,8 @@ export function resolveChangedNodeTestTargets(
   const paths = changedPaths.filter((file) => !isIndependentlyCheckedDocumentation(file, cwd));
   const policyTargets = resolvePolicyTestTargets(changedPaths, { cwd, baseRef: options.baseRef });
   const aggressive = options.selectionMode === "aggressive";
+  const protectedFiles = aggressive ? [] : getPrProtectedRuntimeTestFiles(cwd);
+  const protectedRuntimeTestFiles = new Set(protectedFiles);
   const smoke = aggressive ? AGGRESSIVE_PR_SMOKE_TEST_FILES : PR_SMOKE_TEST_FILES;
   const selections: { rule: string; input: string; targets: string[] }[] = [];
   const recordSelection = (selection: (typeof selections)[number]) => selections.push(selection);
@@ -535,7 +536,7 @@ export function resolveChangedNodeTestTargets(
   const ownerOptIns = aggressive
     ? []
     : [
-        ...PR_PROTECTED_RUNTIME_TEST_FILES.filter((file) => globalProtection || ownsFile(file)),
+        ...protectedFiles.filter((file) => globalProtection || ownsFile(file)),
         ...affectedProtectedTests,
         ...listPrExemptRuntimeTestFiles(cwd).filter(ownsFile),
       ];

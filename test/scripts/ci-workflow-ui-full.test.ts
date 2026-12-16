@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
+import { createUiTestShardGroups } from "../../scripts/lib/ci-ui-test-plan.mts";
 import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import {
   CI_MANIFEST_FIXTURE_TARGETS as targets,
@@ -17,6 +18,23 @@ function plannedFiles(encoded: string) {
       })
     : [];
 }
+
+it.each([false, true])(
+  "applies the release-only UI tier to selected targets (direct=%s)",
+  (direct) => {
+    const releaseOnly = "ui/src/components/app-sidebar.stress.browser.test.ts";
+    const ordinary = "ui/src/components/app-sidebar.catalog.test.ts";
+    const groups = createUiTestShardGroups({
+      selectedTestTargets: [releaseOnly, ordinary],
+      changedPaths: direct ? [releaseOnly] : ["tsdown.config.ts"],
+      includeReleaseOnlyTests: false,
+      includePrExemptRuntimeTests: true,
+    });
+    expect(groups.ui.flatMap((group) => group.includePatterns ?? [])).toEqual(
+      direct ? [releaseOnly, ordinary] : [ordinary],
+    );
+  },
+);
 
 function runUi(eventName: "schedule" | "pull_request", runNode = true) {
   const result = runCiManifestFixture({

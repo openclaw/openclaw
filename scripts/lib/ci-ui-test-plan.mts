@@ -5,6 +5,7 @@ import {
   resolveUiTypeScriptPath,
   getUiE2ePrebuiltParallelTestFiles,
   getUiE2eRealGatewayTestFiles,
+  isUiE2eRealGatewayTestFile,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import {
   isRuntimeTestFileIncluded,
@@ -19,19 +20,21 @@ export function createUiTestShardGroups(
     includeReleaseOnlyTests?: boolean;
     includeReleaseOnlyE2eTests?: boolean;
     uiE2eFiles?: readonly string[];
+    selectedTestTargets?: readonly string[];
   } = {},
 ) {
-  const realGatewayFiles = getUiE2eRealGatewayTestFiles();
   const includeReleaseOnlyTests = options.includeReleaseOnlyTests ?? true;
   const changedPaths = new Set(options.changedPaths ?? []);
   const includeUiTest = (file: string) =>
     includeReleaseOnlyTests || !isReleaseOnlyUiTestFile(file) || changedPaths.has(file);
-  const files =
-    includeReleaseOnlyTests && options.includePrExemptRuntimeTests !== false
+  const candidates =
+    options.selectedTestTargets ??
+    (includeReleaseOnlyTests && options.includePrExemptRuntimeTests !== false
       ? undefined
-      : listTrackedTestFiles(".").filter(
-          (file) => includeUiTest(file) && isRuntimeTestFileIncluded(file, options),
-        );
+      : listTrackedTestFiles("."));
+  const files = candidates?.filter(
+    (file) => includeUiTest(file) && isRuntimeTestFileIncluded(file, options),
+  );
   const group = (config: string, ownsFile: (file: string) => boolean) => [
     {
       configs: [config],
@@ -43,16 +46,18 @@ export function createUiTestShardGroups(
     "test/vitest/vitest.ui-e2e.config.ts",
     (file) =>
       controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)) ||
-      realGatewayFiles.includes(file),
+      isUiE2eRealGatewayTestFile(file),
   );
   if (options.uiE2eFiles) {
     const retained = (files ?? listTrackedTestFiles(".")).filter((file) =>
-      realGatewayFiles.includes(file),
+      isUiE2eRealGatewayTestFile(file),
     );
     e2eGroups[0]!.includePatterns = [
       ...new Set([
         ...options.uiE2eFiles.filter(includeUiTest),
-        ...(options.includeReleaseOnlyE2eTests ? realGatewayFiles.filter(includeUiTest) : retained),
+        ...(options.includeReleaseOnlyE2eTests
+          ? getUiE2eRealGatewayTestFiles().filter(includeUiTest)
+          : retained),
       ]),
     ].toSorted();
   }

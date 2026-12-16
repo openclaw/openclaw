@@ -564,25 +564,26 @@ export async function prepareVitestControlUi(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<number> {
-  let controlUiConsumers: { file: string; configs: string[] }[] | undefined;
+  let realGatewayFiles: string[] | undefined;
   if (
     env.OPENCLAW_E2E_SKIP_BUILD === "1" ||
-    !selections.some(({ configs, includePatterns, matchesFile }) =>
-      (controlUiConsumers ??= [
-        ...doctorUiConsumers,
-        ...(isE2eBuildSkipped(env) || env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1"
-          ? []
-          : getUiE2eRealGatewayTestFiles().map((file) => ({
-              file,
-              configs: [CONTROL_UI_E2E_CONFIG],
-            }))),
-      ]).some(({ file, configs: consumerConfigs }) => {
+    !selections.some(({ configs, includePatterns, matchesFile }) => {
+      const selectsFile = (file: string, consumerConfigs: string[]) => {
         const included = includePatterns
           ? includePatterns.some((pattern) => path.matchesGlob(file, pattern))
           : consumerConfigs.some((config) => configs?.includes(config));
         return matchesFile ? matchesFile(file, included, includePatterns) : included;
-      }),
-    )
+      };
+      return (
+        doctorUiConsumers.some(({ file, configs: consumerConfigs }) =>
+          selectsFile(file, consumerConfigs),
+        ) ||
+        (!(isE2eBuildSkipped(env) || env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1") &&
+          (realGatewayFiles ??= getUiE2eRealGatewayTestFiles()).some((file) =>
+            selectsFile(file, [CONTROL_UI_E2E_CONFIG]),
+          ))
+      );
+    })
   ) {
     return 0;
   }
