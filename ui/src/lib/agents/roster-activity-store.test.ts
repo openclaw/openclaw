@@ -34,8 +34,12 @@ function observe(store: ReturnType<typeof rosterActivityStore>, listener = () =>
 function createStore(
   load: (params: unknown) => Promise<SessionsListResult>,
   subscribe = async () => ({ subscribed: true }),
+  write?: () => Promise<unknown>,
 ) {
   const request = createGatewayRequestMock(async (method, params) => {
+    if (write && (method === "sessions.setInvolvement" || method === "sessions.delete")) {
+      return write();
+    }
     if (method === "sessions.subscribe") {
       return subscribe();
     }
@@ -173,25 +177,30 @@ describe("roster activity lifecycle", () => {
       kind: "direct",
       updatedAt: 300 - index,
     }));
+    const current = rosterRow({ key: rows[0]!.key, sessionId: "held", updatedAt: 300 });
+    const winner = { key: current.key, text: "Latest", timestamp: 20 };
+    const fallback = { key: "agent:main:older", text: "Earlier", timestamp: 10 };
+    rows[0] = { ...current, lastAssistantMessage: winner };
     const key = "agent:ember:old";
+    const recent = { key, updatedAt: 1, lastMessagePreview: "Question" };
+    const reply = { key, timestamp: 4, text: "Ready" };
     let running = true;
     let hidden = false;
-    const page = (offset: number) => ({
-      agentActivity:
-        offset === 200 && !hidden
-          ? [
-              {
-                agentId: "ember",
-                recent: { key, updatedAt: 1, lastMessagePreview: "Question" },
-                reply: { key, timestamp: 4, text: "Ready" },
-                activeKeys: running ? [key] : undefined,
-              },
-            ]
-          : undefined,
-      ...result("", true, rows.slice(offset, offset + 100)),
-      totalCount: 400,
-      nextOffset: offset + 100,
-    });
+    const page = (offset: number) => {
+      const activeKeys = running ? [key] : undefined;
+      const main = {
+        agentId: "main",
+        recent: { key: current.key, updatedAt: 300 },
+        reply: rows[0]?.lastAssistantMessage ? winner : fallback,
+      };
+      const ember = { agentId: "ember", recent, reply, activeKeys };
+      return {
+        ...result("", true, rows.slice(offset, offset + 100)),
+        totalCount: 400,
+        nextOffset: offset + 100,
+        agentActivity: offset === 200 ? (hidden ? [main] : [main, ember]) : undefined,
+      };
+    };
     const second = createDeferred<SessionsListResult>();
     cleanups.push(() => second.resolve(page(100)));
     const load = vi.fn(async (params: unknown) => {
@@ -218,100 +227,91 @@ describe("roster activity lifecycle", () => {
       preview: "Question",
       assistantPreview: "Ready",
     });
-    running = false;
-    const update = () =>
-      emit({
-        reason: "patch",
-        sessionKey: key,
-        agentId: "ember",
-        ancestorSessions: [],
-        session: rosterRow({
-          key,
-          sessionId: "old",
-          updatedAt: 1,
-          hasActiveRun: running,
-          hiddenFromInvolvingMe: hidden,
-        }),
+    const update = (id: string, hide: boolean) => {
+      const session = rosterRow({
+        key: `agent:ember:${id}`,
+        sessionId: id,
+        updatedAt: 1,
+        hasActiveRun: running,
+        hiddenFromInvolvingMe: hide,
       });
-    update();
+      emit({ reason: "patch", sessionKey: session.key, session, ancestorSessions: [] });
+    };
+    update("other", true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load).toHaveBeenCalledTimes(3);
+    running = false;
+    update("old", false);
     await vi.advanceTimersByTimeAsync(5000);
     expect(store.snapshot.cards[1]?.activeNow).toBe(false);
     hidden = true;
-    update();
+    update("old", true);
     await vi.advanceTimersByTimeAsync(15000);
     expect(store.snapshot.cards[1]?.assistantPreview).toBeUndefined();
+    store.setInvolvingMe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.snapshot.cards[0]?.assistantPreview).toBe("Latest");
+    rows[0] = { ...current, updatedAt: 301 };
+    const session = { ...rows[0], lastAssistantMessage: null };
+    emit({ reason: "transcript", sessionKey: current.key, session, ancestorSessions: [] });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store.snapshot.cards[0]?.assistantPreview).toBe("Earlier");
   });
 
   it.each(["hide", "hide outside the window", "delete", "confirm hide"])(
     "follows local visibility changes for %s",
     async (action) => {
       const key = "agent:ember:notes";
-      const reply = { text: "Ready", timestamp: 2 };
+      const reply = { key, text: "Ready", timestamp: 2 };
+      const recent = { key, updatedAt: 3 };
       const row = rosterRow({
-        key,
+        ...recent,
         sessionId: "notes",
-        updatedAt: 3,
         hiddenFromInvolvingMe: false,
         hasActiveRun: true,
         lastAssistantMessage: reply,
       });
+      const other = rosterRow({ key: "agent:ember:other", sessionId: "other" });
       const write = createDeferred();
       const dispatched = createDeferred();
       const outside = action === "hide outside the window" || action === "confirm hide";
-      const { store, sessions } = createStoreForRequest(
-        createGatewayRequestMock(async (method, params) => {
-          if (method === "sessions.setInvolvement" || method === "sessions.delete") {
-            dispatched.resolve();
-            return write.promise;
-          }
-          if (method === "sessions.list") {
-            if (Reflect.get(params ?? {}, "agentId") === "ember") {
-              return result("", false, [
-                row,
-                rosterRow({ key: "agent:ember:other", sessionId: "other" }),
-              ]);
-            }
-            return {
-              ...result("", false, outside ? [] : [row]),
-              agentActivity: [
-                {
-                  agentId: "ember",
-                  recent: { key, updatedAt: 3 },
-                  reply: { key, ...reply },
-                  activeKeys: [key],
-                },
-              ],
-            };
-          }
-          return { subscribed: true, groups: [], sectionOrder: [] };
-        }),
+      const agentActivity = [{ agentId: "ember", recent, reply, activeKeys: [key] }];
+      const { store, sessions } = createStore(
+        async (params) =>
+          Reflect.get(params as object, "agentId") === "ember"
+            ? result("", false, [row, other])
+            : { ...result("", false, outside ? [] : [row]), agentActivity },
+        undefined,
+        () => {
+          dispatched.resolve();
+          return write.promise;
+        },
       );
       store.setInvolvingMe(true);
       observe(store);
       const card = () => store.snapshot.cards[1];
       await vi.waitFor(() => expect(card()?.activeNow).toBe(true));
       if (outside) {
-        const list = sessions.observeList({ agentId: "ember" }, () => {});
+        const list = sessions.observeList({ agentId: "ember", archivedFilter: "all" }, () => {});
         cleanups.push(() => list.dispose());
         await list.refresh();
         expect(store.snapshot.result?.sessions).toEqual([]);
       }
+      const hide = (item: GatewaySessionRow) =>
+        sessions.setInvolvement(
+          { key: item.key, agentId: "ember", expectedSessionId: item.sessionId!, hidden: true },
+          setSessionInvolvement,
+        );
       const pending =
         action === "delete"
           ? sessions.delete(key, { agentId: "ember", expectedSessionId: "notes" })
-          : sessions.setInvolvement(
-              { key, agentId: "ember", expectedSessionId: "notes", hidden: true },
-              setSessionInvolvement,
-            );
+          : hide(row);
       const during = card();
       await dispatched.promise;
       if (action === "confirm hide") {
         write.resolve();
         await pending;
-        await sessions.setInvolvement(
-          { key: "agent:ember:other", agentId: "ember", expectedSessionId: "other", hidden: true },
-          setSessionInvolvement,
-        );
+        await hide(other);
         expect(card()?.assistantPreview).toBeUndefined();
         return;
       }

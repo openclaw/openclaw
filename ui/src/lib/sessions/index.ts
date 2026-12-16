@@ -22,7 +22,11 @@ import { createSessionEventSubscriptionOwner } from "./session-event-subscriptio
 import { createSessionGitHubPublication } from "./session-github-publication.ts";
 import { createSessionGroupCatalog } from "./session-group-catalog.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
-import { isPrimarySessionListQuery, isSessionListInvalidation } from "./session-list-query.ts";
+import {
+  agentActivityKeys,
+  isPrimarySessionListQuery,
+  isSessionListInvalidation,
+} from "./session-list-query.ts";
 import { createSessionMutations } from "./session-mutations.ts";
 import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { createSessionPermissionProjection } from "./session-permission-projection.ts";
@@ -180,8 +184,9 @@ export function createSessionCapability(
     if (decorated?.agentActivity) {
       const previous = decorated.activityExclusions;
       const excluded = new Map<string, "hidden" | "removed">();
-      for (const { agentId, recent, main, reply, activeKeys } of decorated.agentActivity) {
-        for (const key of [recent.key, main?.key, reply?.key, ...(activeKeys ?? [])]) {
+      for (const item of decorated.agentActivity) {
+        const { agentId } = item;
+        for (const key of agentActivityKeys(item)) {
           if (!key || excluded.has(key)) {
             continue;
           }

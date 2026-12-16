@@ -392,14 +392,12 @@ function readAgentActivity(
 function withRunningAgents(
   selection: SessionEntrySelection,
   projection: SessionRowProjection,
-  filters: SessionListFilterParams,
-  workingCandidates: () => ReadonlySet<string> | undefined,
-  isWorking: (key: string) => boolean,
+  { filters, presentation, prepared }: ReturnType<typeof prepareProjectedSessionList>,
 ) {
   if (filters.opts.activeOnly || !selection.agentActivity?.length) {
     return selection;
   }
-  const candidates = workingCandidates();
+  const candidates = presentation.workingCandidateSessionIdsOrKeys();
   if (!candidates?.size) {
     return selection;
   }
@@ -412,31 +410,25 @@ function withRunningAgents(
     opts: { ...filters.opts, includeAgentActivity: false, unreadAgentsOnly: false },
     *entries() {
       for (const row of rows) {
-        const { key, entry } = row;
+        const target = prepared.getTarget(row.key);
         if (
-          entry.archivedAt === undefined &&
-          filters.getTarget(key)?.entry === entry &&
-          isWorking(key)
+          target?.entry === row.entry &&
+          row.entry.archivedAt === undefined &&
+          presentation.working(target)
         ) {
-          yield [key, entry];
+          yield [row.key, row.entry];
         }
       }
     },
   });
-  const active = new Map<string, string[]>();
+  const activity = new Map(selection.agentActivity.map((item) => [item.agentId, { ...item }]));
   for (const [key] of visible.entries) {
-    const id = filters.getTarget(key)!.agentId;
-    const keys = active.get(id) ?? [];
-    keys.push(key);
-    active.set(id, keys);
+    const item = activity.get(prepared.getTarget(key)!.agentId);
+    if (item) {
+      (item.activeKeys ??= []).push(key);
+    }
   }
-  return {
-    ...selection,
-    agentActivity: selection.agentActivity.map((item) => ({
-      ...item,
-      activeKeys: active.get(item.agentId),
-    })),
-  };
+  return { ...selection, agentActivity: [...activity.values()] };
 }
 
 function buildSessionsListResult(
@@ -889,20 +881,19 @@ export async function listProjectedSessions(params: {
       try {
         diagnostics?.mark("storeLoad");
         const now = Date.now();
-        const { presentation, prepared, filters, ownerRunningCounts } = prepareProjectedSessionList(
-          {
-            projection,
-            opts,
-            key: exactKey,
-            context,
-            client,
-            now,
-            searchIdentities,
-            personalPins: params.personalPins,
-            metadataPrepared: true,
-            pageOnly,
-          },
-        );
+        const list = prepareProjectedSessionList({
+          projection,
+          opts,
+          key: exactKey,
+          context,
+          client,
+          now,
+          searchIdentities,
+          personalPins: params.personalPins,
+          metadataPrepared: true,
+          pageOnly,
+        });
+        const { presentation, prepared, filters, ownerRunningCounts } = list;
         diagnostics?.mark("filterSetup");
         const select = (retained?: SessionListPartitionStore, invited?: boolean) =>
           withAgentRosterFactsBatch(prepared.cfg, () =>
@@ -932,13 +923,7 @@ export async function listProjectedSessions(params: {
           now,
           presentation,
           prepared,
-          selection: withRunningAgents(
-            ownerRunningCounts(selection),
-            projection,
-            filters,
-            presentation.workingCandidateSessionIdsOrKeys,
-            (key) => presentation.working(prepared.getTarget(key)!),
-          ),
+          selection: withRunningAgents(ownerRunningCounts(selection), projection, list),
         };
       } finally {
         diagnostics?.finishSyncCpu("prepareThreadCpuMs", syncCpu);
