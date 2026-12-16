@@ -50,7 +50,6 @@ export function buildFrozenTargetWorkflowRequest(env) {
     liveModelProviders: get("live_model_providers"),
     includeLiveSuites: flag(get("include_live_suites", true)),
     includeReleasePathSuites: flag(get("include_release_path_suites", true)),
-    sharedPackageAcceptance: flag(get("shared_package_acceptance")),
     includeOpenWebUI: flag(get("include_openwebui")),
     includeRepoE2e: flag(get("include_repo_e2e", true)),
     prepareOnly: flag(get("prepare_only")),

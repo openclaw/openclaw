@@ -87,37 +87,31 @@ setup/connect coverage, not MXC/AppContainer containment proof.
 
 ## Docker release-path chunks
 
-When Package Acceptance tests the same tarball in the same Release Checks run,
-it owns typed onboarding, Doctor install switching, skill installation, update
-channel switching, root-managed VPS upgrades, authenticated Gateway restart, and
-plugin-bound slash-command routing. The Docker release-path matrix runs only
-the remaining lanes. Focused `live-e2e` runs and separate Package Acceptance
-package overrides keep their full Docker selection. Published-upgrade survivor
-remains in both stages because their baseline and scenario selections can differ.
-
 The Docker release-path stage runs these chunks when `live_suite_filter` is
 empty:
 
-| Chunk                                                           | Coverage                                                                                                                                    |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core`                                                          | Core Docker release-path smoke lanes.                                                                                                       |
-| `package-update-openai`                                         | OpenAI package and tool-call proof, Codex on-demand install and live progress, root-managed VPS upgrades, and authenticated update restart. |
-| `package-update-onboarding`                                     | Channel onboarding, install switching, and skill installation.                                                                              |
-| `package-update-migrations`                                     | Channel switching and published-package upgrade survival.                                                                                   |
-| `package-update-self-upgrade`                                   | Local upgrade survival and compatibility with published September update drivers.                                                           |
-| `plugins-runtime-plugins`                                       | Plugin runtime lanes that exercise plugin behavior.                                                                                         |
-| `plugins-runtime-services`                                      | Service-backed and live plugin runtime lanes.                                                                                               |
-| `plugins-runtime-install-a` through `plugins-runtime-install-h` | Plugin install/runtime batches split for parallel release validation.                                                                       |
-| `openwebui`                                                     | OpenWebUI compatibility smoke isolated on a dedicated large-disk runner when requested.                                                     |
+| Chunk                                                           | Coverage                                                                                |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `core`                                                          | Core Docker release-path smoke lanes.                                                   |
+| `package-update-openai`                                         | OpenAI package and tool-call proof, Codex on-demand install and live progress.          |
+| `package-update-onboarding`                                     | Channel onboarding.                                                                     |
+| `package-update-migrations`                                     | Published-package upgrade survival.                                                     |
+| `package-update-self-upgrade`                                   | Local upgrade survival and compatibility with published September update drivers.       |
+| `plugins-runtime-plugins`                                       | Plugin runtime lanes that exercise plugin behavior.                                     |
+| `plugins-runtime-services`                                      | Service-backed and live plugin runtime lanes.                                           |
+| `plugins-runtime-install-a` through `plugins-runtime-install-h` | Plugin install/runtime batches split for parallel release validation.                   |
+| `openwebui`                                                     | OpenWebUI compatibility smoke isolated on a dedicated large-disk runner when requested. |
 
 All package/update rows retain their coverage across every release profile.
-With multiple published baselines, `package-update-migrations` expands into one
-channel-switching job and one isolated upgrade job per baseline. Every job reuses
+With multiple published baselines, `package-update-migrations` runs one
+isolated upgrade job per baseline. Every job reuses
 the exact candidate package and images, retains the existing weighted npm limit,
 and uploads a separate shard artifact. This avoids serializing all published
 upgrades behind one runner's npm pool without increasing per-host concurrency. `package-update-core` and `package-update` remain aggregate
-manual chunk names. Root-managed VPS upgrade and authenticated restart checks
-run in the OpenAI row.
+manual chunk names. Rerun the seven checks removed from release-path Docker via
+`rerun_group=package` (typed onboarding, Doctor install switching, skill
+installation, update-channel switching, root-managed VPS upgrade, authenticated
+Gateway restart, and plugin-bound slash commands).
 Missing required credentials still fail the job; the diagnostic pool continues
 so independent non-live checks also report their results. Setup failures and
 cancellation do not start that pool.
