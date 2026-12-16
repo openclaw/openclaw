@@ -1687,6 +1687,7 @@ describe("systemd service install and uninstall", () => {
     "other profile gateway",
     "other state gateway",
     "inherited state gateway",
+    "runtime env gateway",
     "browser",
     "browser after gateway",
   ])("only removes the Gateway when a legacy profile name belongs to %s", async (kind) => {
@@ -1706,13 +1707,29 @@ describe("systemd service install and uninstall", () => {
     );
     const environment = [
       `HOME=${env.HOME}`,
-      ...(kind === "inherited state gateway" ? [] : [`OPENCLAW_STATE_DIR=${savedState}`]),
+      ...(["inherited state gateway", "runtime env gateway"].includes(kind)
+        ? []
+        : [`OPENCLAW_STATE_DIR=${savedState}`]),
       ...(savedProfile ? [`OPENCLAW_PROFILE=${savedProfile}`] : []),
     ];
+    const runtimeEnv = path.join(env.HOME!, "runtime.env");
+    const programArguments =
+      kind === "runtime env gateway"
+        ? [
+            process.execPath,
+            `--env-file=${runtimeEnv}`,
+            path.join(env.HOME!, "openclaw.mjs"),
+            "gateway",
+            "run",
+          ]
+        : gatewayArguments;
+    if (kind === "runtime env gateway") {
+      await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
+    }
     const contents = gateway
       ? legacyGatewayUnit(
           "2026.6.35",
-          "ExecStart=/usr/bin/openclaw gateway run",
+          `ExecStart=${programArguments.map((arg) => JSON.stringify(arg)).join(" ")}`,
           ...environment.map((entry) => `Environment=${JSON.stringify(entry)}`),
         )
       : [
@@ -1737,7 +1754,7 @@ describe("systemd service install and uninstall", () => {
     if (gateway) {
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({ ...account, homedir: env.HOME! });
-      mockManager({ programArguments: gatewayArguments, fragmentPath: installed, environment });
+      mockManager({ programArguments, fragmentPath: installed, environment });
       const manager = expectDefined(
         execFileMock.getMockImplementation(),
         "Gateway manager fixture",
@@ -1747,7 +1764,9 @@ describe("systemd service install and uninstall", () => {
           return await manager(command, args, options);
         }
         if (args.includes("show-environment")) {
-          return nativeExit(`HOME=${env.HOME}\nOPENCLAW_STATE_DIR=/other/state\n`);
+          return nativeExit(
+            `HOME=${env.HOME}\n${kind === "runtime env gateway" ? "" : "OPENCLAW_STATE_DIR=/other/state\n"}`,
+          );
         }
         return nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : "");
       });

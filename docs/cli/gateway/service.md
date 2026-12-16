@@ -29,7 +29,9 @@ legacy-named Gateway, uninstall checks that its saved profile and installation
 paths match the selected installation. A unit belonging to another installation
 is left unchanged. If the user service manager supplies profile or installation
 settings that the unit does not explicitly pin, uninstall leaves the service
-unchanged because its installation identity cannot be confirmed.
+unchanged because its installation identity cannot be confirmed. Legacy services
+using runtime `--env-file` options are also left unchanged because those files
+can select a different installation.
 
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.

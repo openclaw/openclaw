@@ -428,11 +428,16 @@ export async function assertSystemdGatewayInstallationIdentity(
   target: SystemdServiceReadTarget,
 ): Promise<void> {
   const command = await readSystemdGatewayCommand(env, target);
+  const entry = command ? resolveServiceEntrypointIndex(command.programArguments) : undefined;
   const inspectionFailed =
     "The service was left unchanged. Check the selected profile and try again.";
   if (
     !command ||
     command.stateIdentityUnverified ||
+    (entry !== undefined &&
+      command.programArguments
+        .slice(0, entry)
+        .some((arg) => /^--env-file(?:-if-exists)?(?:=|$)/u.test(arg))) ||
     (await systemdInstallationIdentity(command.environment)) !==
       (await systemdInstallationIdentity(env))
   ) {
