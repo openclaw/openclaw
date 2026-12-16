@@ -429,7 +429,12 @@ export async function resolveLegacySystemdUninstallTarget(
   const unit = parseKeyValueOutput(result.stdout, "=");
   const unitPath = unit.fragmentpath;
   const pid = parseStrictPositiveInteger(unit.mainpid);
-  const retained = unit.substate === "running" || pid ? "running" : "kept";
+  const retained =
+    unit.substate === "running" ||
+    pid ||
+    (unit.activestate !== "inactive" && unit.activestate !== "failed")
+      ? "running"
+      : "kept";
   if (!unitPath && retained !== "running") {
     return undefined;
   }
