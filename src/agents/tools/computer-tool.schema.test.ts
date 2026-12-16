@@ -129,24 +129,24 @@ describe("createComputerTool v2 execution", () => {
   );
 
   it("binds a labeled highlight and its arrow to the current desktop frame", async () => {
-    useActions(["screenshot", "highlight"]);
+    useActions(["screenshot", "get_window_state", "highlight"]);
     const availability = await loadPairedComputerUseAvailabilityForSurface({
       computerAllowed: true,
     });
     const tool = createComputerTool({ pairedNodeComputerUse: availability?.prepared });
     expect(readActionEnum(tool)).toContain("highlight");
     expect(tool.description).toMatch(/\bhighlight\b/);
-    const frameId = readFrameId(await tool.execute("shot", { action: "screenshot" }));
     const mark = {
       action: "highlight",
       coordinate: [250, 60],
       startCoordinate: [100, 200],
       text: "Open the sidebar",
     };
-    await expect(tool.execute("stale", { ...mark, frameId: "stale" })).rejects.toThrow(/frameId/);
     await expect(tool.execute("window", { ...mark, windowRef: "w" })).rejects.toThrow(
-      /COMPUTER_INVALID_REQUEST/,
+      /COMPUTER_INVALID_REQUEST:.*desktop screenshot.*frameId.*coordinate/,
     );
+    const frameId = readFrameId(await tool.execute("shot", { action: "screenshot" }));
+    await expect(tool.execute("stale", { ...mark, frameId: "stale" })).rejects.toThrow(/frameId/);
     await tool.execute("mark", { ...mark, frameId });
     expect(parseComputerActParamsJSON(JSON.stringify(readLastComputerActParams()))).toEqual({
       action: "highlight",

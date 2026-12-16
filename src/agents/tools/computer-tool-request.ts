@@ -434,6 +434,11 @@ export function validateCapabilityBoundInput(params: {
     (LOCAL_ACTIONS.has(params.action) || params.action === "highlight") &&
     (windowRef || browserRef || pageRef || elementRef || observationId)
   ) {
+    if (params.action === "highlight") {
+      throw new Error(
+        "COMPUTER_INVALID_REQUEST: Remove target and observation references. Take a desktop screenshot and retry highlight with its frameId and coordinate [x, y].",
+      );
+    }
     const observations = ["get_window_state", "get_browser_state"].filter((action) =>
       capabilities?.actions.some((available) => available === action),
     );
