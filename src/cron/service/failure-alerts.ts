@@ -1,4 +1,3 @@
-/** Resolves and emits cron failure-alert notifications. */
 import { randomUUID } from "node:crypto";
 import {
   normalizeOptionalLowercaseString,
@@ -7,7 +6,6 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
@@ -15,6 +13,10 @@ import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-reco
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
+import {
+  operatorRefusalGuidance,
+  readOperatorRefusalCause,
+} from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -24,9 +26,12 @@ import {
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
+  CronAuthRecovery,
   CronCompletionStatus,
   CronDeliveryTrace,
   CronFailureNotificationDelivery,
@@ -46,14 +51,13 @@ import {
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
 const DEFAULT_FAILURE_ALERT_AFTER = 1;
-const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000; // 1 hour
-// The same unresolved failure is raised again at most daily, so a fix that did not
-// work is noticed on the next run of a daily or weekly job without hourly noise.
+const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
+const REJECTED_API_KEY_HINT =
+  "Check or replace the provider’s API key under Models in the OpenClaw app.";
+const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
-// Incident signature of an owner-conversation repair request; failure signatures are hashes.
 const REPAIR_SIGNATURE = "owner-repair";
 
-/** Returns the last failure-notification delivery trace persisted on a cron job. */
 export function failureNotificationDeliveryFromJobState(
   job: CronJob,
 ): CronFailureNotificationDelivery | undefined {
@@ -80,7 +84,6 @@ function normalizeFailureAlertRecipient(channel: CronMessageChannel, to: string)
   try {
     return normalizeTargetForProvider(channel, to) ?? to;
   } catch {
-    // Invalid loaded targets are distinct routes; they must not block run finalization.
     return to;
   }
 }
@@ -114,7 +117,6 @@ function hasFailureRepairOwner(
   );
 }
 
-/** Resolves effective failure-alert policy from job config, delivery defaults, and global cron config. */
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -144,7 +146,6 @@ export function resolveFailureAlert(
     job,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  // The owner's agent route replaces the global route fields; tuning stays global.
   const globalConfig = resolveCronFailureAlertDefaults(defaults);
   const jobConfig = job.failureAlert === false ? undefined : job.failureAlert;
 
@@ -173,7 +174,6 @@ export function resolveFailureAlert(
   const primaryAnnounceRoute =
     primaryRoute?.mode === "announce" && primaryRoute.requested ? primaryRoute : undefined;
   const explicitlyConfigured = jobConfig !== undefined || globalConfig !== undefined;
-  // An owned job has a conversation to notify even without an external route.
   if (
     !alternateRoute &&
     !primaryAnnounceRoute &&
@@ -230,7 +230,6 @@ export function resolveFailureAlert(
   const accountId =
     normalizeOptionalString(route?.accountId) ??
     (primaryRecipientMatches ? primaryAnnounceRoute?.accountId : undefined);
-  // Preserve legacy thread inheritance when no explicit failure thread is set.
   const primaryThreadFallbackMatches =
     primaryRecipientMatches &&
     accountId === primaryAnnounceRoute?.accountId &&
@@ -269,10 +268,8 @@ export function resolveFailureAlert(
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
-/** One notification-worthy failure: its dedupe signature and recovery scope. */
 type FailureAlertSignal = Required<FailureAlertIncident>;
 
-/** Dedupe policy of the agent-session notice for a job that has no failure-alert route. */
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
   mode: "announce",
@@ -282,14 +279,45 @@ const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   alternateRoute: false,
 };
 
-/** The run could not sign in to its provider: no usable account, or one that needs a new login. */
 function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
+function resolveFailureAlertAuthRecovery(
+  reason: FailoverReason | undefined,
+  error: string | undefined,
+  job: CronJob,
+  terminalAuthRecovery?: CronAuthRecovery,
+) {
+  const recovery = terminalAuthRecovery ?? resolveCronAuthRecovery(error);
+  return {
+    keyHint:
+      recovery.kind === "api-key-rejected" &&
+      (reason === "auth_permanent" || terminalAuthRecovery !== undefined)
+        ? REJECTED_API_KEY_HINT
+        : undefined,
+    accountHint:
+      recovery.kind === "no-usable-account"
+        ? [
+            "Check or add a provider account under Models in the OpenClaw app.",
+            ...(job.schedule.kind !== "at" &&
+            isJobEnabled(job) &&
+            job.state.nextRunAtMs !== undefined
+              ? ["This automation is still scheduled."]
+              : []),
+          ].join("\n")
+        : undefined,
+    login:
+      recovery.kind === "oauth"
+        ? buildProviderLoginRecovery({
+            provider: normalizeOptionalString(recovery.provider),
+            oauthReason: recovery.reason,
+          })
+        : undefined,
+  };
+}
+
 function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
-  // A primary send receipt or resolved route identifies the channel that got a message.
-  // An intended route alone can name a missed destination, but cannot prove a send.
   const resolved = delivery?.resolved;
   const channel = findChatChannelLabel(
     state.lastDeliveryStatus === "delivered"
@@ -323,24 +351,53 @@ function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
   errorReason?: FailoverReason;
+  terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   consecutiveErrors: number;
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
+  authRunEnded: boolean;
   localProviderUnavailable?: boolean;
   userTimezone?: string;
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
-  // Keep alert bodies compact because they may route through chat channels
-  // with notification previews and provider-specific message limits.
+  const signInFailure = isSignInFailure(errorReason);
+  const recovery = signInFailure
+    ? resolveFailureAlertAuthRecovery(
+        errorReason,
+        params.error,
+        params.job,
+        params.route.mode === "webhook" ? undefined : params.terminalAuthRecovery,
+      )
+    : undefined;
+  const keyHint = params.route.mode === "webhook" ? undefined : recovery?.keyHint;
+  const accountHint = params.route.mode === "webhook" ? undefined : recovery?.accountHint;
+  const unconfirmedAuth = errorReason === "auth" && params.terminalAuthRecovery?.kind === "none";
+  const providerLoginRecovery = recovery?.login;
+  const payloadKind = params.job.payload.kind;
+  const modelTarget =
+    payloadKind === "agentTurn"
+      ? "automation"
+      : payloadKind === "systemEvent"
+        ? "conversation"
+        : undefined;
+  const refusal = params.status === "error" ? readOperatorRefusalCause(params.error) : undefined;
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
+  const nextRunAtMs = params.job.state.nextRunAtMs;
+  const nextRunTimestamp =
+    errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
+      ? formatZonedTimestamp(new Date(nextRunAtMs), {
+          timeZone: resolveUserTimezone(params.userTimezone),
+        })
+      : undefined;
   const detailLines =
     params.route.mode === "webhook"
       ? [
-          ...(errorReason ? [`Cause: ${errorReason}`] : []),
+          ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
+          ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
           `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
@@ -351,44 +408,55 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
-  // A provider's rate limit can hold the next run for days; say when it is.
-  const nextRunAtMs = params.job.state.nextRunAtMs;
-  const nextRunTimestamp =
-    errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
-      ? formatZonedTimestamp(new Date(nextRunAtMs), {
-          timeZone: resolveUserTimezone(params.userTimezone),
-        })
-      : undefined;
+        : refusal
+          ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
+          : cronFailureDetailLines(
+              keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
+              params.failureNotificationDetail,
+              {
+                modelTarget,
+                latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
+                nextRunShown: nextRunTimestamp !== undefined,
+                legacySetupTimeout:
+                  errorReason === "timeout" &&
+                  params.job.state.lastDiagnostics?.entries.some(
+                    (entry) =>
+                      entry.source === "cron-setup" && isCronTimeoutErrorText(entry.message),
+                  ),
+              },
+            );
   const text = [
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
+    ...(params.authRunEnded && !refusal && params.route.mode !== "webhook"
+      ? [ONE_TIME_RUN_ENDED]
+      : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" && params.route.mode !== "webhook"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");
-  const signInFailure = params.status === "error" && isSignInFailure(errorReason);
-  const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;
-  const providerLoginRecovery = signInFailure
-    ? buildProviderLoginRecovery({
-        provider: normalizeOptionalString(oauthRefreshFailure?.provider),
-        oauthReason: oauthRefreshFailure?.reason,
-      })
-    : undefined;
-  // A recurring job keeps its schedule: the next run after sign-in uses the new account.
-  const signInHint = signInFailure
-    ? [
-        providerLoginRecovery?.hint ?? AUTH_INVALID_TOKEN_USER_TEXT,
-        ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
-          ? ["OpenClaw will check again on a later scheduled run."]
-          : []),
-      ].join("\n")
-    : undefined;
+  const accessHint =
+    keyHint ??
+    accountHint ??
+    (signInFailure &&
+    ((errorReason === "auth" && !unconfirmedAuth) ||
+      providerLoginRecovery ||
+      params.route.mode === "webhook")
+      ? [
+          providerLoginRecovery?.hint ??
+            (params.route.mode === "webhook"
+              ? AUTH_INVALID_TOKEN_USER_TEXT
+              : "Check the provider account under Models in the OpenClaw app."),
+          ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
+            ? ["OpenClaw will check again on a later scheduled run."]
+            : []),
+        ].join("\n")
+      : undefined);
   const payload: ReplyPayload = {
-    text: signInHint ? `${text}\n${signInHint}` : text,
+    text: accessHint ? `${text}\n${accessHint}` : text,
     ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
   };
 
@@ -406,8 +474,9 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   startFailureNotification(job);
   job.state.lastFailureAlertAtMs = now;
   const current = job.state.failureAlertIncident;
+  const streak = current?.signature?.split("~")[1];
   job.state.failureAlertIncident = {
-    signature: incident.signature,
+    signature: streak ? `${incident.signature}~${streak}` : incident.signature,
     scope: current?.scope === "run" ? "run" : incident.scope,
   };
 }
@@ -421,11 +490,10 @@ function requestFailureNotification(
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
   const lastAlert = job.state.lastFailureAlertAtMs;
-  // Cooldown is stored on job state so process restarts and service reloads do
-  // not spam operators. Future timestamps cannot prove a recent prior alert.
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
-  const sameFailure = job.state.failureAlertIncident?.signature === incident.signature;
+  const sameFailure =
+    job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
@@ -446,12 +514,16 @@ function failureRecoveryScope(
   return detail?.kind === "script-failure" && detail.source === "trigger" ? "trigger" : "run";
 }
 
-function recordUnresolvedFailure(job: CronJob, detail?: CronFailureNotificationDetail): void {
+function recordUnresolvedFailure(
+  job: CronJob,
+  detail?: CronFailureNotificationDetail,
+): FailureAlertIncident {
   const scope = failureRecoveryScope(detail);
   const incident = (job.state.failureAlertIncident ??= { scope });
   if (scope === "run") {
     incident.scope = "run";
   }
+  return incident;
 }
 
 function failureIncident(params: {
@@ -461,7 +533,6 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  // Classified causes ignore changing provider prose; unknown errors stay private.
   const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
@@ -482,11 +553,21 @@ function failureIncident(params: {
   };
 }
 
-/**
- * Emits one failure notice when threshold, best-effort, and cooldown policy allow it.
- * A job owned by a conversation sends the notice to that conversation's agent, which fixes
- * the problem or tells the user; other jobs alert their route directly.
- */
+function recordErrorStreak(
+  incident: FailureAlertIncident,
+  job: CronJob,
+  result: { error?: string },
+): number {
+  const count = job.state.consecutiveErrors ?? 0;
+  const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
+  const [streakCause, streakStart] = streak.split("@");
+  const cause = sha256Hex(job.state.lastErrorReason ?? result.error?.trim() ?? "");
+  const kept = Number(streakStart);
+  const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
+  incident.signature = `${notified}~${cause}@${base}`;
+  return count - base;
+}
+
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
@@ -495,9 +576,11 @@ function maybeEmitFailureAlert(
     status: "error" | "skipped";
     error?: string;
     errorReason?: FailoverReason;
+    terminalAuthRecovery?: CronAuthRecovery;
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
+    streakCount?: number;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     previousAlertNotDelivered?: boolean;
@@ -515,14 +598,12 @@ function maybeEmitFailureAlert(
     return;
   }
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
-  // A one-shot's final failure is its last outcome: its notice ignores the threshold and cooldown.
+  const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
+  const authRunEnded =
+    terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
-    // A job with no alert route, owner or alert config still tells its agent session that it
-    // waits for a sign-in, the reach the signed-out-account notice had. The notice shares the
-    // failure-alert incident dedupe, so one outage sends it once; a one-shot's final failure is
-    // its last chance to say so.
     if (
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
@@ -542,16 +623,32 @@ function maybeEmitFailureAlert(
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
+      const { keyHint, accountHint, login } = resolveFailureAlertAuthRecovery(
+        params.errorReason,
+        params.error,
+        params.job,
+        params.terminalAuthRecovery,
+      );
+      const accessHint = keyHint ?? accountHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
+        skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: [
-          `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
-          terminal
-            ? "This one-time run has ended; sign in, then run it again."
-            : "It stays scheduled and runs again by itself once an account is signed in.",
-          AUTH_INVALID_TOKEN_USER_TEXT,
-        ].join("\n"),
+        text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
+          ? [
+              `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
+              ...cronFailureDetailLines("auth_permanent"),
+              ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
+              ...(accessHint ? [accessHint] : []),
+            ]
+          : [
+              `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+              terminal
+                ? "This one-time run has ended; sign in, then run it again."
+                : "It stays scheduled and runs again by itself once an account is signed in.",
+              AUTH_INVALID_TOKEN_USER_TEXT,
+            ]
+        ).join("\n"),
       });
     }
     return;
@@ -559,13 +656,9 @@ function maybeEmitFailureAlert(
   if (!terminal && params.consecutiveCount < alertConfig.after) {
     return;
   }
-  // Best-effort delivery suppresses inherited alert noise, not an independently
-  // configured job alert that the operator explicitly requested.
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  // Destination selectors express alert-only intent; policy or mode-only overrides
-  // still go to the owner conversation. Do not infer intent from resolved routes.
   const hasJobFailureDestination = [
     params.job.failureAlert,
     params.job.delivery?.failureDestination,
@@ -583,12 +676,10 @@ function maybeEmitFailureAlert(
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !plainOnly &&
-    // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  // One repair request per failure streak: it goes out only while no notice was sent since the
-  // last success, and the incident then carries the repair signature.
-  const repairPending = params.job.state.failureAlertIncident?.signature === REPAIR_SIGNATURE;
+  const repairPending =
+    params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
@@ -597,9 +688,6 @@ function maybeEmitFailureAlert(
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
   if (terminal || (repairPending && !repair)) {
-    // The retries' earlier notice shares this incident signature; the final outcome is still news.
-    // After a repair request, a failing run means the repair did not work: the user hears now.
-    // Accepted edge: a job that runs again before its repair turn ends alerts the user meanwhile.
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
     const notification = requestFailureNotification(
@@ -623,11 +711,13 @@ function maybeEmitFailureAlert(
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
+      terminalAuthRecovery: params.terminalAuthRecovery,
       failureNotificationDetail: params.failureNotificationDetail,
-      consecutiveErrors: params.consecutiveCount,
+      consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
+      authRunEnded,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     }),
@@ -635,14 +725,13 @@ function maybeEmitFailureAlert(
     route: alertConfig,
   };
   if (repair) {
-    // If the owner turn cannot start, the user still gets the plain alert.
     params.deferredNotifications.push({
       kind: "failure-repair",
       job,
       fallback: alert,
       text: buildCronFailureRepairBrief({
         job: params.job,
-        consecutiveErrors: params.consecutiveCount,
+        consecutiveErrors: consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,
@@ -652,10 +741,9 @@ function maybeEmitFailureAlert(
     return;
   }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
-    // The owner conversation gets the plain notice directly: a repair turn would usually run
-    // on the same signed-out account.
     params.deferredNotifications.push({
       kind: "auto-disabled",
+      skipRepairAfterPost: true,
       job,
       text: alert.payload.text ?? "",
     });
@@ -664,11 +752,6 @@ function maybeEmitFailureAlert(
   params.deferredNotifications.push(alert);
 }
 
-/**
- * Resolves the incident after execution succeeds. Recovery is visible in run history and
- * job state only: a working automation just works, so no notification is sent. Clearing
- * the incident and cooldown lets the next failure alert again.
- */
 export function resolveFailureIncident(job: CronJob, opts?: { triggerOnly?: boolean }): void {
   const incident = job.state.failureAlertIncident;
   if (!incident || (opts?.triggerOnly && incident.scope !== "trigger")) {
@@ -678,7 +761,6 @@ export function resolveFailureIncident(job: CronJob, opts?: { triggerOnly?: bool
   job.state.lastFailureAlertAtMs = undefined;
 }
 
-/** Finalizes execution or required-delivery alerts after scheduling policy settles. */
 export function finalizeCronFailureNotifications(
   state: CronJobPolicyContext,
   params: {
@@ -689,12 +771,12 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      terminalAuthRecovery?: CronAuthRecovery;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
-    /** A quick re-run for a provider outage is scheduled; alert/repair wait for its outcome. */
     pendingTransientRetry?: boolean;
     previousAlertNotDelivered?: boolean;
     replay?: boolean;
@@ -708,8 +790,11 @@ export function finalizeCronFailureNotifications(
   if (params.result.errorClassification?.kind === "aborted") {
     return;
   }
-  recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
-  // Replay repairs incident state but never requests a historical notification.
+  const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+  const streakCount =
+    params.result.status === "error"
+      ? recordErrorStreak(incident, params.job, params.result)
+      : undefined;
   if (params.replay) {
     return;
   }
@@ -723,6 +808,7 @@ export function finalizeCronFailureNotifications(
       status: params.result.status,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
+      terminalAuthRecovery: params.result.terminalAuthRecovery,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
@@ -730,6 +816,7 @@ export function finalizeCronFailureNotifications(
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
+      streakCount,
       terminalOneShot: params.terminalOneShot,
       previousAlertNotDelivered: params.previousAlertNotDelivered,
       deferredNotifications: params.deferredNotifications,
@@ -763,8 +850,13 @@ export function finalizeCronFailureNotifications(
             `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
           ]
         : cronFailureDetailLines(params.job.state.lastErrorReason);
+    const jobName = job.name || job.id;
+    const headline =
+      route.mode === "webhook"
+        ? `Automation "${jobName}" delivery failed`
+        : `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`;
     const payload: ReplyPayload = {
-      text: [`Automation "${job.name || job.id}" delivery failed`, ...detailLines].join("\n"),
+      text: [headline, ...detailLines].join("\n"),
     };
     params.deferredNotifications.push({
       kind: "failure-alert",

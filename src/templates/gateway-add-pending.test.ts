@@ -366,8 +366,6 @@ it.each([
         expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
       }
       if (outcome === "admitted-reviewed-chat-retry") {
-        // The reviewed path writes this real pending entry before runtime admission
-        // fails. Its persisted shape has no creation-mode discriminator.
         expect(result).toMatchObject({
           status: "partial",
           agentRetained: true,
@@ -411,7 +409,6 @@ it.each([
         expect(await fs.readdir(before.workspace!)).toEqual(files);
         expect(onAgentCreated).not.toHaveBeenCalled();
         expect(onAgentReady).not.toHaveBeenCalled();
-        // Refusing the mode switch must not consume or rewrite reviewed consent.
         result = await applyTemplateAddForGateway(applyInput);
         expect(result).toMatchObject({ status: "complete", sessionKey });
         expect(loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey })).toMatchObject({
@@ -445,7 +442,6 @@ it.each([
           if (originZone) {
             expect(retained?.templateInitialization?.deviceTimeZone).toBe(originZone);
           } else {
-            // This is also the persisted shape of receipts written before device-zone support.
             expect(retained?.templateInitialization).not.toHaveProperty("deviceTimeZone");
           }
         }
@@ -456,7 +452,6 @@ it.each([
           await expect(fs.stat(profile)).rejects.toMatchObject({ code: "ENOENT" });
         }
         const before = outcome === "admitted-runtime-retry" ? await fs.stat(profile) : undefined;
-        // A rerun from a new client has only the kept agent's ID and the catalog coordinate.
         deviceTimeZone = "Asia/Tokyo";
         const rerun = { agentId: "fixture-first", config, sourceMcpServers: {}, deviceTimeZone };
         expect(

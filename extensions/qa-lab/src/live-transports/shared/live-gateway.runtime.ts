@@ -91,8 +91,6 @@ export function createQaLiveLaneGateway() {
   const stop = (opts?: QaGatewayStopOptions) => {
     closed = true;
     stopping ??= (async () => {
-      // Close child admission before waiting for provider startup; an awaited
-      // provider must not transfer a new Gateway into an already stopped lane.
       const childStop = gatewayOwner.stop(opts);
       await startup?.catch(() => {});
       const result = await childStop;

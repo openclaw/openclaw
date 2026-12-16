@@ -1,4 +1,3 @@
-// Preset construction belongs to the lazy snooze menu, not sidebar boot state.
 type SnoozePreset = {
   id: "hour" | "three-hours" | "evening" | "tomorrow" | "next-week";
   snoozedUntil: number;

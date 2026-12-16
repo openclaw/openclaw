@@ -34,8 +34,6 @@ beforeEach(() => {
   control = resolvePackageActivationControl(resolvePackageActivationAnchor(root));
   fs.mkdirSync(root, { mode: 0o755 });
   fs.mkdirSync(control, { mode: 0o755 });
-  // Only adoption's control owner needs root projection. The native lease store
-  // keeps its real caller-owned private directory, file, schema and identities.
   const lstat = fs.lstatSync;
   vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
     const stat = lstat(...args);

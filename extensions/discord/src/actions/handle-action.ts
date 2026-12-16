@@ -127,8 +127,6 @@ async function dispatchDiscordMessageAction(
     fallbackSessionKey?: string,
   ) => {
     const details = asOptionalRecord(result.details);
-    // Resolved failures are not delivery receipts; clearing room history would
-    // otherwise permanently discard context without any visible reply.
     if (details?.ok !== true) {
       return result;
     }
@@ -145,8 +143,6 @@ async function dispatchDiscordMessageAction(
     try {
       target = parseDiscordTarget(to, { defaultKind: "channel" });
     } catch {
-      // Route classification runs after delivery and must not turn a
-      // successfully resolved Discord target into a failed tool result.
       return result;
     }
     if (
@@ -175,14 +171,10 @@ async function dispatchDiscordMessageAction(
   const resolveChannelId = () => resolveDiscordChannelId(readTarget());
 
   if (action === "send" || action === "upload-file") {
-    const target = readTarget(["to", "target"]);
-    const to =
-      action === "send"
-        ? resolveDiscordAttachedOutboundTarget({
-            to: target,
-            threadId: readStringParam(params, "threadId"),
-          })
-        : target;
+    const to = resolveDiscordAttachedOutboundTarget({
+      to: readTarget(["to", "target"]),
+      threadId: readStringParam(params, "threadId"),
+    });
     const asVoice = action === "send" ? readBooleanParam(params, "asVoice") === true : undefined;
     const [firstMediaKey, lastMediaKey] =
       action === "send" ? (["media", "filePath"] as const) : (["filePath", "media"] as const);
@@ -191,7 +183,6 @@ async function dispatchDiscordMessageAction(
       readStringParam(params, "path", { trim: false }) ??
       readStringParam(params, lastMediaKey, { trim: false });
     if (action === "upload-file" && !mediaUrl) {
-      // Buffer attachments are send-only; upload-file covers existing file/media sources.
       if (readStringParam(params, "buffer", { trim: false })) {
         throw new Error(
           'Use action: "send" for base64 buffer attachments; upload-file requires filePath, path, or media.',

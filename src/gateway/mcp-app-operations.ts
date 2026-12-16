@@ -55,7 +55,6 @@ export function resolveMcpAppRequesterId(
 
 export type McpAppActiveView = NonNullable<Awaited<ReturnType<typeof restoreMcpAppView>>>;
 
-/** Current policy facts for a bearer-ticket App call, which has no Gateway requester. */
 export type McpAppPolicyContext = Pick<
   GatewayRequestContext,
   "getRuntimeConfig" | "sessionRowProjectionOwner"
@@ -126,7 +125,6 @@ export async function resolveMcpAppAllowedToolNames(active: McpAppActiveView): P
 async function getRequestCatalog(runtime: SessionMcpRuntime) {
   const signal = getSessionMcpRequestSignal();
   signal?.throwIfAborted();
-  // A caller can leave the wait, but the session still owns its shared refresh.
   return racePromiseWithAbortSignal(runtime.getCatalog(), signal);
 }
 
@@ -214,8 +212,6 @@ export async function resolveMcpAppActiveView(params: {
     }
     return requireRequester({ runtime: liveView.runtime, view: liveView });
   }
-  // An unscoped runtime key cannot prove its owning agent. Prefer transcript
-  // restoration with the prepared owner instead of adopting a sibling runtime.
   const existingRuntime =
     params.agentId && !parseAgentSessionKey(params.sessionKey)
       ? undefined
@@ -258,8 +254,6 @@ export async function withMcpAppActiveView<T>(
     release();
     releaseRuntimeLease?.();
     await completeDeferredSessionMcpRuntimeRetirement(active.runtime).catch((error: unknown) => {
-      // A completed app tool call may have side effects. Cleanup failure must
-      // never turn its successful response into an apparent retryable failure.
       logWarn(`mcp-app: deferred runtime cleanup failed: ${formatErrorMessage(error)}`);
     });
   }
@@ -272,14 +266,11 @@ async function withMcpAppReadAuthority<T>(
   return await withMcpAppActiveView(active, "read", async () => {
     await requireMcpAppInteraction(active.view);
     const result = await operation();
-    // Read results may contain protected data. Recheck after upstream work
-    // so a grant revoked in flight cannot disclose the completed response.
     await requireMcpAppInteraction(active.view);
     return result;
   });
 }
 
-/** Model-created views retain a tool allowlist, not authority to skip current approval policy. */
 export async function prepareModelCreatedAppToolCall(
   active: {
     runtime: SessionMcpRuntime;
@@ -295,7 +286,6 @@ export async function prepareModelCreatedAppToolCall(
   },
   request: (
     | { options: GatewayRequestHandlerOptions }
-    // A bearer ticket proves no requester: current policy applies, but nobody can approve.
     | { options?: undefined; context: McpAppPolicyContext | undefined }
   ) & {
     toolName: string;
@@ -417,7 +407,6 @@ export async function prepareModelCreatedAppToolCall(
       toolMeta: getPluginToolMeta(projected),
       assertNativeRuntimeCurrent: runtime.assertOwnerCurrent,
     });
-    // Native plugin inventory supplies identity, not an implicit allow grant.
     return requiresMcpCodexToolApproval({
       mode: rawServer
         ? resolveProjectedMcpCodexToolApprovalMode(view.serverName, rawServer)
@@ -511,7 +500,6 @@ export async function executeMcpAppOperation(
         });
         assertCurrent();
       } else {
-        // Ticket-only calls carry no requester, but never skip the current policy check.
         assertPreparedPolicy = await prepareModelCreatedAppToolCall(active, {
           ...(request?.options ? { options: request.options } : { context: request?.context }),
           toolName: operation.params.name,
@@ -594,8 +582,6 @@ export async function executeMcpAppOperation(
         if (!runtime.listResources) {
           throw new Error("MCP resources/list is unavailable");
         }
-        // SessionMcpRuntime aggregates every upstream resources/list page, so
-        // callers receive the complete list and no nextCursor is exposed.
         const resources = await runtime.listResources(view.serverName);
         return Array.isArray(resources) ? { resources } : resources;
       }
@@ -625,7 +611,6 @@ export function parseMcpAppOperation(value: unknown): McpAppOperation | undefine
   return parsed.success ? parsed.data : undefined;
 }
 
-/** The current UI request owns approval/question delivery; upstream server callbacks retain that scope. */
 export async function callMcpAppToolWithElicitation(params: {
   options: GatewayRequestHandlerOptions;
   origin: McpAppFormOrigin;

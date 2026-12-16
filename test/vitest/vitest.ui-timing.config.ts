@@ -1,4 +1,3 @@
-// Root runs give wall-clock UI budgets their own scheduling group.
 import type { ViteUserConfig } from "vitest/config";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 import uiIsolatedConfig from "./vitest.ui-isolated.config.ts";
@@ -24,7 +23,6 @@ export function createUiTimingVitestConfig(
       ...config.test,
       sequence: {
         ...config.test?.sequence,
-        // Root UI groups are not zero: follow both owners, not their hashed names.
         groupOrder:
           Math.max(
             uiConfig.test?.sequence?.groupOrder ?? 0,

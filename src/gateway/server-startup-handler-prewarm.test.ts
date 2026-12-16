@@ -99,7 +99,6 @@ function schedule(options: Partial<PrewarmOptions> = {}) {
 }
 
 async function drainPrewarm() {
-  // Dynamic imports can enqueue another idle timer after the current timer drain.
   do {
     await vi.runAllTimersAsync();
     await vi.dynamicImportSettled();
@@ -331,7 +330,6 @@ it("checks memory between dependency template preparations", async () => {
   });
   const handles = scheduleGatewayPrewarm(prewarmOptions());
   sidecars.push(...handles);
-  // A concurrent handler warmup also defers templates, masking the pressure transition.
   await expectDefined(
     handles.find((handle) => handle.name === "handler-prewarm"),
     "handler warmup",

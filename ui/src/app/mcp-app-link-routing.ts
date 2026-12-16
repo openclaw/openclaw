@@ -23,8 +23,6 @@ export function startMcpAppRouting(context: Pick<ApplicationContext, "navigate">
     ) {
       return;
     }
-    // Chat links use target=_blank. Suppress navigation for app-shaped links even
-    // when strict parsing later rejects them.
     event.preventDefault();
     void retryControlUiImport(() => import("./mcp-app-routing.ts"))
       .then(({ navigateMcpAppLink }) => {

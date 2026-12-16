@@ -32,7 +32,6 @@ function applyTextEdits(ir: MarkdownIR, edits: TextEdit[]): MarkdownIR {
       const previous = all[index - 1];
       return !previous || edit.start !== previous.start || edit.end !== previous.end;
     });
-  // Edited output drops list metadata, so do not rebuild it for every slice.
   const content: MarkdownIR = copyHtmlTags(ir, {
     text: ir.text,
     styles: ir.styles,
@@ -80,13 +79,10 @@ function applyTextEdits(ir: MarkdownIR, edits: TextEdit[]): MarkdownIR {
   return result;
 }
 
-/** Applies target-declared semantic fallbacks before a mechanism-specific renderer runs. */
 export function applyConstructFallbacks(
   ir: MarkdownIR,
   profile: FormatCapabilityProfile,
 ): MarkdownIR {
-  // Tables stay in convertMarkdownTables; images and mentions are already plain
-  // text in this flat IR, so those constructs have no shared fallback work here.
   const projected: MarkdownStyleSpan[] = [];
   let synthesizedHeading = false;
   for (const span of ir.styles) {

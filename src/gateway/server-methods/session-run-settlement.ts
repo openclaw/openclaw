@@ -21,7 +21,6 @@ import { waitForChatAbortControllerRemoval } from "../chat-abort-lifecycle-inter
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** Join terminal writers before taking lifecycle locks; live turns retain the caller's idle gate. */
 export async function waitForTerminalSessionRunSettlement(params: {
   context: Pick<GatewayRequestContext, "resolveGatewayContext">;
   storePath: string;
@@ -30,7 +29,6 @@ export async function waitForTerminalSessionRunSettlement(params: {
   sessionId: string;
   agentId: string;
   signal?: AbortSignal;
-  /** Compaction owns preemption; independent admissions still require an idle gate. */
   liveRuns?: "preempt";
 }): Promise<boolean> {
   params.signal?.throwIfAborted();
@@ -42,7 +40,6 @@ export async function waitForTerminalSessionRunSettlement(params: {
     agentId: params.agentId,
   });
   const matchesGateway = captureGatewayScopeMatcher(params.context.resolveGatewayContext);
-  // The chat's controller owns its runs and replies; membership selects them.
   const matchingRuns = listRpcSourceEntriesForTarget(target).filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&

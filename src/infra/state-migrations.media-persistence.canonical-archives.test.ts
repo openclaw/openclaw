@@ -117,6 +117,7 @@ function fixture(
     path: databasePath,
   });
   const archiveName = resolveRegisteredSqliteTranscriptArchiveName({
+    archiveDirectory,
     sessionId,
     generation,
     reason: "deleted",
@@ -124,8 +125,6 @@ function fixture(
     createdAt: publishedAt,
   });
   const archivePath = path.join(archiveDirectory, archiveName);
-  // Historical fixture: retained generations can outlive their session window.
-  // Real exact-import and lifecycle-archive reachability is covered by the external reproduction.
   opened.db
     .prepare(
       `INSERT INTO session_transcript_archives(
@@ -374,7 +373,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
       ),
     );
     expect(plans.length).toBeGreaterThan(0);
-    // A page must seek both parts of the existing archive key, not rescan its visited prefix.
     expect(
       plans.every(
         (detail) =>
@@ -475,7 +473,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     const result = await migrateLegacyMediaPersistence({ env: f.env });
     expect(result.warnings.length).toBeGreaterThan(0);
     expect(f.read()).toEqual(before);
-    // Falling through to the standalone legacy-file pass would silently mutate this file.
     expect(fs.readFileSync(f.archivePath)).toEqual(ownedFile);
   });
 
@@ -520,7 +517,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     expect(reads.mock.calls.filter(([file]) => file === f.archivePath)).toEqual([]);
     reads.mockRestore();
 
-    // A restored legacy copy invalidates the fact even at the same application version.
     fs.writeFileSync(f.archivePath, legacyContent);
     expect((await migrateLegacyMediaPersistence({ env: f.env })).warnings).toEqual([]);
     expect(fs.readFileSync(f.archivePath)).toEqual(Buffer.from(before.archive_blob));
@@ -550,7 +546,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     const env = { OPENCLAW_STATE_DIR: stateDir };
     const opened = openOpenClawAgentDatabase({ agentId: "main", env });
     const databasePath = opened.path;
-    // Historical same-version databases may predate the lazy archive table.
     opened.db.exec("DROP TABLE IF EXISTS session_transcript_archives");
     closeOpenClawAgentDatabasesForTest();
     expectNoChanges(await migrateLegacyMediaPersistence({ env }));
@@ -584,7 +579,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     const pending = f.read();
     expectCanonical(pending);
     expect(pending.published_at).toBeNull();
-    // A second standalone attempt would succeed after the one-shot failure and violate this state.
     expect(fs.readFileSync(f.archivePath)).toEqual(originalFile);
 
     expect((await migrateLegacyMediaPersistence({ env: f.env })).warnings).toEqual([]);

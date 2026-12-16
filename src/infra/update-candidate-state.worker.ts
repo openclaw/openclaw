@@ -8,8 +8,6 @@ import type {
   UpdateCandidatePluginHashRequest,
 } from "./update-candidate-plugin-hash.js";
 
-// Internal one-shot subprocess: a hard process deadline can interrupt synchronous
-// SQLite inspection, backup/VACUUM, and retained-runtime file verification.
 async function snapshotCandidateState(): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) {
@@ -17,7 +15,6 @@ async function snapshotCandidateState(): Promise<void> {
   }
   // SAFETY: Only typed updater launchers serialize this private worker's stdin.
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as UpdateStateInspectionInput;
-  // A killed launcher cannot release this worker's inspection/publication lifetime.
   const release = input.stagingTokenDirectory
     ? (await import("./sqlite-staging-token.js")).acquireSqliteStagingToken(
         input.stagingTokenDirectory,
@@ -96,8 +93,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
     const { createBackupArchive } = await import("./backup-create.js");
     const { verifyBackupArchive } = await import("../commands/backup-verify.js");
     const { withUserPathBaseDirectory } = await import("./home-dir.js");
-    // The parent renews the suspension and joins this child before releasing custody.
-    // Archive creation preserves source artifacts, including during config discovery.
     const archive = await withUserPathBaseDirectory(input.userPathBaseDirectory, () =>
       createBackupArchive({
         output: input.output,
@@ -105,16 +100,12 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
       }),
     );
     await verifyBackupArchive(archive.archivePath);
-    // Keep the private result bounded instead of returning the complete inventory.
     return { archivePath: archive.archivePath, verified: true };
   }
   if ("stateDir" in input && input.mode !== "database-generations" && input.mode !== "snapshot") {
-    // Older installed drivers omit this from their restricted environment payload.
-    // Metadata discovery must use the same installation as the inspected databases.
     input.env = { ...input.env, OPENCLAW_STATE_DIR: input.stateDir };
   }
   if ("config" in input && "stateDir" in input) {
-    // Released drivers serialize config read without this candidate's normalization.
     const { normalizeLegacyWorkboardDatabaseConfig } =
       await import("../config/legacy-workboard-database.js");
     input.config = normalizeLegacyWorkboardDatabaseConfig(input.config, {
@@ -138,7 +129,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
     );
     return input.generationFormat === "paired" ? pair : pair.committed;
   }
-  // Narrow inspection modes above do not need the schema/snapshot graph.
   const { createUpdateStateInspectionReporter } =
     await import("./update-candidate-state.diagnostics.js");
   const {
@@ -162,8 +152,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
       return {
         ...inventory,
         databases: [...databases],
-        // PostgreSQL snapshots retain portable exports alongside their private copies.
-        // External stores still follow the global engine when built-in families override it.
         ...(input.config.database?.engine !== "postgres" &&
         !Object.values(resolveDatabaseFamilyEngines(input.config)).includes("postgres")
           ? { snapshotSpace: "single-generation" }
@@ -187,7 +175,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
     case "discover": {
       const plan = await discoverUpdateStateSchemaInspectionInProcess({
         ...input,
-        // Released requests lack prepared paths and a policy; their source WAL index must stay intact.
         preserveSourceArtifacts:
           input.preserveSourceArtifacts ?? input.additionalPaths === undefined,
         onProgress: createUpdateStateInspectionReporter(),
@@ -261,7 +248,6 @@ if (parentPort) {
       ),
   );
 } else {
-  // Stdout carries only the JSON result; raised console levels must not prefix it.
   const { routeLogsToStderr } = await import("../logging/console.js");
   routeLogsToStderr();
   const { formatUpdateStateInspectionError } =

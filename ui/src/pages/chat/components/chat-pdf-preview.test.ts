@@ -35,7 +35,6 @@ const workerUrl = new NodeURL("../../../../public/pdf-preview-worker.js", import
 const workerProgram = fs.readFileSync(workerUrl, "utf8");
 
 function stubObjectUrls() {
-  // jsdom has no Worker. Keep its URL API separate: reverting to app-created PDF URLs must fail.
   const createObjectURL = vi.fn(() => `blob:${location.origin}/pdf-preview`);
   const revokeObjectURL = vi.fn();
   class TestWorker extends EventTarget {
@@ -130,6 +129,19 @@ it.each(["metadata", "timeout"] as const)("declines a PDF after %s rejection", a
   }
 });
 
+it.each([
+  ["report.PDF", "application/octet-stream"],
+  ["report.pdf", ""],
+  ["report.bin", "Application/PDF; version=1.7"],
+])("previews a document attachment named %s with type %s", async (title, mimeType) => {
+  stubObjectUrls();
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response("%PDF-1.7"));
+  vi.stubGlobal("fetch", fetcher);
+  const panel = await mountAttachment({ title, mimeType });
+  await waitForSolid(() => expect(panel.querySelector("iframe")?.title).toBe(title));
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it("aborts an interrupted PDF load and reloads it after reconnect", async () => {
   const objectUrls = stubObjectUrls();
   const download = vi.fn();
@@ -193,7 +205,6 @@ it.each(["oversized", "read failure", "grant failure"] as const)(
     expect(panel.querySelector("iframe")).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(failure === "read failure" ? 1 : 0);
     expect(download).toHaveBeenCalledTimes(failure === "oversized" ? 0 : 1);
-    // Explicit download reauthorizes instead of reusing the failed/expired preview grant.
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const button = panel.querySelector<HTMLButtonElement>("[role=alert] button");
     expect(button).not.toBeNull();

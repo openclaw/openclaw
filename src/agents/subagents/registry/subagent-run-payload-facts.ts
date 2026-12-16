@@ -7,7 +7,6 @@ type TerminalReplySummary =
 
 const evictedPayloads = new WeakMap<SubagentRunRecord, TerminalReplySummary | undefined>();
 
-/** Resident decisions need reply facts; only prepared full readers consume the text. */
 export function getSubagentTerminalReplySummary(
   entry: SubagentRunRecord,
 ): TerminalReplySummary | undefined {

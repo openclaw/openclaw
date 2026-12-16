@@ -152,7 +152,6 @@ async function hasWorkingClockFrom(page: Page, startedAt: number) {
           (sum, match) => sum + Number(match[1]) * (match[2] === "m" ? 60_000 : 1_000),
           0,
         );
-        // Allow one polling tick plus the compact label's second rounding.
         return Math.abs(Date.now() - start - displayedMs) <= 2_000;
       }),
     startedAt,
@@ -302,7 +301,6 @@ suite.define(() => {
     async (active) => {
       const { page, gateway } = await openActiveTurn({
         deferredMethods: ["chat.send"],
-        // Keep terminal-triggered history behind the held startup recovery.
         heldMethods: ["chat.history"],
       });
       const pane = page.locator("openclaw-chat-pane");
@@ -327,7 +325,6 @@ suite.define(() => {
       const prompt = "Keep my reconnect prompt before its answer.";
       const reply = "This durable answer arrived before history recovery.";
       const runId = await sendPrompt(page, gateway, prompt);
-      // This scenario commits the user below while disconnected, after acceptance.
       await gateway.resolveDeferred("chat.send", { runId, status: "started" });
       await expect.poll(readPane).toMatchObject({
         runId,
@@ -357,8 +354,6 @@ suite.define(() => {
         pendingInputs: { items: [], total: 0 },
         inFlightRun: { runId, text: "", events: [] },
       };
-      // Contract fixture: the user is saved and published while disconnected.
-      // Reconnect subscriptions do not replay it; startup must restore its history.
       await gateway.setHistoryMessages([user]);
       await gateway.emitGatewayEvent("session.message", {
         sessionKey: selectedSessionKey,
@@ -443,7 +438,7 @@ suite.define(() => {
     },
   );
 
-  it("stops a recovered embedded run by its exact run ID", async () => {
+  it("stops the session after recovering an embedded run", async () => {
     const { page, gateway } = await openActiveTurn();
     const runId = "run-embedded-reload";
     await installRecoverySnapshot(
@@ -457,9 +452,9 @@ suite.define(() => {
     await page.reload();
     await stopButton(page).click();
 
-    const abortRequest = await gateway.waitForRequest("chat.abort");
-    expect(abortRequest.params).toMatchObject({ sessionKey: "agent:main:main", runId });
-    expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+    const abortRequest = await gateway.waitForRequest("sessions.abort");
+    expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
+    expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
   });
 
   it("preserves accepted steer order through a full reload", async () => {

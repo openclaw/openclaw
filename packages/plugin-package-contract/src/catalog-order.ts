@@ -8,7 +8,6 @@ type CatalogEntry = {
   };
 };
 
-/** Category pins keep their configured order; unpinned official packages precede community. */
 export function comparePluginCatalogEntries(
   left: CatalogEntry,
   right: CatalogEntry,

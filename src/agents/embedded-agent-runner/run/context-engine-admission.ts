@@ -6,7 +6,6 @@ import type { AgentHarness } from "../../harness/types.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 
-/** Selects the admitted harness host and settles prior context work before beginning its turn. */
 export async function admitEmbeddedContextEngine(
   input: Pick<PreparedEmbeddedRunInput, "runParams" | "agentDir" | "workspaceDir">,
   harness: Pick<AgentHarness, "id" | "contextEngineHostCapabilities">,

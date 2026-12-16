@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Value } from "typebox/value";
-// Chat abort tests protect in-flight run tracking, stop-command parsing, provider
-// abort fanout, history snapshots, and cleanup of buffered streaming state.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ChatEventSchema,
@@ -203,7 +201,6 @@ function expectRunAborted(params: {
 }): void {
   expect(params.result).toEqual({ aborted: true });
   expect(params.entry.input.abortSignal.aborted).toBe(true);
-  // Cancellation is not producer settlement; the exact claim still protects retries.
   expect(rpcSourceTesting.get(params.runId)).toBe(params.entry);
   expect(isRpcSourceActive(params.entry)).toBe(false);
 }
@@ -238,7 +235,6 @@ it.each([
       } else {
         expect(result).toEqual({ aborted: true });
         expect(entry.input.abortSignal.aborted).toBe(true);
-        // No producer or pending source work remains to retain this registration.
         expect(rpcSourceTesting.has(runId)).toBe(false);
         expect(entry.input.phase).toBe("consumed");
         await expect(entry.input.settlement.promise).resolves.toBeUndefined();
@@ -391,7 +387,6 @@ describe("registerChatAbortController", () => {
   });
 });
 
-// Every cancel names its source in one log line; the stored stop reason stays as before.
 describe("chat run cancel cause", () => {
   const register = (runId: string, sessionKey = "main") => {
     rpcSourceTesting.clear();
@@ -655,6 +650,7 @@ describe("abortChatRunById", () => {
       message: {
         role: "assistant",
         content: [{ type: "text", text: "  Partial reply  " }],
+        __openclaw: { runId, idempotencyKey: `${runId}:assistant` },
         timestamp: now.getTime(),
       },
     });
@@ -844,6 +840,29 @@ describe("abortChatRunById", () => {
       expect(ops.chatRunState.runs.get(runId)?.canvasBlocks).toBeUndefined();
     },
   );
+});
+
+describe("stopped reply presentation", () => {
+  it("shows only text the run has not saved yet", async () => {
+    const now = new Date("2026-01-02T03:04:05.000Z");
+    const { runId, ops } = await createAbortRunFixture({ now });
+    const chatRunState = createChatRunState();
+    chatRunState.retireBuffer(runId, ["saved"]);
+    chatRunState.updateBuffer(runId, { itemId: "saved", text: "Saved." });
+    chatRunState.updateBuffer(runId, { itemId: "tail", text: "Tail." });
+    const result = abortChatRunById({ ...ops, chatRunState }, { diagnosticReason: "rpc", runId });
+
+    expect(result).toEqual({ aborted: true });
+    expect(firstBroadcastPayload(ops)).toMatchObject({
+      state: "aborted",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Saved.\n\nTail." }],
+        openclawDisplayContent: [{ type: "text", text: "Tail." }],
+        timestamp: now.getTime(),
+      },
+    });
+  });
 });
 
 describe("abortChatRunsForProvider", () => {

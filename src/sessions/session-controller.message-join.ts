@@ -23,7 +23,6 @@ import {
   isSameReplyExecutionSelection,
 } from "./session-controller.execution-selection.js";
 
-/** Prepare current caller policy against this captured execution, without rebuilding that execution. */
 export async function prepareReplyMessageContinuation(params: {
   target: ReplyMessageInjectionTarget;
   input: ReplyToolAuthorityContinuation;
@@ -33,7 +32,6 @@ export async function prepareReplyMessageContinuation(params: {
   const owner = params.target[replyMessageInjectionTargetOwner];
   const provenance = params.input.caller.inputProvenance;
   if (provenance && provenance.kind !== "external_user") {
-    // Peer/delegated input retains its own admission; matching requester identity is insufficient.
     return { kind: "unsupported" as const };
   }
   const principal = resolveRequesterPrincipalKey({
@@ -67,11 +65,8 @@ export async function prepareReplyMessageContinuation(params: {
       !observation ||
       (!selected.continuationKind && (!principal || principal !== owner.requesterPrincipalKey))
     ) {
-      // Released snapshots keep their existing complete-policy compatibility path.
       return { kind: "unsupported" as const };
     }
-    // Keep delivery ahead of incoming settings/policy so combined failures retain
-    // their existing fallback reason. The binding stays selected across the await.
     params.delivery.bindAdmission({
       matchesExecutionSettings: (entry, agentId) =>
         isSameReplyExecutionSelection(
@@ -151,7 +146,6 @@ export async function prepareReplyMessageContinuation(params: {
   }
 }
 
-/** One selected owner decides whether current input can join or needs separate-turn custody. */
 export async function prepareReplyMessageJoin(params: {
   followupRun: FollowupRun;
   operation: ReplyOperation;
@@ -225,7 +219,6 @@ export async function prepareReplyMessageJoin(params: {
   };
 }
 
-/** Keep selection changes separate from the concrete route and its effective tool authority. */
 async function prepareLegacyReplySteeringAuthority(
   followupRun: FollowupRun,
   operation: ReplyOperation | undefined,
@@ -250,7 +243,6 @@ async function prepareLegacyReplySteeringAuthority(
     const incomingAtActiveRoute = atActiveRoute?.read();
     assertCurrent();
     if (operation?.result || operation?.abortSignal.aborted) {
-      // Losing the target returns valid incoming input to follow-up custody.
       retained = incoming;
       return {
         toolAuthority: incoming,
@@ -362,7 +354,6 @@ async function prepareLegacyReplySteeringAuthority(
   }
 }
 
-/** Strict steering and question responses require the execution's authenticated requester. */
 export function hasReplySteeringRequesterMismatch(
   followupRun: FollowupRun,
   operation: ReplyOperation | undefined,

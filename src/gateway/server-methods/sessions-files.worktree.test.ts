@@ -30,7 +30,6 @@ const hooks = vi.hoisted(() => ({
   duringReadPreparation: undefined as (() => Promise<void>) | undefined,
 }));
 
-// Real read preparation; change session state or cache residency across its await.
 vi.mock("./session-file-read.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-file-read.js")>();
   return {
@@ -127,7 +126,6 @@ function seedReplicaPressure(env: NodeJS.ProcessEnv) {
     const selected = await read([key]);
     expect(retained()?.entries[0]?.entry.sessionId).toBe("worktree-session");
     const first = await read(siblingKeys.slice(0, 64));
-    // A legitimate metadata publication can refresh the target between worker reads.
     await sessions.upsertSessionEntryCore(scope, {
       ...selected.entries[0]!.entry,
       label: "Updated while reading files",
@@ -135,7 +133,6 @@ function seedReplicaPressure(env: NodeJS.ProcessEnv) {
     const second = await read(siblingKeys.slice(64));
     const identity = second.databaseIdentity;
     assert(identity);
-    // Install the committed sibling rows together so eviction cannot depend on read timing.
     retainSessionActorEntryFacts(
       {
         kind: "file",

@@ -10,13 +10,11 @@ type ProviderIndex = {
   refs: Map<string, number[]>;
 };
 
-// Source and bundled readers share invalidation; each collection is one registry generation.
 const indexes = resolveGlobalSingleton(
   Symbol.for("openclaw.providerRegistryIndexes"),
   () => new WeakMap<readonly ProviderIndexEntry[], ProviderIndex>(),
 );
 
-/** Registration, contribution copying, and rollback invalidate the mutated collection. */
 export function invalidateProviderRegistryIndex(providers: readonly ProviderIndexEntry[]) {
   indexes.delete(providers);
 }
@@ -27,7 +25,6 @@ function append(index: Map<string, number[]>, ref: string, position: number): vo
   }
   const entries = index.get(ref);
   if (entries) {
-    // Rows arrive in registry order; aliases for this row need only one position.
     if (entries[entries.length - 1] !== position) {
       entries.push(position);
     }
@@ -36,7 +33,6 @@ function append(index: Map<string, number[]>, ref: string, position: number): vo
   }
 }
 
-/** Candidate facts are cached; eligibility remains a decision of the current caller. */
 export function getProviderRegistryIndex(providers: readonly ProviderIndexEntry[]): ProviderIndex {
   let index = indexes.get(providers);
   if (!index) {

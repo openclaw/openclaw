@@ -1,19 +1,3 @@
-/**
- * Synthetic mixed CJK/Latin paragraph replay through handleMessageUpdate and the real
- * directive/rendering owners. No Gateway, provider, database, or network is involved.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/assistant-text-update-measure.ts \
- *   --mode verify --output .local/text-update-golden.json
- * Repeat with --mode timing or allocation; run baseline/candidate serially in ABAB order.
- * --mode counts separately counts paragraph-scanner calls and input characters.
- * --cadence 10 simulates 100 deltas/s against commentary's 75ms publication cadence;
- * --cadence 80 exercises each delta. --owner selects a frozen bundle of the six owners below.
- * --paragraphs 346 --partial-free gives 2,021 deltas through agent-core's snapshot shape.
- * --matrix writes full emitted frames; compare the files from the two checkouts with cmp.
- * Acceptance: identical emitted-byte hashes/counts, lower allocation or CPU per turn,
- * and no >20% regression in the other metric. Timing excludes output hashing/sampling.
- * --mode retention reports the heap one in-flight reply holds after its last delta, before
- * text_end; --max-retained-mib fails the run when any workload holds more.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -37,7 +21,6 @@ import {
 import { makeAgentAssistantMessage } from "../../src/agents/test-helpers/agent-message-fixtures.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
-// This owner replay excludes diagnostic disk I/O, including operator-enabled raw logging.
 process.env.OPENCLAW_RAW_STREAM = "0";
 
 const { values } = parseArgs({
@@ -117,7 +100,6 @@ const chunks = Array.from({ length: Math.ceil(source.length / 37) }, (_, index) 
 );
 type Workload = "responses-final" | "responses-commentary" | "generic-commentary";
 const workloads: Workload[] = ["responses-final", "responses-commentary", "generic-commentary"];
-// Captured before optimization on 52c106496b85; covers every emitted payload and terminal text.
 const goldenHashes: Record<Workload, string> = {
   "responses-final": "d65a8c48827fb30cab98265a88367ffa9c45de0cea0f1b6e66c4b5994a135a95",
   "responses-commentary": "e72e0e6c8c32c35d4686d58d6f2f330dd2bc188efa2555f34e5ea0f8a02b4181",
@@ -130,12 +112,10 @@ const unused = (): never => {
 };
 
 function createReplay(emitAssistantStreamData: Context["emitAssistantStreamData"]): Context {
-  // Only delivery/logging sinks are inert. All parsing, state, and rendering are real.
   const sinks = {
     params: {
       runId: "synthetic-text-replay",
       get session(): Context["params"]["session"] {
-        // The commentary message-end branch reads only the diagnostic session ID.
         return { id: "synthetic-text-replay" } as unknown as Context["params"]["session"];
       },
     },

@@ -1,4 +1,3 @@
-// Internal hook event key validation tests.
 import { describe, expect, it, vi } from "vitest";
 import {
   isKnownInternalHookEventKey,
@@ -40,9 +39,9 @@ describe("isKnownInternalHookEventKey", () => {
     for (const key of [
       "command:nwe",
       "message:recieved",
-      "startup", // bare action without its family
+      "startup",
       "gateway:started",
-      "session:compact", // partial multi-segment action
+      "session:compact",
       "webhook:received",
       "",
       "COMMAND:NEW",

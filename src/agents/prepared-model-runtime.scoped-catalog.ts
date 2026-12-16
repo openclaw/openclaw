@@ -27,7 +27,6 @@ import type {
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
 
-/** Builds a request-scoped read-only catalog; live discovery requires an explicit mode. */
 export async function prepareScopedReadOnlyModelCatalog(
   input: PreparedModelRuntimeInput,
   providerDiscoveryProviderIds: readonly string[],
@@ -150,13 +149,12 @@ export async function prepareAgentCatalogSource(
     };
   };
   const { pluginMetadataSnapshot: metadataSnapshot, pluginRegistry } = pluginGeneration;
-  // Read-only inventories can request live discovery without preparing a runtime registry.
   const { value, ...observations } = await captureProviderCatalogExpiries(
     () =>
       pluginRegistry
         ? withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, prepareSource)
         : prepareSource(),
-    { refresh: sourceOptions.refresh },
+    { refresh: sourceOptions.refresh, normalizeProvider },
   );
   return { ...value, ...observations };
 }

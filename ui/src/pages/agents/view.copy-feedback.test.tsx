@@ -1,11 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.ts";
 import * as toast from "../../lib/toast.ts";
-import { mountSolid } from "../../test-helpers/solid-render.tsx";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { AgentsPageMenu } from "./agents-page-menu.tsx";
 
-function menuProps() {
-  return {
+function mountMenu(overrides: Partial<Parameters<typeof AgentsPageMenu>[0]> = {}) {
+  const props = {
     agentId: "alpha",
     canCreateAgent: true,
     canSetDefault: true,
@@ -24,7 +24,10 @@ function menuProps() {
     onSetDefault: vi.fn(),
     onTogglePinned: vi.fn(),
     onRefresh: vi.fn(),
+    ...overrides,
   };
+  const { container } = mountSolid(() => <AgentsPageMenu {...props} />);
+  return { container, props };
 }
 
 const openItems = (container: HTMLElement) => {
@@ -41,9 +44,7 @@ it("toasts a confirmed Copy ID failure once and keeps the ordinary action usable
   const previousExec = Object.getOwnPropertyDescriptor(document, "execCommand");
   Object.defineProperty(document, "execCommand", { configurable: true, value: fallback });
   vi.stubGlobal("navigator", { clipboard: { writeText } });
-  const container = document.body.appendChild(document.createElement("div"));
-  const props = menuProps();
-  const view = mountSolid(AgentsPageMenu, props, container);
+  const { container, props } = mountMenu();
   try {
     await vi.waitFor(() => expect(openItems(container).length).toBeGreaterThan(0));
     const trigger = container.querySelector<HTMLButtonElement>(".agents-page-menu__trigger")!;
@@ -80,8 +81,6 @@ it("toasts a confirmed Copy ID failure once and keeps the ordinary action usable
     } else {
       Reflect.deleteProperty(document, "execCommand");
     }
-    view.dispose();
-    container.remove();
     vi.unstubAllGlobals();
   }
 });
@@ -89,99 +88,63 @@ it("toasts a confirmed Copy ID failure once and keeps the ordinary action usable
 it.each([false, true, "pending"] as const)(
   "handles selected agent deletion from the page menu (%s)",
   async (mode) => {
-    const props = {
-      ...menuProps(),
+    const { container, props } = mountMenu({
       showPhoneActions: mode === true,
       deletingAgent: mode === "pending",
-    };
-    const container = document.body.appendChild(document.createElement("div"));
-    const view = mountSolid(AgentsPageMenu, props, container);
-    try {
-      await vi.waitFor(() =>
-        expect(
-          openItems(container).some((item) => item.textContent?.trim() === t("common.delete")),
-        ).toBe(true),
-      );
-      const deletion = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-        (item) => item.textContent?.trim() === t("common.delete"),
-      );
-      expect(deletion).toBeDefined();
-      deletion!.click();
-      if (mode === "pending") {
-        expect(deletion?.getAttribute("aria-busy")).toBe("true");
-        expect(deletion?.querySelector(".btn__spinner")).not.toBeNull();
-        expect(props.onDelete).not.toHaveBeenCalled();
-      } else {
-        await vi.waitFor(() => expect(props.onDelete).toHaveBeenCalledWith("alpha"));
-      }
-    } finally {
-      view.dispose();
-      container.remove();
+    });
+    await vi.waitFor(() =>
+      expect(
+        openItems(container).some((item) => item.textContent?.trim() === t("common.delete")),
+      ).toBe(true),
+    );
+    const deletion = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === t("common.delete"),
+    );
+    expect(deletion).toBeDefined();
+    deletion!.click();
+    if (mode === "pending") {
+      expect(deletion?.getAttribute("aria-busy")).toBe("true");
+      expect(deletion?.querySelector(".btn__spinner")).not.toBeNull();
+      expect(props.onDelete).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(props.onDelete).toHaveBeenCalledWith("alpha"));
     }
   },
 );
 
 it("leads with New agent and adds Refresh on the phone", async () => {
-  const onCreate = vi.fn();
-  const container = document.body.appendChild(document.createElement("div"));
-  const view = mountSolid(
-    AgentsPageMenu,
-    { ...menuProps(), showPhoneActions: true, onCreate },
-    container,
-  );
-  try {
-    await vi.waitFor(() => {
-      const labels = openItems(container).map((item) => item.textContent?.trim());
-      expect(labels[0]).toBe("New agent");
-      expect(labels).toContain("Refresh");
-    });
-    document.querySelector<HTMLElement>('[role="menuitem"]')!.click();
-    await vi.waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
-  } finally {
-    view.dispose();
-    container.remove();
-  }
+  const { container, props } = mountMenu({ showPhoneActions: true });
+  await vi.waitFor(() => {
+    const labels = openItems(container).map((item) => item.textContent?.trim());
+    expect(labels[0]).toBe("New agent");
+    expect(labels).toContain("Refresh");
+  });
+  document.querySelector<HTMLElement>('[role="menuitem"]')!.click();
+  await vi.waitFor(() => expect(props.onCreate).toHaveBeenCalledOnce());
 });
 
 it("hides unavailable management actions while retaining personal actions and refresh", async () => {
-  const container = document.body.appendChild(document.createElement("div"));
-  const view = mountSolid(
-    AgentsPageMenu,
-    {
-      ...menuProps(),
-      showPhoneActions: true,
-      canCreateAgent: false,
-      canSetDefault: false,
-      canDeleteAgent: false,
-    },
-    container,
+  const { container } = mountMenu({
+    showPhoneActions: true,
+    canCreateAgent: false,
+    canSetDefault: false,
+    canDeleteAgent: false,
+  });
+  await vi.waitFor(() =>
+    expect(openItems(container).map((item) => item.textContent?.trim())).toEqual([
+      t("agents.copyId"),
+      "Pin",
+      "Refresh",
+    ]),
   );
-  try {
-    await vi.waitFor(() =>
-      expect(openItems(container).map((item) => item.textContent?.trim())).toEqual([
-        t("agents.copyId"),
-        "Pin",
-        "Refresh",
-      ]),
-    );
-  } finally {
-    view.dispose();
-    container.remove();
-  }
 });
 
 it("leaves New agent and Refresh out of the desktop menu", async () => {
-  const container = document.body.appendChild(document.createElement("div"));
-  const view = mountSolid(AgentsPageMenu, menuProps(), container);
-  try {
-    await vi.waitFor(() => {
-      const labels = openItems(container).map((item) => item.textContent?.trim());
-      expect(labels.length).toBeGreaterThan(0);
-      expect(labels).not.toContain("New agent");
-      expect(labels).not.toContain("Refresh");
-    });
-  } finally {
-    view.dispose();
-    container.remove();
-  }
+  const { container } = mountMenu();
+  await vi.waitFor(() => {
+    const labels = openItems(container).map((item) => item.textContent?.trim());
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels).not.toContain("New agent");
+    expect(labels).not.toContain("Refresh");
+  });
 });

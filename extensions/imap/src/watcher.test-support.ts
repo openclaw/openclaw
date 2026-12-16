@@ -141,8 +141,6 @@ export class ScriptedImapServer {
             const bounds = range.split(":").map((bound) => (bound === "*" ? last : Number(bound)));
             return [Math.min(...bounds), Math.max(...bounds)] as const;
           });
-          // Snapshot the response at command time: a held response must not absorb
-          // messages appended while the fetch is in flight.
           const matches = this.messages
             .map((mail, index) => ({ ...mail, sequence: index + 1 }))
             .filter((entry) => {
@@ -284,14 +282,11 @@ export async function startWatcher(
     runtime,
     state,
     context,
-    // Exercise real reconnects without waiting through production backoff intervals.
     reconnectBaseMs: 5,
   });
   activeWatchers.push(watcher);
   watcher.start();
   void options.clock?.wake();
-  // start() is fire-and-forget; observe the committed baseline before driving mail.
-  // Authentication-failure tests intentionally never reach cursor registration.
   if (!options.rejectAuthentication && options.waitForStartup !== false) {
     await Promise.race([
       startup,

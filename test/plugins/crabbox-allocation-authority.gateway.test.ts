@@ -213,7 +213,6 @@ it.each([
         });
         seedLeaseId = seed.leaseId;
         await service.destroyUnattached(seed.environmentId);
-        // The seed's real capture must publish before this case can exercise a fork.
         await seedReleased.promise;
       }
       runner.mockClear();

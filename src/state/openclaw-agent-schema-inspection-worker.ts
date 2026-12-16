@@ -42,6 +42,7 @@ import type {
   StateSchemaInspection,
   StateSchemaInspectionInput,
 } from "./openclaw-state-schema-preflight.js";
+import { startStateDatabaseCheck } from "./state-database-check-progress.js";
 
 type ReaderProcess = {
   child: ReturnType<typeof fork>;
@@ -60,7 +61,6 @@ function retireReader(reader: ReaderProcess): void {
   }
   reader.retired = true;
   if (reader.child.connected) {
-    // Child-initiated IPC shutdown preserves the parent's close event on Node 26.
     reader.child.send({ type: "close" }, (error) => {
       if (error) {
         reader.child.kill("SIGKILL");
@@ -69,7 +69,6 @@ function retireReader(reader: ReaderProcess): void {
   }
 }
 
-/** Fork and load code only. The normal inspection still opens and validates its own source. */
 export function prestartGatewayStateSchemaReader(env: NodeJS.ProcessEnv) {
   if (getDatabaseEngineInput("state") || !existsSync(resolveOpenClawStateSqlitePath(env))) {
     return undefined;
@@ -79,7 +78,6 @@ export function prestartGatewayStateSchemaReader(env: NodeJS.ProcessEnv) {
   try {
     available.prestart();
   } catch {
-    // If an early fork cannot start, admission still owns the ordinary attempt.
     return undefined;
   }
   const take = () => {
@@ -95,7 +93,6 @@ export function prestartGatewayStateSchemaReader(env: NodeJS.ProcessEnv) {
   };
 }
 
-/** One scheduler slot reuses imports and canonical schema contracts, never database reads. */
 export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema?: boolean }) {
   let reader: ReaderProcess | undefined;
   let disposed = false;
@@ -164,7 +161,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
         let postgresAgentId: string | undefined;
         const selection = getDatabaseEngineSelection();
         if (schemaOnly && selection?.postgres) {
-          // Update admission includes retained stores that can differ from the selected engine.
           if (!existsSync(snapshotPath ?? input.pathname)) {
             return null;
           }
@@ -178,12 +174,10 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           signal?.throwIfAborted();
           if (physical.engine === "sqlite") {
             if (postgresAgent && !snapshotPath) {
-              // The caller assumed PostgreSQL; defer to its artifact-preserving SQLite copy.
               return null;
             }
             postgresAgent = false;
           } else {
-            // Admission reads the server version; a runtime open could demand migration custody.
             const { withPostgresStoreMetadata } =
               await import("../infra/database-engine/postgres-store-metadata.js");
             const result = await withPostgresStoreMetadata(
@@ -324,6 +318,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
         const requestId = ++sequence;
         const response = createDeferredCore<AgentSchemaInspection | StateSchemaInspection | null>();
         let failure: Error | undefined;
+        let stopIntegrityProgress: (() => void) | undefined;
         const kill = () => {
           active.retired = true;
           active.child.kill("SIGKILL");
@@ -339,9 +334,12 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           if (message.requestId !== requestId) {
             failure = new Error("Invalid agent schema inspection response");
             kill();
+          } else if ("stateIntegrityCheck" in message) {
+            if (kind === "state" && active.child.pid !== undefined) {
+              stopIntegrityProgress ??= startStateDatabaseCheck(input.pathname, active.child.pid);
+            }
           } else if (!message.ok) {
             failure = restoreAgentSchemaInspectionError(message.error);
-            // Failed native close can retain a handle and its lease until child exit.
             retireReader(active);
           } else {
             if (kind === "state") {
@@ -423,7 +421,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
               input: {
                 ...input,
                 ...(postgresAgentId ? { agentId: postgresAgentId } : {}),
-                // Advanced IPC cannot clone the Windows case-insensitive env Proxy.
                 ...("env" in input && input.env ? { env: { ...input.env } } : {}),
               },
               snapshot,
@@ -452,6 +449,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           return result;
         } finally {
           clearTimeout(timeout);
+          stopIntegrityProgress?.();
           active.child.off("message", onMessage);
           active.child.off("close", onClose);
           signal?.removeEventListener("abort", onAbort);
@@ -462,7 +460,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
     },
   };
   return {
-    /** Load the isolated reader while startup discovers its targets; no database is opened. */
     prestart(callerSignal?: AbortSignal): void {
       const signal = resolveSqliteInspectionSignal(callerSignal);
       signal?.throwIfAborted();
@@ -472,7 +469,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
       if (reader) {
         return;
       }
-      // An unused reader has no work to settle. Inspection installs its full budget below.
       const active = (reader = startReader(0));
       const onAbort = () => {
         active.retired = true;

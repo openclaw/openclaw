@@ -194,7 +194,6 @@ describe("Tool Search selectors", () => {
       const lookalikes = [tool("write", "mcp"), tool("message", "mcp")];
       const surface = applyCatalog(ctx, [...trusted, ...lookalikes], ["message"]);
       expect(surface.tools).toContain(trusted[0]);
-      // Directory's existing cross-source collision gate also hides trusted message.
       expect(surface.tools.includes(trusted[1]!)).toBe(mode === "tools");
       for (const target of lookalikes) {
         expect(surface.tools).not.toContain(target);

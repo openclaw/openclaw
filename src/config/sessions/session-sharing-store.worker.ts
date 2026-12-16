@@ -54,7 +54,6 @@ import {
 } from "./session-suggestion-store.kernel.js";
 export type { SessionSharingWorkerOperations } from "./session-sharing-store.types.js";
 
-/** The canonical agent executor retains the connection and both live admission checks. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   context: Omit<SqliteWorkerDatabaseContext, "admit"> & {
@@ -298,7 +297,6 @@ export function bindSqliteWorkerBackend(
                 recordFact(change.sessionKey, { kind: "unchanged" });
               }
             }
-            // Incognito's actor supplies its own receipt and session authority.
             if (typeof source.identity === "string") {
               const publication = createSqliteCommitReceipt<
                 readonly SessionCollaborationFact[],

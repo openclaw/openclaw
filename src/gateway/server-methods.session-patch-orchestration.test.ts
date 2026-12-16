@@ -213,7 +213,6 @@ describe("sessions.patchMany orchestration", () => {
       });
       const later = captureSelfSnooze(chat);
       try {
-        // Rotation alone is not a new chat. An accepted input is tested at its owner.
         await seedEntry(key, "next-transcript");
         const params = { key, snoozedUntil: Date.now() + 60_000 };
         const settle = async (address: typeof chat) => {

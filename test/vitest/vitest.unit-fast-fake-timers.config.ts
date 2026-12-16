@@ -1,4 +1,3 @@
-// Vitest unit fast fake timers config wires the unit fast fake timers test shard.
 import { defineConfig } from "vitest/config";
 import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
 import {
@@ -38,7 +37,6 @@ export function createUnitFastFakeTimersVitestConfig(
       name: "unit-fast-fake-timers",
       isolate: false,
       runner: nonIsolatedRunnerPath,
-      // Env isolation only (no shared-setup mocks), mirroring unit-fast.
       setupFiles: [resolveRepoRootPath("test/setup.env.ts")],
       include: includeFromEnv ?? cliInclude ?? unitFastTimerTestFiles,
       exclude: sharedTest.exclude ?? [],

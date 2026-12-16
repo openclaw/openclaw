@@ -489,7 +489,6 @@ export function createManagerIndexFixture(deps: {
       layout: "state-only",
       applyEnv: false,
     });
-    // A file-owned store keeps shared SQLite workers available across complete case cleanup.
     await createPluginStateKeyedStoreForTests<boolean>("memory-core", {
       namespace: "index-fixture-worker",
       maxEntries: 1,
@@ -556,7 +555,6 @@ export function createManagerIndexFixture(deps: {
   };
 }
 
-/** Fixture writes use the native test owner; the manager retains only its reader. */
 export function memoryIndexFixtureWriter(manager: MemoryIndexManager): DatabaseSync {
   const databasePath = manager.status().dbPath;
   if (!databasePath) {

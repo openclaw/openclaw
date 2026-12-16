@@ -125,8 +125,6 @@ async function withServingMetadata(cfg: OpenClawConfig, run: () => Promise<void>
   const metadataOwner = retainGatewayPluginMetadata(scheduler);
   let profiles: Awaited<ReturnType<typeof prepareUserProfileCatalog>> | undefined;
   try {
-    // Gateway bootstrap publishes metadata; session projection retains profile facts.
-    // Neither startup owner may admit the request's agent database.
     const metadata = await metadataOwner.runBootstrap(() =>
       resolvePluginMetadataSnapshotAsync({ config: cfg, allowCurrent: false }),
     );
@@ -169,7 +167,6 @@ it.each(["absent", "admitted", "cold-registration"] as const)(
             store === "admitted",
           );
           if (store === "cold-registration") {
-            // Release the actual cold opener only when chat joins startup readiness.
             const publish = createDeferred();
             let pending = true;
             const opening = publish.promise.then(async () => {
@@ -359,7 +356,6 @@ it("uses current worker-prepared admission settings without host SQL", () =>
       const { session } = admission;
       let admitted: Awaited<ReturnType<typeof admitChatSend>> | undefined;
       try {
-        // Admission must read current settings even though preparation retained the old entry.
         replaceSessionEntrySync(scope, { ...entry, permissionMode: "full", updatedAt: now + 1 });
         expect([
           session.entry?.permissionMode,
@@ -519,7 +515,6 @@ it.for([
           expect(admitted.value.localInputAdmission).toBe(true);
           expect(respond).not.toHaveBeenCalled();
         } else {
-          // A turn bound to ACP keeps pending custody instead of local commit.
           assert(admitted.ok, JSON.stringify(respond.mock.calls));
           expect(admitted.value.localInputAdmission).toBe(false);
           expect(metadataBindings).toEqual([

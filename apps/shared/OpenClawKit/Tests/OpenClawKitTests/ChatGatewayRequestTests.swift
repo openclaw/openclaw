@@ -1221,7 +1221,7 @@ struct ChatGatewayPayloadCodecTests {
             return
         }
         #expect(event.sessionkey == "agent:main:main")
-        #expect(event.revision.value as? Int == 7)
+        #expect(event.revision == 7)
 
         guard case .chatMetadataChanged = OpenClawChatGatewayPayloadCodec.event(from: EventFrame(
             type: "event",

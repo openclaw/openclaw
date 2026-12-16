@@ -97,6 +97,7 @@ pub(crate) fn expected_executable_path() -> Result<PathBuf, String> {
     })?;
     validate_manifest(&manifest)?;
     let prefix = crate::cli::openclaw_home().map_err(|error| error.to_string())?;
+    let prefix = resolve_home(&prefix).map_err(|error| error.to_string())?;
     let path = runtime_directory(&prefix, MANIFEST, &manifest).join(&manifest.runtime.executable);
     #[cfg(target_os = "windows")]
     let path = match fs::canonicalize(&path) {
@@ -166,13 +167,7 @@ fn seed_at(
     manifest_bytes: &str,
     probe: &dyn Fn(&Path, &Manifest) -> Result<(), String>,
 ) -> RuntimeResult<BundledRuntime> {
-    if !prefix.is_absolute()
-        || prefix
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
-        return Err("The OpenClaw home must be an absolute, non-traversing path.".into());
-    }
+    let prefix = &resolve_home(prefix)?;
     let manifest: Manifest =
         serde_json::from_str(manifest_bytes).map_err(|_| missing_runtime_message().to_string())?;
     validate_manifest(&manifest)?;
@@ -346,6 +341,43 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
         return Err("Embedded runtime identity does not match this app platform.".into());
     }
     Ok(())
+}
+
+/// Resolves the OS-owned directories above the OpenClaw home once, such as Fedora
+/// Atomic's /home -> var/home. Runtime admission compares canonical paths, and
+/// links at or below the OpenClaw home remain redirects. Ancestors that do not
+/// exist yet, such as a first browser-runtime install, are kept for seeding to
+/// create under the resolved parent.
+fn resolve_home(prefix: &Path) -> RuntimeResult<PathBuf> {
+    let traversing = prefix
+        .components()
+        .any(|part| part == std::path::Component::ParentDir);
+    let (Some(parent), Some(name)) = (prefix.parent(), prefix.file_name()) else {
+        return Err("The OpenClaw home must be an absolute, non-traversing path.".into());
+    };
+    if !prefix.is_absolute() || traversing {
+        return Err("The OpenClaw home must be an absolute, non-traversing path.".into());
+    }
+    let mut existing = parent;
+    let mut missing = Vec::new();
+    loop {
+        match fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.file_name()) {
+                    (Some(above), Some(part)) => {
+                        missing.push(part);
+                        existing = above;
+                    }
+                    _ => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut resolved = fs::canonicalize(existing)?;
+    resolved.extend(missing.iter().rev());
+    Ok(resolved.join(name))
 }
 
 fn ensure_directory(path: &Path) -> RuntimeResult<()> {

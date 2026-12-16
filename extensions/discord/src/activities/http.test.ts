@@ -223,7 +223,6 @@ describe("Discord Activity HTTP OAuth", () => {
   });
 
   it.each([
-    // One write reproduces the response-flush race; an incomplete body exercises the deadline.
     [
       "HTTP/1.1 413 Payload Too Large",
       5_000,
@@ -384,7 +383,6 @@ describe("Discord Activity widget routes", () => {
       } else if (mode !== "offline") {
         await expect(f.consume()).resolves.toBeUndefined();
       }
-      // Repeating the query proves consumption, and error logging remains once-only.
       await f.expectWidget(
         newest,
         mode === "offline" ? `custom_id=missing&${instance}` : undefined,
@@ -405,7 +403,6 @@ describe("Discord Activity widget routes", () => {
   });
 
   it("ignores a forged channel ID when no Activity instance is supplied", async () => {
-    // No guard mock: this path must not need the Discord Instance API.
     const f = await serve();
     const session = await f.runtime.store.createSession(identity);
     await f.widget();

@@ -320,7 +320,6 @@ module.exports = {
         expect(releaseAgentRunDelegatedAuthority(parentAuthority)).toBe(true);
       }
       expect(requestLifetime.signal.aborted).toBe(false);
-      // Observe native cancellation before explicit cleanup or the 60-second RPC deadline.
       await withTestTimeout(
         gates["/cancelled/revoked"].promise,
         10_000,
@@ -407,14 +406,12 @@ module.exports = {
 };
 `,
     );
-    // A `node` earlier on PATH must not become the host worker runtime.
     const shimDir = state.path("shim");
     fs.mkdirSync(shimDir);
     const shimName = process.platform === "win32" ? "node.cmd" : "node";
     fs.writeFileSync(
       path.join(shimDir, shimName),
       process.platform === "win32" ? "@exit /b 42\r\n" : "#!/bin/sh\nexit 42\n",
-      // Windows ignores the exec bit; POSIX needs it for the PATH scan to accept the shim.
       process.platform === "win32" ? {} : { mode: 0o755 },
     );
     const child = startComputerHostProcess({

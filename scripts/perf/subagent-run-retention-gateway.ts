@@ -1,17 +1,3 @@
-/**
- * Cold-restore retention through an isolated built Gateway, with N and 2N settled
- * runs and a fixed 4k-session population. No model calls or live state are used.
- * node --import ./scripts/tsx.mjs scripts/perf/subagent-run-retention-gateway.ts
- *   --entry dist/entry.js --output .local/buf278/base --runs 1000
- * Run the same command against the candidate build with a new output directory.
- * Compare post-GC heap slope and sessions.list identity checksums at each count.
- * Persisted replies contain 32 KiB full results and canonical 4 KiB terminal
- * snapshots; this measures restart residency, not producer-side sliced strings.
- * --restart boots each fixture twice, checks all archived/active session identities,
- * and verifies exact durable completion payloads after both shutdowns, including
- * one suspended undelivered run. This proves addressability and payload survival;
- * active-run resumption needs the detached-recovery integration test separately.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";

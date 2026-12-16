@@ -265,7 +265,6 @@ test.each([false, true])(
           .all(database.path),
       };
     };
-    // The prepared operation loses its warm handle before it can enter the FIFO.
     database.db.exec("DROP INDEX idx_agent_cache_expiry");
     expect(agentDb.closeOpenClawAgentDatabaseByPath(database.path)).toBe(true);
     const before = inspect();
@@ -289,7 +288,6 @@ test.each([false, true])(
         });
         if (revoked) {
           await expect(operation).rejects.toThrow("native reclamation authority revoked");
-          // Read-only observation must not reopen or repair the rejected target.
           expect(inspect()).toEqual(before);
           expect(loadSessionEntryReadOnly(current)).toEqual(expectedEntry);
         } else {
@@ -338,7 +336,6 @@ test.runIf(process.platform !== "win32")(
     let canonicalWriteRan = false;
     hooks.afterWriteAdmission = async () => {
       hooks.afterWriteAdmission = undefined;
-      // The claim and Worker plan already belong to the original open database.
       await fs.unlink(aliasPath);
       symlinkSync(replacementPath, aliasPath);
       canonicalWrite = write(databaseOptions, async () => {
@@ -417,15 +414,12 @@ test.each([false, true])(
     hooks.failWorkerLog = rejected;
     hooks.beforeWriteAdmission = async () => {
       if (++admissions === 1) {
-        // Invalidate at native preparation's first admission, preserving the proof
-        // owner while requiring validation to release its preliminary writer.
         revokeSqliteDatabaseAdmissionsForPath(databaseOptions.path);
         return;
       }
       if (admissions !== 2) {
         return;
       }
-      // The first admission has ended; the second has not entered the writer FIFO.
       await write(databaseOptions, async () => {
         otherWriterRan = true;
       });

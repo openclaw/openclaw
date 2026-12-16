@@ -73,7 +73,6 @@ const modelAuth = vi.hoisted(() => ({
   }),
   hasRuntimeAvailableProviderAuth({ provider, cfg }: AuthParams & { provider: string }) {
     const auth = cfg?.models?.providers?.[provider]?.auth;
-    // Other providers always have the fixed env key above; custom/local fallbacks are unreachable.
     return provider !== "amazon-bedrock" || auth === undefined || auth === "aws-sdk";
   },
 }));
@@ -219,7 +218,6 @@ function requireOption(options: PickerOption[], value: string) {
 
 beforeEach(() => {
   delete process.env.OPENCLAW_LOCALE;
-  // Route hints exercise source policy even when a prior local build left stale dist artifacts.
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
   vi.clearAllMocks();
   modelCatalogRouteVariants.value = undefined;
@@ -490,7 +488,6 @@ it("includes stale configured preferred provider models in the scoped cleanup", 
   expect(requireOption(options, staleModel).hint).toBe("configured (not in catalog)");
   expect(multiselect.mock.calls[0]?.[0]?.initialValues).toEqual([activeModel, staleModel]);
   expect(result).toEqual({ models: [activeModel], scopeKeys: [activeModel, staleModel] });
-  // Unmigrated legacy map: its restriction carries into the explicit policy.
   const next = applyModelAllowlist(config, result.models ?? [], { scopeKeys: result.scopeKeys });
   expect(next.agents?.defaults?.models).toEqual(modelsBefore);
   expect(next.agents?.defaults?.modelPolicy?.allow).toEqual([
@@ -564,7 +561,6 @@ it.each([
   };
   const next = applyModelAllowlist(config, picks, { scopeKeys: ["p/one", "p/two"] });
   expect(next.agents?.defaults?.modelPolicy?.allow).toEqual(allow);
-  // The models map is metadata; picks are not mirrored into it.
   expect(next.agents?.defaults?.models).toEqual(models);
 });
 
@@ -583,7 +579,6 @@ it("offers fallback-only selection when no allowlist exists", async () => {
   });
   const prompt = multiselect.mock.calls[0]?.[0];
   expect(prompt?.message).toBe("Fallback models (multi-select)");
-  // Model metadata is not a fallback; only the primary and fallbacks are preselected.
   expect(prompt?.initialValues).toBeUndefined();
 });
 

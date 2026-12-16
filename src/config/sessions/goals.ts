@@ -81,7 +81,7 @@ function recordGoalChange(
 }
 
 export function resolveSessionGoalDisplayState(
-  entry: Pick<SessionEntry, "goal" | "totalTokens" | "totalTokensFresh" | "totalTokensVersion">,
+  entry: Parameters<typeof accountSessionGoalUsage>[0],
   now?: number,
   options?: { adoptFreshBaseline?: boolean },
 ): SessionGoal | undefined {
@@ -134,7 +134,6 @@ export async function getSessionGoal(
 ): Promise<SessionGoalSnapshot> {
   const now = nowMs(options.now);
   if (options.persist === false) {
-    // Status rendering should not write incidental budget/baseline adoption unless callers opt in.
     return withSessionEntryReadOnlyInWorker(
       { sessionKey: options.sessionKey, storePath: options.storePath },
       () => {},

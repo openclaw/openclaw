@@ -3,7 +3,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isWellFormedApprovalId } from "../../../packages/gateway-protocol/src/schema/approval-id.js";
 import { isRecord } from "../../utils.js";
 
-/** A recorded watcher observation, never a live resource or execution permission. */
 type ToolStreamLifecycle = {
   jobId: string;
   name: string;
@@ -11,7 +10,6 @@ type ToolStreamLifecycle = {
   status: "starting" | "running" | "restarting" | "stopped" | "disabled" | "error" | "unknown";
 };
 
-/** Only canonical job facts may supply the immediate tool outcome. */
 function readToolStreamLifecycle(value: unknown): ToolStreamLifecycle | undefined {
   const result = asOptionalRecord(value);
   if (

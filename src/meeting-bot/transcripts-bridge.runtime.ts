@@ -1,4 +1,3 @@
-import path from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { resolveStateDir } from "../config/paths.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
@@ -16,7 +15,7 @@ import type {
 } from "../transcripts/provider-types.js";
 import { sanitizeTranscriptSourceLocator } from "../transcripts/source-locator.js";
 import { TranscriptsSummaryChangedError } from "../transcripts/store-errors.js";
-import { TranscriptsStore } from "../transcripts/store.js";
+import { createTranscriptsStore } from "../transcripts/store.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "../transcripts/types.js";
 import { MeetingTranscriptDeliveryError } from "./session-transcript-store.js";
 import type { MeetingSessionRecord } from "./session-types.js";
@@ -59,9 +58,7 @@ export function createMeetingDurableTranscriptBridge<
   const config = resolveTranscriptsConfig(params.options.config);
   const isEnabled = params.isEnabled ?? (() => config.enabled);
   const stateDir = params.options.stateDir ?? resolveStateDir();
-  const store = new TranscriptsStore(path.join(stateDir, "transcripts"), {
-    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-  });
+  const store = createTranscriptsStore(stateDir);
   const captures = new Map<string, ActiveCapture>();
   const pendingSubscribers = new Map<string, Subscriber>();
   const subscribers = new Map<string, Subscriber>();
@@ -105,7 +102,6 @@ export function createMeetingDurableTranscriptBridge<
           startedAt: session.createdAt,
           metadata: {
             agentId: session.agentId,
-            // The meeting owner supplies this transcript ID.
             sessionIdOrigin: "supplied",
             meetingSessionId: session.id,
             mode: session.mode,
@@ -121,8 +117,6 @@ export function createMeetingDurableTranscriptBridge<
           utteranceCount: 0,
         };
         captures.set(session.id, active);
-        // Start and stop share the session's lifecycle queue, so teardown cannot mark
-        // this published capture closing while initialization awaits.
         const initialize = async () => {
           if (active.initialized) {
             return;
@@ -158,12 +152,8 @@ export function createMeetingDurableTranscriptBridge<
             }
           }
         };
-        // Capture belongs to this plugin instance, not the request that joined.
-        // Enter again per tick so retirement rejects new work before dispatch.
         const timer = runInBackground(() =>
           setInterval(() => {
-            // polling covers both initialize() and capture, so session writes are
-            // single-flight too. A skipped tick is followed within CAPTURE_INTERVAL_MS.
             if (!isEnabled() || active.polling || active.closing) {
               return;
             }
@@ -348,8 +338,6 @@ export function createMeetingDurableTranscriptBridge<
           }
         } finally {
           await summariesStopped;
-          // Final delivery drains before retirement, even if durable finalization
-          // needs recovery. Subscribers no longer receive this capture's audio.
           await tasks.enqueue(session.id, async () => {
             for (const [subscriberSessionId, subscriber] of subscribers) {
               if (subscriber.meetingSessionId !== session.id) {
@@ -452,7 +440,6 @@ export function createMeetingDurableTranscriptBridge<
       }
       return await tasks.enqueue(owner.meetingSessionId, async () => {
         const current = subscribers.get(request.sessionId);
-        // A queued detach must not consume a replacement attachment with the same id.
         if (current !== owner) {
           return { ok: true, sessionId: request.sessionId, stoppedAt: new Date().toISOString() };
         }

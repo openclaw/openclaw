@@ -18,8 +18,6 @@ function observeDispatcherValue(value: unknown): void {
   observedDispatcherValues.add(value);
 
   if (value instanceof EventEmitter) {
-    // Undici nests clients behind agents and proxy dispatchers. Observe both
-    // existing children and future connect targets without replacing factories.
     EventEmitter.prototype.on.call(value, "error", logUndiciDispatcherError);
     EventEmitter.prototype.on.call(value, "connect", (_origin: unknown, targets: unknown) => {
       observeDispatcherValue(targets);

@@ -70,7 +70,6 @@ export function buildXaiRealtimeTranscriptionProvider(
           }
           return url.toString();
         },
-        // createSession stays synchronous; resolve credentials for each (re)connect.
         headers: async () => {
           const direct =
             normalizeOptionalString(config.apiKey) ??
@@ -97,7 +96,6 @@ export function buildXaiRealtimeTranscriptionProvider(
           "xAI realtime transcription connection closed before ready",
         reconnectLimitMessage: "xAI realtime transcription reconnect limit reached",
         onOpen: () => {
-          // A replacement stream cannot finalize the previous stream's locked chunks.
           if (lockedTranscript) {
             emitTranscript(lockedTranscript);
           }
@@ -126,13 +124,11 @@ export function buildXaiRealtimeTranscriptionProvider(
                 return;
               }
               if (!speechStarted) {
-                // Dedupe final/terminal echoes within one utterance, not identical later turns.
                 lastTranscript = undefined;
                 speechStarted = true;
                 callbacks.onSpeechStart?.();
               }
               if (event.is_final && event.speech_final) {
-                // xAI already stitches every chunk into the utterance final.
                 emitTranscript(text);
                 return;
               }

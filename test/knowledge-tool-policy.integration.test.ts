@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
 import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
@@ -28,10 +30,16 @@ import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
+import { resolveSessionToolPolicyDigest } from "../src/agents/embedded-agent-runner/session-tool-checkpoint.js";
+import { createAgentHarnessHostCapabilities } from "../src/agents/harness/host-capability.js";
+import { admissionFixture } from "../src/agents/harness/host-capability.shard.test-support.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
+import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
+import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
+import { requestParticipationToolAccess } from "../src/agents/participation-access-request.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
 import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
@@ -48,6 +56,7 @@ import {
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
+import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -65,6 +74,15 @@ import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
+
+vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/agents/participation-access-request.js")>();
+  return {
+    ...actual,
+    requestParticipationToolAccess: vi.fn(actual.requestParticipationToolAccess),
+  };
+});
 
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
@@ -89,8 +107,161 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
   });
   const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
   await writeFile(path.join(workspace, file.path), text);
-  return { f, workspace, work, file, stores };
+  const checkpoints = stores.openKeyedStoreV2<string>(
+    { namespace: "memory-import-progress", retention: "retained" },
+    { assertCurrent() {} },
+  );
+  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
+  function selectSavedMemories(read: () => unknown) {
+    const selected = ["memory-md", "lancedb"] as const;
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources: selected },
+      knowledge_memory_import_progress: new MemoryScribeWork(selected).observe,
+      knowledge_memory_import_expects_lancedb: true,
+      knowledge_memory_import_lancedb: { read },
+    });
+  }
+  return { f, workspace, work, file, checkpoints, key, selectSavedMemories };
 }
+
+it("copies whole saved rows on the first import and leaves published rows alone on repeat", async () => {
+  const first = {
+    id: "overlong",
+    text: "Orchard ".padEnd(12000, "a") + " ",
+    category: "decision",
+    createdAt: 1700000000000,
+  };
+  const long = {
+    ...first,
+    id: "L".repeat(1024),
+    text: "Northfield\r\n" + "界\t\r".repeat(27000) + "\nFinal seal Solarrow.",
+  };
+  const { f, file, checkpoints, key, selectSavedMemories } = await openImport("Already reviewed.");
+  await checkpoints.register(key, file.sha256);
+  const hits = async (query: string) => (await f.ui("grep", { query, kind: "claim" })).hits;
+  const read = vi.fn((cursor?: string) =>
+    cursor ? { entries: [long] } : { entries: [first], nextCursor: first.id },
+  );
+  const run = (args: Record<string, unknown>) => f.tool(progress, args);
+  const declaration = () =>
+    expectDefined(
+      f.registeredTools().find((t) => t.name === progress),
+      "Memory import tool",
+    );
+  const copy = { operation: "import_lancedb" };
+  const workspace = declaration();
+  expect(Check(workspace.parameters, copy)).toBe(false);
+  await expect(run(copy)).rejects.toThrow(/Saved memories weren’t selected/);
+  selectSavedMemories(read);
+  const selected = declaration();
+  expect(Check(selected.parameters, copy)).toBe(true);
+  expect(Check(selected.parameters, { operation: "check" })).toBe(true);
+  for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible"]) {
+    const schema = normalizeToolParameterSchema(selected.parameters, { modelProvider });
+    expect(Check(schema, copy), modelProvider).toBe(true);
+    expect(Check(schema, { operation: "complete", file, readReceipt: "receipt" })).toBe(true);
+  }
+  const policy = (sources: string[]) =>
+    resolveSessionToolPolicyDigest({}, "main", {
+      knowledge_scribe: { kind: "memory", sources },
+    });
+  expect(policy(["memory-md", "lancedb"])).not.toBe(policy(["memory-md"]));
+  const text = "A different workspace fact.";
+  const result = { excerpt: text, items: [{ kind: "fact", text }] };
+  await expect(run({ ...copy, file, result })).rejects.toThrow();
+  await expect(
+    run({ operation: "complete", file: { ...file, path: "lancedb" }, result }),
+  ).rejects.toThrow();
+  const inventory = await run({ operation: "check" });
+  expect(inventory.completed).toEqual([file.path]);
+  expect(inventory.nextAction).toContain(JSON.stringify(copy));
+  expect(read).not.toHaveBeenCalled();
+  const saved = await run(copy);
+  expect(JSON.stringify(saved)).not.toContain(first.text);
+  expect(JSON.stringify(saved)).not.toContain(long.id);
+  expect(saved).toMatchObject({
+    completed: ["lancedb"],
+    saved: 2,
+    alreadyKnown: 0,
+    nextAction: expect.stringContaining("Scribe status: done"),
+  });
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  expect(await hits("Solarrow")).toHaveLength(1);
+  const before = await f.ui("history", {});
+  const commits = new Set<string>();
+  for (const { git } of before.mutations) {
+    commits.add(expectDefined(git?.commit, "claim commit"));
+  }
+  expect(before.mutations.length).toBeGreaterThan(saved.saved);
+  expect(commits.size).toBeLessThanOrEqual(saved.saved);
+  const restart = new MemoryScribeWork(["memory-md", "lancedb"]);
+  Object.assign(f.context.toolBindings, { knowledge_memory_import_progress: restart.observe });
+  expect((await run({ operation: "check" })).completed).toEqual([file.path]);
+  await expect(run(copy)).resolves.toMatchObject({
+    completed: ["lancedb"],
+    saved: 0,
+    alreadyKnown: 2,
+  });
+  expect(await f.ui("history", {})).toEqual(before);
+  for (const [row, marker] of [
+    [first, "Orchard"],
+    [long, "Northfield"],
+  ] as const) {
+    const records = await hits(marker);
+    expect(records).toHaveLength(1);
+    const id = records[0].record.id;
+    const detail = await f.ui("record_detail", { id, metadataView: "full", includeEvidence: true });
+    expect(detail.record.metadata.claim_kind).toBe("decision");
+    const ref =
+      row === long
+        ? "lancedb-sha256:" + createHash("sha256").update(row.id).digest("hex")
+        : "lancedb:" + row.id;
+    expect(detail.record.metadata.attribution).toBe(
+      `${ref} (decision, saved ${new Date(row.createdAt).toISOString()})`,
+    );
+    expect(detail.record.metadata.occurred_at).toBeUndefined();
+    const [source] = detail.evidence;
+    expect(source.verified).toBe(true);
+    expect(source.sha256).toBe(createHash("sha256").update(row.text).digest("hex"));
+    const parts: Buffer[] = [];
+    let offset: number | null = 0;
+    do {
+      const chunk = await f.ui("attachment", {
+        id,
+        path: source.path,
+        sha256: source.sha256,
+        offset,
+      });
+      parts.push(Buffer.from(chunk.data, "base64"));
+      offset = chunk.nextOffset;
+    } while (offset !== null);
+    expect(Buffer.concat(parts).equals(Buffer.from(row.text))).toBe(true);
+  }
+});
+
+it("resumes a partial transfer without duplicating rows or touching workspace progress", async () => {
+  const { f, checkpoints, key, selectSavedMemories } = await openImport("Still pending.");
+  const row = { id: "one", text: "The ticket is Blueiris.", category: "fact", createdAt: 1234 };
+  const read = vi
+    .fn()
+    .mockReturnValueOnce({ entries: [row], nextCursor: row.id })
+    .mockRejectedValueOnce(new Error("Reader stopped"))
+    .mockReturnValue({ entries: [row, { ...row, id: "two", text: "The label is Clearpine." }] });
+  selectSavedMemories(read);
+  const copy = { operation: "import_lancedb" };
+  await expect(f.tool(progress, copy)).resolves.toMatchObject({
+    completed: [],
+    saved: 1,
+    lanceDbStatus: "failed",
+  });
+  await expect(f.tool(progress, copy)).resolves.toMatchObject({
+    completed: ["lancedb"],
+    saved: 1,
+    alreadyKnown: 1,
+  });
+  expect(await checkpoints.lookup(key)).toBeUndefined();
+  expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
+});
 
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {
   const { f, workspace, work, file } = await openImport(
@@ -155,7 +326,7 @@ it("keeps a completion authored alongside the last page pending until a later re
 it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is retried", async () => {
   const fact = "The reference kit is called Copper Wren.";
   const source = `Bench decision: ${fact}`;
-  const { f, file, stores } = await openImport(source);
+  const { f, file, checkpoints, key } = await openImport(source);
   const save = (excerpt: string) =>
     f.tool(progress, {
       operation: "save",
@@ -165,13 +336,7 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
   await save(source);
   const [original] = await claims();
-  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
-  await stores
-    .openKeyedStoreV2<string>(
-      { namespace: "memory-import-progress", retention: "retained" },
-      { assertCurrent() {} },
-    )
-    .register(key, file.sha256);
+  await checkpoints.register(key, file.sha256);
   await f.write("knowledge_withdraw", {
     id: original.id,
     expectedRevision: original.revision,
@@ -397,8 +562,6 @@ const history = "knowledge_history";
 const revision = "knowledge_revision";
 const body = "Authored text in a retained snapshot.";
 
-// Use a real retained revision. A missing revision or unprovisioned store could
-// otherwise look like a successful denial regardless of the caller's tool cap.
 async function fixture() {
   const f = await register();
   const { id } = await f.write("knowledge_save_page", { type: "note", title: "Sample", body });
@@ -651,6 +814,50 @@ it("a later plugin grant cannot restore a denied snapshot through a direct pin o
   ).toEqual([]);
 });
 
+it("asks the session creator only for history operations the participant's sender policy admits", async () => {
+  const { tools, id, sequence } = await fixture();
+  const original = expectDefined(
+    tools.find((t) => t.name === history),
+    "history",
+  );
+  const [senderLimited] = applyToolPolicyPipeline({
+    tools: [original],
+    toolMeta: () => ({ pluginId: "knowledge" }),
+    warn: () => {},
+    steps: [{ label: "sender", policy: { allow: ["group:plugins"], deny: ["*_revision"] } }],
+  });
+  const ceiling = {
+    kind: "send" as const,
+    profileId: "participant",
+    sessionKey: "agent:main:held",
+    tools: ["read"],
+  };
+  const held = expectDefined(
+    resolveTurnToolSurface({
+      sessionTools: [original],
+      turnTools: [],
+      ownerOnlyDenied: new Set(),
+      outsideTurnReason: (name) => `${name} is outside the tools this run allows.`,
+      participation: {
+        toolsBeforeParticipation: [expectDefined(senderLimited, "sender-limited history")],
+        gate: (tool, admitted) => holdParticipationTool(tool, ceiling, admitted),
+      },
+    }).tools.find((tool) => tool.name === history),
+    "held history",
+  );
+  const request = vi.mocked(requestParticipationToolAccess);
+  request.mockResolvedValue({ status: "allowed" });
+  onTestFinished(() => {
+    request.mockReset();
+  });
+  expect(JSON.stringify((await held.execute("snapshot", { sequence })).content)).toContain(
+    "No permitted knowledge_history operation accepts these fields",
+  );
+  expect(request).not.toHaveBeenCalled();
+  expect((await held.execute("list", { id })).details).toHaveProperty("entries");
+  expect(request.mock.calls.map(([call]) => call.args)).toEqual([{ id }]);
+});
+
 it("selects only granted operations, including the overlapping oldest-first since query", async () => {
   const f = await register();
   const tools = f.registeredTools();
@@ -696,4 +903,108 @@ it("selects only granted operations, including the overlapping oldest-first sinc
   const undo = { ...(await pair()), undo: true };
   await expect(call("merge", undo)).rejects.toThrow(/No permitted/);
   await expect(call("unmerge", undo)).resolves.toHaveProperty("id");
+});
+
+it("persists observed listing activity through the plugin-harness tool surface", async () => {
+  const f = await register();
+  const src = "agent:main:readable";
+  const msgs = [
+    { role: "user", timestamp: 1001, content: "Earlier context." },
+    { role: "user", timestamp: 1003, content: "We chose glass for underwater legibility." },
+  ];
+  let listedAt = 1046;
+  const gateway = vi
+    .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
+    .mockImplementation(async ({ method, params }) => {
+      const { offset = 0, limit = 2 } = (params ?? {}) as { offset?: number; limit?: number };
+      const start = Math.max(0, 2 - offset - limit);
+      return method === "sessions.list"
+        ? { sessions: [{ key: src, sessionId: "src-1", updatedAt: listedAt }], hasMore: false }
+        : method === "sessions.resolve"
+          ? { key: src, agentId: "main" }
+          : {
+              messages: msgs.slice(start, 2 - offset),
+              offset,
+              nextOffset: 2 - start,
+              hasMore: start > 0,
+              totalMessages: 2,
+            };
+    });
+  const pluginResolve = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockImplementation(async ({ options }) => {
+      f.context.toolBindings = options?.toolBindings;
+      return f.registeredTools();
+    });
+  const { admittedAttempt, closeAdmissions } = admissionFixture();
+  const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+  const base = { config, workspaceDir: f.f.stateRoot, cwd: f.f.stateRoot };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(() => {
+    gateway.mockRestore();
+    pluginResolve.mockRestore();
+    closeAdmissions();
+    clearRuntimeConfigSnapshot();
+  });
+  const lesson = { excerpt: msgs[1]!.content, text: "Team chose glass.", kind: "decision" };
+  const open = async (runId: string, extra?: Record<string, unknown>) => {
+    const { attempt } = await admittedAttempt(runId, {
+      ...base,
+      sessionKey: "agent:main:scribe",
+      prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+      toolBindings: { knowledge_scribe: "conversations" },
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    onTestFinished(host.close);
+    const tools = await host.capabilities.createToolSurfaceAsync!({
+      ...base,
+      agentId: "main",
+      sessionKey: attempt.sessionKey,
+      toolBindings: { knowledge_scribe: "conversations", ...extra },
+    });
+    const call = (n: string, a: Record<string, unknown>) =>
+      tools
+        .find((t) => t.name === n)!
+        .execute(n, a)
+        .then((r) => r.details);
+    await call("sessions_list", {});
+    return call;
+  };
+  const plan = (c: Awaited<ReturnType<typeof open>>) =>
+    c("knowledge_plan_conversations", { sources: [{ sessionKey: src, updatedAt: listedAt }] });
+  const hist = (c: Awaited<ReturnType<typeof open>>, a: Record<string, unknown>) =>
+    c("sessions_history", { sessionKey: src, conversationOnly: true, ...a });
+  const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[] = [lesson]) =>
+    c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
+
+  const s1 = await open("codex-scribe-1");
+  expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
+  for (const a of [
+    { offset: 1, limit: 1 },
+    { offset: 0, maxChars: 10 },
+    { offset: 0, limit: 1 },
+  ]) {
+    await hist(s1, a);
+    await expect(fin(s1)).rejects.toThrow("No complete read");
+  }
+  await hist(s1, { offset: 1, limit: 1 });
+  const pub = (await fin(s1)) as { requestId: string; items: { key: string; id: string }[] };
+  expect(pub).toMatchObject({ state: "published", through: 1003 });
+  const cpId = pub.items.find((i) => i.key === "checkpoint")!.id;
+  expect((await f.detail(cpId)).body).toContain(`\t${listedAt}\t${pub.requestId}`);
+  const cov = () => ({
+    pending: [],
+    covered: [{ sessionKey: src, updatedAt: listedAt, through: 1003, requestId: pub.requestId }],
+  });
+
+  expect(await plan(await open("codex-scribe-2"))).toEqual(cov());
+
+  listedAt += 1;
+  const s3 = await open("codex-scribe-3", { knowledge_finish_conversation: () => 999_999 });
+  expect(await plan(s3)).toEqual({
+    pending: [src],
+    covered: [],
+    previousCursors: [{ sessionKey: src, through: 1003 }],
+  });
+  await expect(fin(s3, [])).rejects.toThrow("No complete read");
 });

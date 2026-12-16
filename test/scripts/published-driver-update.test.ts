@@ -128,7 +128,6 @@ it("resolves the exact candidate through the extended-stable selector without a 
     },
   });
   expect(env).toEqual({ PATH: process.env.PATH });
-  // Check the listener directly: an injected HTTP proxy may answer 502 after shutdown.
   const listening = await new Promise<boolean>((resolve) => {
     const socket = connect(Number(new URL(registryUrl).port), "127.0.0.1");
     socket.once("connect", () => {

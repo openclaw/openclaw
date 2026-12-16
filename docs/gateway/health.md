@@ -171,8 +171,9 @@ The HTTP listener opens before the initial session projection starts. While the
 Gateway prepares the roster, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
 pending. Other HTTP requests and WebSocket upgrades wait for the complete
 roster metadata before authentication and routing; they never see a partial roster.
-Discovery and remote-skill listeners run alongside projection preparation. The
-initial fleet-wide skills scan runs in tracked maintenance after readiness;
+The session worker pages through each store's roster metadata in one database
+snapshot. Discovery and remote-skill listeners run alongside projection
+preparation. The initial fleet-wide skills scan runs in tracked maintenance after readiness;
 on-demand skill reads still prepare the requested workspace. Readiness
 also waits for the reply and WebSocket connection modules to load, so immediate
 connections and first turns reuse the prepared runtime.
@@ -458,12 +459,13 @@ once and disable recording for that monitor's lifetime.
 Linux kernel observations remain available when CPU recording is unsupported,
 conflicting, or fails. These reports use `cpuProfile=unavailable` instead of CPU
 sample counts and intervals; they retain the stall bounds and `kernel` evidence.
+When the profile has kernel evidence and no JavaScript samples, `task` can show
+the Gateway's recorded task label for the stall.
 
 `samples=0` means neither retained profile contains a timestamped sample in that
 stall interval. It does not prove the entire process stopped or identify the
 blocking operation. For example, Linux libuv blocks the sampling signal on the
-calling thread around `fork()`, including allocator fork hooks. The synchronous
-task labels remain available during such sampling gaps.
+calling thread around `fork()`, including allocator fork hooks.
 
 On Linux, the recorder also watches a shared main-thread heartbeat from a worker.
 After one second without a heartbeat it asynchronously reads the main thread's

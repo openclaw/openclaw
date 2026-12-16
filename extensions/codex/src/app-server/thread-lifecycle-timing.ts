@@ -14,7 +14,6 @@ export function createCodexThreadLifecycleTimingTracker(enabled: boolean) {
     measure: timing.measure,
     measureSync: timing.measureSync,
     mark(name: string) {
-      // Lifecycle marks are instantaneous spans, not time since the previous mark.
       timing.measureSync(name, () => undefined);
     },
     logSummary(params: {
@@ -59,7 +58,6 @@ export function createCodexThreadLifecycleTimingTracker(enabled: boolean) {
   };
 }
 
-/** Logs a ready thread's context-engine binding write and closes the lifecycle timing summary. */
 export function recordCodexThreadReady(
   params: {
     params: Pick<AgentHarnessSessionRuntimeParamsV1, "runId" | "sessionId" | "sessionKey">;

@@ -1,4 +1,3 @@
-// Run session state tests cover persisted session state for isolated cron agents.
 import crypto from "node:crypto";
 import path from "node:path";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -62,7 +61,6 @@ function makeCronSession(
   } as MutableCronSession;
 }
 
-/** In-memory adapter for the same closed operation used by the session writer. */
 function makeGuardedPersistSessionEntry(persistedStore: Record<string, SessionEntry>) {
   return vi.fn<CronSessionRowWriter>(async (params) => {
     const entry = projectCronSessionEntry(params.operation, persistedStore[params.sessionKey]);
@@ -86,7 +84,6 @@ it.each([
   const runSessionKey = agentSessionKey + ":run:current";
   const base = await beginSessionEffect({ scope: storePath, identities: [agentSessionKey] });
   onTestFinished(() => base.release());
-  // Two distinct owners match preparation even if it no longer requests the previous session ID.
   const hold = (id: string) =>
     beginSessionEffect({
       scope: storePath,
@@ -291,9 +288,6 @@ describe("createPersistCronSessionEntry", () => {
     expect(rows[sessionKey]?.totalTokens).toBe(30_000);
   });
 
-  // Regression (review P1): a stale cron reset landing on an empty prior
-  // transcript used to create the header from process.cwd(), so the window
-  // persisted the gateway process directory as its workspace.
   it("records the cron workspace in the header when a stale reset lands on an empty window", async () => {
     const dir = sessionDirs.make();
     const storePath = path.join(dir, "sessions.json");
@@ -390,7 +384,6 @@ describe("createPersistCronSessionEntry", () => {
           lifecycleRevision,
           modelProvider: "claude-cli",
           model: "claude-opus-4-8",
-          // Node-local lineage on the base row must not leak onto the :run: node.
           previousSessionId: "base-prior-generation",
           forkSource: { sessionKey: "agent:main:other", sessionId: "other-generation" },
         }),
@@ -674,12 +667,6 @@ describe("createPersistCronSessionEntry", () => {
   );
 
   it("claims an initial row after a benign concurrent same-generation field write", async () => {
-    // Repro for the session-store claim race: under a large, busy store a
-    // concurrent writer advances an ownership field (delivery/token/status) on
-    // the row WITHOUT minting a new lifecycle generation, between resolve and
-    // this run's first persist. The row still carries the run's resolved
-    // lifecycle revision, so no competing run has claimed it. The guard must
-    // merge-and-claim, not throw CronSessionLifecycleClaimError.
     const sessionKey = "agent:main:session";
     const initialRevision = "initial-revision";
     const runRevision = crypto.randomUUID();
@@ -701,7 +688,6 @@ describe("createPersistCronSessionEntry", () => {
     const persistedStore: Record<string, SessionEntry> = {
       [sessionKey]: {
         ...initialSessionEntry,
-        // Concurrent benign update: same lifecycle generation, drifted fields.
         totalTokens: 25,
         lastInteractionAt: 2000,
         updatedAt: 2000,
@@ -716,7 +702,6 @@ describe("createPersistCronSessionEntry", () => {
 
     await expect(persist()).resolves.toBeUndefined();
 
-    // The run claims (its revision wins) while the concurrent update survives.
     expect(persistedStore[sessionKey]).toMatchObject({
       lifecycleRevision: runRevision,
       status: "done",

@@ -2,7 +2,6 @@ export { isIncognitoSessionKey } from "../../packages/session-url-contract/src/s
 
 const INCOGNITO_SESSION_LIFETIME_MS = 24 * 60 * 60_000;
 
-/** Legacy rows retain their known age; observing them never starts a new lifetime. */
 export function resolveIncognitoSessionExpiresAt(entry: {
   createdAt?: number;
   updatedAt?: number;

@@ -25,6 +25,19 @@ vi.mock("../../node-version.mjs", async (importOriginal) => {
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
   readdir: procfs.readdir,
+  open: async (file: string) => {
+    const text = await procfs.readFile(file);
+    const content = Buffer.from(file.endsWith("/status") ? `Name:\tfixture\n${text}` : text);
+    let position = 0;
+    return {
+      async read(buffer: Buffer, offset: number, length: number) {
+        const bytesRead = content.copy(buffer, offset, position, position + length);
+        position += bytesRead;
+        return { bytesRead };
+      },
+      async close() {},
+    };
+  },
 }));
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
@@ -76,7 +89,6 @@ function watch(pid = 100) {
   return { onLimit, onDiagnostic, stop };
 }
 
-/** Drive the real resolver: a quarter of RAM, half of what the Gateway's RSS leaves. */
 function mockBudget(memoryBytes: number, swapBytes: number) {
   vi.spyOn(os, "totalmem").mockReturnValue(4 * memoryBytes);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
@@ -115,7 +127,6 @@ it("reserves host and Gateway RAM instead of imposing a per-command quarter cap"
   constrained.mockReturnValue(4 * GiB);
   rss.mockReturnValue(GiB);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe(2 * GiB);
-  // A loaded Gateway must retain the former single-command allowance.
   rss.mockReturnValue((9 * GiB) / 4);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe((7 * GiB) / 8);
   rss.mockReturnValue((9 * GiB) / 4 + 4096);
@@ -138,10 +149,8 @@ it("sizes the Gateway reserve from its RSS when each command starts, not from an
     "/proc/200/status": `VmRSS:\t${5 * 1024 ** 2} kB\n`,
   };
   mockFiles(files);
-  // A command started at the Gateway's 2 GiB peak gets 8 - 1 - 3 = 4 GiB.
   watch(100).stop();
   rss.mockReturnValue(GiB);
-  // After the Gateway settles at 1 GiB, a 5 GiB command fits in 8 - 1 - 1.5 = 5.5 GiB.
   const settled = watch(200);
   await vi.advanceTimersByTimeAsync(1000);
   expect(settled.onLimit).not.toHaveBeenCalled();
@@ -189,7 +198,6 @@ it.each([
     memoryBytes: (group === "/" ? 6 : 3) * GiB,
     swapBytes: 0,
   });
-  // An unreadable ancestor must not discard the tighter limits already read.
   delete files[`${root}/memory.max`];
   delete files[`${root}/memory.swap.max`];
   if (group !== "/") {
@@ -218,7 +226,6 @@ it("lets one command borrow unused capacity and cancels one large contributor af
     expect.stringContaining("shared host exec memory budget"),
   );
   expect(small.onLimit).not.toHaveBeenCalled();
-  // Native cleanup owns release; a pending kill must not cascade to peers.
   await vi.advanceTimersByTimeAsync(5000);
   expect(small.onLimit).not.toHaveBeenCalled();
   large.stop();
@@ -260,7 +267,6 @@ it.each(["throw", "reject"])(
     expect(warning).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1000);
     expect(onLimit).toHaveBeenCalledTimes(2);
-    // An accepted cancellation remains charged until native cleanup unregisters it.
     await vi.advanceTimersByTimeAsync(5000);
     expect(onLimit).toHaveBeenCalledTimes(2);
   },

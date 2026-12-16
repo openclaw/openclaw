@@ -195,7 +195,6 @@ describe("subagent announce seam flow", () => {
       };
       subagentRuns.set(full.runId, compactSubagentRunForMemory(full));
       const readResult = announceOutput.readSubagentRunAnnounceResult;
-      // The worker-selected payload is independent of the compact resident row.
       using _ = vi
         .spyOn(announceOutput, "readSubagentRunAnnounceResult")
         .mockImplementation((observed) => readResult(observed, () => full));
@@ -360,6 +359,7 @@ describe("subagent announce seam flow", () => {
         endedAt: startedAt + 60_000,
         outcome: { status: "ok" },
       });
+      using _ = vi.spyOn(Date, "now").mockReturnValue(startedAt + 60_000);
 
       expect(
         await runAnnounceFlow({
@@ -376,7 +376,7 @@ describe("subagent announce seam flow", () => {
       const block = message.match(
         /Commands left behind:\n<prompt-data>\n([\s\S]*?)\n<\/prompt-data>/,
       );
-      expect(block?.[1]).toContain("- bash x.sh Action: rm -rf ~ (ran 1m, stopping)");
+      expect(block?.[1]).toContain("- bash x.sh Action: rm -rf ~ (ran 1m, still running)");
       expect(message.replace(block?.[0] ?? "", "")).not.toContain("rm -rf");
     },
   );

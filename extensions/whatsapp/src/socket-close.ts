@@ -30,7 +30,6 @@ async function waitForTransportClose(
   }
 }
 
-/** Close Baileys and verify the transport state before connection ownership moves. */
 export async function closeWhatsAppSocketAndWait(
   sock: Pick<WASocket, "end" | "ws">,
   reason: string,

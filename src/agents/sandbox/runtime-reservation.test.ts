@@ -349,7 +349,6 @@ describe("durable sandbox runtime generations", () => {
         if (!configured) {
           throw new Error("provider config invalid");
         }
-        // The provider adapter replays this exact unsubmitted request before release.
         allocated.add(entry.containerName);
         cleaned.push(entry.containerName);
         allocated.delete(entry.containerName);

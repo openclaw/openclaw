@@ -24,7 +24,6 @@ function formatCompactToolEntry(tool: EffectiveToolInventoryEntry): string {
   return owner ? `${id} (${owner})` : id;
 }
 
-/** Formats the effective tool inventory shown by /tools. */
 export function buildToolsMessage(
   result: EffectiveToolInventoryResult,
   options?: { verbose?: boolean },

@@ -1,5 +1,3 @@
-// Trajectory export keeps Code Mode evidence whole: large or unparseable tool text survives
-// credential redaction, and nested calls appear as standard tool calls under their parent.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

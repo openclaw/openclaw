@@ -1,5 +1,3 @@
-// Real CLI, node-host auth, native credential storage, and WebSocket client.
-// Only command capabilities and the remote Gateway protocol peer are fixtures.
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
@@ -71,8 +69,6 @@ describe("connect setup-code replay", () => {
           connected.resolve();
         }
       });
-      // Ignore earlier import-time listeners: the foreground runner registers its
-      // shutdown handler last, before opening the connection.
       const stop = () => on.mock.calls.findLast(([event]) => event === "SIGTERM")?.[1]?.("SIGTERM");
       const frames: RequestFrame[] = [];
       try {
@@ -86,7 +82,6 @@ describe("connect setup-code replay", () => {
           token: "synthetic-paired-node-token",
           scopes: [],
         });
-        // Ambient auth must not turn an expired ticket into shared-credential enrollment.
         process.env.OPENCLAW_GATEWAY_TOKEN = "synthetic-unrelated-gateway-token";
         const code = encodePairingSetupCode({
           url: `ws://127.0.0.1:${claim.port}`,

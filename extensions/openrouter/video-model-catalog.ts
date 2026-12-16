@@ -39,8 +39,6 @@ type OpenRouterVideoModelCatalogCapabilities = VideoGenerationProviderCapabiliti
 type OpenRouterVideoRequestConfig = Parameters<typeof sanitizeConfiguredModelProviderRequest>[0];
 
 function normalizeNumberArray(value: unknown): number[] {
-  // OpenRouter reports "any duration" as -1 for some models; the runtime resolver drops
-  // non-positive values, so the catalog must not carry them either.
   return Array.isArray(value)
     ? value.filter(
         (entry): entry is number =>
@@ -163,7 +161,6 @@ async function fetchOpenRouterModels(params: {
   const kind = params.surface === "videos" ? "video" : "image";
   const label = `OpenRouter ${kind} models request failed`;
   return await getCachedLiveCatalogValue({
-    // Reordered equivalent policies may refetch; distinct auth/network policies stay isolated.
     keyParts: ["openrouter", `${kind}-models`, baseUrl, params.apiKey, request ?? null],
     load: async () => {
       const { response, release } = await fetchOpenRouterVideoGet({
@@ -185,7 +182,6 @@ async function fetchOpenRouterModels(params: {
   });
 }
 
-/** Image models OpenRouter serves for this key, from `GET /images/models`. */
 export async function listOpenRouterImageModelCatalog(
   ctx: UnifiedModelCatalogProviderContext,
 ): Promise<UnifiedModelCatalogEntry[] | null> {

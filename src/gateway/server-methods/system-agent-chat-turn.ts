@@ -7,12 +7,6 @@ import type { createSystemAgentTranscriptStore } from "../../system-agent/transc
 import type { GatewaySystemAgentSession } from "./shared-types.js";
 
 type SystemAgentChatReply = Awaited<ReturnType<SystemAgentChatEngine["handle"]>>;
-/**
- * Build the welcome-only result for rejoining an existing session. A
- * reconnecting client must re-render the live wizard/question controls the
- * session still awaits; the stale welcome question only fills in when no live
- * interaction exists.
- */
 export function buildSystemAgentRejoinResult(params: {
   sessionId: string;
   welcome: string;
@@ -128,7 +122,6 @@ export async function persistSystemAgentEngineHistory(
 ): Promise<void> {
   const at = Date.now();
   for (const turn of engine.historySince(startIndex)) {
-    // Engine history has already masked sensitive user input.
     await transcript.appendTurn({ ...turn, at });
   }
 }

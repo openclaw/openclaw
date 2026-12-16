@@ -3,7 +3,6 @@ import type { SessionMcpRuntime } from "../../../src/agents/agent-bundle-mcp-typ
 import { createSessionEntryWithTranscript } from "../../../src/config/sessions/session-accessor.js";
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.js";
 
-/** Seed the same session identity that current App policy will read after Gateway admission. */
 export async function seedMcpAppConformanceSession(
   runtime: SessionMcpRuntime,
   env: NodeJS.ProcessEnv,

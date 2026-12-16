@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Packaging may consume an already-running source generation without rewriting dist.
 import fs from "node:fs";
 import path from "node:path";
 import { resolveGitHead } from "./lib/local-build-metadata.mts";

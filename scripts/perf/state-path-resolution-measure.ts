@@ -1,4 +1,3 @@
-/** Run with node --expose-gc --import ./scripts/tsx.mjs. */
 import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -62,7 +61,6 @@ try {
     for (let index = 0; index < 1000; index++) {
       checksum += resolve(index % iterations).length;
     }
-    // Count exported path operations separately: instrumentation is not timed.
     const counts = { resolve: 0, join: 0 };
     const originalResolve = path.resolve;
     const originalJoin = path.join;

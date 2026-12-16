@@ -91,7 +91,6 @@ it("preserves run adoption and its reducers through hydration and repairs derive
           expected: snapshot.version,
           commandId,
           expectedState: buildSessionTranscriptTurnExpectedState(snapshot.entry!),
-          // Clearing an absent optional field changes shape, not the stored row.
           lifecycle: { endedAt: undefined },
           reducers: [],
         },
@@ -436,7 +435,6 @@ it.each(["entry", "target"] as const)(
           validateCanonicalKeys: false,
         };
       };
-      // Warm publication setup before measuring ordinary patches.
       f.patchEntry(prepare("warm publication"));
       using reads = countStatements(f.database.db, ["select"], (sql) =>
         /^select\b/iu.test(sql) ? "select" : null,
@@ -477,7 +475,6 @@ function seed(f: Fixture, prettyQuestion = false) {
     appendTranscriptEventInTransaction(f.database, f.scope, question, { eventJson: questionJson });
     appendTranscriptEventInTransaction(f.database, f.scope, answer);
   });
-  // Native hydration supplies navigation and bytes without retaining transcript payloads.
   f.restartActor();
   return { header, questionJson };
 }
@@ -544,7 +541,6 @@ it("reads rewritten stored bytes from compact receipts and preserves committed t
         { seq: 1, expectedEventJson: questionJson, event: rewritten },
       ]);
     });
-    // The compact publication updates exact totals without copying row metadata.
     expect(context.receipt().facts?.contextMetadata).toBeUndefined();
     const expected = { eventCount: 2, byteSize: storedBytes(rewritten) + storedBytes(answer) };
     context.expectAccounting(expected.eventCount, expected.byteSize);
@@ -835,7 +831,6 @@ it("evicts ordinary actors under byte pressure while keeping the oversized worki
       sessionKey: `agent:main:newcomer-${index}`,
     }));
     runSqliteImmediateTransactionSync(f.database.db, () => {
-      // Stored JSON, parsed rows, and hot entries together exceed the ordinary budget.
       for (const [target, mib] of [
         [f.target, 9],
         [ordinary, 1],
@@ -872,7 +867,6 @@ it("keeps decoded snapshot working sets resident across hydration and committed 
       );
     }
     const cold = targets.map((target) => f.read(target));
-    // The decoded working set fits in 8 MiB; retaining its raw JSON a second time does not.
     for (const [index, target] of targets.entries()) {
       expect(f.read(target).version).toEqual(cold[index]!.version);
     }

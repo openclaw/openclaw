@@ -1,4 +1,3 @@
-// Tests workspace dotenv blocklist completeness across shipped runtime controls.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -32,7 +31,7 @@ async function expectWorkspaceEnv(
 
 describe("workspace .env blocklist completeness", () => {
   it.each(["sync", "async"])(
-    "keeps OCM and Corepack launch context trusted with the %s loader",
+    "keeps OCM, Yarn, and Corepack launch context trusted with the %s loader",
     async (mode) => {
       const { base, cwdDir, stateDir } = fixture;
       try {
@@ -45,6 +44,10 @@ describe("workspace .env blocklist completeness", () => {
             "OCM_ACTIVE_ENV_ROOT=workspace-root",
             "OCM_SUPERVISOR_MODE=workspace-supervisor",
             "COREPACK_HOME=workspace-corepack",
+            "YARN_REGISTRY=workspace",
+            "YARN_NPM_AUTH_IDENT=workspace",
+            "YARN_NPM_AUTH_TOKEN=workspace",
+            "YARN_NPM_REGISTRY_SERVER=workspace",
             "COREPACK_NPM_REGISTRY=https://workspace.example.invalid",
             "COREPACK_INTEGRITY_KEYS=0",
             "PROJECT_NAME=allowed",
@@ -52,12 +55,14 @@ describe("workspace .env blocklist completeness", () => {
         );
         await writeEnvFile(
           path.join(stateDir, ".env"),
-          "OCM_SELF=global-executable\nOCM_HOME=global-home\nCOREPACK_HOME=global-corepack\n",
+          "OCM_SELF=global-executable\nOCM_HOME=global-home\nCOREPACK_HOME=global-corepack\nYARN_REGISTRY=global\nYARN_NPM_AUTH_IDENT=global\n",
         );
         const env: NodeJS.ProcessEnv = {
           HOME: base,
           OPENCLAW_STATE_DIR: stateDir,
           OCM_ACTIVE_ENV: "inherited-environment",
+          YARN_NPM_REGISTRY_SERVER: "inherited",
+          YARN_NPM_AUTH_TOKEN: "inherited",
           COREPACK_NPM_REGISTRY: "https://registry.example.invalid",
         };
 
@@ -73,6 +78,10 @@ describe("workspace .env blocklist completeness", () => {
         expect(env.OCM_ACTIVE_ENV_ROOT).toBeUndefined();
         expect(env.OCM_SUPERVISOR_MODE).toBeUndefined();
         expect(env.COREPACK_HOME).toBe("global-corepack");
+        expect(env.YARN_REGISTRY).toBe("global");
+        expect(env.YARN_NPM_AUTH_IDENT).toBe("global");
+        expect(env.YARN_NPM_AUTH_TOKEN).toBe("inherited");
+        expect(env.YARN_NPM_REGISTRY_SERVER).toBe("inherited");
         expect(env.COREPACK_NPM_REGISTRY).toBe("https://registry.example.invalid");
         expect(env.COREPACK_INTEGRITY_KEYS).toBeUndefined();
         expect(env.PROJECT_NAME).toBe("allowed");
@@ -168,6 +177,7 @@ describe("workspace .env blocklist completeness", () => {
       BROWSER_EXECUTABLE_PATH CLOUDSDK_CONFIG CLOUDSDK_PYTHON
       CLOUDSDK_PYTHON_ARGS CLOUDSDK_PYTHON_SITEPACKAGES PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
       COREPACK_HOME COREPACK_ENABLE_PROJECT_SPEC COREPACK_ENV_FILE COREPACK_NPM_REGISTRY
+      YARN_REGISTRY yarn_registry YARN_NPM_REGISTRY_SERVER YARN_NPM_AUTH_IDENT YARN_NPM_AUTH_TOKEN
       OPENCLAW_SKIP_CHANNELS OPENCLAW_SKIP_PROVIDERS OPENCLAW_SKIP_CRON
       OPENCLAW_RAW_STREAM OPENCLAW_RAW_STREAM_PATH OPENCLAW_CACHE_TRACE
       OPENCLAW_CACHE_TRACE_FILE OPENCLAW_CACHE_TRACE_MESSAGES OPENCLAW_CACHE_TRACE_PROMPT

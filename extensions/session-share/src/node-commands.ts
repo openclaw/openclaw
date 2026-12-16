@@ -45,8 +45,6 @@ function parseNodeParams(paramsJSON?: string | null): unknown {
   return paramsJSON ? JSON.parse(paramsJSON) : undefined;
 }
 
-// The host's relation resolver marks an unknown or ambiguous target with this closed code.
-// Node transports flatten thrown errors to text, so the list answers with a typed page instead.
 export function isUnresolvedRelationError(error: unknown): boolean {
   return isRecord(error) && error.code === "PROFILE_RELATION_UNRESOLVED";
 }
@@ -69,7 +67,6 @@ function isSharedEntry(
 
 export type SessionShareSourceAuthority = {
   assertCurrent: () => void;
-  /** Synchronous consumer called before the native source guards are released. */
   consumeResult?: (payload: unknown) => void;
 };
 
@@ -108,7 +105,6 @@ function withSharedEntries<T>(
       profileRelation,
     },
     (entries) => {
-      // Configuration can be edited in place while either worker prepares its facts.
       const current = api.runtime.config.current();
       if (
         JSON.stringify(sourceSelection(api, authority)) !== selectionKey ||
@@ -194,8 +190,6 @@ export function createSessionShareNodeCommands(
     if (selection?.involvingProfileId === undefined && !profileRelation) {
       return sessions;
     }
-    // Inventory stays worker-owned. The selected cohort gets current canonical
-    // person membership before pagination, then is checked again at disclosure.
     return withSharedEntries(
       api,
       sessions,
@@ -422,7 +416,6 @@ export function createSessionShareNodeCommands(
           },
         );
         session.assertSourceCurrent();
-        // The final worker callback retains all sources through synchronous serialization.
         return withSharedEntries(
           api,
           [session],

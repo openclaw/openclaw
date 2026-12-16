@@ -9,7 +9,6 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 
-/** Augments a fixture's existing stores and workspace; never installs a second state root. */
 export function companionRuntimeConfig(
   cfg: OpenClawConfig,
   workspaceDir: string,
@@ -75,7 +74,6 @@ export async function readCompanionSeed(target: AgentRunSessionTarget | undefine
   ).buildSessionContext().messages;
 }
 
-/** Join real cleanup even when the caller's cancellation promise settled earlier. */
 export function observeCompanionCleanup() {
   const closed = new Map<string, Deferred>();
   const prepare = internalSessions.prepareInternalSessionEffectsSession;

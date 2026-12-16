@@ -20,7 +20,6 @@ const { buildGuardedModelFetchMock, guardedFetchMock } = vi.hoisted(() => ({
 
 let createAnthropicMessagesTransportStreamFn: typeof import("./anthropic-transport-stream.js").createAnthropicMessagesTransportStreamFn;
 
-// Mirrors the signature layout Opus 5.5 returns: field 2 > 1 > 8 holds the block kind.
 function signedAs(kind: string): string {
   const field = (number: number, bytes: number[]) => [(number << 3) | 2, bytes.length, ...bytes];
   const label = [...new TextEncoder().encode(kind)];
@@ -147,7 +146,6 @@ describe("Anthropic progress updates", () => {
       ],
     ]);
 
-    // Without thinking replay, a completed turn's update stays ordinary text.
     const completed = {
       ...assistant,
       stopReason: "stop" as const,

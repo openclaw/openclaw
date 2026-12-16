@@ -4,7 +4,6 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
 
-/** A full snapshot retains shared-root scope; narrowed views may still use the ambient workspace. */
 export function resolveProviderRuntimeWorkspaceDir(
   params: { workspaceDir?: string; pluginMetadataSnapshot?: PluginMetadataRegistryView },
   ambientWorkspaceDir: string | undefined,
@@ -22,7 +21,6 @@ export function normalizeCapabilityProviderId(providerId: string | undefined): s
   return normalized && !isBlockedObjectKey(normalized) ? normalized : undefined;
 }
 
-// Canonical ids take precedence over aliases; ties retain registry order.
 export function findCapabilityProviderEntry<
   T extends { provider: { id: string; aliases?: readonly string[] } },
 >(entries: readonly T[], providerId: string): T | undefined {
@@ -62,7 +60,6 @@ export function matchesProviderPluginRef(
   );
 }
 
-/** Preserves ordered alias overrides, including aliases of replaced canonical entries. */
 export function buildCapabilityProviderIndex<T extends { id: string; aliases?: readonly string[] }>(
   providers: readonly T[],
   mode: "canonical" | "aliases",
@@ -89,7 +86,6 @@ export function buildCapabilityProviderIndex<T extends { id: string; aliases?: r
   return index;
 }
 
-/** Keeps provider lookups within one already-acquired operation scope. */
 export function createCapabilityProviderLookup<
   T extends { id: string; aliases?: readonly string[] },
 >(providers: readonly T[]) {

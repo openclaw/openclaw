@@ -301,7 +301,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
               },
             },
             initialEmoji: ackReaction,
-            // Signal has one reaction slot. A stall warning otherwise reads as terminal failure.
             emojis: { stallHard: DEFAULT_EMOJIS.stallSoft },
             onError: (err) => {
               logAckFailure({
@@ -331,7 +330,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         accountId: route.accountId,
         typing: {
           start: () => sendTyping(),
-          // Without a stop, Signal keeps showing typing until its own timeout.
           stop: () => sendTyping(true),
           onStartError: (err) => {
             logTypingFailure({
@@ -429,7 +427,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           accountId: route.accountId,
           route: { agentId: route.agentId, sessionKey: route.sessionKey },
           ctxPayload,
-          // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
           dispatchReplyFromConfig: deps.channelRuntime?.reply?.dispatchReplyFromConfig,
           record: {
             updateLastRoute: !entry.isGroup
@@ -470,6 +467,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             isGroup: entry.isGroup,
             historyKey,
             historyMap: deps.groupHistories,
+            capturedEntries: history?.capturedHistory ?? [],
             limit: deps.historyLimit,
           },
           afterRecord: () => {
@@ -479,7 +477,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           },
           dispatcherOptions,
           delivery,
-          // Durable ingress owns redelivery; do not retry a dispatch inside the debounce lane.
           sessionInitRetry: { delaysMs: [] },
           replyOptions: {
             ...(entry.turnAdoptionLifecycle
@@ -595,8 +592,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     return createFlush({
       lifecycle,
       dispatch: async (admissionLifecycle) => {
-        // enqueue() awaits inline and overflow admission, but not timer-backed work.
-        // Drain tracked completion on shutdown; stop delayed work with no owner.
         const hasActiveEnqueue = entries.some((entry) => activeEnqueueEntries.has(entry));
         if (!hasActiveEnqueue && deps.abortSignal?.aborted) {
           return;
@@ -645,7 +640,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
   const { debouncer: controlDebouncer } = createChannelInboundDebouncer<SignalInboundEntry>({
     cfg: deps.cfg,
     channel: "signal",
-    // Controls bypass normal batching but retain FIFO ordering with each other.
     serializeImmediate: true,
     buildKey: (entry) => resolveSignalControlLaneKey(deps.accountId, entry),
     shouldDebounce: () => false,
@@ -694,10 +688,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       return;
     }
 
-    // Filter all sync messages (sentTranscript, readReceipts, etc.).
-    // signal-cli may set syncMessage to null instead of omitting it, so
-    // check property existence rather than truthiness to avoid replaying
-    // the bot's own sent messages on daemon restart.
     if ("syncMessage" in envelope) {
       return;
     }
@@ -709,7 +699,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         ? dataMessage?.reaction
         : null;
 
-    // Signal encodes mentions as the object replacement character; hydrate them from metadata first.
     const rawMessage = dataMessage?.message ?? "";
     const normalizedMessage = renderSignalMentions(rawMessage, dataMessage?.mentions);
     const messageText = normalizedMessage.trim();
@@ -949,7 +938,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         onceKey: JSON.stringify([deps.accountId, groupId]),
         hint: `Mention patterns can be derived from the agent identity name. Set ${groupsConfigPath}[${JSON.stringify(groupId)}].requireMention=false to process messages without a mention. Preserve existing groups entries; when adding the first groups map, include "*": {} to keep other chats admitted.`,
       });
-      // Keep eligible image references in the pending window without fetching bytes.
       const pendingMediaText = formatSignalMediaText(mediaFacts);
       const pendingBodyText = messageText || pendingMediaText || visibleQuoteText;
       const historyKey = groupId ?? "unknown";
@@ -1019,7 +1007,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       return;
     }
 
-    // View-once media must not be persisted or forwarded to the agent.
     const skipAttachments = deps.ignoreAttachments || dataMessage.viewOnce === true;
     let unavailableAttachmentCount = skipAttachments ? attachments.length : 0;
     if (!skipAttachments) {
@@ -1125,8 +1112,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     };
     entry.cancelledQueuedCount =
       pendingInboundRegistry.cancelPendingOnAbort(entry, debouncer.cancelKey) || undefined;
-    // Normal and stateful turns stay on the existing ingress path so core session admission owns
-    // queueing and lifecycle mutations; only the narrow safe set uses channel-level serialization.
     const inboundLane = resolveSignalControlLaneKey(deps.accountId, entry)
       ? controlDebouncer
       : debouncer;
@@ -1140,10 +1125,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       activeEnqueueEntries.delete(entry);
     }
     if (turnAdoptionLifecycle) {
-      // Debounce merging stays on under the drain: the claim defers (held,
-      // watchdog armed) and completes when the merged turn adopts. Returning
-      // completed here would tombstone before the buffered flush dispatches,
-      // losing the message if the gateway dies inside the debounce window.
       return { kind: "deferred" };
     }
   };

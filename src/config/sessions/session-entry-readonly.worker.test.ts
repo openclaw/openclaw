@@ -16,6 +16,8 @@ import { expect, it, vi } from "vitest";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import * as admissionReceipts from "../../infra/sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
+import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { NativeWorker } from "../../infra/worker-native-handle.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
@@ -136,6 +138,37 @@ it("pages by metadata bytes and returns every session in a complete listing", ()
     expect(entries[0]?.entry.pluginExtensions?.fixture?.payload).toBe(payload);
   }));
 
+it("delivers the resident store projection through bounded worker pages", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const { database, scope } = createEntryFixture(env);
+    const keys = Array.from(
+      { length: 128 },
+      (_, index) => `agent:main:projection-${String(index).padStart(3, "0")}`,
+    );
+    runSqliteImmediateTransactionSync(database.db, () => {
+      for (const sessionKey of keys) {
+        writeSessionEntry(database, sessionKey, sessionEntry(sessionKey));
+      }
+    });
+    const pagesReceived = () =>
+      getWorkerMessageMetrics().find(
+        ({ kind, direction }) => kind === "task_request" && direction === "from_worker",
+      )?.messages ?? 0;
+    const path = database.path;
+    const expectedIdentity = readDatabasePathIdentitySync(path);
+    const before = pagesReceived();
+    const projection = await historyWorker.withSessionHistoryWorkerDatabase(
+      { ...databaseTarget(database), env },
+      (owner) => owner.readStoreProjection({ env, expectedIdentity }),
+      sessionStoreLane,
+    );
+    expect(projection.entries.map(({ sessionKey }) => sessionKey)).toEqual([
+      ...keys,
+      scope.sessionKey,
+    ]);
+    expect(pagesReceived() - before).toBe(2);
+  }));
+
 it("reuses listing revisions and invalidates sibling edits and reopened readers", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const database = openOpenClawAgentDatabase({ agentId: "main", env });
@@ -180,7 +213,6 @@ it("reuses listing revisions and invalidates sibling edits and reopened readers"
               "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.category', 'Private') WHERE session_key = ?",
             )
             .run(sessionKey);
-          // This category-only edit preserves the writer-validated identity and lineage.
           peer
             .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
             .run(sessionKey);
@@ -193,7 +225,6 @@ it("reuses listing revisions and invalidates sibling edits and reopened readers"
       });
       retained.close();
       retained.run(target, () => {
-        // A new connection can reuse the original SQLite counters, but never its revision.
         const reopened = read(originalRevision);
         expect(reopened.revision).not.toBe(originalRevision);
         expect(reopened.unchanged).toBeUndefined();

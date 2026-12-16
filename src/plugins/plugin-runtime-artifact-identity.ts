@@ -1,4 +1,3 @@
-/** Computes a bounded content identity for plugin-owned runtime artifacts. */
 import path from "node:path";
 import { getStandaloneRuntimeBuild, isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import type { OpenClawPackageBuild } from "./manifest.js";
@@ -41,7 +40,6 @@ export function loadPluginRuntimeArtifactIdentitySources(
     rootDir: record.rootDir,
     source: record.source,
     packageBuild: record.packageBuild,
-    // Source overlays and explicit bundled paths are process-local selection facts.
     sourcePreferred: metadata.byPluginId.get(record.pluginId)?.sourcePreferred,
   }));
 }
@@ -56,7 +54,6 @@ export function fingerprintPluginRuntimeArtifact(
         source: record.source,
         rootDir: record.rootDir,
         origin: record.origin,
-        // Identity must choose the same source/build policy as runtime registration.
         preferBuiltPluginArtifacts: prefersBuiltPluginArtifacts(
           resolvePluginRuntimeArtifactPreference(
             getPluginRuntimeLoadContextState(getPluginRegistryForContext() ?? undefined)
@@ -96,7 +93,6 @@ export function fingerprintPluginRuntimeArtifact(
     pluginId: record.pluginId,
     rootRealPath,
     sourceRelativePath,
-    // Embedded code belongs to the executing image, not its pruned disk alias.
     embeddedImage: imageBuild?.build
       ? JSON.stringify([imageBuild.build.id, imageBuild.mode, imageBuild.build.flavor])
       : undefined,

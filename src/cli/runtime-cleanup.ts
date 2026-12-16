@@ -3,8 +3,6 @@ import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 
-// Match Gateway's harness/MCP shutdown grace; local-provider TERM/KILL already
-// consumes at most two 2-second waits. Keep command teardown bounded independently.
 const DISPOSER_TIMEOUT_MS = 5_000;
 const pendingDisposers = new Map<
   symbol,
@@ -18,23 +16,19 @@ export function pauseNonTtyStdinForCliExit(): void {
   }
   try {
     stdin.pause();
-  } catch {
-    // Best-effort cleanup for command paths that only inspected stdin.
-  }
+  } catch {}
 }
 
 export function getPendingCliDisposers(): string[] {
   return [...pendingDisposers.values()].map(({ name }) => name);
 }
 
-/** Automatic process exit must join cleanup that outlived its reporting grace. */
 export async function waitForPendingCliDisposers(): Promise<void> {
   while (pendingDisposers.size > 0) {
     await Promise.allSettled([...pendingDisposers.values()].map(({ operation }) => operation));
   }
 }
 
-/** Preserve resources for overdue cleanup without making the command wait again. */
 export async function runCliDisposerAfterPending(
   name: string,
   dispose: () => Promise<void>,
@@ -46,8 +40,6 @@ export async function runCliDisposerAfterPending(
   const token = Symbol(name);
   const predecessors = pending.filter(({ deferred }) => deferred).map((entry) => entry.operation);
   const operation = Promise.resolve().then(async () => {
-    // Later deferred drains must not become mutual dependencies. Ordinary disposal can
-    // admit cleanup tails after its reporting deadline, so reselect those until idle.
     await Promise.allSettled(predecessors);
     for (;;) {
       const active = [...pendingDisposers.values()]
@@ -78,7 +70,6 @@ export async function runCliDisposer(
     .then(() => (runCleanup ? runCleanup(dispose) : dispose()))
     .catch(async (error: unknown) => {
       const { formatErrorMessage } = await import("../infra/errors.js");
-      // Observe failures even after the reporting deadline, without blocking later teardown.
       console.error(`CLI cleanup failed: ${name}: ${formatErrorMessage(error)}`);
     })
     .finally(() => pendingDisposers.delete(token));
@@ -88,7 +79,6 @@ export async function runCliDisposer(
   });
 }
 
-// Bind the executable's cleanup edges before dispatch; a package swap can remove them.
 export const prepareCliResourceCleanup = createLazyRuntimeNamedExport(
   () => import("./runtime-cleanup-resources.js"),
   "finalizeCliResources",

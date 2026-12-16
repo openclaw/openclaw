@@ -38,14 +38,12 @@ export function TemplateUpload() {
   const [chatToOpen, setChatToOpen] = createSignal<
     (ImportedChat & { greetingPending?: true }) | null
   >(null);
-  // Only a failed review may pick again; an uncertain apply must not invite a blind retry.
   const [canChooseAgain, setCanChooseAgain] = createSignal(false);
   const [opening, setOpening] = createSignal(false);
   const [confirming, setConfirming] = createSignal(false);
   let confirmation: AbortController | undefined;
   const reviewing = () => busy() && !review();
   const applying = () => (busy() && Boolean(review())) || opening() || confirming();
-  // Keep archive bytes only for this selection's review/apply, never in persisted UI state.
   let source: TemplateUploadSource | undefined;
   let generation = 0;
   function reset() {
@@ -149,7 +147,6 @@ export function TemplateUpload() {
       reset();
     } catch {
       if (isCurrent()) {
-        // The archive has already been applied. Retry only the chat handoff.
         setReview(null);
         setChatToOpen({ agentId, sessionKey });
         setMessage(t("templatesCatalog.openChatFailed"));
@@ -241,7 +238,6 @@ export function TemplateUpload() {
       }
     } catch (error) {
       if (gateway.isCurrent(scope) && current === generation) {
-        // Only a failed confirmation may reselect; a submitted apply can be uncertain.
         source = undefined;
         setReview(null);
         setCanChooseAgain(!submitted);

@@ -19,6 +19,7 @@
 
 ## Docs Content Rules
 
+- Apply the [repository source-comment rule](https://github.com/openclaw/openclaw/blob/main/AGENTS.md#design) to executable docs tooling. Preserve published examples and fence annotations such as `validate=false`.
 - Runtime floor changes: update support and history in `docs/install/node-compatibility.md` and `docs/install/bun-compatibility.md`.
 - Alphabetize services/providers in docs, UI and pickers except explicit runtime or discovery order.
 - Check whole JSON/JSON5 configs with `pnpm docs:check-config-examples`. Mark partial or legacy examples `validate=false`.

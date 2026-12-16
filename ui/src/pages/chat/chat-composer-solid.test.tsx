@@ -241,11 +241,12 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea()).toBe(textarea);
 });
 
-it.each(["mention", "recall", "reopen"])(
+it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
   "restores the draft after a goal edit: %s",
   async (scenario) => {
+    vi.stubGlobal("sessionStorage", createStorageMock());
     const goal = createSessionGoalFixture("goal", "Verify the deployment");
-    const { state, view } = mountOwnedComposer({
+    const { owner, state, view } = mountOwnedComposer({
       currentSessionId: "session",
       selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
       onAttachmentsChange: vi.fn(),
@@ -257,7 +258,7 @@ it.each(["mention", "recall", "reopen"])(
     state.handleChatDraftChange(draft, mentions);
     const press = (key: "ArrowUp" | "ArrowDown") =>
       state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
-    if (scenario === "recall") {
+    if (scenario === "recall" || scenario === "reload during recall") {
       state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
       expect(await press("ArrowUp")).toBe(true);
     }
@@ -276,6 +277,13 @@ it.each(["mention", "recall", "reopen"])(
       edit().click();
       expect(state.chatMessage).toBe(goal.objective + pasted);
     }
+    if (scenario.startsWith("reload")) {
+      state.connected = true;
+      expect(persistChatComposerState(state, state.sessionKey)).toBe(true);
+      state.chatGoalDraftMode = null;
+      expect(owner.composerPersistence.restore()).toBe(true);
+      flush();
+    }
     findComposerButton(view.container, "Cancel goal entry").click();
     flush();
     expect(view.goal()).toBeNull();
@@ -292,7 +300,11 @@ it.each(["mention", "recall", "reopen"])(
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
   const { state, view } = mountOwnedComposer({
     draft: "Edit this objective",
-    goalDraftMode: { action: "edit", goalId: "goal-one", previousDraft: "Conversation draft" },
+    goalDraftMode: {
+      action: "edit",
+      goalId: "goal-one",
+      previousDraft: { chatMessage: "Conversation draft" },
+    },
     onGoalSubmit: vi.fn(async () => false),
   });
   await waitForSolid(() => expect(view.goal()?.querySelector("button")).toBeTruthy());
@@ -437,7 +449,11 @@ it.each(["replacement", "unmount", "remount"])(
     const onGoalSubmit = vi.fn(() => result.promise);
     const { state, view, enter } = mountOwnedComposer({
       draft: "Updated objective",
-      goalDraftMode: { action: "edit", goalId: "goal-one", previousDraft: "Conversation draft" },
+      goalDraftMode: {
+        action: "edit",
+        goalId: "goal-one",
+        previousDraft: { chatMessage: "Conversation draft" },
+      },
       onGoalSubmit,
     });
     enter();
@@ -445,7 +461,7 @@ it.each(["replacement", "unmount", "remount"])(
       state.chatGoalDraftMode = {
         action: "edit",
         goalId: "goal-two",
-        previousDraft: "New conversation",
+        previousDraft: { chatMessage: "New conversation" },
       };
       state.handleChatDraftChange("Replacement objective");
     } else {
@@ -676,23 +692,30 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it("keeps Enter from sending the replaced prompt while a recalled prompt loads", async () => {
+it("keeps Enter and Send from submitting the old text while a recalled message loads", async () => {
   const recall = createDeferred<boolean>();
   const onSend = vi.fn();
   const { view, input, enter } = mountOwnedComposer({
     onSend,
+    canAbort: true,
+    stream: "A reply in progress",
+    onAbort: vi.fn(),
     onHistoryKeydown: () => recall.promise,
   });
   input("Previous short prompt");
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   const textarea = view.textarea();
   textarea.setSelectionRange(0, 0);
   textarea.dispatchEvent(
     new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
   );
   enter();
+  findPrimaryButton(view.container).click();
   expect(onSend).not.toHaveBeenCalled();
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(true));
+  expect(view.query(".chat-send-btn--stop")).toBeNull();
   recall.resolve(true);
-  await recall.promise;
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   enter();
   expect(onSend).toHaveBeenCalledOnce();
 });
@@ -744,7 +767,6 @@ it("recalls each multiline prompt once per round and restores the unsent draft",
         timestamp: 100 - 2 * index,
       }))
       .toReversed();
-    // The newest prompt is represented twice, with different newline encodings.
     state.chatLocalInputHistoryBySession[state.sessionKey] = [
       { text: expected[0]!, ts: next(2) === 0 ? 99 : 101 },
     ];
