@@ -26,6 +26,7 @@ import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-r
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
+  native.paths = [];
   native.taskState = 3;
   native.command.mockReset();
   native.task.mockReset();
@@ -74,6 +75,7 @@ async function fixture(
     });
   }
   const sourcePath = resolveSourcePath(env);
+  native.paths = [path.dirname(sourcePath)];
   const command: GatewayServiceCommandConfig = {
     programArguments: ["/usr/bin/node", "/old/index.js", "gateway"],
     sourcePath,

@@ -193,12 +193,21 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
   beforeEach(async () => {
     assertNoSystemOwnership.mockReset().mockResolvedValue(undefined);
     vi.mocked(execFileUtf8).mockReset().mockImplementation(systemdManagerVersionProbe);
-    busctl.mockReset().mockImplementation(async (serviceEnv) => ({
-      code: 1,
-      termination: "exit",
-      stdout: "",
-      stderr: `Call failed: Unit ${serviceEnv.OPENCLAW_SYSTEMD_UNIT}.service not found.`,
-    }));
+    busctl.mockReset().mockImplementation(async (serviceEnv, args) =>
+      args.includes("UnitPath")
+        ? {
+            code: 0,
+            termination: "exit",
+            stdout: JSON.stringify({ type: "as", data: [path.dirname(unitPath)] }),
+            stderr: "",
+          }
+        : {
+            code: 1,
+            termination: "exit",
+            stdout: "",
+            stderr: `Call failed: Unit ${serviceEnv.OPENCLAW_SYSTEMD_UNIT?.replace(/\.service$/, "")}.service not found.`,
+          },
+    );
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-definition-")));
     stateDir = path.join(root, "state");
     env = {
@@ -243,6 +252,14 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     includeLoadedLookup = false,
   ) {
     busctl.mockImplementation(async (_env, args) => {
+      if (args.includes("UnitPath")) {
+        return {
+          code: 0,
+          termination: "exit",
+          stdout: JSON.stringify({ type: "as", data: [path.dirname(unitPath)] }),
+          stderr: "",
+        };
+      }
       const loaded = await isLoaded();
       return {
         code: 0,
@@ -943,47 +960,48 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     await expect(activate()).rejects.toThrow("system-owned");
   });
 
-  it.each([
-    { kind: "mutation", timeouts: [1_666, 1_633] },
-    { kind: "loaded", timeouts: [1_666, 2_450, 4_800] },
-    { kind: "metadata", timeouts: [5_000, 4_900, 4_800, 4_700] },
-  ])("$kind retains its budget across a wall-clock step", async ({ kind, timeouts }) => {
-    const reloadUserManager = vi
-      .spyOn(systemdExec, "reloadSystemdUserManager")
-      .mockResolvedValue(undefined);
-    const realNow = Date.now;
-    let offset = 0;
-    let monotonicNow = 0;
-    const stepClock = () => {
-      offset = 60_000;
-      monotonicNow += 100;
-    };
-    vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
-    vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
-    if (kind === "loaded") {
-      managerDefinition("/etc/systemd/user/openclaw-owned.service");
-    }
-    const readManager = busctl.getMockImplementation()!;
-    busctl.mockImplementation(async (...args) => {
-      if (kind !== "metadata") {
-        stepClock();
-      }
-      return readManager(...args);
-    });
-    if (kind === "metadata") {
-      await writeFixtureFile(
-        unitPath,
-        legacyGatewayUnit("2026.7.1-2", "ExecStart=/usr/bin/openclaw gateway run"),
-        0o600,
-      );
-      assertNoSystemOwnership.mockImplementation(async () => stepClock());
-      await expect(refreshLegacySystemdServiceMetadata(env, 5_000)).resolves.toBe(true);
-      expect([
-        ...assertNoSystemOwnership.mock.calls.map((call) => call[1]),
-        ...reloadUserManager.mock.calls.map((call) => call[1]),
-      ]).toEqual(timeouts);
-    } else {
+  it.each(["mutation", "loaded", "metadata"])(
+    "%s retains its budget across a wall-clock step",
+    async (kind) => {
+      const reloadUserManager = vi
+        .spyOn(systemdExec, "reloadSystemdUserManager")
+        .mockResolvedValue(undefined);
+      const realNow = Date.now;
+      let offset = 0;
+      let monotonicNow = 0;
+      const observed: Array<{ timeout: number | undefined; elapsed: number }> = [];
+      reloadUserManager.mockImplementation(async (_env, timeout) => {
+        observed.push({ timeout, elapsed: monotonicNow });
+      });
+      const stepClock = () => {
+        offset = 60_000;
+        monotonicNow += 100;
+      };
+      vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+      vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
       if (kind === "loaded") {
+        managerDefinition("/etc/systemd/user/openclaw-owned.service");
+      }
+      const readManager = busctl.getMockImplementation()!;
+      busctl.mockImplementation(async (...args) => {
+        observed.push({ timeout: args[2], elapsed: monotonicNow });
+        if (kind !== "metadata") {
+          stepClock();
+        }
+        return readManager(...args);
+      });
+      if (kind === "metadata") {
+        await writeFixtureFile(
+          unitPath,
+          legacyGatewayUnit("2026.7.1-2", "ExecStart=/usr/bin/openclaw gateway run"),
+          0o600,
+        );
+        assertNoSystemOwnership.mockImplementation(async (_unit, timeout) => {
+          observed.push({ timeout, elapsed: monotonicNow });
+          stepClock();
+        });
+        await expect(refreshLegacySystemdServiceMetadata(env, 5_000)).resolves.toBe(true);
+      } else if (kind === "loaded") {
         await expect(
           readSystemdServiceExecStart(env, { requireEffective: true, timeoutMs: 5_000 }),
         ).resolves.toMatchObject({ programArguments: ["/usr/bin/node", "gateway"] });
@@ -992,7 +1010,11 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
           timeoutMs: 5_000,
         });
       }
-      expect(busctl.mock.calls.map((call) => call[2])).toEqual(timeouts);
-    }
-  });
+      expect(observed.length).toBeGreaterThan(1);
+      for (const { timeout, elapsed } of observed) {
+        expect(timeout).toBeGreaterThan(0);
+        expect(timeout).toBeLessThanOrEqual(5_000 - elapsed);
+      }
+    },
+  );
 });

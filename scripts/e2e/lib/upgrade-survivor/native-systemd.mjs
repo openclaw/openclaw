@@ -647,6 +647,22 @@ try {
           rpc: record.afterRpc,
           candidate,
         });
+        const shellConfig = path.join(home, "shell-config");
+        asUser("shell-config", "mkdir", ["-p", shellConfig]);
+        asUser("reinstall-after-update", "env", [
+          `XDG_CONFIG_HOME=${shellConfig}`,
+          cli,
+          "gateway",
+          "install",
+          "--force",
+          "--json",
+        ]);
+        record.reinstallRpc = probe("reinstalled");
+        record.reinstalled = unit("reinstalled-unit");
+        assertUnit(record.reinstalled);
+        assert.equal(record.reinstallRpc.rpc?.server.buildId, candidate.buildId);
+        assert(fs.existsSync(record.reinstalled.FragmentPath + ".bak"));
+        assert(!fs.existsSync(path.join(shellConfig, "systemd/user/openclaw-gateway.service")));
         const restored = chat("chat-after", "chat.history");
         assert.equal(restored.sessionId, original.sessionId);
         assert(JSON.stringify(restored.messages).includes(message));

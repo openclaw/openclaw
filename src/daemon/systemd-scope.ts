@@ -55,6 +55,7 @@ import {
   findServiceOwnershipRefusal,
   findSystemdServiceAccountMismatch,
   ServiceInspectionError,
+  ServiceStartRefusalError,
   SystemdInspectionTimeout,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
@@ -67,6 +68,7 @@ import {
   type SystemdGatewayInstallation,
   type SystemdServiceReadTarget,
 } from "./service-types.js";
+import { GatewayServiceAuthorityError } from "./service-update-authority.js";
 import { createSystemdCommandQuery } from "./systemd-command-query.js";
 import {
   execSystemctl,
@@ -81,6 +83,7 @@ import {
   readSystemdServiceCommandLocation,
   resolveInstalledSystemdServiceNameCandidates,
   resolveSystemdServiceName,
+  resolveSystemdUnitPath,
   resolveSystemdUnitPathForName,
 } from "./systemd-service-files.js";
 import { SYSTEMD_FILESYSTEM_MAPPINGS } from "./systemd-state-identity.js";
@@ -681,14 +684,53 @@ export async function resolveLegacySystemdUninstallTarget(
   return target;
 }
 
+export async function resolveSystemdManagedDefinitionTarget(
+  env: GatewayServiceEnv,
+  sourcePath?: string,
+  options?: SystemdDiscoveryOptions,
+): Promise<SystemdServiceReadTarget> {
+  const expected: SystemdServiceReadTarget = {
+    scope: "user",
+    unitName: `${resolveSystemdServiceName(env)}.service`,
+    unitPath: resolveSystemdUnitPath(env),
+  };
+  if (
+    !sourcePath ||
+    path.resolve(sourcePath) === path.resolve(expected.unitPath) ||
+    path.basename(sourcePath) !== expected.unitName
+  ) {
+    return expected;
+  }
+  const selected = await resolveSystemdInstallUnit(
+    { ...env, OPENCLAW_SYSTEMD_UNIT: expected.unitName },
+    options,
+  );
+  return selected && path.resolve(selected.unitPath) === path.resolve(sourcePath)
+    ? selected
+    : expected;
+}
+
 export async function resolveSystemdInstallUnit(
   env: GatewayServiceEnv,
+  options?: SystemdDiscoveryOptions,
 ): Promise<SystemdServiceReadTarget | undefined> {
   const legacy = isNodeSystemdEnvironment(env)
     ? undefined
     : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
   const selected = `${resolveSystemdServiceName(env)}.service`;
-  const target = await findSystemdGatewayScope(env, "user");
+  const target = await findSystemdGatewayScope(env, "user", options).catch((error: unknown) => {
+    assertServiceInspectionFallbackAllowed(error);
+    if (
+      error instanceof ServiceInspectionError ||
+      error instanceof ServiceStartRefusalError ||
+      error instanceof GatewayServiceAuthorityError
+    ) {
+      throw error;
+    }
+    throw new Error(
+      "SERVICE_DEFINITION_UNKNOWN: The installed service could not be inspected. Check service permissions and try again.",
+    );
+  });
   if (!target && legacy && selected === legacy) {
     throw new Error(
       "The selected service is missing. Try again without specifying a service name.",

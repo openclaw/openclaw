@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
 
 const native = vi.hoisted(() => ({
+  paths: [] as string[],
   taskState: 3,
   command: vi.fn<() => Promise<GatewayServiceCommandConfig>>(),
   task: vi.fn(),
@@ -17,6 +18,14 @@ const partial = vi.hoisted(() => <T>(patch: Partial<T>) => async (load: () => Pr
 vi.mock("./service.js", () => ({ resolveGatewayService: () => ({ readCommand: native.command }) }));
 // mock-isolation: Preserve exports through partial; replace native command inspection.
 vi.mock("./systemd-service-files.js", partial({ readSystemdServiceExecStart: native.command }));
+vi.mock("./systemd-command-query.js", () => ({
+  createSystemdCommandQuery: async () => ({
+    query: async () => [native.paths],
+    destination: "org.freedesktop.systemd1",
+    binding: undefined,
+    close: async () => {},
+  }),
+}));
 vi.mock("./systemd-system.js", () => ({
   assertNoSystemSystemdOwnership: async () => {},
   isSystemSystemdOwnershipError: () => false,

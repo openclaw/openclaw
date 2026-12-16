@@ -32,12 +32,16 @@ import {
   resolveManagedGatewayServiceCommand,
   type GatewayServiceCommandConfig,
   type GatewayServiceEnv,
+  type SystemdServiceReadTarget,
 } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 import { resolveGatewayService } from "./service.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import { reloadSystemdUserManager } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import {
+  assertNoSystemGatewayOwnership,
+  resolveSystemdManagedDefinitionTarget,
+} from "./systemd-scope.js";
 import {
   resolveSystemdEnvironmentFilePath,
   resolveSystemdUnitPath,
@@ -48,6 +52,20 @@ type Context = {
   command: GatewayServiceCommandConfig;
   assertCurrent: () => void;
 };
+type SelectedContext = Context & { systemdReadTarget?: SystemdServiceReadTarget };
+
+async function selectDefinitionContext(params: Context): Promise<SelectedContext> {
+  params.assertCurrent();
+  return process.platform === "linux"
+    ? {
+        ...params,
+        systemdReadTarget: await resolveSystemdManagedDefinitionTarget(
+          params.env,
+          params.command.sourcePath,
+        ),
+      }
+    : params;
+}
 const backupPath = (file: string, id: string) => `${file}.reconcile-${id}.bak`;
 const taskBytes = (xml: string) =>
   Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, "utf16le")]);
@@ -66,11 +84,15 @@ async function checkpointReceipt(params: Context, receipt: GatewayServiceDefinit
   });
 }
 
-function definitionFiles({ env, command }: Omit<Context, "assertCurrent">): string[] {
+function definitionFiles({
+  env,
+  command,
+  systemdReadTarget,
+}: Omit<SelectedContext, "assertCurrent">): string[] {
   const environment = resolveManagedGatewayServiceCommand(command)?.environment;
   if (process.platform === "linux") {
     return [
-      resolveSystemdUnitPath(env),
+      systemdReadTarget?.unitPath ?? resolveSystemdUnitPath(env),
       resolveSystemdEnvironmentFilePath({
         stateDir: resolveStateDir({ ...env, ...environment }),
         environment,
@@ -100,7 +122,7 @@ function definitionFiles({ env, command }: Omit<Context, "assertCurrent">): stri
   throw new Error("Managed service definition backup is unavailable on this platform.");
 }
 
-function assertInventory(params: Context, receipt: GatewayServiceDefinitionBackupReceipt) {
+function assertInventory(params: SelectedContext, receipt: GatewayServiceDefinitionBackupReceipt) {
   const files = definitionFiles(params);
   const observed = [...new Set(params.command.definitionPaths ?? [])].filter(
     (file) => !files.includes(file),
@@ -125,7 +147,7 @@ function assertInventory(params: Context, receipt: GatewayServiceDefinitionBacku
 }
 
 function mutationHooks(
-  params: Context,
+  params: SelectedContext,
   receipt: GatewayServiceDefinitionBackupReceipt,
 ): GatewayServiceDefinitionTransactionHooks {
   const assertCurrent = () => {
@@ -276,8 +298,8 @@ function mutationHooks(
 export async function captureGatewayServiceDefinitionBackup(
   params: Context & { inspect?: () => Promise<void> },
 ) {
-  params.assertCurrent();
-  const paths = definitionFiles(params);
+  const context = await selectDefinitionContext(params);
+  const paths = definitionFiles(context);
   const receipt: GatewayServiceDefinitionBackupReceipt = {
     id: randomUUID(),
     files: await Promise.all(
@@ -315,7 +337,7 @@ export async function captureGatewayServiceDefinitionBackup(
       afterPolicySha256: taskPolicy(originalXml),
     };
   }
-  const hooks = mutationHooks(params, receipt);
+  const hooks = mutationHooks(context, receipt);
   await params.inspect?.();
   await hooks.beforeWrite();
   const backupPaths = await Promise.all(
@@ -338,7 +360,7 @@ export async function captureGatewayServiceDefinitionBackup(
       return receipt;
     },
     compensate: async (): Promise<boolean> => {
-      const prepared = await prepareGatewayServiceDefinitionRestore({ ...params, receipt });
+      const prepared = await prepareGatewayServiceDefinitionRestore({ ...context, receipt });
       const changed =
         prepared.receipt.files.some((file) => !isDeepStrictEqual(file.before, file.after)) ||
         (prepared.task !== null &&
@@ -347,14 +369,14 @@ export async function captureGatewayServiceDefinitionBackup(
       if (!changed) {
         return false;
       }
-      await restorePreparedGatewayServiceDefinitionBackup(params, prepared);
+      await restorePreparedGatewayServiceDefinitionBackup(context, prepared);
       return true;
     },
   };
 }
 
 async function prepareGatewayServiceDefinitionRestore(
-  params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
+  params: SelectedContext & { receipt: GatewayServiceDefinitionBackupReceipt },
 ) {
   const receipt = GatewayServiceDefinitionBackupReceiptSchema.parse(params.receipt);
   assertInventory(params, receipt);
@@ -390,20 +412,22 @@ async function prepareGatewayServiceDefinitionRestore(
 export async function verifyGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
-  await prepareGatewayServiceDefinitionRestore(params);
+  const context = await selectDefinitionContext(params);
+  await prepareGatewayServiceDefinitionRestore({ ...context, receipt: params.receipt });
 }
 
 export async function restoreGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
+  const context = await selectDefinitionContext(params);
   await restorePreparedGatewayServiceDefinitionBackup(
-    params,
-    await prepareGatewayServiceDefinitionRestore(params),
+    context,
+    await prepareGatewayServiceDefinitionRestore({ ...context, receipt: params.receipt }),
   );
 }
 
 async function restorePreparedGatewayServiceDefinitionBackup(
-  params: Context,
+  params: SelectedContext,
   {
     receipt,
     hooks,
@@ -496,7 +520,7 @@ async function restorePreparedGatewayServiceDefinitionBackup(
       params.env,
       resolveManagedGatewayServiceCommand(params.command)?.environment ?? params.env,
       restoreFiles,
-      { definitionTransaction: hooks },
+      { definitionTransaction: hooks, systemdReadTarget: params.systemdReadTarget },
     );
   } else {
     await restoreFiles();

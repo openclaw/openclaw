@@ -259,6 +259,9 @@ it.each([
         ? "custom.service"
         : canonical;
   files = [`${dir}/${unitName}`];
+  vi.spyOn(fs, "readFile").mockResolvedValue(
+    "[Service]\nExecStart=/usr/bin/openclaw gateway\nEnvironment=OPENCLAW_SERVICE_KIND=gateway\n",
+  );
   if (scenario === "canonical-before-local-legacy") {
     files.push(userPath("openclaw-work"));
   } else if (scenario.endsWith("before-stale-canonical")) {

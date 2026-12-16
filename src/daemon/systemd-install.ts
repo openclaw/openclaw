@@ -688,7 +688,10 @@ export async function uninstallSystemdService({
   const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
   const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
   const selectedLegacy =
-    implicitGateway && installed && selectedName !== `${resolveSystemdServiceName(env)}.service`;
+    implicitGateway &&
+    installed &&
+    selectedName !== `${resolveSystemdServiceName(env)}.service` &&
+    installed.unitPath !== resolveSystemdUnitPath({ ...env, OPENCLAW_SYSTEMD_UNIT: selectedName });
   const profileUnit = selectedLegacy
     ? selectedName
     : implicitGateway && !fragmentPath && (!installed || defaultProfile)

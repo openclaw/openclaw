@@ -123,7 +123,7 @@ function mockUninstalledManager() {
           code: 1,
           termination: "exit",
           stdout: "",
-          stderr: `Call failed: Unit ${env.OPENCLAW_SYSTEMD_UNIT ?? "openclaw-gateway-work"}.service not found.`,
+          stderr: `Call failed: Unit ${serviceFiles.resolveSystemdServiceName(env)}.service not found.`,
         },
   );
 }
@@ -1887,7 +1887,6 @@ describe("systemd service install and uninstall", () => {
     ["custom", false],
     ["shared", false],
     ["profile", true],
-    ["profile-local", false],
     ["profile-xdg", false],
     ["profile-xdg-undiscovered", false],
     ["profile-xdg-foreign", false],
@@ -1931,7 +1930,7 @@ describe("systemd service install and uninstall", () => {
       const defaultProfile = kind.startsWith("default-");
       const defaultRemoval =
         kind === "default-xdg" || kind === "default-stale-xdg" || kind === "default-old-properties";
-      const externalConfig = kind.startsWith("profile-xdg") || kind === "default-xdg";
+      const externalConfig = namedProfile || kind === "default-xdg";
       const activeFile = kind === "active-file" || kind === "default-active-file";
       const name = namedProfile
         ? "openclaw-work.service"
@@ -1941,7 +1940,7 @@ describe("systemd service install and uninstall", () => {
       if (namedProfile) {
         env.OPENCLAW_PROFILE = "work";
       }
-      if ((namedProfile && kind !== "profile-local") || defaultProfile) {
+      if (namedProfile || defaultProfile) {
         env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
       }
       if (kind === "default-xdg") {
@@ -2057,14 +2056,9 @@ describe("systemd service install and uninstall", () => {
           ? foreign
           : owned;
       const removed =
-        [
-          "owned",
-          "historical",
-          "custom",
-          "profile-xdg",
-          "profile-xdg-undiscovered",
-          "profile-local",
-        ].includes(kind) || defaultRemoval;
+        ["owned", "historical", "custom", "profile-xdg", "profile-xdg-undiscovered"].includes(
+          kind,
+        ) || defaultRemoval;
       const definition =
         `[Service]\nExecStart=${kind === "default-argv-zero" ? "@/usr/bin/true " : ""}${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "default-bind-paths"

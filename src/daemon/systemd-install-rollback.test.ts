@@ -5,6 +5,7 @@ import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { captureGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -173,9 +174,13 @@ it.each(["legacy", "canonical"])(
     expect(await fs.readFile(`${legacy}.bak`)).toEqual(before);
     const staged = await fs.readFile(legacy);
     const stagedEnvironment = await fs.readFile(environment);
-    await expect(installSystemdService({ ...input, description: "replacement" })).rejects.toThrow(
-      "start refused",
-    );
+    await expect(
+      installSystemdService({
+        ...input,
+        description: "replacement",
+        environment: { ...input.environment, SERVICE_VALUE: "replacement" },
+      }),
+    ).rejects.toThrow("start refused");
     expect(await fs.readFile(legacy)).toEqual(staged);
     expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
     expect(await fs.readFile(`${legacy}.bak`)).toEqual(before);
@@ -184,6 +189,30 @@ it.each(["legacy", "canonical"])(
     ).rejects.toMatchObject({
       code: "ENOENT",
     });
+    if (kind === "canonical") {
+      const capture = await captureGatewayServiceDefinitionBackup({
+        env,
+        command: {
+          programArguments,
+          environment: profile,
+          sourcePath: legacy,
+          definitionPaths: [legacy],
+        },
+        assertCurrent: () => {},
+      });
+      expect(capture.receipt.files.map((file) => file.sourcePath)).toEqual([legacy, environment]);
+      await stageSystemdService({
+        ...input,
+        description: "transactional replacement",
+        environment: { ...input.environment, SERVICE_VALUE: "transaction" },
+        definitionTransaction: capture.hooks,
+      });
+      expect(await fs.readFile(legacy)).not.toEqual(staged);
+      expect(await fs.readFile(environment)).not.toEqual(stagedEnvironment);
+      await expect(capture.compensate()).resolves.toBe(true);
+      expect(await fs.readFile(legacy)).toEqual(staged);
+      expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
+    }
   },
 );
 

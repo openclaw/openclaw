@@ -11,11 +11,15 @@ import {
 } from "./constants.js";
 import { normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
-import { withServiceInspectionBudget } from "./service-inspection-budget.js";
+import {
+  getServiceInspectionClock,
+  withServiceInspectionBudget,
+} from "./service-inspection-budget.js";
 import {
   ServiceDefinitionInspectionError,
   ServiceStartRefusalError,
   ServiceOwnershipRefusalError,
+  SystemdInspectionTimeout,
   findServiceOwnershipRefusal,
 } from "./service-inspection-error.js";
 import { resolveSystemdServiceStartRefusal } from "./service-runtime.js";
@@ -428,7 +432,7 @@ export async function readSystemdServiceExecStart(
   env: GatewayServiceEnv,
   options?: SystemdCommandOptions,
 ): Promise<GatewayServiceCommandConfig | null> {
-  const command = await readSystemdServiceCommand(env, options);
+  const command = await withServiceInspectionBudget(() => readSystemdServiceCommand(env, options));
   if (command === "not-loaded") {
     throw new Error("Full service inspection cannot use a location-only observation.");
   }
@@ -450,11 +454,13 @@ export async function readSystemdServiceExecStartAsRoot(
   ) {
     throw new ServiceOwnershipRefusalError("systemd-account-refused");
   }
-  const command = await readSystemdServiceCommand(
-    env,
-    { systemdReadTarget: target, requireEffective: true, requireLoaded: true, loadForInspection },
-    false,
-    expectedServiceAccount,
+  const command = await withServiceInspectionBudget(() =>
+    readSystemdServiceCommand(
+      env,
+      { systemdReadTarget: target, requireEffective: true, requireLoaded: true, loadForInspection },
+      false,
+      expectedServiceAccount,
+    ),
   );
   if (command === "not-loaded") {
     throw new Error("Full service inspection cannot use a location-only observation.");
@@ -531,6 +537,22 @@ async function readSystemdServiceCommand(
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
   try {
+    const timeoutMs = options?.timeoutMs;
+    if (timeoutMs && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      const now = getServiceInspectionClock();
+      const deadline = now() + timeoutMs;
+      const checkDeadline = options?.checkDeadline;
+      options = {
+        ...options,
+        checkDeadline: () => {
+          const remaining = deadline - now();
+          if (remaining <= 0) {
+            throw new SystemdInspectionTimeout("service command");
+          }
+          return Math.min(remaining, checkDeadline?.() ?? remaining);
+        },
+      };
+    }
     let target = options?.systemdReadTarget;
     if (!target) {
       const scope = await import("./systemd-scope.js");

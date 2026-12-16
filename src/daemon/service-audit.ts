@@ -504,6 +504,12 @@ export async function auditGatewayServiceConfig(params: {
   }
 
   if (platform === "linux") {
+    const { resolveSystemdManagedDefinitionTarget } = await import("./systemd-scope.js");
+    const target = await resolveSystemdManagedDefinitionTarget(
+      params.env,
+      params.command?.sourcePath,
+      { timeoutMs: params.timeoutMs },
+    );
     definitionDriftError = await auditSystemdUnit(
       params.env,
       issues,
@@ -511,8 +517,9 @@ export async function auditGatewayServiceConfig(params: {
       params.command,
       definitionDrift,
       Boolean(params.expectedCommand),
+      target.unitPath,
     );
-    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
+    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command, target.unitPath);
   }
 
   try {
