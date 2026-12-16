@@ -2266,8 +2266,7 @@ openclaw-chat-ci-details {
   grid-column: 1 / -1;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  column-gap: 8px;
-  row-gap: 2px;
+  gap: 2px 8px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
