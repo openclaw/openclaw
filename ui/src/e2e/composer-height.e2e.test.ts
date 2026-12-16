@@ -149,9 +149,9 @@ suite.define(() => {
                 (el.scrollTop + el.clientHeight),
             };
           });
-        const artifacts = createControlUiE2eArtifactDir(
-          `composer-height-mobile-${width}-${height}`,
-        );
+        const artifacts = captureUiProof
+          ? createControlUiE2eArtifactDir(`composer-height-mobile-${width}-${height}`)
+          : undefined;
         await editor.evaluate((el) => {
           const input = el.closest(".agent-chat__input")!;
           const frames: { height: number; bottom: number }[] = [];
@@ -174,7 +174,7 @@ suite.define(() => {
           await expect
             .poll(async () => (await measure()).height)
             .toBe(Math.min(m.lines, 3) * m.line + m.inset);
-          if (m.lines === 3) {
+          if (artifacts && m.lines === 3) {
             await page.screenshot({ path: `${artifacts}/three-lines.png` });
           }
         }
@@ -191,7 +191,9 @@ suite.define(() => {
         ).toEqual([]);
         expect(new Set(frames.map((frame) => Math.round(frame.bottom))).size).toBe(1);
         const capped = await measure();
-        await page.screenshot({ path: `${artifacts}/scrolling.png` });
+        if (artifacts) {
+          await page.screenshot({ path: `${artifacts}/scrolling.png` });
+        }
         expect(capped.overflow).toBeGreaterThan(0);
         expect(capped.lastLineHidden).toBeLessThanOrEqual(capped.halfLeading);
         const thread = await page.locator(".chat-thread").boundingBox();
