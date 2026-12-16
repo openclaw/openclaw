@@ -26,6 +26,7 @@ import {
   runNativeTurn,
   sendNativeResponse,
 } from "./thread-native.test-support.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 
 vi.unmock("node:child_process");
 afterEach(() => {
@@ -50,7 +51,8 @@ function countPolicyHandoffs(input: unknown): number {
 
 type NativeTriggers = "cron" | "user";
 
-async function createPolicyResendHarness(context: TestContext) {
+const fileInstructions = "Synthetic policy resend file instructions.";
+async function createPolicyResendHarness(context: TestContext, authored = false) {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     context.onTestFinished(async () => {
       await closeOpenClawStateDatabaseAsync();
@@ -84,12 +86,20 @@ async function createPolicyResendHarness(context: TestContext) {
       });
     });
   });
+  const instructionFile = path.join(native.cwd, "model-instructions.md");
+  if (authored) await fs.writeFile(instructionFile, fileInstructions);
+  const provider = "policy-resend-proof";
   await fs.writeFile(
     path.join(native.codexHome, "config.toml"),
     nativeProviderConfig(
-      "policy-resend-proof",
+      provider,
       port,
-      ['sandbox_mode="read-only"', "allow_login_shell=false", "thread_unload_delay_secs=0"],
+      [
+        'sandbox_mode="read-only"',
+        "allow_login_shell=false",
+        "thread_unload_delay_secs=0",
+        ...(authored ? [`model_instructions_file=${JSON.stringify(instructionFile)}`] : []),
+      ],
       ["shell_snapshot=false"],
     ),
   );
@@ -105,8 +115,12 @@ async function createPolicyResendHarness(context: TestContext) {
   const bindingStore = createCodexAppServerBindingStore(
     createCodexTestBindingStateStore(storedBindings),
   );
+  const threadIds: string[] = [];
   let run = 0;
-  async function runCold(trigger: NativeTriggers, options: { compactFirst?: boolean } = {}) {
+  async function runCold(
+    trigger: NativeTriggers,
+    options: { compactFirst?: boolean; profileId?: "openclaw/base" | "openclaw/gpt-5" } = {},
+  ) {
     run += 1;
     const client = await createIsolatedCodexAppServerClient({
       startOptions: appServer.start,
@@ -116,17 +130,33 @@ async function createPolicyResendHarness(context: TestContext) {
       timeoutMs: 10_000,
     });
     try {
+      const attempt = options.profileId
+        ? {
+            ...params,
+            trigger,
+            provider,
+            config: { agents: { entries: { main: { modelProfile: options.profileId } } } },
+          }
+        : { ...params, trigger };
+      const preparedRuntimePrompt = options.profileId
+        ? prepareCodexThreadPrompt(attempt, { provider, modelId: attempt.modelId })
+        : undefined;
+      if (options.profileId) {
+        expect(preparedRuntimePrompt?.modelProfile?.resolved.profileId).toBe(options.profileId);
+      }
       const thread = await startOrResumeThread({
         bindingStore,
         cwd: native.cwd,
         dynamicTools: [],
         appServer,
         userMcpServersEnabled: false,
-        params: { ...params, trigger },
+        params: attempt,
+        preparedRuntimePrompt,
         client,
         signal: AbortSignal.timeout(20_000),
       });
       expect(thread.lifecycle?.action).toBe(run === 1 ? "started" : "resumed");
+      threadIds.push(thread.threadId);
       if (options.compactFirst) {
         await compactNatively(client, thread.threadId);
       }
@@ -138,7 +168,7 @@ async function createPolicyResendHarness(context: TestContext) {
       await client.closeAndWait();
     }
   }
-  return { captures, runCold, storedBindings };
+  return { captures, runCold, storedBindings, threadIds };
 }
 
 async function compactNatively(client: CodexAppServerClient, threadId: string) {
@@ -209,6 +239,58 @@ it(
     console.info(
       `[policy-resend] compaction requests=${captures.length - beforeCompaction - 2} policy visible after compaction`,
     );
+  },
+);
+
+it.for([false, true])(
+  "preserves native cache inputs across profile changes with authored instructions=%s",
+  { timeout: 60_000 },
+  async (authored, context) => {
+    const { captures, runCold, threadIds } = await createPolicyResendHarness(context, authored);
+    const gpt = "openclaw/gpt-5";
+    const base = "openclaw/base";
+    const profiles = [gpt, gpt, base, base, gpt] as const;
+    const baseItems: string[] = [];
+    const handoffs: number[] = [];
+    const tools: string[] = [];
+    for (const [i, profileId] of profiles.entries()) {
+      // Keep the trigger and model fixed. With a native file the policy is stored in
+      // history, so inspect its latest replacement rather than earlier persona text.
+      const input = await runCold("cron", { profileId, compactFirst: !authored && i === 3 });
+      const developer = developerTexts(input);
+      const active = developer.filter((text) => text.includes("## Codex Runtime")).at(-1);
+      expect(active).toBeDefined();
+      expect(active!.includes("<persona_latch>")).toBe(profileId === gpt);
+      handoffs.push(countPolicyHandoffs(input));
+      const body = captures.at(-1)!;
+      expect(body.model).toBe("gpt-5.6-luna");
+      expect(Array.isArray(body.tools)).toBe(true);
+      tools.push(JSON.stringify(body.tools));
+      const marker = authored ? fileInstructions : "## Codex Runtime";
+      const items = Array.isArray(input)
+        ? input.filter(
+            (item) =>
+              isJsonObject(item) &&
+              item.role === "developer" &&
+              JSON.stringify(item.content ?? []).includes(marker),
+          )
+        : [];
+      expect(items).toHaveLength(1);
+      baseItems.push(JSON.stringify(items[0]));
+    }
+    expect(new Set(threadIds).size).toBe(1);
+    expect(threadIds[0]).toBeTruthy();
+    expect(captures).toHaveLength(authored ? 5 : 6);
+    expect(captures.map((body) => body.prompt_cache_key)).toEqual(captures.map(() => threadIds[0]));
+    expect(handoffs).toEqual(authored ? [0, 0, 1, 1, 2] : [0, 0, 0, 0, 0]);
+    expect(new Set(tools).size).toBe(1);
+    expect(baseItems[0]).toBe(baseItems[1]);
+    expect(baseItems[2]).toBe(baseItems[3]);
+    expect(baseItems[0]).toBe(baseItems[4]);
+    expect(baseItems[0] === baseItems[2]).toBe(authored);
+    if (!authored) {
+      expect(JSON.stringify(captures[3]!.input)).not.toContain("<persona_latch>");
+    }
   },
 );
 
