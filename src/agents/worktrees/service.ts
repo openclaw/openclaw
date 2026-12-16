@@ -875,6 +875,7 @@ export class ManagedWorktreeService {
       params.signal?.throwIfAborted();
       params.commitGuard?.();
     };
+    const phase = this.artifactSweeps++ % 3;
     const collectTemplates = async () => {
       try {
         await collectRetiredWorktreeTemplates(
@@ -885,6 +886,7 @@ export class ManagedWorktreeService {
             admitRemoval: params.admitOrphanRemoval,
             beforeRemoval: params.beforeOrphanRemoval,
             cursor: this.retiredTemplateCursor,
+            presentFirst: phase === 2,
           },
           (error, id) => progress.error("templates", error, id),
         );
@@ -894,8 +896,7 @@ export class ManagedWorktreeService {
         log.warn(`retired worktree template cleanup deferred: ${String(error)}`);
       }
     };
-    const templatesFirst = this.artifactSweeps++ % 2 === 0;
-    if (templatesFirst) {
+    if (phase !== 1) {
       await collectTemplates();
     }
     const result = await collectRetiredWorktreeArtifacts({
@@ -913,7 +914,7 @@ export class ManagedWorktreeService {
       automatic: params.automatic,
     });
     Object.assign(progress.result, result);
-    if (!templatesFirst) {
+    if (phase === 1) {
       await collectTemplates();
     }
   }

@@ -226,11 +226,13 @@ export async function collectRetiredWorktreeTemplates(
     admitRemoval,
     beforeRemoval,
     cursor = {},
+    presentFirst,
     ...options
   }: WorktreeFilesystemOptions & {
     admitRemoval?: (alreadyRemoved: boolean) => boolean | Promise<boolean>;
     beforeRemoval?: (alreadyRemoved: boolean) => Promise<void>;
     cursor?: RetiredWorktreeTemplateCursor;
+    presentFirst?: boolean;
   },
   onError?: (error: unknown, id: string) => void,
 ): Promise<void> {
@@ -243,10 +245,12 @@ export async function collectRetiredWorktreeTemplates(
   const records = (
     await listTemplatesAsync(env, options.commitGuard, options.workerAuthority)
   ).filter(isRetiredTemplate);
-  for (const [kind, alreadyRemoved] of [
+  const passes = [
     ["missing", true],
     ["present", false],
-  ] as const) {
+  ] as const;
+  const attempted = new Set<string>();
+  for (const [kind, alreadyRemoved] of presentFirst ? passes.toReversed() : passes) {
     const after = cursor[kind];
     const start = after
       ? Math.max(
@@ -255,6 +259,16 @@ export async function collectRetiredWorktreeTemplates(
         )
       : 0;
     for (const record of [...records.slice(start), ...records.slice(0, start)]) {
+      if (attempted.has(record.id)) {
+        continue;
+      }
+      const inspected = () => {
+        cursor[kind] = {
+          lastUsedAt: record.lastUsedAt,
+          createdAt: record.createdAt,
+          id: record.id,
+        };
+      };
       try {
         options.signal?.throwIfAborted();
         options.commitGuard();
@@ -262,6 +276,7 @@ export async function collectRetiredWorktreeTemplates(
           return;
         }
         if ((await worktreePathExists(record.path).catch(() => true)) === alreadyRemoved) {
+          inspected();
           continue;
         }
         if (!alreadyRemoved) {
@@ -273,17 +288,15 @@ export async function collectRetiredWorktreeTemplates(
               options.workerAuthority,
             )
           ) {
+            inspected();
             continue;
           }
           if (admitRemoval && !(await admitRemoval(false))) {
             break;
           }
         }
-        cursor[kind] = {
-          lastUsedAt: record.lastUsedAt,
-          createdAt: record.createdAt,
-          id: record.id,
-        };
+        inspected();
+        attempted.add(record.id);
         await beforeRemoval?.(alreadyRemoved);
         await collectTemplate(env, record, options, isRetiredTemplate);
       } catch (error) {

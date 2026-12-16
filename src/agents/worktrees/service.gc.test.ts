@@ -45,7 +45,11 @@ import {
   removeForExpiry,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
-import { prepareWorktreeTemplate, retainWorktreeTemplate } from "./template-cache.js";
+import {
+  collectRetiredWorktreeTemplates,
+  prepareWorktreeTemplate,
+  retainWorktreeTemplate,
+} from "./template-cache.js";
 import * as templateRegistry from "./template-registry-async.js";
 import { listTemplatesAsync, reserveTemplateAsync } from "./template-registry-async.js";
 
@@ -634,6 +638,68 @@ describe("ManagedWorktreeService garbage collection", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it("passes skipped records and attempts each retired template once per sweep", async () => {
+    let clock = Date.now();
+    const generations = [];
+    for (let index = 0; index < 4; index++) {
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey: `commit-${index}`,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: `commit-${index}`,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+      });
+      await template!.release();
+      generations.push(template!);
+    }
+    const [first, , missing] = generations;
+    await fs.rm(missing!.path, { recursive: true, force: true });
+    const cursor = {};
+    const sweep = (checks: number, presentFirst = false) => {
+      const physical = presentFirst;
+      let remaining = checks;
+      const failures: string[] = [];
+      return collectRetiredWorktreeTemplates(
+        env,
+        {
+          commitGuard: () => {},
+          cursor,
+          presentFirst,
+          admitRemoval: (alreadyRemoved) => (alreadyRemoved ? remaining-- > 0 : physical),
+        },
+        (_error, id) => failures.push(id),
+      ).then(() => failures);
+    };
+
+    await sweep(3);
+    expect((await listTemplatesAsync(env)).map(({ id }) => id)).toContain(missing!.id);
+    await sweep(2);
+    expect((await listTemplatesAsync(env)).map(({ id }) => id)).not.toContain(missing!.id);
+
+    const deleteRow = templateRegistry.deleteTemplateAsync;
+    vi.spyOn(templateRegistry, "deleteTemplateAsync").mockImplementation(async (...args) => {
+      if (args[1] === first!.id) {
+        throw new Error("synthetic registry failure");
+      }
+      return await deleteRow(...args);
+    });
+    try {
+      expect(await sweep(10, true)).toEqual([first!.id]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect((await listTemplatesAsync(env)).map(({ id }) => id).toSorted()).toEqual(
+      [first!.id, generations[3]!.id].toSorted(),
+    );
   });
 
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
