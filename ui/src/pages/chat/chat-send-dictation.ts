@@ -14,7 +14,7 @@ import {
 } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { requestChatSend } from "./chat-send-request.ts";
-import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
+import { notifyChatDeliveryFailure, surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import {
   loadCapturedChatComposerState,
   persistChatComposerState,
@@ -67,8 +67,13 @@ export async function sendDictationAudio(
   } finally {
     if (failure && ownsDraft()) {
       setChatError(host, failure);
-    } else if (failure && connectionIsCurrent()) {
-      surfaceChatDeliveryFailure(host, params.sessionKey, params.agentId, failure);
+    }
+    if (
+      failure &&
+      connectionIsCurrent() &&
+      (!ownsDraft() || host.chatMetadataIsPresented?.() === false)
+    ) {
+      notifyChatDeliveryFailure(host, params.sessionKey, params.agentId, failure);
     }
   }
 }

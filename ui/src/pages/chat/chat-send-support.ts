@@ -325,6 +325,15 @@ export function surfaceChatDeliveryFailure(
     host.chatError = options.inline ? null : message;
     return;
   }
+  notifyChatDeliveryFailure(host, sessionKey, agentId, message);
+}
+
+export function notifyChatDeliveryFailure(
+  host: { sessionsResult?: SessionsListResult | null },
+  sessionKey: string,
+  agentId: string | undefined,
+  message: string,
+): void {
   const scopedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
   const row = host.sessionsResult?.sessions.find(
     (session) =>

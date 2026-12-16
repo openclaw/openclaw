@@ -62,7 +62,6 @@ export type ChatPageHost = ChatHost &
     handleOpenSidebar: (content: SidebarSelection | null) => SidebarOpenResult;
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
-    chatMetadataIsPresented?: () => boolean;
     chatSessionCommandCatalog?: { scope: string; commands: readonly SlashCommandDef[] };
     accessPreferences?: DraftPreferenceState;
     rememberAccessProgram?: (

@@ -1154,3 +1154,25 @@ it.each(["accepted", "replaced", "rejected"])(
     }
   },
 );
+
+it("names the retained but hidden pane when the Gateway rejects its recording", async () => {
+  const reply = createDeferred<unknown>();
+  const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const host = makeChatHost({
+    sessionKey: "agent:main:voice",
+    chatMessage: "Voice draft",
+    requestHandlers: { "chat.send": () => reply.promise },
+  });
+  const sending = handleSendChat(host, undefined, { dictationAudio: "recording" });
+  await vi.waitFor(() => expect(findChatSendPayload(host)).toBeDefined());
+  Object.assign(host, { chatMetadataIsPresented: () => false });
+  reply.reject(new GatewayRequestError({ code: "INVALID_REQUEST", message: "Recording rejected" }));
+  expect(await sending).toBe(false);
+  expect(host.chatMessage).toBe("Voice draft");
+  expect(showToast).toHaveBeenCalledWith(
+    expect.objectContaining({
+      severity: "error",
+      message: expect.stringMatching(/voice.*Recording rejected/i),
+    }),
+  );
+});
