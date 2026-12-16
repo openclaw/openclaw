@@ -613,6 +613,8 @@
 
 .agent-chat__dictation-delivery {
   display: inline-flex;
+  justify-content: flex-end;
+  min-inline-size: 8.5em;
   align-items: center;
   gap: 4px;
   color: var(--muted);
