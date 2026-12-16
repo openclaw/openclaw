@@ -93,10 +93,10 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function request(method = "GET") {
+async function request(method = "GET", etag?: string | null) {
   const response = await fetch(`http://127.0.0.1:${port}/__openclaw__/plugin-icon/calendar`, {
     method,
-    headers: { Authorization: "Bearer test-token" },
+    headers: { Authorization: "Bearer test-token", ...(etag ? { "If-None-Match": etag } : {}) },
   });
   await response.arrayBuffer();
   return response;
@@ -113,6 +113,69 @@ function expectPublicMetadataRequest() {
 }
 
 describe("ClawHub branding through the public icon route", () => {
+  const releaseIcon = (installRecordHash: string, iconUrl?: string) => ({
+    kind: "clawhub-release",
+    installRecordHash,
+    iconUrl,
+    file: localSource,
+  });
+
+  it("prefers the exact release icon and revalidates the stable route after an update", async () => {
+    const url = "https://cdn.example.test/calendar.svg";
+    const svg = (version: number) => ({
+      buffer: Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg"><title>v${version}</title></svg>`,
+      ),
+      contentType: "image/svg+xml",
+    });
+    mocks.resolveIconSource.mockResolvedValue([releaseIcon("first-install", url)]);
+    mocks.readRemoteMediaBuffer.mockResolvedValueOnce(svg(1)).mockResolvedValueOnce(svg(2));
+
+    const first = await request();
+    expect(first.status).toBe(200);
+    expect(first.headers.get("content-type")).toBe("image/svg+xml");
+    expect(first.headers.get("cache-control")).toBe("private, no-cache");
+    const etag = first.headers.get("etag");
+    expect((await request("HEAD", etag)).status).toBe(304);
+    expect(mocks.readRemoteMediaBuffer).toHaveBeenCalledOnce();
+    expect(mocks.readRemoteMediaBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ url, requireHttps: true }),
+    );
+
+    mocks.resolveIconSource.mockResolvedValue([releaseIcon("second-install", url)]);
+    const updated = await request("GET", etag);
+    expect(updated.status).toBe(200);
+    expect(updated.headers.get("etag")).not.toBe(etag);
+    expect(mocks.readRemoteMediaBuffer).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchMetadata).not.toHaveBeenCalled();
+  });
+
+  it.each(["offline", "invalid payload", "no release URL"])(
+    "uses only the installed file when the exact release image is unavailable: %s",
+    async (reason) => {
+      const url = reason === "no release URL" ? undefined : packageUrl;
+      mocks.resolveIconSource.mockResolvedValue([releaseIcon("first-install", url)]);
+      if (reason === "offline") {
+        mocks.readRemoteMediaBuffer.mockRejectedValue(new Error("offline"));
+      } else {
+        mocks.readRemoteMediaBuffer.mockResolvedValue({
+          ...imageResult,
+          buffer: Buffer.from("invalid"),
+        });
+      }
+      const first = await request();
+      expect(first.status).toBe(200);
+      expect(first.headers.get("content-type")).toBe("image/png");
+      expect(first.headers.get("cache-control")).toBe("private, no-cache");
+
+      writeFileSync(localIconPath, "no valid local fallback in this release");
+      mocks.resolveIconSource.mockResolvedValue([releaseIcon("second-install", url)]);
+      expect((await request("GET", first.headers.get("etag"))).status).toBe(404);
+      expect(mocks.readRemoteMediaBuffer).toHaveBeenCalledTimes(url ? 2 : 0);
+      expect(mocks.fetchMetadata).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects a different returned package identity before fetching an image", async () => {
     mocks.fetchMetadata.mockImplementation(async () =>
       Response.json({ package: { name: "@other/calendar", icon: packageUrl } }),

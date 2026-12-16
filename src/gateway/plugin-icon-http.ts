@@ -153,14 +153,14 @@ async function normalizeIconPayload(params: {
 }
 
 async function loadPackageIcon(params: {
-  iconPath: string;
+  path: string;
   rootPath: string;
   rejectHardlinks: boolean;
   activity?: boolean;
 }): Promise<HttpImageRepresentation | null> {
   const maxBytes = params.activity ? PLUGIN_ACTIVITY_ICON_MAX_BYTES : PLUGIN_ICON_MAX_BYTES;
   const opened = await openRootFile({
-    absolutePath: params.iconPath,
+    absolutePath: params.path,
     rootPath: params.rootPath,
     boundaryLabel: "plugin package directory",
     maxBytes,
@@ -278,12 +278,15 @@ async function loadPluginIcon(
   sources: Awaited<ReturnType<typeof resolveManagedPluginIconSources>>,
 ): Promise<HttpImageRepresentation | null> {
   for (const source of sources) {
-    if (source.kind === "file") {
-      const icon = await loadPackageIcon({
-        iconPath: source.path,
-        rootPath: source.rootPath,
-        rejectHardlinks: source.rejectHardlinks,
-      });
+    if (source.kind !== "clawhub") {
+      if (source.kind === "clawhub-release" && source.iconUrl) {
+        const icon = await loadCatalogIcon({ iconUrl: source.iconUrl, requireHttps: true });
+        if (icon) {
+          return icon;
+        }
+      }
+      const file = source.kind === "file" ? source : source.file;
+      const icon = file && (await loadPackageIcon(file));
       if (icon) {
         return icon;
       }
@@ -427,9 +430,7 @@ export async function handlePluginIconHttpRequest(
       ? loadPluginIcon(pluginIcon)
       : pluginIcon
         ? loadPackageIcon({
-            iconPath: pluginIcon.path,
-            rootPath: pluginIcon.rootPath,
-            rejectHardlinks: pluginIcon.rejectHardlinks,
+            ...pluginIcon,
             activity: activityRequest.matched,
           })
         : faviconHostname
@@ -456,6 +457,10 @@ export async function handlePluginIconHttpRequest(
     req,
     res,
     image: icon,
+    cacheControl:
+      Array.isArray(pluginIcon) && pluginIcon.some((source) => source.kind === "clawhub-release")
+        ? "private, no-cache"
+        : undefined,
     filename: faviconHostname
       ? "link-favicon"
       : activityRequest.matched

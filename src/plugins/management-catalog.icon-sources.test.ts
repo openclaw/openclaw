@@ -1,0 +1,100 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
+import { clearManagedPluginCatalogCache, resolvePluginIconSources } from "./management-catalog.js";
+import * as catalog from "./official-external-plugin-catalog.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
+
+const pluginId = "maps";
+const packageName = "@example/maps";
+const version = "1.0.0";
+const baseUrl = "https://registry.example.test";
+const iconUrl = "https://registry.example.test/exact.png";
+const release = { packageName, version, iconUrl };
+const receipt: PluginInstallRecord = {
+  source: "clawhub",
+  clawhubUrl: baseUrl,
+  clawhubPackage: packageName,
+  clawhubFamily: "bundle-plugin",
+  version,
+  clawhubReleasePresentation: release,
+};
+const file = {
+  kind: "file",
+  rootPath: "/tmp/maps",
+  path: "/tmp/maps/icon.png",
+  rejectHardlinks: true,
+};
+
+function sources(
+  installRecord: PluginInstallRecord = receipt,
+  options: { format?: "openclaw" | "bundle"; file?: boolean; version?: string } = {},
+) {
+  const format = options.format ?? "bundle";
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: pluginId,
+        origin: "global",
+        format,
+        packageName,
+        version: options.version ?? version,
+        rootDir: file.rootPath,
+        iconPath: options.file === false ? undefined : file.path,
+      },
+    ],
+  });
+  const index = {
+    ...metadata.index,
+    installRecords: { [pluginId]: installRecord },
+    plugins: metadata.index.plugins.map((record) =>
+      recordInstalledPluginIndexInstallOwner({ ...record, format }, pluginId),
+    ),
+  };
+  return resolvePluginIconSources({ metadata: { ...metadata, index }, pluginId, env: {} });
+}
+
+beforeEach(() => {
+  clearManagedPluginCatalogCache();
+  vi.spyOn(catalog, "loadConfiguredHostedOfficialExternalPluginCatalogEntries").mockResolvedValue({
+    source: "bundled-fallback",
+    entries: [],
+    error: "offline",
+  });
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+it("uses the owned exact release URL with the installed file as fallback without consulting the hosted catalog", async () => {
+  const [first] = await sources();
+  expect(first).toMatchObject({ kind: "clawhub-release", iconUrl, file });
+  expect(await sources(receipt, { file: false })).toEqual([
+    { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl, file: undefined },
+  ]);
+  const [next] = await sources(
+    { ...receipt, version: "2.0.0", clawhubReleasePresentation: { ...release, version: "2.0.0" } },
+    { version: "2.0.0" },
+  );
+  expect(next).toMatchObject({ kind: "clawhub-release", iconUrl, file });
+  expect(next).not.toEqual(first);
+  expect(catalog.loadConfiguredHostedOfficialExternalPluginCatalogEntries).not.toHaveBeenCalled();
+});
+
+it.each([undefined, { ...release, version: "2.0.0" }, { ...release, packageName: "@other/maps" }])(
+  "uses only local files for a missing or mismatched release presentation (%j)",
+  async (clawhubReleasePresentation) => {
+    const installRecord = { ...receipt, clawhubReleasePresentation };
+    expect(await sources(installRecord)).toEqual([
+      { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl: undefined, file },
+    ]);
+    expect(await sources(installRecord, { file: false })).toEqual([]);
+    expect(catalog.loadConfiguredHostedOfficialExternalPluginCatalogEntries).not.toHaveBeenCalled();
+  },
+);
+
+it("preserves native package lookup and does not apply ClawHub branding to a path-installed bundle", async () => {
+  expect(
+    await sources({ ...receipt, clawhubFamily: "code-plugin" }, { format: "openclaw" }),
+  ).toEqual([file, { kind: "clawhub", baseUrl, packageName }]);
+  expect(await sources({ ...receipt, source: "path" })).toEqual([file]);
+});

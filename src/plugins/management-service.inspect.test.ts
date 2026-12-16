@@ -7,6 +7,7 @@ import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/run
 import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as bundleMcp from "./bundle-mcp.js";
+import { parseClawHubReleasePresentation } from "./clawhub-release-presentation.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   emptyMetadataSnapshot,
@@ -63,6 +64,134 @@ describe("managed plugin inspection", () => {
     mocks.officialCatalog.mockResolvedValue({ source: "hosted", entries: [] });
     mocks.mcpAuth.mockReset();
     mocks.remoteDetail.mockReset();
+  });
+
+  it.each(["agent", "claude", "codex", "cursor"] as const)(
+    "lists and inspects cached %s bundle presentation without a release lookup",
+    async (bundleFormat) => {
+      const id = "map-tools";
+      const version = "1.0.0";
+      const packageName = "@partner/maps";
+      const metadata = metadataSnapshot({
+        id,
+        name: "Local name",
+        enabled: false,
+        origin: "global",
+        packageVersion: version,
+        installRecord: {
+          source: "clawhub",
+          clawhubFamily: "bundle-plugin",
+          clawhubPackage: packageName,
+          version,
+          installPath: "/tmp/" + id,
+          clawhubReleasePresentation: {
+            packageName,
+            version,
+            displayName: "Partner Maps",
+            shortDescription: "Release summary",
+            longDescription: "Release detail",
+            recommendedPrompts: ["Plan my route."],
+          },
+        },
+      });
+      Object.assign(metadata.plugins[0]!, {
+        format: "bundle",
+        bundleFormat,
+        version,
+        recommendedPrompts: ["Local prompt"],
+        contracts: { tools: ["local_tool"] },
+      });
+      mocks.metadata.mockReturnValue(metadata);
+      mocks.remoteDetail.mockRejectedValue(new Error("offline"));
+      const config = { plugins: { entries: { [id]: { enabled: false } } } };
+      const listing = await listManagedPlugins({
+        config,
+        env: {},
+        cachedCatalogOnly: true,
+        officialCatalog: { entries: [] },
+      });
+      const inspection = await inspectManagedPlugin({ config, env: {}, pluginId: id });
+      expect(listing.plugins[0]).toMatchObject({
+        id,
+        name: "Partner Maps",
+        description: "Release summary",
+        version,
+        recommendedPrompts: ["Plan my route."],
+      });
+      expect(inspection.plugin).toMatchObject({
+        id,
+        name: "Partner Maps",
+        description: "Release detail",
+        version,
+        enabled: false,
+      });
+      expect(inspection.overview?.recommendedPrompts).toEqual(
+        listing.plugins[0]?.recommendedPrompts,
+      );
+      expect(inspection.declared.tools).toEqual(["local_tool"]);
+      expect(inspection.source).toMatchObject({ kind: "clawhub", packageName });
+      expect(mocks.remoteDetail).not.toHaveBeenCalled();
+    },
+  );
+
+  it("merges a partial release with local fields for a versionless bundle", async () => {
+    const id = "maps";
+    const version = "1.0.0";
+    const release = parseClawHubReleasePresentation({
+      packageName: id,
+      version,
+      response: {
+        package: { name: id, family: "bundle-plugin", displayName: "Latest name" },
+        version: {
+          version,
+          pluginManifestSummary: {
+            presentation: { displayName: "  ", shortDescription: "Pinned summary" },
+            recommendedPrompts: [42],
+          },
+        },
+      },
+    });
+    const metadata = metadataSnapshot({
+      id,
+      name: "Local name",
+      enabled: false,
+      origin: "global",
+      installRecord: {
+        source: "clawhub",
+        clawhubFamily: "bundle-plugin",
+        clawhubPackage: id,
+        version,
+        installPath: "/tmp/maps",
+        clawhubReleasePresentation: release,
+      },
+    });
+    Object.assign(metadata.plugins[0]!, {
+      format: "bundle",
+      bundleFormat: "cursor",
+      recommendedPrompts: ["Local prompt"],
+    });
+    mocks.metadata.mockReturnValue(metadata);
+    const listing = await listManagedPlugins({
+      config: {},
+      env: {},
+      cachedCatalogOnly: true,
+      officialCatalog: { entries: [] },
+    });
+    const inspection = await inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
+    expect(listing.plugins[0]).toMatchObject({
+      id,
+      name: "Local name",
+      description: "Pinned summary",
+      version,
+      recommendedPrompts: ["Local prompt"],
+    });
+    expect(inspection.plugin).toMatchObject({
+      id,
+      name: "Local name",
+      description: "Pinned summary",
+      version,
+    });
+    expect(inspection.overview?.recommendedPrompts).toEqual(["Local prompt"]);
   });
 
   it.each([true, false])(

@@ -12,8 +12,13 @@ import {
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
+import {
+  isInstalledClawHubBundle,
+  readInstalledClawHubPresentation,
+} from "./clawhub-release-presentation.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
+import { hashJson } from "./installed-plugin-index-hash.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
@@ -80,6 +85,16 @@ export type ManagedPluginClawHubIconSource = {
   packageName: string;
 };
 
+type ManagedPluginIconCandidate =
+  | ManagedPluginIconSource
+  | ManagedPluginClawHubIconSource
+  | {
+      kind: "clawhub-release";
+      installRecordHash: string;
+      iconUrl?: string;
+      file?: ManagedPluginIconSource;
+    };
+
 export function resolveInstalledPluginClawHubIconSource(params: {
   installRecord?: PluginInstallRecord;
   clawhubPackage?: string;
@@ -125,13 +140,11 @@ export async function resolvePluginIconSources(params: {
   metadata: PluginMetadataSnapshot;
   pluginId: string;
   env: NodeJS.ProcessEnv;
-}): Promise<Array<ManagedPluginIconSource | ManagedPluginClawHubIconSource>> {
+}): Promise<ManagedPluginIconCandidate[]> {
   const { metadata, env } = params;
   const pluginId = metadata.normalizePluginId(params.pluginId);
   const file = resolvePluginIconSource({ metadata, pluginId });
-  const sources: Array<ManagedPluginIconSource | ManagedPluginClawHubIconSource> = file
-    ? [file]
-    : [];
+  const sources: ManagedPluginIconCandidate[] = file ? [file] : [];
   const record = metadata.index.plugins.find(
     (candidate) => metadata.normalizePluginId(candidate.pluginId) === pluginId,
   );
@@ -143,6 +156,21 @@ export async function resolvePluginIconSources(params: {
   );
   const installOwner = ownership.ok ? ownership.value.installOwner : undefined;
   const installRecord = installOwner ? metadata.index.installRecords[installOwner] : undefined;
+  const manifest = metadata.byPluginId.get(pluginId);
+  const installed = { record, manifest, installRecord };
+  if (isInstalledClawHubBundle(installed)) {
+    const iconUrl = readInstalledClawHubPresentation(installed)?.iconUrl;
+    return iconUrl || file
+      ? [
+          {
+            kind: "clawhub-release",
+            installRecordHash: record.installRecordHash ?? hashJson(installRecord),
+            iconUrl,
+            file,
+          },
+        ]
+      : [];
+  }
   const officialCatalog = await loadOfficialCatalog();
   const { clawhubPackage } = resolveInstalledHostedOfficialEntry({
     record,
@@ -549,24 +577,30 @@ export function resolveInstalledPluginPresentation(params: {
   manifest?: PluginManifestRecord;
   officialEntry?: OfficialExternalPluginCatalogEntry;
   hostedListingAuthoritative: boolean;
-}): Pick<ManagedPluginCatalogEntry, "name" | "description" | "version"> {
-  const { record, manifest, officialEntry, hostedListingAuthoritative } = params;
+  installRecord?: PluginInstallRecord;
+}) {
+  const { record, manifest, installRecord } = params;
+  const clawhubBundle = isInstalledClawHubBundle(params);
+  const release = readInstalledClawHubPresentation(params);
+  const listing =
+    !clawhubBundle && params.hostedListingAuthoritative ? params.officialEntry : undefined;
   const manifestName = manifest?.name !== record.packageName ? manifest?.name : undefined;
   const localName = manifestName ?? manifest?.channelCatalogMeta?.label ?? record.pluginId;
   const localDescription =
     manifest?.description ?? manifest?.channelCatalogMeta?.blurb ?? manifest?.packageDescription;
-  const name =
-    (hostedListingAuthoritative ? normalizeOptionalString(officialEntry?.title) : undefined) ??
-    localName;
+  const name = release?.displayName ?? normalizeOptionalString(listing?.title) ?? localName;
   const description =
-    (hostedListingAuthoritative
-      ? normalizeOptionalString(officialEntry?.description)
-      : undefined) ?? localDescription;
-  const version = record.packageVersion ?? manifest?.version;
+    release?.shortDescription ?? normalizeOptionalString(listing?.description) ?? localDescription;
+  const version =
+    record.packageVersion ??
+    manifest?.version ??
+    (clawhubBundle ? installRecord?.version : undefined);
   return {
-    name,
-    ...(description ? { description } : {}),
-    ...(version ? { version } : {}),
+    plugin: { name, ...(description ? { description } : {}), ...(version ? { version } : {}) },
+    longDescription: release?.longDescription,
+    recommendedPrompts: release?.recommendedPrompts ?? manifest?.recommendedPrompts,
+    clawhubBundle,
+    releaseIconUrl: release?.iconUrl,
   };
 }
 

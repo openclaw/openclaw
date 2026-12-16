@@ -280,12 +280,13 @@ export const listManagedPlugins = withManagedPluginCache(
       const presentation = resolveInstalledPluginPresentation({
         record,
         manifest,
+        installRecord,
         officialEntry,
         hostedListingAuthoritative,
       });
       const plugin: ManagedPluginCatalogEntry = {
         id: record.pluginId,
-        name: presentation.name,
+        ...presentation.plugin,
         installed: true,
         enabled,
         state: error
@@ -297,7 +298,7 @@ export const listManagedPlugins = withManagedPluginCache(
               : "disabled",
         removable,
         hasNativeUi: manifest ? Boolean(manifest.controlUi) : undefined,
-        recommendedPrompts: manifest?.recommendedPrompts,
+        recommendedPrompts: presentation.recommendedPrompts,
       };
       Object.assign(plugin, projectPluginCatalogCategoryFacts(manifest, enabled));
       if (record.packageName) {
@@ -308,12 +309,6 @@ export const listManagedPlugins = withManagedPluginCache(
         remoteIcon?.baseUrl === discoveryRegistry ? remoteIcon.packageName : undefined;
       if (discoveryClawHubPackage) {
         plugin.clawhubPackage = discoveryClawHubPackage;
-      }
-      if (presentation.description) {
-        plugin.description = presentation.description;
-      }
-      if (presentation.version) {
-        plugin.version = presentation.version;
       }
       if (kind) {
         plugin.kind = kind;
@@ -341,7 +336,10 @@ export const listManagedPlugins = withManagedPluginCache(
       if (!installedIconsById.has(normalizedPluginId)) {
         installedIconsById.set(
           normalizedPluginId,
-          Boolean(resolvePluginIconSource({ metadata, pluginId: record.pluginId }) || remoteIcon),
+          Boolean(
+            resolvePluginIconSource({ metadata, pluginId: record.pluginId }) ||
+            (presentation.clawhubBundle ? presentation.releaseIconUrl : remoteIcon),
+          ),
         );
         if (record.origin !== "bundled" && remoteIcon) {
           installedToolBrandSources.set(normalizedPluginId, remoteIcon);
@@ -587,6 +585,14 @@ export const inspectManagedPlugin = withManagedPluginCache(
         officialEntries: prepareCatalogEntries(officialCatalog.entries),
         bundledOfficialEntries: prepareCatalogEntries(listOfficialExternalPluginCatalogEntries()),
       });
+      const presentation = resolveInstalledPluginPresentation({
+        record,
+        manifest,
+        installRecord,
+        officialEntry,
+        hostedListingAuthoritative:
+          Boolean(clawhubPackage) && officialCatalog.hostedFeaturedAuthoritative === true,
+      });
       const spec = installRecord?.resolvedSpec ?? installRecord?.spec;
       const packageName = installRecord?.clawhubPackage ?? record.packageName;
       const source: PluginInspectSource | undefined = installRecord
@@ -625,13 +631,8 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ok: true,
         plugin: {
           id: pluginId,
-          ...resolveInstalledPluginPresentation({
-            record,
-            manifest,
-            officialEntry,
-            hostedListingAuthoritative:
-              Boolean(clawhubPackage) && officialCatalog.hostedFeaturedAuthoritative === true,
-          }),
+          ...presentation.plugin,
+          ...(presentation.longDescription ? { description: presentation.longDescription } : {}),
           origin: record.origin,
           installed: true,
           enabled,
@@ -640,7 +641,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...summary,
         declared,
         components: projectInstalledPluginComponents({ manifest, declared, config: params.config }),
-        overview: readInstalledPluginOverview(manifest),
+        overview: readInstalledPluginOverview(manifest, presentation.recommendedPrompts),
         credentials: manifest
           ? resolvePluginCredentialDescriptors(manifest).map((descriptor) =>
               inspectPluginCredentialPresence(params.config, descriptor, env),
