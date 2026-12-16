@@ -1,7 +1,6 @@
-import {
-  isActiveHarnessContextEngine,
-  type AgentHarnessCompactParams,
-  type AgentHarnessV2,
+import type {
+  AgentHarnessCompactParams,
+  AgentHarnessV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
@@ -588,6 +587,7 @@ export function createAcpAgentHarness(params: {
             workspaceDir: input.workspaceDir,
           })
         : undefined;
+      const bindings = getContextEngineBindings();
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -608,9 +608,7 @@ export function createAcpAgentHarness(params: {
               },
             }
           : {}),
-        ...(isActiveHarnessContextEngine(input.contextEngine)
-          ? { contextEngineBindings: getContextEngineBindings() }
-          : {}),
+        ...(bindings ? { contextEngineBindings: bindings } : {}),
         logger: params.api.logger,
       });
     },
