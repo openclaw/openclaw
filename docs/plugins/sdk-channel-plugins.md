@@ -925,7 +925,7 @@ Write colocated tests in `src/channel.test.ts`:
 `channels capabilities` recognizes the account's advertised `thread-create`,
 `thread-list`, `thread-reply` and `topic-edit` actions. If your adapter uses a
 different action for an operation, declare the mapping in `actions.threadActions`
-using `ChannelThreadActions` from `openclaw/plugin-sdk/channel-contract`.
+on the SDK's `ChannelMessageActionAdapter`.
 For example, use `{ reply: "send" }` only when a send can target a thread.
 Share that mapping with `resolveCliActionRequest` and validate the destination
 before mapping a thread reply to a send. Discovery filters these declarations

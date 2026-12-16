@@ -84,6 +84,23 @@ describe("telegram actions contract", () => {
     }
   });
 
+  it("requires the same account to allow both emoji discovery and topic management", () => {
+    const cfg = telegramConfig({
+      accounts: {
+        reactionsOnly: {
+          botToken: "tok-a",
+          actions: { reactions: true, createForumTopic: false, editForumTopic: false },
+        },
+        topicsOnly: { botToken: "tok-b", actions: { reactions: false, createForumTopic: true } },
+      },
+    });
+    const discovery = describeActions(cfg, undefined);
+    expect(discovery?.actions).toEqual(expect.arrayContaining(["emoji-list", "topic-create"]));
+    const schema = discovery?.schema;
+    const entries = Array.isArray(schema) ? schema : schema ? [schema] : [];
+    expect(entries.some((entry) => Object.hasOwn(entry.properties, "topicIcons"))).toBe(false);
+  });
+
   it("keeps root and selected-account action gates distinct", () => {
     const cfg = telegramConfig({
       botToken: "tok-default",

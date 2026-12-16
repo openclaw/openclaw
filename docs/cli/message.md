@@ -293,7 +293,7 @@ To rename a topic, choose an icon or remove the current icon, use the same topic
 
 ```bash
 openclaw message thread edit --channel telegram --target=-1001:topic:23 --thread-name "Releases"
-openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons
+openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons --json
 openclaw message thread edit --channel telegram --target=-1001:topic:23 --icon-custom-emoji-id ""
 ```
 

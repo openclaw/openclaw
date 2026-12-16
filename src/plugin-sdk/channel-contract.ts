@@ -23,7 +23,6 @@ export type {
   ChannelMeta,
   ChannelStructuredComponents,
   ChannelStatusIssue,
-  ChannelThreadActions,
   ChannelThreadingContext,
   ChannelThreadingToolContext,
   ChannelToolSend,

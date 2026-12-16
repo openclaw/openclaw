@@ -9,7 +9,6 @@ import type {
   ChannelMessageActionAdapter,
   ChannelMessageActionName,
   ChannelMessageToolSchemaContribution,
-  ChannelThreadActions,
 } from "openclaw/plugin-sdk/channel-contract";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -80,12 +79,17 @@ function resolveTelegramActionDiscovery({
   const pollEnabled = accounts.some(
     (account) => resolveTelegramPollActionGateState(actionGate(account)).enabled,
   );
+  const topicIconsEnabled = accounts.some((account) => {
+    const enabled = actionGate(account);
+    return enabled("reactions") && (enabled("createForumTopic") || enabled("editForumTopic"));
+  });
   const buttonsEnabled = accounts.some((account) =>
     isTelegramInlineButtonsEnabled({ cfg, accountId: account.accountId }),
   );
   return {
     isEnabled: unionGate,
     pollEnabled,
+    topicIconsEnabled,
     buttonsEnabled,
   };
 }
@@ -109,7 +113,7 @@ const threadActions = {
   create: "topic-create",
   reply: "send",
   edit: "topic-edit",
-} as const satisfies ChannelThreadActions;
+} as const;
 
 export const telegramMessageActions: ChannelMessageActionAdapter = {
   threadActions,
@@ -176,7 +180,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       });
     }
     if (reactionsEnabled) {
-      if (actions.includes("topic-create") || actions.includes("topic-edit")) {
+      if (discovery.topicIconsEnabled) {
         schema.push({
           actions: ["emoji-list"],
           visibility: "all-configured",
