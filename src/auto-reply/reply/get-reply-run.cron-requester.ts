@@ -36,7 +36,7 @@ export function bindQueuedPersonalCronEditor(profileId: string | undefined) {
               undefined,
               undefined,
               undefined,
-              { personalProfileId: profileId, personalEditsOnly: true },
+              { personalProfileId: profileId, personalEditsOnly: true, queuedPersonalEditor: true },
             )
           : undefined
     : undefined;

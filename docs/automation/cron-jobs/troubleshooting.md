@@ -21,6 +21,14 @@ automation, and select that agent. You can also start a chat with that agent and
 ask there. Changing roles or retrying from another administrator’s chat does not
 change this restriction.
 
+### A queued message cannot start an automation
+
+When a message waits behind another reply, the agent may only be able to list,
+inspect, and edit your automations. If it says the message was queued, send a new
+message when the chat is idle. To start the job yourself, check that it is not
+already running, then choose **Automations → Run now**. OpenClaw does not retry
+the refused request automatically.
+
 ### Editing an automation from chat
 
 With automation access, you can edit any automation you own or created from any chat.

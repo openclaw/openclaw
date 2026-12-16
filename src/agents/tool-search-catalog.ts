@@ -9,9 +9,12 @@ import {
   getPluginToolMeta,
 } from "../plugins/tool-metadata.js";
 import {
+  bindAgentToolExecutionSchema,
   finalizeAgentToolAvailability,
   getAgentToolAvailabilityBinding,
+  getAgentToolCatalogActions,
   isAgentToolExecutionAvailable,
+  resolveAgentToolExecutionSchema,
 } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
@@ -25,7 +28,7 @@ import {
   getBeforeToolCallSourceTool,
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
-import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
+import { applyGatewayToolPolicy, narrowActions } from "./gateway-tool-policy.js";
 import { participationToolMatcher } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
@@ -380,23 +383,31 @@ function finalizeCatalogAvailability(
     ...directClientTools,
   ];
   finalizeAgentToolAvailability(tools, { toolExecutionAllow });
-  orderedEntries.forEach((entry, index) => {
+  const finalized: ToolSearchCatalogEntry[] = [];
+  for (const entry of orderedEntries) {
     const requiresExactId =
       directNames.has(entry.name) || pinnedMcpAliases?.has(entry.name) === true;
-    if (
-      entry.parameters !== entry.tool.parameters ||
-      entry.description !== entry.tool.description ||
-      (entry.requiresExactId === true) !== requiresExactId
-    ) {
-      orderedEntries[index] = {
-        ...entry,
-        parameters: entry.tool.parameters,
-        description: entry.tool.description ?? "",
-        requiresExactId,
-      };
+    const catalog = getAgentToolCatalogActions(entry.tool);
+    const parameters = catalog ? narrowActions(entry.tool, catalog.actions) : entry.tool.parameters;
+    if (catalog) {
+      if (!parameters) {
+        continue;
+      }
+      bindAgentToolExecutionSchema(
+        entry.tool,
+        resolveAgentToolExecutionSchema(entry.tool, entry.tool.parameters),
+      );
     }
-  });
-  return orderedEntries;
+    const description = catalog?.description ?? entry.tool.description ?? "";
+    finalized.push(
+      entry.parameters !== parameters ||
+        entry.description !== description ||
+        (entry.requiresExactId === true) !== requiresExactId
+        ? { ...entry, parameters, description, requiresExactId }
+        : entry,
+    );
+  }
+  return finalized;
 }
 
 function registerToolSearchCatalog(params: {

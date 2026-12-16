@@ -46,7 +46,10 @@ export function createCronCreatorAuthorityCapability(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalEditsOnly" | "queuedPersonalEditor"
+  >,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
   return normalizedRunId
@@ -82,6 +85,7 @@ export function readPersonalCronGrant(runId: string | undefined) {
     ? {
         profileId: scope.personalProfileId,
         editsOnly: scope.personalEditsOnly,
+        queued: scope.queuedPersonalEditor,
         callerScopedCreation: scope.callerScopedCreation,
       }
     : undefined;
