@@ -262,6 +262,7 @@ export type ChannelOutboundSessionRoute = {
 export type ChannelThreadingAdapter = {
   operations?: ChannelThreadOperations;
   discovery?: { source:"native" | "known"; scope:"parent" | "guild" | "current" };
+  /** Use "message" only when replying to a message selects its thread. A separate thread ID is part of the address. */
   threadAddressing?: "address" | "message";
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {
@@ -287,6 +288,7 @@ export type ChannelThreadingAdapter = {
     context: ChannelThreadingContext;
     hasRepliedRef?: { value: boolean };
   }) => ChannelThreadingToolContext | undefined;
+  readDeliveryThreadId?: (args: Readonly<Record<string, unknown>>) => string | number | undefined;
   resolveAutoThreadId?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -625,7 +627,9 @@ export type ChannelToolSend = {
 export type { ChannelThreadActions } from "./thread-actions.js";
 
 export type ChannelMessageActionAdapter = {
-  describeOperatorThreadActions?: (context: Pick<ChannelMessageActionDiscoveryContext, "cfg" | "accountId">) => readonly ChannelMessageActionName[];
+  describeOperatorThreadActions?: (
+    context: Pick<ChannelMessageActionDiscoveryContext, "cfg" | "accountId">,
+  ) => readonly ChannelMessageActionName[];
   describeMessageTool: (
     params: ChannelMessageActionDiscoveryContext,
   ) => ChannelMessageToolDiscovery | null | undefined;

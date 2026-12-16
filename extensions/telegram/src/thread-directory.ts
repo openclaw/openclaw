@@ -7,10 +7,10 @@ import {
   resolveTelegramThreadParent,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
-import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTopicImport } from "./topic-links.js";
 import {
   readTelegramTopicSnapshot,
@@ -19,11 +19,30 @@ import {
 
 type PrepareListing = NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>;
 
+const NOTICE_DISPLAY_WINDOW_MS = 60_000;
+
+function noticeKey(accountId: string, chatId: string, operatorId: string) {
+  return sha256Hex(`partial.v1\0${accountId}\0${chatId}\0${operatorId}`);
+}
+
+export const acknowledgeTelegramThreadNotice: NonNullable<
+  ChannelDirectoryAdapter["acknowledgeThreadNotice"]
+> = async ({ accountId, parent, operatorId, assertCurrent }) => {
+  const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
+  const progress = openTelegramTopicProgress(assertCurrent);
+  const pending = await progress.lookup(key);
+  // Acknowledgement only advances a prior display claim. A premature call must not suppress the FYI.
+  if (pending && pending !== true) {
+    await progress.register(key, true);
+  }
+};
+
 export const prepareTelegramThreadListing: PrepareListing = async ({
   cfg,
   agentId,
   accountId,
   parent,
+  assertCurrent,
 }) => {
   const chatId = telegramThreadParent(parent);
   const direct = !chatId.startsWith("-");
@@ -37,14 +56,15 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     throw new Error("Select a Telegram forum or a private chat with topics.");
   }
   const inbox = kind === "direct-messages";
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, direct });
-  const progress = openTelegramTopicProgress();
-  const deleted = inbox ? new Set<number>() : await readDeletedTelegramTopics(accountId, chatId);
-  const scopeKey = `${accountId}\0${chatId}\0${kind}`;
-  const backfillKey = sha256Hex(`backfill.v1\0${scopeKey}\0${agentId}`);
-  const backfilled = await progress.lookup(backfillKey);
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+  const progress = openTelegramTopicProgress(assertCurrent);
+  const deleted = inbox
+    ? new Set<number>()
+    : await readDeletedTelegramTopics(accountId, chatId, cfg);
   const snapshot = inbox ? undefined : await readTelegramTopicSnapshot(chatId, scope);
-  const allowed = (id: number) => !deleted.has(id) && resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
+  const allowed = (id: number) =>
+    !deleted.has(id) &&
+    resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
@@ -75,9 +95,25 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       sources.set(id, "binding");
     }
   }
+  const legacy: number[] = [];
   for (const [id, topic] of snapshot ?? []) {
-    if (allowed(id) && (topic.observedBy?.[accountId] || (direct && !backfilled))) {
+    if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
+    } else if (direct && !topic.observedAt) {
+      legacy.push(id);
+    }
+  }
+  let onRegistered: (() => Promise<void>) | undefined;
+  if (legacy.length) {
+    const key = sha256Hex(`backfill.v1\0${accountId}\0${chatId}\0${kind}\0${agentId}`);
+    if (!(await progress.lookup(key))) {
+      const enabled = legacy.filter(allowed);
+      for (const id of enabled) {
+        sources.set(id, "observed");
+      }
+      if (enabled.length === legacy.length) {
+        onRegistered = () => progress.register(key, true);
+      }
     }
   }
   return {
@@ -88,13 +124,18 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       name: snapshot?.get(id)?.name,
     })),
     async resolveImport(entries) {
-      if (inbox || (direct && (await resolveTelegramThreadParent({cfg,accountId}, chatId))?.scope !== "dm")) {
+      if (
+        inbox ||
+        (direct && (await resolveTelegramThreadParent({ cfg, accountId }, chatId))?.scope !== "dm")
+      ) {
         throw new Error("Select a Telegram forum or a private bot chat before importing topics.");
       }
-      return entries.map(({id: value, name}) => {
+      return entries.map(({ id: value, name }) => {
         const id = parseTelegramTopicImport(value, chatId, group?.username);
         if (!id || !allowed(id)) {
-          throw new Error("Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.");
+          throw new Error(
+            "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
+          );
         }
         return { kind: direct ? "user" : "group", id: address(id), name };
       });
@@ -110,27 +151,27 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         threadId: String(id),
         name: topic?.name,
         source: sources.get(id),
-        observedAt: topic?.observedBy?.[accountId],
+        observedAt: topic?.observedAt,
         closed: topic?.closed,
         hidden: topic?.hidden,
       };
     },
-    ...(!backfilled
-      ? {
-          onRegistered: async (assertCurrent: () => void) => {
-            await progress.register(backfillKey, true, { assertCurrent });
-          },
-        }
-      : {}),
-    async notice({ operatorId, acknowledge, assertCurrent }) {
-      const key = sha256Hex(`partial.v1\0${scopeKey}\0${operatorId}`);
-      if (acknowledge) {
-        await progress.register(key, true, { assertCurrent });
+    onRegistered,
+    async notice({ operatorId }) {
+      const key = noticeKey(accountId, chatId, operatorId);
+      const { value, comparison } = await progress.observe(key);
+      const now = Date.now();
+      if (value === true || (value && value.displayUntil > now)) {
         return undefined;
       }
-      return (await progress.lookup(key))
-        ? undefined
-        : "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link.";
+      const claim = await progress.compareAndApply(key, comparison, {
+        operation: "update",
+        action: "set",
+        value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
+      });
+      return claim.status === "applied"
+        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link."
+        : undefined;
     },
   };
 };

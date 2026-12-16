@@ -12,6 +12,8 @@ export function preserveResetSessionPresentation(entry: SessionEntry | undefined
     visibility: entry?.visibility,
     displayName: entry?.displayName,
     topicName: entry?.topicName,
+    topicNameSource: entry?.topicNameSource,
+    topicNameRoute: entry?.topicNameRoute,
     pinnedAt: entry?.pinnedAt,
     sidebarRoot: entry?.sidebarRoot,
   };

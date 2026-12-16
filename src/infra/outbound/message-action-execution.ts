@@ -51,6 +51,7 @@ import {
 import {
   applyCrossContextDecoration,
   buildCrossContextDecoration,
+  resolveThreadContextTarget,
   shouldApplyCrossContextMarker,
 } from "./outbound-policy.js";
 import { executePollAction } from "./outbound-send-service.js";
@@ -173,9 +174,6 @@ export async function executeGatewayAction(
     result: (payload: unknown) => MessageActionResult;
   },
 ): Promise<MessageActionResult | null> {
-  if (ctx.input.threadImport && !ctx.dryRun && !ctx.gateway) {
-    throw new Error("Connect to the Gateway to import threads.");
-  }
   if (ctx.dryRun || !ctx.gateway) {
     return null;
   }
@@ -183,11 +181,6 @@ export async function executeGatewayAction(
   const executionMode =
     channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
     "local";
-  if (ctx.input.threadImport && (executionMode !== "gateway" ||
-      params.action !== "thread-list" || !channelPlugin.directory?.prepareThreadListing ||
-      !channelPlugin.actions?.handleAction || ctx.input.conversationReadOrigin !== "direct-operator")) {
-    throw new Error("Import requires a Gateway, a supported thread directory and a direct operator request.");
-  }
   const sourceSend =
     params.action === "send" &&
     ctx.input.actionOrigin === "message-tool" &&
@@ -359,7 +352,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
     cfg,
     channel,
     action,
-    target: to,
+    target: resolveThreadContextTarget(to, resolvedThreadId, channelPlugin.threading),
     toolContext: input.toolContext,
     accountId,
     agentId,

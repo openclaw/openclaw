@@ -3,11 +3,18 @@ import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
-import { createTelegramActionGate, listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import {
+  createTelegramActionGate,
+  listTelegramAccountIds,
+  mergeTelegramAccountConfig,
+} from "./accounts.js";
 import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
-import { buildTelegramConversationId, parseTelegramTopicConversation } from "./topic-conversation.js";
 import { parseTelegramTarget } from "./targets.js";
+import {
+  buildTelegramConversationId,
+  parseTelegramTopicConversation,
+} from "./topic-conversation.js";
 import { telegramForumLinkId } from "./topic-links.js";
 
 type PrepareFork = NonNullable<NonNullable<ChannelPlugin["conversationBindings"]>["prepareFork"]>;
@@ -25,7 +32,8 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     !topic ||
     !topic.thread.id ||
     (params.source.parentConversationId && params.source.parentConversationId !== topic.chatId) ||
-    (thread && thread !== String(topic.thread.id) &&
+    (thread &&
+      thread !== String(topic.thread.id) &&
       (explicit?.chatId !== topic.chatId || explicit.messageThreadId !== topic.thread.id)) ||
     (params.isGroup
       ? topic.thread.scope !== "forum" || !telegramForumLinkId(topic.chatId)
@@ -44,7 +52,10 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   const cfg = readConfig();
   const accountConfig = mergeTelegramAccountConfig(cfg, params.accountId);
   if (!createTelegramActionGate({ cfg, accountId: params.accountId })("createForumTopic")) {
-    return { ok: false, reason: "Enable actions.createForumTopic for this Telegram account before using /fork." };
+    return {
+      ok: false,
+      reason: "Enable actions.createForumTopic for this Telegram account before using /fork.",
+    };
   }
   const assertCurrent = () => {
     params.assertCurrent();
@@ -93,10 +104,13 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
         assertPlatformSendAuthorized: assertCurrent,
       });
       if (created.chatId !== topic.chatId) {
-        throw new Error("Telegram returned a different chat. Check the created topic before trying /fork again.");
+        throw new Error(
+          "Telegram returned a different chat. Check the created topic before trying /fork again.",
+        );
       }
       const conversationId = buildTelegramConversationId({
-        chatId: created.chatId, thread: { scope: topic.thread.scope, id: created.topicId },
+        chatId: created.chatId,
+        thread: { scope: topic.thread.scope, id: created.topicId },
       });
       const url = topicUrl(created.chatId, created.topicId);
       try {

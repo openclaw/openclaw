@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
@@ -13,7 +14,10 @@ import type {
   PluginHookInboundClaimEvent,
   PluginHookInboundClaimResult,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   addTestHook,
   createPluginRecord,
@@ -408,6 +412,72 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
+  it("matches private topic titles across two explicitly bound accounts sharing a session", async () => {
+    cfg.session = { ...cfg.session, dmScope: "main" };
+    cfg.channels!.telegram!.accounts = { atlas: {}, skynet: {} };
+    cfg.bindings = ["atlas", "skynet"].map((accountId) => ({
+      agentId: "main",
+      match: { channel: "telegram", accountId },
+    }));
+    const atlas = await createBot(false, true, cfg, true, "atlas");
+    const skynet = await createBot(false, true, cfg, true, "skynet");
+    const topic = { message_thread_id: 77, is_topic_message: true };
+    const speak = async (bot: Bot, name: string) => {
+      await receive(bot, { ...commandMessage("Read this topic"), chat, ...topic });
+      expect(harness.replySpy.mock.calls.at(-1)?.[0]).toMatchObject({
+        SessionKey: privateTopicKey,
+        ThreadLabel: name,
+      });
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(name));
+    };
+    await receive(
+      atlas,
+      serviceMessage({
+        ...topic,
+        forum_topic_created: { name: "Atlas books", icon_color: 7322096 },
+      }),
+    );
+    await speak(atlas, "Atlas books");
+    const prior = entry(privateTopicKey);
+    await receive(
+      skynet,
+      serviceMessage({
+        ...topic,
+        forum_topic_created: { name: "Skynet books", icon_color: 7322096 },
+      }),
+    );
+    expect(entry(privateTopicKey)?.delivery).toEqual(prior?.delivery);
+    expect(entry(privateTopicKey)?.topicName).toBe("Atlas books");
+    await speak(skynet, "Skynet books");
+    await speak(atlas, "Atlas books");
+  });
+
+  it("keeps a quoted explicit placeholder on a first message without a session", async () => {
+    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+    const label = vi
+      .spyOn(replyRuntime, "generateConversationLabel")
+      .mockResolvedValue("Invoice review");
+    onTestFinished(() => label.mockRestore());
+    const bot = await createBot(false, true, cfg, true);
+    expect(entry(privateTopicKey)).toBeUndefined();
+    for (const text of ["Review an invoice", "Read the total"]) {
+      await receive(bot, {
+        ...commandMessage(text),
+        chat,
+        message_thread_id: 77,
+        is_topic_message: true,
+        reply_to_message: { ...topicReply("New Thread", 77), chat },
+      });
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("New Thread");
+      expect(entry(privateTopicKey)).toMatchObject({
+        topicName: "New Thread",
+        topicNameSource: "quoted",
+      });
+    }
+    expect(label).not.toHaveBeenCalled();
+    expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
+  });
+
   it.each([
     { implicit: true, initialName: "Review an i...", expected: "Invoice review" },
     { implicit: false, initialName: "My accounts", expected: "My accounts" },
@@ -435,10 +505,101 @@ describe("Telegram recorded session destinations", () => {
       );
       await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
       await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(expected));
+      expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
       expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
       expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
         implicit ? 1 : 0,
       );
+    },
+  );
+
+  it.each([
+    { implicit: true, title: "Review an i..." },
+    { implicit: false, title: "New Thread" },
+    { implicit: false, title: "Releases", quoted: "Builds" },
+    { implicit: false, title: "Replayed explicit", replayImplicit: false },
+    { implicit: false, title: "Replayed implicit", replayImplicit: true },
+  ])(
+    "keeps the naming decision for $title across cache eviction and restart",
+    async ({ implicit, title, quoted, replayImplicit }) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Invoice review");
+      if (implicit) {
+        label.mockRejectedValueOnce(new Error("generation interrupted"));
+      }
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      await receive(
+        bot,
+        serviceMessage({
+          ...topic,
+          forum_topic_created: {
+            name: title,
+            icon_color: 7322096,
+            ...(implicit ? { is_name_implicit: true as const } : {}),
+          },
+        }),
+      );
+      await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(title));
+      expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
+      await bot.stop();
+      const hash = createHash("sha256")
+        .update(storePath + "\u0000telegram-account:default")
+        .digest("hex")
+        .slice(0, 16);
+      const cache = createPluginStateKeyedStoreForTests("telegram", {
+        namespace: `telegram.topic-name-cache.${hash}`,
+        maxEntries: 2048,
+      });
+      expect(await cache.delete(`${chat.id}:77`)).toBe(true);
+      resetTelegramTopicNameCacheForTest();
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+      setTelegramPluginStateRuntimeForTests();
+      const reopened = await createBot(false, true, cfg, true);
+      if (replayImplicit !== undefined) {
+        await receive(
+          reopened,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: {
+              name: "Builds",
+              icon_color: 7322096,
+              ...(replayImplicit ? { is_name_implicit: true as const } : {}),
+            },
+          }),
+        );
+        expect(entry(privateTopicKey)?.topicName).toBe(title);
+      }
+      await receive(reopened, {
+        ...commandMessage("Finish review"),
+        chat,
+        ...topic,
+        ...(quoted ? { reply_to_message: { ...topicReply(quoted, 77), chat } } : {}),
+      });
+      if (quoted || replayImplicit !== undefined) {
+        expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
+        await receive(reopened, { ...commandMessage("One more"), chat, ...topic });
+        expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
+      }
+      await vi.waitFor(() =>
+        expect(entry(privateTopicKey)?.topicName).toBe(implicit ? "Invoice review" : title),
+      );
+      expect(label).toHaveBeenCalledTimes(implicit ? 2 : 0);
+      expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
+      if (replayImplicit !== undefined) {
+        await receive(
+          reopened,
+          serviceMessage({ ...topic, forum_topic_edited: { name: "Newer edit" } }),
+        );
+        await receive(reopened, { ...commandMessage("Read current name"), chat, ...topic });
+        expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("Newer edit");
+        expect(entry(privateTopicKey)?.topicName).toBe("Newer edit");
+      }
     },
   );
 

@@ -48,7 +48,6 @@ const GUARDED_ACTION = {
   ...NO_CONVERSATION_READ,
   targetMode: "to",
   crossContext: "guard",
-  threadTarget: "no-inherit",
 } as const;
 const THREAD_CONTROL = { ...GUARDED_ACTION, threadTarget: "explicit" } as const;
 const TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "to" } as const;
@@ -82,7 +81,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "unpin", ...PROVIDER_WRITE },
   { name: "list-pins", ...TARGETED_RETRIEVAL },
   { name: "permissions", ...TARGETED_RETRIEVAL },
-  { name: "thread-create", ...GUARDED_ACTION, preferChannelId: true },
+  { name: "thread-create", ...GUARDED_ACTION, threadTarget: "no-inherit", preferChannelId: true },
   { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit", optionalTarget: true },
   { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
@@ -92,7 +91,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "thread-unhide", ...THREAD_CONTROL },
   { name: "thread-delete", ...THREAD_CONTROL, operatorOnly: true },
   { name: "search", ...RETRIEVAL },
-  { name: "sticker", ...MARKED_CONTENT },
+  { name: "sticker", ...MARKED_CONTENT, threadTarget: "delivery" },
   {
     name: "sticker-search",
     ...RETRIEVAL,
@@ -115,7 +114,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "category-create", ...NO_CONVERSATION_READ },
   { name: "category-edit", ...NO_CONVERSATION_READ },
   { name: "category-delete", ...NO_CONVERSATION_READ },
-  { name: "topic-create", ...GUARDED_ACTION },
+  { name: "topic-create", ...GUARDED_ACTION, threadTarget: "no-inherit" },
   { name: "topic-edit", ...GUARDED_ACTION },
   { name: "voice-status", ...RETRIEVAL },
   { name: "event-list", ...RETRIEVAL },

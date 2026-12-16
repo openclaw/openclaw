@@ -5,7 +5,7 @@ import {
   resolveTelegramChatType,
   type TelegramTarget,
 } from "./targets.js";
-import type { TelegramThreadSpec } from "./thread-spec.js";
+import { resolveTelegramSendThreadSpec, type TelegramThreadSpec } from "./thread-spec.js";
 
 export type ParsedTelegramTopicConversation = {
   chatId: string;
@@ -74,12 +74,23 @@ export function resolveTelegramTargetThread(
     : { id, scope: resolveTelegramChatType(target.chatId) === "direct" ? "dm" : "forum" };
 }
 
+export function resolveTelegramDeliveryThread(
+  target: TelegramTarget,
+  messageThreadId?: number | null,
+): TelegramThreadSpec {
+  return (
+    resolveTelegramSendThreadSpec({
+      targetMessageThreadId: target.messageThreadId,
+      targetDirectMessagesTopicId: target.directMessagesTopicId,
+      messageThreadId: messageThreadId ?? undefined,
+      chatType: target.chatType,
+    }) ?? { scope: "none" }
+  );
+}
+
 export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {
   const parsed = parseTelegramTarget(to);
-  const thread = resolveTelegramTargetThread({
-    ...parsed,
-    messageThreadId: messageThreadId ?? parsed.messageThreadId,
-  });
+  const thread = resolveTelegramDeliveryThread(parsed, messageThreadId);
   return thread.scope === "none"
     ? to
     : buildTelegramConversationId({ chatId: parsed.chatId, thread });
