@@ -2493,8 +2493,11 @@ const enSettings = {
       unsuccessful: "Couldn’t switch to Knowledge",
       retry: "Try again",
       check: "Check your memory import",
-      description:
-        "Switch all agents to Knowledge to see where memories come from. Each agent uses its own model to import saved notes. Your files stay in place. Knowledge can’t automatically recall past private chats.",
+      description: "Explore project timelines and see the notes behind each decision.",
+      guide: "How Knowledge works",
+      importDetails:
+        "Each agent uses its own model to import its memories. Your original files stay in place.",
+      privateChats: "Knowledge can’t automatically recall past private chats.",
       pending:
         "Keep this page open while each agent imports its memories. This can take a few minutes.",
       restart:

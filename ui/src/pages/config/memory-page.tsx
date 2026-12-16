@@ -13,7 +13,7 @@ import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/contr
 import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
-import { SettingsRow } from "../../components/solid/settings-ui.tsx";
+import { DocsLink, SettingsRow } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { persistedConfigReceipt } from "../../lib/config/config-gateway-operations.ts";
@@ -644,9 +644,23 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   }
 
   function upgradeDescription() {
-    return switching()
-      ? t("memoryPage.upgrade.pending")
-      : (upgradeError()?.message ?? t("memoryPage.upgrade.description"));
+    if (switching()) {
+      return t("memoryPage.upgrade.pending");
+    }
+    const error = upgradeError();
+    if (error) {
+      return error.message;
+    }
+    return (
+      <>
+        {t("memoryPage.upgrade.description")}{" "}
+        <DocsLink url="https://docs.openclaw.ai/plugins/knowledge">
+          {t("memoryPage.upgrade.guide")}
+        </DocsLink>
+        <br />
+        {t("memoryPage.upgrade.importDetails")} {t("memoryPage.upgrade.privateChats")}
+      </>
+    );
   }
 
   async function switchToKnowledge() {
