@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
-import { SENDER_CEILING_TOOLS } from "../agents/session-permission-mode.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   resolveSessionYieldedRequesterRunId,
@@ -654,9 +653,7 @@ async function resumeRestartStore(
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
-              ...(operatorSource.permissionCeiling
-                ? { producerPolicy: { toolsAllow: [...SENDER_CEILING_TOOLS] } }
-                : {}),
+              permissionCeiling: operatorSource.permissionCeiling,
               requiredQueuedStartScope,
               assertCurrent: () => signal.throwIfAborted(),
             });

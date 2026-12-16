@@ -1,5 +1,6 @@
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
+import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
@@ -10,10 +11,8 @@ export function captureSessionRestartOperatorSource(
     return undefined;
   }
   try {
-    const claim = readActiveClaim(operation);
     // A run started by a restricted session resumes under that session's ceiling.
-    const permissionCeiling = claim?.inputs.find((input) => input.sourceAdapter?.permissionCeiling)
-      ?.sourceAdapter?.permissionCeiling;
+    const permissionCeiling = readReplyOperationPermissionCeiling(operation);
     const capture = (authority: Parameters<typeof captureQueuedOperatorRecoverySource>[0]) => {
       const source: QueuedOperatorRecoverySource = captureQueuedOperatorRecoverySource(
         authority,
@@ -26,7 +25,8 @@ export function captureSessionRestartOperatorSource(
     if (requester) {
       return capture(requester.operatorAuthority);
     }
-    if (!claim) {
+    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
       return { kind: "unavailable", reason: "no-source" };
     }
     const sources = claim.sources;
@@ -39,16 +39,5 @@ export function captureSessionRestartOperatorSource(
     );
   } catch {
     return { kind: "unavailable", reason: "no-source" };
-  }
-}
-
-function readActiveClaim(operation: ReplyOperation) {
-  try {
-    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    return claim?.operation === operation && !claim.released && !claim.releaseRequested
-      ? claim
-      : undefined;
-  } catch {
-    return undefined;
   }
 }

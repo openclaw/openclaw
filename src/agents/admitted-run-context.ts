@@ -89,6 +89,18 @@ export function decideSessionExecutionGrant(params: {
   };
 }
 
+/**
+ * Sender ceiling the call-time permission policy narrows to. A Read only build has no write
+ * tools, which would change the first listing of a fresh session, so that ceiling is held by
+ * the fixed read-only tool allowlist instead.
+ */
+export function readPolicyPermissionCeiling(
+  admittedRunContext: AdmittedRunContext | undefined,
+): SessionPermissionMode | undefined {
+  const ceiling = admittedRunContext?.executionGrant?.permissionCeiling;
+  return ceiling === "read-only" ? undefined : ceiling;
+}
+
 export function readRunExecutionGrant(params: {
   preparedRunAdmission?: PreparedAgentRunAdmission;
   admittedRunContext?: AdmittedRunContext;

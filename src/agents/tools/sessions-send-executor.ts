@@ -468,16 +468,20 @@ export async function executeSessionsSend(
         dispatchMessage = `${formatSystemTurnPrompt(RESTART_RECOVERY_INTERRUPTION_NOTE)}\n\n${dispatchMessage}`;
       }
       // A restricted sender's request runs as its own turn in a broader target, never folded
-      // into a running turn or a later turn's system events. Own children are unchanged.
+      // into a running turn. Own children are unchanged.
       const senderMode = opts?.sessionPermissionPolicy?.mode;
       const senderCeiling =
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey || mode === "resume"
           ? undefined
           : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
-      if (senderCeiling && senderMode) {
-        dispatchMessage = `${formatSystemTurnPrompt(
-          `This request came from session ${requesterSession.canonicalKey}, which runs in ${PERMISSION_MODE_LABELS[senderMode]}. Tools that change things or run commands are unavailable for this request; the user can ask you directly.`,
-        )}\n\n${dispatchMessage}`;
+      const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];
+      const senderNote =
+        senderLabel &&
+        formatSystemTurnPrompt(
+          `This request came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}. For this request, tools are limited to what ${senderLabel} allows; the user can ask you directly.`,
+        );
+      if (senderNote) {
+        dispatchMessage = `${senderNote}\n\n${dispatchMessage}`;
       }
       const source = {
         agentId: requesterSession.agentId,
@@ -565,10 +569,11 @@ export async function executeSessionsSend(
           targetAcpMeta,
         );
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
-        const deliveryMode = senderCeiling ? "followup" : mode;
+        // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
+        const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
           return await notifySessionsSendSession({
-            message,
+            message: senderNote ? `${senderNote}\n\n${message}` : message,
             inputProvenance,
             sessionKey: resolvedKey,
             targetAgentId,

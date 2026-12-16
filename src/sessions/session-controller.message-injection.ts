@@ -208,6 +208,15 @@ export function captureReplyMessageInjectionTarget(
   return target;
 }
 
+/** Sender ceiling of the agent run this operation serves, recorded on its source adapter. */
+export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  return claim?.operation === operation
+    ? claim.inputs.find((input) => input.sourceAdapter?.permissionCeiling)?.sourceAdapter
+        ?.permissionCeiling
+    : undefined;
+}
+
 function resolveReplyMessageInjectionRejection(params: {
   operation: ReplyOperation | undefined;
   options?: ReplyBackendQueueMessageOptions;
@@ -228,6 +237,11 @@ function resolveReplyMessageInjectionRejection(params: {
   }
   if (isReplyRunEvidenceStale(operation)) {
     return { reason: "stale_run" };
+  }
+  // A turn narrowed to a restricted sender's mode never takes broader input; it queues as its
+  // own next turn with its own grant.
+  if (readReplyOperationPermissionCeiling(operation)) {
+    return { reason: "injection_unavailable", runtimeReason: "turn_not_steerable" };
   }
   const attachment = getSessionControllerEntryForOperation(operation).attachment;
   const backendAttachment = getAttachedBackendAttachment(operation);

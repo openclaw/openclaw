@@ -146,19 +146,14 @@ export function prepareAgentCommandExecutionIdentity(params: {
 }
 
 /**
- * A request from a narrower session keeps the session's tool list; calls outside the ceiling
- * are refused by the per-turn tool gate. Every runtime reads its allowlist from these opts.
+ * A run allowlist held to the fixed read-only tools: a Read only ceiling, or any ceiling on a
+ * runtime whose native tools do not follow the call-time permission policy. Tools stay listed
+ * and refuse their calls, so the provider request keeps the session's tool definitions.
  */
-export function applyExecutionGrantToolCeiling(
-  opts: AgentCommandOpts,
-  admission: { executionGrant?: ExecutionGrant },
-): AgentCommandOpts {
-  return admission.executionGrant?.permissionCeiling
-    ? {
-        ...opts,
-        toolsAllow: intersectSessionEventToolsAllow(opts.toolsAllow, SENDER_CEILING_TOOLS),
-      }
-    : opts;
+export function narrowToolsAllowToSenderCeiling(
+  toolsAllow: string[] | undefined,
+): string[] | undefined {
+  return intersectSessionEventToolsAllow(toolsAllow, SENDER_CEILING_TOOLS);
 }
 
 export function sanitizePublicAgentCommandIngressOpts(
