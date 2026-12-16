@@ -43,6 +43,8 @@ export type RunCronAgentTurnParams = {
   agentId?: string;
   lane?: string;
   executionIdentity?: import("../service/state.js").CronExecutionIdentityAdmission;
+  /** Receives each successful run for an automation review, which must call `release`. */
+  onRunCompleted?: (run: import("../review/review.js").CronCompletedRun) => void;
 };
 
 export type WithRunSession = (

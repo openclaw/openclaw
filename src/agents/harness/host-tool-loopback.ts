@@ -194,6 +194,10 @@ export async function openHarnessToolLoopback(params: {
     requireExplicitMessageTarget:
       attempt.requireExplicitMessageTarget ?? isSubagentSessionKey(attempt.sessionKey),
     agentId,
+    runtimePolicyAgentId:
+      attempt.sandboxAgentId ?? (run.runtimePolicySessionKey ? policyAgentId : undefined),
+    explicitToolsAllow: attempt.toolsAllow,
+    forceMessageTool: messageToolOwnsVisibleReply(attempt),
     modelProvider: attempt.provider ?? "",
     modelId: attempt.modelId ?? "",
   });
