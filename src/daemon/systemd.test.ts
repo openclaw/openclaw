@@ -921,24 +921,12 @@ describe("readSystemdServiceExecStart", () => {
     }
   });
 
-  it.each([
-    {
-      name: "EACCES",
-      content: Object.assign(new Error("retired environment unavailable"), { code: "EACCES" }),
-      error: "retired environment unavailable",
-    },
-    {
-      name: "continued state path",
-      content: `OPENCLAW_STATE_DIR=${SERVICE_HOME}/.openclaw\\
--other\n`,
-      error: undefined,
-    },
-  ])("enforces only active EnvironmentFile inputs ($name)", async ({ content, error }) => {
+  it("enforces only active EnvironmentFile inputs (EACCES)", async () => {
     const inactive = `${SERVICE_HOME}/.openclaw/retired.env`;
     const active = `${SERVICE_HOME}/.openclaw/current.env`;
     const dropIn = `${SERVICE_HOME}/.config/systemd/user/${GATEWAY_SERVICE}.d/environment.conf`;
     mockUnit(gatewayUnit(`EnvironmentFile=${inactive}`), {
-      [inactive]: content,
+      [inactive]: Object.assign(new Error("retired environment unavailable"), { code: "EACCES" }),
       [active]: "ACTIVE_VALUE=current\n",
       [dropIn]: `[Service]\nEnvironmentFile=\nEnvironmentFile=${active}\n`,
     });
@@ -958,11 +946,7 @@ describe("readSystemdServiceExecStart", () => {
     mockManager({
       environmentFiles: [[inactive, false]],
     });
-    if (error) {
-      await expect(readCommand(strict)).rejects.toThrow(error);
-    } else {
-      await expect(readCommand(strict)).resolves.toMatchObject({ stateIdentityUnverified: true });
-    }
+    await expect(readCommand(strict)).rejects.toThrow("retired environment unavailable");
   });
 
   it("reports one manager-effective command snapshot while retaining the managed base definition", async () => {
@@ -1800,6 +1784,7 @@ describe("systemd service install and uninstall", () => {
     ["default-xdg", false],
     ["default-stale-xdg", false],
     ["default-active-file", false],
+    ["default-inactive-file", false],
     ["default-runtime-env", false],
     ["default-unset-home", false],
     ["default-manager-home", false],
@@ -1906,6 +1891,10 @@ describe("systemd service install and uninstall", () => {
         JSON.stringify({ name: historical ? "clawdbot" : "openclaw" }),
       );
       await writeUnit(entry, "");
+      const serviceEnvFile = path.join(env.HOME!, "gateway.env");
+      if (kind === "default-inactive-file") {
+        await writeUnit(serviceEnvFile, `OPENCLAW_STATE_DIR=${env.HOME}/.openclaw\\\n-other\n`);
+      }
       const runtimeEnv = path.join(env.HOME!, "other.env");
       if (kind === "default-runtime-env") {
         await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
@@ -1941,6 +1930,7 @@ describe("systemd service install and uninstall", () => {
         (kind === "default-bind-paths"
           ? `BindPaths=${env.HOME}/other-state:${env.HOME}/.openclaw\n`
           : "") +
+        (kind === "default-inactive-file" ? `EnvironmentFile=${serviceEnvFile}\n` : "") +
         (kind === "default-unset-home"
           ? "Environment=USERPROFILE=/other/home\nUnsetEnvironment=HOME\n"
           : kind === "default-manager-home"
@@ -1966,6 +1956,7 @@ describe("systemd service install and uninstall", () => {
             ? [[`${env.HOME}/other-state`, `${env.HOME}/.openclaw`, false, 0]]
             : [],
         fragmentPath: legacy,
+        environmentFiles: kind === "default-inactive-file" ? [[serviceEnvFile, false]] : [],
         environment:
           kind === "profile" || namedProfile
             ? ["OPENCLAW_PROFILE=work"]
@@ -2020,7 +2011,7 @@ describe("systemd service install and uninstall", () => {
               `MainPID=${stopped || restarting ? 0 : 4242}`,
               `ActiveState=${kind === "failed" ? "failed" : stopped ? "inactive" : activeFile || restarting ? "activating" : "active"}`,
               `SubState=${stopped ? "dead" : restarting ? "auto-restart" : activeFile ? "start-post" : "running"}`,
-              `EnvironmentFiles=${activeFile ? "/tmp/gateway.env" : ""}`,
+              `EnvironmentFiles=${kind === "default-inactive-file" ? serviceEnvFile : activeFile ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
             ].join("\n"),

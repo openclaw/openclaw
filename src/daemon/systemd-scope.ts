@@ -429,6 +429,7 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   const unit = parseKeyValueOutput(result.stdout, "=");
   const unitPath = unit.fragmentpath;
+  const defaultGateway = unitName === "openclaw.service";
   const pid = parseStrictPositiveInteger(unit.mainpid);
   const retained =
     unit.substate === "running" ||
@@ -447,7 +448,7 @@ export async function resolveLegacySystemdUninstallTarget(
     unit.boundby !== "" ||
     unit.propagatesstopto ||
     unit.onsuccess ||
-    (unit.environmentfiles && unit.activestate !== "inactive") ||
+    (unit.environmentfiles && (defaultGateway || unit.activestate !== "inactive")) ||
     unit.onfailure ||
     unit.execstop ||
     unit.execstoppost ||
@@ -459,7 +460,6 @@ export async function resolveLegacySystemdUninstallTarget(
 
   const home = os.userInfo().homedir;
   const outsideHome = !isPathInside(home, unitPath);
-  const defaultGateway = unitName === "openclaw.service";
   const legacyUnit = resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)
     ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
     : "openclaw.service";
