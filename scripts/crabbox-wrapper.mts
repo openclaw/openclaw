@@ -52,7 +52,11 @@ import {
 import { remoteSourceBootstrap } from "./crabbox-source-receiver.mts";
 import { preserveCrabboxArtifacts } from "./crabbox-staging-artifacts.mts";
 import { captureClaimNamespace } from "./crabbox-staging-claims.mts";
-import { prepareStagingWriter } from "./crabbox-staging-writer.mts";
+import {
+  prepareStagingWriter,
+  sshTransportOwnerEnv,
+  startSshTransportOwner,
+} from "./crabbox-staging-writer.mts";
 import { createStaging, type StagingHandle } from "./crabbox-staging.mts";
 import {
   canonicalProviderName,
@@ -2660,6 +2664,52 @@ function isNativeWindowsRemoteTarget(commandArgs: string[]) {
   return targetContext.target === "windows" && targetContext.windowsMode !== "wsl2";
 }
 
+function leaseMayOutliveRun(commandArgs: string[]) {
+  const { optionEntries } = parseCommandInvocation(help.text, commandArgs);
+  const last = (name: string) => optionEntries.findLast((entry) => entry.name === name);
+  const stopAfter = last("stop-after")?.value.trim().toLowerCase();
+  if (stopAfter) {
+    return stopAfter !== "always";
+  }
+  return (
+    ["id", "lease-id", "pool"].some((name) => last(name)?.value.trim()) ||
+    ["keep", "keep-on-failure"].some((name) => {
+      const option = last(name);
+      return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
+    })
+  );
+}
+
+function mayCreateLeaseSshMasters(commandArgs: string[], providerName: string) {
+  if (isWindowsRemoteTarget(commandArgs) || !leaseMayOutliveRun(commandArgs)) {
+    return false;
+  }
+  const listed = checkedOutput(binary, ["providers", "--json"]);
+  let entries: unknown;
+  try {
+    entries = JSON.parse(listed.stdout);
+  } catch {
+    return true;
+  }
+  const name = canonicalProviderName(providerName);
+  const entry =
+    listed.status === 0 && Array.isArray(entries)
+      ? entries.find(
+          (item: unknown) =>
+            typeof item === "object" &&
+            item !== null &&
+            "provider" in item &&
+            item.provider === name,
+        )
+      : undefined;
+  return !(
+    entry &&
+    "features" in entry &&
+    Array.isArray(entry.features) &&
+    !entry.features.includes("ssh")
+  );
+}
+
 function isAwsMacosRemoteTarget(commandArgs: string[], providerName: string) {
   return (
     commandArgs[0] === "run" &&
@@ -4065,6 +4115,7 @@ let cleanupSucceeded: boolean | undefined;
 let sourceCapsule: CrabboxSourceCapsule | null = null;
 let sourceStaging: StagingHandle | undefined;
 let ownedStagingWriter: Awaited<ReturnType<typeof prepareStagingWriter>>;
+let sshTransportOwner: Awaited<ReturnType<typeof startSshTransportOwner>>;
 let remoteChangedGateAlias = "";
 let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
@@ -4116,6 +4167,7 @@ async function preparationCheckpoint(preparationError?: unknown) {
             : "unknown preparation error";
       console.error(`[crabbox] preparation interrupted: ${message}`);
     }
+    await sshTransportOwner?.close();
     cleanupOnce();
     process.exit(signalExitCodes.get(cancellationSignal) ?? 1);
   }
@@ -4393,6 +4445,22 @@ if (sourceStaging?.recorded) {
     );
   }
   if (process.platform === "linux") {
+    if (mayCreateLeaseSshMasters(normalizedArgs, provider)) {
+      sshTransportOwner = await startSshTransportOwner(
+        spawnInvocation(binary, ["__ssh-transport-owner"], childEnv, process.platform),
+        childEnv,
+        resolveMetadataProbeTimeoutMs(process.env),
+        childKillGraceMs,
+      );
+      if (!sshTransportOwner) {
+        console.error(
+          `[crabbox] ${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun. The run was not started.`,
+        );
+        await preparationCheckpoint();
+        cleanupOnce();
+        process.exit(2);
+      }
+    }
     try {
       ownedStagingWriter = await prepareStagingWriter(
         sourceStaging.root,
@@ -4400,7 +4468,9 @@ if (sourceStaging?.recorded) {
           command: childInvocation.command,
           args: childInvocation.args,
           cwd: childCwd,
-          env: childEnv,
+          env: sshTransportOwner
+            ? { ...childEnv, [sshTransportOwnerEnv]: sshTransportOwner.path }
+            : childEnv,
         },
         captureLeaseTimingJSON,
         childKillGraceMs,
@@ -4410,6 +4480,7 @@ if (sourceStaging?.recorded) {
       console.error("[crabbox] staging writer owner could not start: " + (error as Error).message);
     }
     if (!ownedStagingWriter) {
+      await sshTransportOwner?.close();
       console.error(
         "[crabbox] independent staging writer ownership unavailable; abrupt-loss recovery remains protected.",
       );
@@ -4427,6 +4498,7 @@ if (sourceStaging?.recorded) {
     if (ownedStagingWriter?.child.connected) {
       ownedStagingWriter.child.disconnect();
     }
+    await sshTransportOwner?.close();
     throw error;
   }
 }
@@ -4610,12 +4682,14 @@ function settleChildTree(childProcess: ChildProcess, signal?: Signal): Promise<b
           onTerminated: recordSettlement,
         })
   ).then(
-    () => {
+    async () => {
+      await sshTransportOwner?.close();
       childTreeSettled = true;
       runningChild = undefined;
       return true;
     },
-    (error: unknown) => {
+    async (error: unknown) => {
+      await sshTransportOwner?.close();
       childTreeSettled = !hasUnjoinedWork(error);
       if (childTreeSettled) {
         runningChild = undefined;
