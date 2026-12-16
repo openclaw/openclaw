@@ -367,10 +367,10 @@ describe("Ollama Cloud cold model resolution", () => {
 
   it("resolves a model the endpoint serves before discovery has run", async () => {
     await withOllamaServer({}, async (baseUrl, inspected) => {
-      const model = await cloudProvider.prepareDynamicModel?.(
+      const resolved = await cloudProvider.prepareDynamicModel?.(
         context("deepseek-v4.1-flash", baseUrl),
       );
-      expect(model).toMatchObject({
+      expect(resolved).toMatchObject({
         provider: "ollama-cloud",
         id: "deepseek-v4.1-flash",
         contextWindow: 262_144,
