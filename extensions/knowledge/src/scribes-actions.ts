@@ -1,6 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import { agentDisplayName } from "./knowledge-presentation.js";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
@@ -121,11 +122,14 @@ async function declareScribe(
   return isRecord(job) && typeof job.id === "string" ? (job as ScribeJob) : undefined;
 }
 
-export async function importAgentMemories(host: ScribeHost, base: Page["base"]) {
+export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
+  const displayName = (id: string) => agentDisplayName(id, host.agents.rows) ?? id;
   const unsupported = agents.find((agent) => !agent.binding);
   if (unsupported) {
-    throw new MemoryImportError(t("knowledge.scribes.importStore", { agent: unsupported.name }));
+    throw new MemoryImportError(
+      t("knowledge.scribes.importStore", { agent: displayName(unsupported.id) }),
+    );
   }
   if (!agents.length) {
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
@@ -133,9 +137,9 @@ export async function importAgentMemories(host: ScribeHost, base: Page["base"]) 
   const scribe = scribeById("memory")!;
   const setup = scribeSetup("memory", "once", defaultOptions("memory"));
   const text = setupPrompt(setup);
-  for (const { id, name } of agents) {
+  for (const { id } of agents) {
     const incomplete = () =>
-      new MemoryImportError(t("knowledge.scribes.importIncomplete", { agent: name }));
+      new MemoryImportError(t("knowledge.scribes.importIncomplete", { agent: displayName(id) }));
     try {
       const run = await startScribe(
         host,
@@ -175,7 +179,7 @@ export async function importAgentMemories(host: ScribeHost, base: Page["base"]) 
       }
     } catch (error) {
       throw error instanceof MissingScribeTools
-        ? new MemoryImportError(t("knowledge.scribes.importTools", { agent: name }))
+        ? new MemoryImportError(t("knowledge.scribes.importTools", { agent: displayName(id) }))
         : incomplete();
     }
   }

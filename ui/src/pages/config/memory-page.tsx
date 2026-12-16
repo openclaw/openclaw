@@ -174,7 +174,16 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     memoryAddonPresentations.map(({ id }) => [id, createMutation<boolean>()]),
   );
 
-  const [upgradeError, setUpgradeError] = createSignal<string>();
+  const [upgradeNotice, setUpgradeNotice] = createSignal<{
+    message: string;
+    blockedHash?: string;
+  }>();
+  const upgradeError = createMemo(() => {
+    const notice = upgradeNotice();
+    return notice?.blockedHash && notice.blockedHash !== runtime.read().state.configSnapshot?.hash
+      ? undefined
+      : notice;
+  });
   const [switching, setSwitching] = createSignal(false);
   let upgrade: AbortController | undefined;
   const [engineOutcome, setEngineOutcome] = createSignal<MemoryEngineOutcome | null>(null);
@@ -256,7 +265,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     upgrade?.abort();
     upgrade = undefined;
     setSwitching(false);
-    setUpgradeError(undefined);
+    setUpgradeNotice(undefined);
     setEngineOutcome(null);
     setAddonOutcomes((draft) => {
       draft.refreshWarnings = {};
@@ -616,6 +625,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     const snapshot = gateway.read().snapshot;
     return (
       id &&
+      !upgradeError()?.blockedHash &&
       readGatewayOperatorAccess(snapshot).canAdmin &&
       application.runtimeConfig.canPatch &&
       canSwitchToKnowledge(props.configObject, id, catalogSource.read().value)
@@ -625,7 +635,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   function upgradeDescription() {
     return switching()
       ? t("memoryPage.upgrade.pending")
-      : (upgradeError() ?? t("memoryPage.upgrade.description"));
+      : (upgradeError()?.message ?? t("memoryPage.upgrade.description"));
   }
 
   async function switchToKnowledge() {
@@ -643,10 +653,11 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     const operation = new AbortController();
     upgrade = operation;
     setSwitching(true);
-    setUpgradeError(undefined);
+    setUpgradeNotice(undefined);
     const current = () => upgrade === operation;
     const sameAgent = () => application.settingsAgentSelection.state.selectedId === id;
     let failure: string | undefined;
+    let blockedHash: string | undefined;
     const patchSettings = async (
       client: GatewayClient,
       baseHash: string,
@@ -677,6 +688,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             throw new Error(t("memoryPage.upgrade.failed"));
           }
           if (asNullableRecord(asNullableRecord(config.gateway)?.reload)?.mode === "off") {
+            blockedHash = snapshot.hash;
             failure = t("memoryPage.upgrade.restart");
             return null;
           }
@@ -684,6 +696,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             blocked: "paths" | "notes" | "sessions" | null;
           }>("memory.knowledgeImport.check", {});
           if (blocked !== null) {
+            blockedHash = snapshot.hash;
             failure = t(
               blocked === "paths"
                 ? "memoryPage.upgrade.paths"
@@ -754,7 +767,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       failure ??= t("memoryPage.upgrade.failed");
     } finally {
       if (current()) {
-        setUpgradeError(failure);
+        setUpgradeNotice(failure ? { message: failure, blockedHash } : undefined);
       }
       operation.abort();
       if (upgrade === operation) {
@@ -842,7 +855,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         memoryImportHref={props.memoryImportHref + routeSearch({ agent: agentId() })}
         canImportMemory={readGatewayOperatorAccess(gateway.read().snapshot).canAdmin}
         overview={
-          <>
+          <div class="memory-page__overview">
             <Show when={offer() || switching() || upgradeError()}>
               <div class="settings-page">
                 <div class="settings-group">
@@ -850,9 +863,11 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                     info
                     stackedOnNarrow
                     title={t(
-                      upgradeError() && !offer()
-                        ? "memoryPage.upgrade.check"
-                        : "memoryPage.upgrade.title",
+                      upgradeError()?.blockedHash
+                        ? "memoryPage.upgrade.blocked"
+                        : upgradeError() && !offer()
+                          ? "memoryPage.upgrade.check"
+                          : "memoryPage.upgrade.title",
                     )}
                     description={upgradeDescription()}
                     role={upgradeError() ? "alert" : "status"}
@@ -886,7 +901,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                 void application.agents.ensureList();
               }}
             />
-          </>
+          </div>
         }
         memories={
           <ControlUiSettingsPresentation

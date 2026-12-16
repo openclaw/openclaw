@@ -767,6 +767,10 @@
   scrollbar-gutter: stable;
 }
 
+.memory-page__overview > .settings-page {
+  padding-bottom: 0;
+}
+
 .memory-page__nav-row {
   text-decoration: none;
 }

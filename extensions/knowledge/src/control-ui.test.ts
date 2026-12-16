@@ -147,11 +147,12 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
   const target = Object.assign({}, host, {
     request,
     connection: { ...host.connection, canWrite: true },
+    agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
     sessions: { ...host.sessions, create },
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow("birch couldn’t finish copying memories");
+  ).rejects.toThrow("Birch Grove couldn’t finish copying memories");
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,
