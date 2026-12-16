@@ -5,6 +5,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
+  getSessionEntryAsync,
   readAmbientTranscriptWatermarkAsync,
   readSessionUpdatedAtAsync,
   resolveAmbientTranscriptWatermarkKey,
@@ -58,6 +59,7 @@ function createTelegramMessageContextSessionRuntimeForTest(
   return {
     buildChannelInboundEventContext: buildContext,
     readAmbientTranscriptWatermarkAsync: async () => undefined,
+    getSessionEntryAsync: async () => undefined,
     readSessionUpdatedAtAsync: async () => undefined,
     recordInboundSession: async () => undefined,
     resolveAmbientTranscriptWatermarkKey: ({ channel, accountId, conversationId, threadId }) =>
@@ -85,6 +87,7 @@ export async function buildTelegramMessageContextForTest(
   const sessionRuntime =
     params.sessionRuntime === null
       ? {
+          getSessionEntryAsync,
           readAmbientTranscriptWatermarkAsync,
           readSessionUpdatedAtAsync,
           resolveAmbientTranscriptWatermarkKey,

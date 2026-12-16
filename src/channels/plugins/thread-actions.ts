@@ -31,12 +31,10 @@ export function resolveThreadActions(
   available: readonly ChannelMessageActionName[],
   declared: ChannelThreadActions = {},
 ): ChannelThreadActions {
-  const routes: ChannelThreadActions = { ...threadCommands, ...declared };
-  for (const operation of operations) {
-    const action = routes[operation];
-    if (!action || !available.includes(action)) {
-      delete routes[operation];
-    }
-  }
-  return routes;
+  return Object.fromEntries(
+    operations.flatMap((operation) => {
+      const action = declared[operation] ?? threadCommands[operation];
+      return available.includes(action) ? [[operation, action]] : [];
+    }),
+  );
 }
