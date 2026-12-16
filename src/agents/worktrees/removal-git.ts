@@ -104,7 +104,15 @@ export async function readRetiredCheckoutBacklog(
 
 export async function deleteRetiredCheckout(
   directory: string,
-  { onQueued, env = process.env }: { onQueued?: () => void; env?: NodeJS.ProcessEnv } = {},
+  {
+    onQueued,
+    beforePass,
+    env = process.env,
+  }: {
+    onQueued?: () => void;
+    beforePass?: () => void | Promise<void>;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<void> {
   const retired = path.resolve(directory);
   const marker = path.join(retired, ".git");
@@ -112,6 +120,7 @@ export async function deleteRetiredCheckout(
   deletingCheckouts.add(key);
   try {
     if (process.platform === "linux" && (await fs.lstat(marker).catch(missingPathOrThrow))) {
+      await beforePass?.();
       const preflight = await runRetiredCheckoutWorker(retired, "preflight");
       if (preflight.termination !== "exit" || preflight.code !== 0) {
         const reason = preflight.stderr.trim() || "Cannot verify that the retired checkout is idle";
@@ -129,6 +138,7 @@ export async function deleteRetiredCheckout(
     let mode: "resume" | undefined;
     for (;;) {
       const pass = checkoutDeletion.then(async () => {
+        await beforePass?.();
         const deleted = await runRetiredCheckoutWorker(retired, mode);
         if (deleted.termination === "exit" && deleted.code === RETIRED_CHECKOUT_IN_USE) {
           throw new RetiredCheckoutInUseError(

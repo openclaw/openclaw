@@ -356,7 +356,10 @@ it("starts physical retirement while startup logical cleanup waits for I/O press
   });
   vi.spyOn(managedWorktrees, "collectArtifacts").mockImplementation(async (params) => {
     await logical.promise;
-    expect(await params.admitUnretiredOrphan!()).toBe(false);
+    expect(await params.admitOrphanRemoval!(false)).toBe(false);
+    expect(await params.admitOrphanRemoval!(true)).toBe(true);
+    fixture.clock.setTime(fixture.scheduler.now() + 4 * 60_000);
+    expect(await params.admitOrphanRemoval!(true)).toBe(false);
     physical.resolve();
     return completedResult();
   });

@@ -465,6 +465,39 @@ it.each([
   );
 });
 
+it("checks deletion admission again before resuming a yielded worker", async () => {
+  vi.resetModules();
+  const retired = directories.make("retired-worktree-pass-admission-");
+  const closed = new Error("deletion admission closed");
+  let admitted = true;
+  const runner = await import("../../process/exec-runner.js");
+  const run = vi.spyOn(runner, "runCommandWithTimeout").mockImplementation(async () => {
+    admitted = false;
+    return {
+      code: RETIRED_CHECKOUT_YIELD,
+      termination: "exit",
+      signal: null,
+      killed: false,
+      stdout: "",
+      stderr: "",
+    };
+  });
+  const { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } =
+    await import("./removal-git.js");
+  await expect(
+    deleteRetiredCheckout(retired, {
+      beforePass: () => {
+        if (!admitted) {
+          throw closed;
+        }
+      },
+    }),
+  ).rejects.toBe(closed);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect((await fs.stat(retired)).isDirectory()).toBe(true);
+  expect(isRetiredCheckoutDeletionPending(retired)).toBe(false);
+});
+
 it.skipIf(process.platform !== "linux")(
   "preserves a retired checkout in use as a process cwd",
   async () => {
@@ -526,18 +559,13 @@ it("lets a second checkout delete while a new retirement waits to retry pressure
   syncBuiltinESMExports();
   const runner = await import("../../process/exec-runner.js");
   const run = runner.runCommandWithTimeout;
-  vi.spyOn(runner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-    if (argv.at(-1) === paused) {
-      return {
-        code: RETIRED_CHECKOUT_PRESSURE,
-        termination: "exit",
-        signal: null,
-        killed: false,
-        stdout: "",
-        stderr: "",
-      };
-    }
-    return run(argv, options);
+  vi.spyOn(runner, "runCommandWithTimeout").mockImplementation(run).mockResolvedValueOnce({
+    code: RETIRED_CHECKOUT_PRESSURE,
+    termination: "exit",
+    signal: null,
+    killed: false,
+    stdout: "",
+    stderr: "",
   });
   const { deleteRetiredCheckout } = await import("./removal-git.js");
   const first = deleteRetiredCheckout(paused, { onQueued: () => {} });

@@ -1095,9 +1095,12 @@ allocated after deletion.
 
 The Gateway sweeps for retired artifacts at startup and every five minutes,
 independently of paced logical cleanup. The sweep handles already-retired
-directories first. Other orphan removals still share the logical removal rate limit
-and host I/O backoff. The deletion batch log reports deletions, the remaining
-count from the sweep's directory inventory, and reasons for skipped entries.
+directories first and stops taking more candidates after four minutes so other
+Gateway maintenance can run between sweeps. The next sweep continues with the
+remaining candidates before revisiting earlier skips. Other orphan removals
+still share the logical removal rate limit and host I/O backoff. The batch log
+reports deletions, the remaining count from the sweep's directory inventory,
+and reasons for skipped entries.
 The sweep skips queued or active deletions. Before claiming a directory, it
 rechecks registered and pending paths under the allocation lease. Activity on an
 unrelated checkout doesn't stop the sweep.

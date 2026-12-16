@@ -498,7 +498,10 @@ export function startWorktreeMaintenance(params: {
           const result = await managedWorktrees.collectArtifacts({
             signal: scheduler.signal,
             commitGuard: assertCurrent,
-            admitUnretiredOrphan: () => paceRemoval(assertCurrent, suspension.signal, deadline),
+            admitOrphanRemoval: (alreadyRetired) =>
+              alreadyRetired
+                ? scheduler.now() < deadline
+                : paceRemoval(assertCurrent, suspension.signal, deadline),
           });
           assertCurrent();
           if (result.orphansDeleted || result.snapshotsPruned || result.issueCount) {

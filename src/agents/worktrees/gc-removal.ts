@@ -76,7 +76,7 @@ export type ManagedWorktreeGcParams = WorktreeCleanupOwnerPolicy &
     beforeTemplateRemoval?: () => Promise<void>;
     beforeArtifactRemoval?: () => void;
     beforeOrphanRemoval?: (alreadyRetired?: boolean) => Promise<void>;
-    admitUnretiredOrphan?: () => Promise<boolean>;
+    admitOrphanRemoval?: (alreadyRetired: boolean) => boolean | Promise<boolean>;
     checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
     automatic?: boolean;
     deferArtifacts?: boolean;

@@ -42,10 +42,10 @@ import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 const log = createSubsystemLogger("agents/worktrees");
 
 const ORPHAN_RETRY_DELAY_MS = 30 * 60_000;
-export type WorktreeOrphanFailures = Map<
-  string,
-  { dev: number; ino: number; error: unknown; retryAt: number }
->;
+export type WorktreeOrphanCleanup = {
+  failures: Map<string, { dev: number; ino: number; error: unknown; retryAt: number }>;
+  nextRetirement?: string;
+};
 
 function customRetirementParents(
   records: Iterable<ManagedWorktreeRecord>,
@@ -99,9 +99,9 @@ export async function collectRetiredWorktreeArtifacts({
   expiresBefore,
   retryDeferred,
   beforeOrphanRemoval,
-  admitUnretiredOrphan,
+  admitOrphanRemoval,
   progress,
-  orphanFailures,
+  orphanCleanup,
   guard: callerGuard,
   beforeRemoval = () => {},
   automatic,
@@ -112,9 +112,9 @@ export async function collectRetiredWorktreeArtifacts({
   expiresBefore: number;
   retryDeferred?: boolean;
   beforeOrphanRemoval?: (alreadyRetired?: boolean) => Promise<void>;
-  admitUnretiredOrphan?: () => Promise<boolean>;
+  admitOrphanRemoval?: (alreadyRetired: boolean) => boolean | Promise<boolean>;
   progress: WorktreeGcProgress;
-  orphanFailures: WorktreeOrphanFailures;
+  orphanCleanup: WorktreeOrphanCleanup;
   guard: WorktreeMutationGuard;
   beforeRemoval?: () => void;
   automatic?: boolean;
@@ -166,7 +166,8 @@ export async function collectRetiredWorktreeArtifacts({
     }
   }
   if (entries && !hasOrphanCandidates) {
-    orphanFailures.clear();
+    orphanCleanup.failures.clear();
+    orphanCleanup.nextRetirement = undefined;
   }
   const branchOwners = [...records, ...pending.map(({ record }) => record)];
   const retiringRepositories = new Set(expired.map((record) => record.repoRoot));
@@ -239,10 +240,10 @@ export async function collectRetiredWorktreeArtifacts({
               pendingRecords,
               guard,
               progress,
-              orphanFailures,
+              orphanCleanup,
               beforeRemoval,
               beforeOrphanRemoval,
-              admitUnretiredOrphan,
+              admitOrphanRemoval,
             );
           } catch (error) {
             guard.signal?.throwIfAborted();
@@ -365,11 +366,12 @@ async function reconcileOrphans(
   pendingRecords: readonly ManagedWorktreeRecord[],
   guard: WorktreeAllocationGuard,
   progress: WorktreeGcProgress,
-  orphanFailures: WorktreeOrphanFailures,
+  orphanCleanup: WorktreeOrphanCleanup,
   beforeRemoval: () => void,
   beforeOrphanRemoval: ((alreadyRetired?: boolean) => Promise<void>) | undefined,
-  admitUnretiredOrphan: (() => Promise<boolean>) | undefined,
+  admitOrphanRemoval: ((alreadyRetired: boolean) => boolean | Promise<boolean>) | undefined,
 ): Promise<number> {
+  const orphanFailures = orphanCleanup.failures;
   const configuredRoot = getConfig?.().worktreeRoot;
   const protection = createOrphanPathProtection(env, defaultRoot, configuredRoot);
   const byId = await protection.refresh(records, pendingRecords);
@@ -397,6 +399,7 @@ async function reconcileOrphans(
   const otherOrphans: Candidate[] = [];
   const skipped = new Map<string, number>();
   const skip = (reason: string) => skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
+  const deadlineReached = new Error("Retired checkout sweep time budget reached");
   let inventoryComplete = true;
   const assertCurrent = () => {
     guard.signal?.throwIfAborted();
@@ -451,6 +454,15 @@ async function reconcileOrphans(
     }
   }
   let remaining = retiredCheckouts.length;
+  retiredCheckouts.sort((left, right) => left.path.localeCompare(right.path));
+  const nextRetirement = orphanCleanup.nextRetirement;
+  const start = nextRetirement
+    ? retiredCheckouts.findIndex((candidate) => candidate.path.localeCompare(nextRetirement) >= 0)
+    : -1;
+  const retirements =
+    start > 0
+      ? [...retiredCheckouts.slice(start), ...retiredCheckouts.slice(0, start)]
+      : retiredCheckouts;
   let batchDeleted = 0;
   let nextReportAt = performance.now() + 30_000;
   const report = () => {
@@ -465,7 +477,7 @@ async function reconcileOrphans(
     }
   };
   try {
-    for (const entry of [...retiredCheckouts, ...otherOrphans]) {
+    for (const entry of [...retirements, ...otherOrphans]) {
       assertCurrent();
       let candidate = entry.path;
       const { customParent } = entry;
@@ -473,8 +485,16 @@ async function reconcileOrphans(
       const custom = customParent !== undefined;
       const name = path.basename(candidate);
       const alreadyRetired = isRetiredCheckoutName(name);
+      if (!alreadyRetired) {
+        orphanCleanup.nextRetirement = undefined;
+      }
       if (!alreadyRetired || batchDeleted >= 8 || performance.now() >= nextReportAt) {
         report();
+      }
+      if (alreadyRetired && admitOrphanRemoval && !(await admitOrphanRemoval(true))) {
+        orphanCleanup.nextRetirement = entry.path;
+        skip("sweep time budget reached");
+        return deleted;
       }
       const recordId = retiredCheckoutRecordId(name);
       const retirement = recordId === undefined ? undefined : byId.get(recordId);
@@ -550,7 +570,7 @@ async function reconcileOrphans(
         orphanFailures.delete(candidate);
       }
       beforeRemoval();
-      if (!alreadyRetired && admitUnretiredOrphan && !(await admitUnretiredOrphan())) {
+      if (!alreadyRetired && admitOrphanRemoval && !(await admitOrphanRemoval(false))) {
         progress.record("orphans", "deferred", "Ordinary orphan removal is paced for host I/O");
         return deleted;
       }
@@ -663,7 +683,15 @@ async function reconcileOrphans(
           );
         }
         assertCurrent();
-        await deleteRetiredCheckout(candidate, { env });
+        await deleteRetiredCheckout(candidate, {
+          env,
+          beforePass: async () => {
+            if (admitOrphanRemoval && !(await admitOrphanRemoval(true))) {
+              throw deadlineReached;
+            }
+            assertCurrent();
+          },
+        });
         orphanFailures.delete(candidate);
         deleted += 1;
         if (alreadyRetired) {
@@ -672,6 +700,15 @@ async function reconcileOrphans(
         }
       } catch (error) {
         assertCurrent();
+        if (error === deadlineReached) {
+          orphanCleanup.nextRetirement = alreadyRetired ? entry.path : candidate;
+          if (!alreadyRetired) {
+            remaining += 1;
+          }
+          skip("sweep time budget reached");
+          progress.result.retiredCheckoutPaths.push(candidate);
+          return deleted;
+        }
         if (
           error instanceof RetiredCheckoutInUseError ||
           error instanceof RetiredCheckoutPressureError
@@ -718,6 +755,7 @@ async function reconcileOrphans(
         );
       }
     }
+    orphanCleanup.nextRetirement = undefined;
   } finally {
     report();
   }
