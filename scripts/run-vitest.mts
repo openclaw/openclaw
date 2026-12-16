@@ -510,6 +510,7 @@ function resolveDelegatedVitestArgs(argv: string[]): string[] {
 export function resolveTestProjectsDelegationArgs(
   argv: string[],
   cwd = process.cwd(),
+  explicitTestsOnly = false,
 ): string[] | null {
   if (
     hasExplicitVitestConfigArg(argv) ||
@@ -518,6 +519,8 @@ export function resolveTestProjectsDelegationArgs(
     resolveExplicitVitestMode(argv) === "watch" ||
     hasNonRunVitestSubcommand(argv) ||
     hasExplicitDisabledRunFlag(argv) ||
+    (explicitTestsOnly &&
+      collectVitestFileFilters(argv).some((arg) => !isExplicitTestFileArg(arg))) ||
     collectExplicitProjectRouterTargetArgs(argv, cwd).length === 0
   ) {
     return null;
@@ -786,6 +789,12 @@ function forwardVitestOutput(
   });
 }
 
+export type VitestCliLaunch = {
+  entry: string;
+  createArgs: (defaults: string[]) => string[];
+  maxInvocations?: number;
+};
+
 export function spawnWatchedVitestProcess({
   pnpmArgs = [],
   nativeBunFiles,
@@ -793,6 +802,7 @@ export function spawnWatchedVitestProcess({
   env,
   onNoOutputTimeout,
   workerRun,
+  cliLaunch,
   homeMode = nativeBunFiles
     ? "hermetic"
     : resolveVitestHomeSelection(pnpmArgs, { cwd: spawnParams.cwd, env }),
@@ -800,6 +810,7 @@ export function spawnWatchedVitestProcess({
   spawnParams: PnpmRunnerParams;
   env: NodeJS.ProcessEnv;
   onNoOutputTimeout?: () => void;
+  cliLaunch?: VitestCliLaunch;
 } & (
   | {
       pnpmArgs: string[];
@@ -828,20 +839,31 @@ export function spawnWatchedVitestProcess({
     : directNodeArgs
       ? resolveVitestTestCommand(directNodeArgs, env)
       : undefined;
-  if (workerRun && testCommand) {
+  if ((workerRun || cliLaunch) && testCommand) {
     const cliIndex = testCommand.args.findIndex((arg) => path.basename(arg) === "vitest.mjs");
     if (cliIndex < 0) {
       throw new Error("Compiled subprocess owner requires a native Vitest CLI spec");
     }
-    testCommand.args.splice(
-      cliIndex,
-      0,
-      path.join(resolveRepoRoot(import.meta.url), "scripts/lib/vitest-worker-bootstrap.mts"),
-      workerRun.descriptor.directory,
-      ...(workerRun.descriptor.preset && workerRun.descriptor.preset !== "full"
-        ? [`--worker-preset=${workerRun.descriptor.preset}`]
-        : []),
-    );
+    if (cliLaunch) {
+      const defaults = testCommand.args.slice(cliIndex + 1);
+      testCommand.args.splice(
+        cliIndex,
+        testCommand.args.length - cliIndex,
+        cliLaunch.entry,
+        ...cliLaunch.createArgs(defaults),
+      );
+    }
+    if (workerRun) {
+      testCommand.args.splice(
+        cliIndex,
+        0,
+        path.join(resolveRepoRoot(import.meta.url), "scripts/lib/vitest-worker-bootstrap.mts"),
+        workerRun.descriptor.directory,
+        ...(workerRun.descriptor.preset && workerRun.descriptor.preset !== "full"
+          ? [`--worker-preset=${workerRun.descriptor.preset}`]
+          : []),
+      );
+    }
   }
   const childSpawnParams: PnpmRunnerParams = workerRun
     ? {

@@ -247,6 +247,67 @@ describe("qwen provider plugin", () => {
     }
   });
 
+  describe("Token Plan DeepSeek V4 Pro profile admission", () => {
+    const nativeProfile = {
+      levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+      defaultLevel: "high",
+    };
+    const route = {
+      provider: TOKEN_PLAN,
+      modelId: "deepseek-v4-pro",
+      api: "openai-completions",
+      agentRuntime: "openclaw",
+    };
+
+    it.each([GLOBAL_URL, CN_URL, "https://proxy.example/v1", undefined])(
+      "preserves the native ladder while forwarding exact profile intent on %s",
+      (baseUrl) => {
+        const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+        assert(resolve, "Missing Token Plan thinking policy");
+        expect(resolve({ ...route, baseUrl })).toStrictEqual(nativeProfile);
+        for (const level of ["high", "low", "off", "max"] as const) {
+          const input = Object.freeze({
+            ...route,
+            baseUrl,
+            modelProfileDefaultThinkingLevel: level,
+          });
+          expect(resolve(input)).toStrictEqual({ ...nativeProfile, requestedDefaultLevel: level });
+          expect(input.modelProfileDefaultThinkingLevel).toBe(level);
+        }
+        expect(
+          resolve({ ...route, api: undefined, modelProfileDefaultThinkingLevel: "low" }),
+        ).toStrictEqual({ ...nativeProfile, requestedDefaultLevel: "low" });
+      },
+    );
+
+    it.each([
+      { provider: "qwen" },
+      { provider: LEGACY },
+      { agentRuntime: undefined },
+      { agentRuntime: "claude-cli" },
+      { api: "anthropic-messages" },
+      { api: "openai-responses" },
+      { modelId: "DEEPSEEK-V4-PRO" },
+      { modelId: " deepseek-v4-pro " },
+      { modelId: "deepseek-v4-pro-preview" },
+      { modelId: "deepseek-v4-flash" },
+    ])("keeps unprofiled defaults for %j", (override) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+      assert(resolve, "Missing Token Plan thinking policy");
+      expect(
+        resolve({ ...route, ...override, modelProfileDefaultThinkingLevel: "low" }),
+      ).toStrictEqual(nativeProfile);
+    });
+
+    it("keeps standard Qwen and the legacy custom route outside the new default", () => {
+      const input = { ...route, modelProfileDefaultThinkingLevel: "low" as const };
+      expect(
+        getProvider().resolveThinkingProfile?.({ ...input, provider: "qwen" }),
+      ).toBeUndefined();
+      expect(getProvider(LEGACY).resolveThinkingProfile).toBeUndefined();
+    });
+  });
+
   it("switches Token Plan regions without replacing custom catalog rows", async () => {
     const global = await applySetup({ models: { mode: "replace" } }, TOKEN_PLAN, "api-key");
     const globalProvider = global.models?.providers?.[TOKEN_PLAN];
