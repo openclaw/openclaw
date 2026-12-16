@@ -1,23 +1,17 @@
 {
   "schema": 1,
   "refs": {
-    "refs/heads/fix/cron-empty-scheduler-lease-20261217": "93ed02aec34afe6f8208ebc2d4157b8ce17c6207"
+    "refs/heads/bench/cron-committed-reply-stages-20261217": "34f2442957b27e76654538d01313cab066c05236"
   },
   "blobs": {
-    "fe675c29ffaee1bd9fcc8ddec197adaadbb6d8bf": {
-      "src/cron/service/scheduler-recovery-settlement.test.ts": "85fb8adcf334af0b15910408404c4338bace28d9",
-      "src/cron/service/run-queue.ts": "b0e8491c45fd770025bb80563f7bcef37c665c52",
-      "src/cron/service/scheduler-actor.ts": "2c1fe6bb72360f9fcae5f5a58d3d77d6dfa179ff",
-      "test/helpers/promise.ts": "4162546af6713f5c66aae94c16de0933a2536056"
-    },
-    "a3b3c17a22108d63bee23aea0e4f60c05a6b343f": {
-      "src/cron/service/scheduler-recovery-settlement.test.ts": "03435f83f7d263aa5cec8438b16692d612d8a5b8",
-      "src/cron/service/run-queue.ts": "b0e8491c45fd770025bb80563f7bcef37c665c52",
-      "src/cron/service/scheduler-actor.ts": "2c1fe6bb72360f9fcae5f5a58d3d77d6dfa179ff",
-      "test/helpers/promise.ts": "4162546af6713f5c66aae94c16de0933a2536056"
-    },
     "93ed02aec34afe6f8208ebc2d4157b8ce17c6207": {
       "src/cron/service/scheduler-recovery-settlement.test.ts": "03435f83f7d263aa5cec8438b16692d612d8a5b8",
+      "src/cron/service/run-queue.ts": "0e9c59f5a18e2c6b8b05684069c05e98dcf5a2a5",
+      "src/cron/service/scheduler-actor.ts": "10bf23f8e31cfd989d3f70483a9a3a1f3e62b43e",
+      "test/helpers/promise.ts": "4162546af6713f5c66aae94c16de0933a2536056"
+    },
+    "34f2442957b27e76654538d01313cab066c05236": {
+      "src/cron/service/scheduler-recovery-settlement.test.ts": "5004cd84c36ebbd4182765c7e9b81535cfc3b18c",
       "src/cron/service/run-queue.ts": "0e9c59f5a18e2c6b8b05684069c05e98dcf5a2a5",
       "src/cron/service/scheduler-actor.ts": "10bf23f8e31cfd989d3f70483a9a3a1f3e62b43e",
       "test/helpers/promise.ts": "4162546af6713f5c66aae94c16de0933a2536056"
@@ -25,24 +19,16 @@
   },
   "changes": [
     {
-      "before": "fe675c29ffaee1bd9fcc8ddec197adaadbb6d8bf",
-      "after": "a3b3c17a22108d63bee23aea0e4f60c05a6b343f",
+      "before": "93ed02aec34afe6f8208ebc2d4157b8ce17c6207",
+      "after": "34f2442957b27e76654538d01313cab066c05236",
       "paths": [
         "src/cron/service/scheduler-recovery-settlement.test.ts"
-      ]
-    },
-    {
-      "before": "a3b3c17a22108d63bee23aea0e4f60c05a6b343f",
-      "after": "93ed02aec34afe6f8208ebc2d4157b8ce17c6207",
-      "paths": [
-        "src/cron/service/run-queue.ts",
-        "src/cron/service/scheduler-actor.ts"
       ]
     }
   ],
   "cases": {
-    "cron-red": {
-      "revision": "a3b3c17a22108d63bee23aea0e4f60c05a6b343f",
+    "cron-stages": {
+      "revision": "34f2442957b27e76654538d01313cab066c05236",
       "files": [
         "src/cron/service/scheduler-recovery-settlement.test.ts"
       ],
@@ -50,18 +36,7 @@
         "-t",
         "stop-before-adoption"
       ],
-      "expectedFailure": "shutdown dropped the committed receipt",
-      "title": "keeps accepted replacement work under custody: stop-before-adoption"
-    },
-    "cron-green": {
-      "revision": "93ed02aec34afe6f8208ebc2d4157b8ce17c6207",
-      "files": [
-        "src/cron/service/scheduler-recovery-settlement.test.ts"
-      ],
       "titles": [
-        "keeps accepted replacement work under custody: replacement-loss",
-        "keeps accepted replacement work under custody: stop-during-launch",
-        "keeps accepted replacement work under custody: stop-before-launch",
         "keeps accepted replacement work under custody: stop-before-adoption"
       ]
     }

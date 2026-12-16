@@ -1,5 +1,5 @@
 name: OpenClaw Performance
-run-name: Cron committed reply — focused shutdown custody proof
+run-name: Cron committed reply — trace the blocked adoption window
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   empty-startup-proof:
-    name: Verify committed scheduler reply custody
+    name: Trace committed scheduler reply custody
     if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/cron-committed-reply-proof-20261217' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -40,21 +40,16 @@ jobs:
           cache-mode: "off"
           frozen-lockfile: "true"
 
-      - name: Reproduce shutdown before committed reply adoption
+      - name: Trace the single committed reply adoption case
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
-        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-red
-
-      - name: Verify all four stop and recovery windows
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        shell: bash
-        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-green
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-stages
 
       - name: Preserve source binding and independent results
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cron-committed-reply-proof-${{ github.run_id }}
+          name: cron-committed-reply-stages-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/empty-startup-proof/source.json
             ${{ runner.temp }}/empty-startup-proof/results.json
