@@ -494,10 +494,7 @@ function isMissingSocketStartErrorDetail(err: unknown): boolean {
   );
 }
 
-export async function gracefulStopSlackApp(app: { stop: () => unknown }, socketClient?: object) {
-  if (socketClient) {
-    Reflect.set(socketClient, "shuttingDown", true);
-  }
+export async function gracefulStopSlackApp(app: { stop: () => unknown }) {
   await Promise.resolve(app.stop()).catch(() => undefined);
 }
 
