@@ -140,3 +140,45 @@ it("rejects named accounts that collide with an environment-backed default route
     false,
   );
 });
+
+it("accepts named account display names", () => {
+  expectValid(
+    identities({
+      support: {
+        name: "Support Teams bot",
+        appId: "app-id",
+        appPassword: "app-password",
+        webhook: { path: "/api/messages/support" },
+      },
+    }),
+    true,
+  );
+});
+
+it("preserves omitted named-account policies so they inherit from the channel root", () => {
+  const result = MSTeamsConfigSchema.safeParse(
+    named(
+      { appPassword: "support-password", webhook: { path: "/api/messages/support" } },
+      { dmPolicy: "open", allowFrom: ["*"], groupPolicy: "open", groupAllowFrom: ["*"] },
+    ),
+  );
+  expect(result.success).toBe(true);
+  if (result.success) {
+    const support = result.data.accounts?.support;
+    expect(support?.dmPolicy).toBeUndefined();
+    expect(support?.groupPolicy).toBeUndefined();
+  }
+});
+
+it("allows draft named accounts when the channel is globally disabled", () => {
+  expectValid(
+    {
+      enabled: false,
+      accounts: {
+        support: {},
+        legal: { webhook: { path: "/api/messages/support" } },
+      },
+    },
+    true,
+  );
+});

@@ -58,6 +58,7 @@ export type NotificationIntent = {
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
   recipient?: NotificationRecipient;
+  questionPending?: () => boolean;
   sessionScoped?: true;
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
@@ -157,7 +158,7 @@ export function resolveEventNotificationIntent(
   if (event === "question.requested") {
     const id = normalizeWebPushDisplayLabel(value.id) ?? "pending";
     const questionId = normalizeOptionalString(value.id);
-    const body = "An agent has a question for you.";
+    const ordinaryBody = opts?.ordinaryQuestionNotice ? "Waiting for your answer." : undefined;
     const questions = (Array.isArray(value.questions) ? value.questions : []).flatMap((question) =>
       isRecord(question) && typeof question.question === "string" ? [question.question] : [],
     );
@@ -167,8 +168,8 @@ export function resolveEventNotificationIntent(
     return {
       category: "agent-question",
       title: "Agent question",
-      body,
-      identifiedBody: "Has a question for you.",
+      body: ordinaryBody ?? "An agent has a question for you.",
+      identifiedBody: ordinaryBody ?? "Has a question for you.",
       labelsSession: true,
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
@@ -176,6 +177,7 @@ export function resolveEventNotificationIntent(
       urgency: "normal",
       sessionScoped: true,
       ...routing,
+      ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
       ...(detail ? { detail } : {}),
       ...(sessionKey &&
       questionText &&
@@ -251,17 +253,17 @@ export function resolveEventNotificationIntent(
         query.set("run", runId);
       }
     }
-    const body = "A scheduled task needs attention.";
+    const body = "Check Automations in OpenClaw.";
     return {
       category: "scheduled-task-failed",
-      title: "Scheduled task failed",
+      title: "Automation failed",
       ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
       body,
       identifiedBody:
         agentId && jobName
-          ? `${jobName} failed and needs attention.`
-          : jobName
-            ? "Failed and needs attention."
+          ? `${jobName} failed. ${body}`
+          : agentId || jobName
+            ? `An automation run failed. ${body}`
             : body,
       tag: `openclaw-cron-failed-${jobTag}`,
       path: `automations${query.size ? `?${query}` : ""}`,
@@ -325,16 +327,15 @@ export function approvalNotificationIntent(params: {
   detail?: string;
 }): NotificationIntent & { path: string } {
   const title = `Approval ${params.terminal ? "updated" : "requested"}`;
+  const body = params.terminal
+    ? "This approval is no longer pending."
+    : "Review this request in OpenClaw.";
   return {
     category: "approval-requested",
     title,
     ...(params.terminal ? { identifiedTitle: title } : { labelsSession: true }),
-    body: params.terminal
-      ? "This approval is no longer pending."
-      : "Open OpenClaw to review this request.",
-    identifiedBody: params.terminal
-      ? "This approval is no longer pending."
-      : "Needs your approval.",
+    body,
+    identifiedBody: body,
     tag: `openclaw-approval-${params.approvalId}`,
     path: `approve/${encodeURIComponent(params.approvalId)}`,
     ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -365,10 +366,12 @@ export function approvalRequestDetail(
 }
 
 const ACCESS_PAGE_PATH = "access";
+const JOIN_REQUEST_REVIEW_TITLE = "OpenClaw ID: Review join requests in Remote access";
 
 function openclawIdAttentionCopy(item: OwnerAttention): {
   category: NotificationCategory;
   title: string;
+  identifiedTitle?: string;
   identifiedBody: string;
   path: string;
 } {
@@ -380,6 +383,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Browser sign-in waiting for approval",
+      identifiedTitle: "OpenClaw ID: Review browser sign-in requests",
       identifiedBody: `${who} is asking to sign in from ${label(item.browser) ?? "a new browser"}.`,
       path: "?openclawId=approve-browser",
     };
@@ -390,6 +394,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Join request waiting for approval",
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${name}${email && email !== name ? ` (${email})` : ""} is asking to join.`,
       path: ACCESS_PAGE_PATH,
     };
@@ -398,6 +403,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Node join request waiting for approval",
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${label(item.name) ?? "A node"} is asking to join as a node.`,
       path: ACCESS_PAGE_PATH,
     };
@@ -410,13 +416,14 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       path: `${ACCESS_PAGE_PATH}?${new URLSearchParams({ member: item.accountId, device: item.peerKey })}`,
     };
   }
+  const cause =
+    item.reason === "binding_superseded"
+      ? "Newer keys are in use for this claw."
+      : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}.`;
   return {
     category: "account-security",
     title: "OpenClaw ID remote access needs attention",
-    identifiedBody:
-      item.reason === "binding_superseded"
-        ? "Newer keys are in use for this claw. Move to new keys on this claw's computer."
-        : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}. Move to new keys on this claw's computer.`,
+    identifiedBody: `${cause} On the computer running OpenClaw, open the Control UI and choose “Move to new keys” from the account menu.`,
     path: "?openclawId=move-keys",
   };
 }
@@ -433,7 +440,7 @@ export function openclawIdAttentionIntent(params: {
   return {
     category: copy.category,
     title: copy.title,
-    identifiedTitle: "OpenClaw ID",
+    identifiedTitle: copy.identifiedTitle ?? "OpenClaw ID",
     body:
       copy.category === "approval-requested"
         ? "OpenClaw ID needs your approval."

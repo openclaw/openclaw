@@ -75,6 +75,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
       : { repositoryWorkspaceId: entry.repositoryWorkspaceId }),
     visibility: entry.visibility,
     incognito: entry.incognito,
+    participantToolGrants: entry.participantToolGrants,
     createdActor: entry.createdActor,
     owner: entry.owner,
     sandbox: entry.sandbox,
@@ -94,7 +95,13 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
 }
 
 export function projectSessionSharingEntry(entry: InternalSessionEntry) {
-  return structuredClone(selectSessionSharingEntry(entry));
+  const selected = selectSessionSharingEntry(entry);
+  for (const value of Object.values(selected)) {
+    if (typeof value === "object" || typeof value === "function" || typeof value === "symbol") {
+      return structuredClone(selected);
+    }
+  }
+  return selected;
 }
 
 export type SessionEntryPlaceholder = Readonly<{ sessionId: string }>;
@@ -119,7 +126,7 @@ export function sessionSharingEntriesEqual(
   current: InternalSessionEntry | undefined,
   scope: "sharing" | "session-access" = "sharing",
 ): boolean {
-  if (!previous || !current) {
+  if (!previous || !current || !Object.is(previous.archivedAt, current.archivedAt)) {
     return false;
   }
   const { updatedAt: _previousUpdatedAt, ...before } = selectSessionSharingEntry(previous);

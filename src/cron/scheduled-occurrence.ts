@@ -62,6 +62,9 @@ export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrenc
   return { mint: async () => failedScheduledExecution(error), release() {} };
 }
 
+export const SCHEDULED_PARENT_UNAVAILABLE_ERROR =
+  "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.";
+
 export function buildScheduledParentPauseNotice(params: {
   job: { id: string; name?: string };
   pause: CronParentUnavailable;

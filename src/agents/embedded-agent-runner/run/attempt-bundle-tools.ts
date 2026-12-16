@@ -1,4 +1,5 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
@@ -129,7 +130,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
-  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
+  const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
+  const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
   const bundleManifestRegistry =
     bundleMetadataSnapshot?.pluginIds === undefined
@@ -145,8 +147,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       : runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
-  const resolveMcp = () =>
-    (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
+  const resolveMcp = () => {
+    mcpConfig.manifestRegistry ??= loadPluginManifestRegistryForPluginRegistry({
+      workspaceDir: mcpConfig.workspaceDir,
+      config: mcpConfig.cfg,
+      includeDisabled: true,
+    });
+    return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
+  };
   const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
@@ -191,6 +199,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
+        manifestRegistry: mcpConfig.manifestRegistry,
+        pluginIdsByServer: resolveMcp().loaded.pluginIdsByServer,
         assertRequesterCurrent: webchatRequester?.assertCurrent,
         agentId: params.setup.sessionAgentId,
         operatorConnect: params.attempt.config
@@ -222,7 +232,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     phases.mark("attempt.bundle-tools.lsp");
     const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
       toolsEnabled: auxiliaryToolsEnabled,
-      toolsAllow: bundleRuntimeAllow,
+      toolsAllow: bundleLspAllow,
     });
     bundleLspRuntime = bundleLspEnabled
       ? await createBundleLspToolRuntime({

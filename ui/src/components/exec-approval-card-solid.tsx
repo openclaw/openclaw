@@ -7,6 +7,7 @@ import {
   approvalReviewPath,
   compactApprovalCommand,
   formatApprovalDecisionShortcut,
+  grantsForSession,
   summarizeApprovalScopeLabel,
 } from "../app/approval-presentation.ts";
 import {
@@ -36,6 +37,7 @@ import {
   MobileExecApprovalBody,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
+import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { inboxDecisionLabel, inboxDecisionOrder } from "./sidebar-approval-decisions.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -132,6 +134,9 @@ function approvalDecisionLabel(decision: ExecApprovalDecision, approval: ExecApp
     }
   }
   const scope = approval.request.scope;
+  if (decision === "allow-always" && grantsForSession(scope)) {
+    return t("execApproval.allowForSession");
+  }
   if (
     decision === "allow-always" &&
     approval.kind === "exec" &&
@@ -256,6 +261,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
           <Show when={approval().kind === "plugin"}>
+            <PluginApprovalArguments approval={approval()} />
             <a href={approvalReviewPath(approval(), application?.basePath)}>
               {t("execApproval.details")}
             </a>

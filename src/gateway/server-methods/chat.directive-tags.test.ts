@@ -919,7 +919,10 @@ async function expectFailedChatReplay(request: { idempotencyKey: string; message
   expect(respond).toHaveBeenCalledExactlyOnceWith(
     false,
     expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
-    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({
+      code: "UNAVAILABLE",
+      details: { reason: "chat-input-failed" },
+    }),
     expect.objectContaining({ cached: true }),
   );
   expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
@@ -2073,6 +2076,23 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
             summary: errorMessage,
           });
         });
+        const replayRespond = vi.fn<RespondFn>();
+        await runNonStreamingChatSend({
+          context,
+          respond: replayRespond,
+          idempotencyKey: "idem-steer-unconfirmed",
+          requestParams: { queueMode: "steer" },
+          waitFor: "none",
+        });
+        expect(replayRespond).toHaveBeenCalledExactlyOnceWith(
+          false,
+          expect.objectContaining({ status: "error" }),
+          expect.objectContaining({ code: "UNAVAILABLE" }),
+          expect.objectContaining({ cached: true }),
+        );
+        expect(asOptionalRecord(replayRespond.mock.calls[0]?.[2]?.details)?.reason).not.toBe(
+          "chat-input-failed",
+        );
         expect(successor.result).toBeNull();
         expect(successorCancel).not.toHaveBeenCalled();
         expect(mockState.lastDispatchCtx).toBeUndefined();
@@ -3204,6 +3224,41 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     };
   }
 
+  it("leaves text a stopped queued follow-up already saved out of its display", async () => {
+    const context = createChatContext();
+    const runs = context.chatRunState;
+    runs.retireBuffer("queued-source", ["saved"]);
+    runs.updateBuffer("queued-source", { itemId: "saved", text: "Saved." });
+    runs.updateBuffer("queued-source", { itemId: "tail", text: "Tail." });
+    const finalize = createChatSendLateReplyFinalizer({
+      context,
+      accountId: undefined,
+      terminalEntry: undefined,
+      session: {
+        cfg: readChatDirectiveConfig(mockState),
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        backingSessionId: mockState.sessionId,
+        clientRunId: "queued-source",
+        sessionLoadOptions: { agentId: "main" },
+      },
+    });
+    await finalize({
+      runId: "queued-followup-run",
+      clientRunId: "queued-source",
+      payloads: [],
+      completion: { kind: "aborted", stopReason: "aborted" },
+      isCurrent: () => true,
+    });
+    expect(lastBroadcastPayload(context)).toMatchObject({
+      state: "aborted",
+      message: {
+        content: [{ type: "text", text: "Tail." }],
+        openclawDisplayContent: [{ type: "text", text: "Tail." }],
+      },
+    });
+  });
+
   it.each(["current", "stale-revision", "other-run", "cancelled"] as const)(
     "settles queued committed reply media through the bound settlement only while current (%s)",
     async (variant) => {
@@ -3531,6 +3586,24 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
       if (outcome === "failed") {
         await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+        const replayRespond = vi.fn<RespondFn>();
+        const dispatches = dispatchInboundMessageMock.mock.calls.length;
+        await runNonStreamingChatSend({
+          ...request,
+          context,
+          respond: replayRespond,
+          waitFor: "none",
+        });
+        expect(replayRespond).toHaveBeenCalledExactlyOnceWith(
+          false,
+          dedupe?.payload,
+          {
+            ...dedupe?.error,
+            details: { ...asOptionalRecord(dedupe?.error?.details), reason: "chat-input-failed" },
+          },
+          { cached: true },
+        );
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
         await expectFailedChatReplay(request);
       }
       if (presentation === "error") {

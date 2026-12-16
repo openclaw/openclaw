@@ -4,8 +4,10 @@ import {
   readNonBlankString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import type { StreamApprovalProposal } from "../../../packages/gateway-protocol/src/schema/approvals.js";
-import type { ApprovalScope } from "../../../src/infra/approval-scope.ts";
+import type {
+  PluginApprovalPresentationScope,
+  StreamApprovalProposal,
+} from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
 
 export type ExecApprovalRequestPayload = {
@@ -13,7 +15,7 @@ export type ExecApprovalRequestPayload = {
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
-  scope?: ApprovalScope | null;
+  scope?: PluginApprovalPresentationScope | null;
   cwd?: string | null;
   envKeys?: readonly string[];
   host?: string | null;
@@ -50,6 +52,7 @@ export type ExecApprovalRequest = {
   pluginTitle?: string;
   pluginDescription?: string | null;
   pluginDetail?: string | null;
+  pluginHasReviewEvidence?: boolean;
   pluginSeverity?: string | null;
   pluginId?: string | null;
   pluginActions?: unknown;
@@ -116,11 +119,15 @@ function parseAllowedDecisions(value: unknown): ExecApprovalDecision[] | undefin
   return decisions.length > 0 ? decisions : undefined;
 }
 
-function parseApprovalScope(value: unknown): ApprovalScope | null {
+function parseApprovalScope(value: unknown): PluginApprovalPresentationScope | null {
   if (!isRecord(value)) {
     return null;
   }
   switch (value.kind) {
+    case "participant-session-grant":
+      return typeof value.participant === "string" && typeof value.tool === "string"
+        ? { kind: "participant-session-grant", participant: value.participant, tool: value.tool }
+        : null;
     case "standing-grant":
       return typeof value.automation === "string" && typeof value.command === "string"
         ? {
@@ -232,10 +239,12 @@ function parseApprovalRequested(
         ...source,
         command: title,
         allowedDecisions: parseAllowedDecisions(request.allowedDecisions),
+        scope: parseApprovalScope(request.scope),
       },
       pluginTitle: title,
       pluginDescription: readStringValue(request.description) ?? null,
       pluginDetail: readStringValue(request.detail) ?? null,
+      pluginHasReviewEvidence: request.hasReviewEvidence === true,
       pluginSeverity: readStringValue(request.severity) ?? null,
       pluginId: readStringValue(request.pluginId) ?? null,
       pluginActions: request.actions,

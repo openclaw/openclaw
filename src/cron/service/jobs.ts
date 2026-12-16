@@ -232,6 +232,8 @@ export function createJob(
   const initialState = { ...input.state } as Partial<CronJobState>;
   delete initialState.scheduleActivatedAtMs;
   delete initialState.oneShotEnded;
+  delete initialState.unreadNoticeThroughMs;
+  delete initialState.exposedNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
@@ -480,6 +482,8 @@ export function applyJobPatch(
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
+    delete statePatch.unreadNoticeThroughMs;
+    delete statePatch.exposedNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
@@ -488,6 +492,9 @@ export function applyJobPatch(
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
+    if (Object.hasOwn(statePatch, "nextRunAtMs")) {
+      statePatch.forcePreservedNextRunAtMs = statePatch.nextRunAtMs;
+    }
     job.state = { ...job.state, ...statePatch };
   }
   if (patch.enabled === true) {

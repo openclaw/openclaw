@@ -268,6 +268,69 @@ describe("setup inference discovery concurrency", () => {
     expect(detection.recommendedInstalls.map(({ id }) => id)).not.toContain("ollama");
   });
 
+  it("reports only an identified idle Llama app and offers its cold chat model after installation", async () => {
+    vi.useRealTimers();
+    const { capturePluginRegistration } = await import("../plugins/captured-registration.js");
+    const { loadBundledPluginFacade } =
+      await import("../test-utils/bundled-plugin-public-surface.js");
+    const pluginId = "llama-cpp";
+    const providerId = "llama-app";
+    const plugin = await loadBundledPluginFacade<{
+      default: Parameters<typeof capturePluginRegistration>[0];
+    }>({
+      pluginId,
+      artifactBasename: "index.ts",
+    });
+    const { providers } = capturePluginRegistration(plugin.default);
+    const provider = providers.find(({ id }) => id === providerId);
+    const { resolveManifestProviderAuthChoice } =
+      await import("../plugins/provider-auth-choices.js");
+    const authChoice = resolveManifestProviderAuthChoice(providerId, { pluginId });
+    if (!provider || !authChoice) {
+      throw new Error("Missing bundled Llama provider or auth choice");
+    }
+    fixture.resolvePluginProvidersCore.mockReturnValue([{ ...provider, pluginId }]);
+    fixture.resolveManifestProviderAuthChoices.mockReturnValue([authChoice]);
+    const ports = await import("../infra/ports-inspect.js");
+    const http = await import("../infra/net/fetch-guard.js");
+    using listener = vi.spyOn(ports, "localListenerHasArgument").mockResolvedValue(false);
+    let health = 200;
+    let status = 200;
+    const data: unknown[] = [];
+    using fetch = vi.spyOn(http, "fetchWithSsrFGuard").mockImplementation(async ({ url }) => ({
+      finalUrl: url,
+      release: async () => {},
+      response: url.endsWith("/health")
+        ? Response.json({ status: "ok" }, { status: health })
+        : Response.json({ object: "list", data }, { status }),
+    }));
+    expect((await detectSetupInference("main")).unavailableCandidates).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    listener.mockResolvedValue(true);
+    const idle = await detectSetupInference("main");
+    expect(idle.unavailableCandidates).toMatchObject([
+      { id: providerId, brandId: providerId, detail: "server is running" },
+    ]);
+    expect(idle.prepareOptions).toMatchObject([
+      { id: providerId, brandId: providerId, actionLabel: "Connect Llama" },
+    ]);
+    expect(idle.candidates.some(({ brandId }) => brandId === providerId)).toBe(false);
+    status = 401;
+    expect((await detectSetupInference("main")).unavailableCandidates).toEqual([]);
+    status = 200;
+    health = 503;
+    expect((await detectSetupInference("main")).unavailableCandidates).toEqual([]);
+    health = 200;
+    data.push({
+      id: "cold-chat",
+      status: { value: "unloaded" },
+      architecture: { output_modalities: ["text"] },
+    });
+    const ready = await detectSetupInference("main");
+    expect(ready.unavailableCandidates).toEqual([]);
+    expect(ready.candidates.map(({ modelRef }) => modelRef)).toContain("llama-app/cold-chat");
+  });
+
   it("keeps recommending a provider whose service is not running", async () => {
     const detection = await detectWithProvider(async () => null, [], {
       choices: [{ ...choice, providerId: "ollama", choiceLabel: "Ollama" }],

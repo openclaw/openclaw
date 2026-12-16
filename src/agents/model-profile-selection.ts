@@ -3,6 +3,7 @@ import { AgentProfilesError } from "agentprofiles";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
+import { resolveModelSizeClass, type ModelSizeSource } from "./model-profile-size.js";
 import type {
   ModelProfileSelection,
   PreparedCandidateModelProfile,
@@ -29,12 +30,14 @@ export function prepareCandidateModelProfile(params: {
   provider: string;
   modelId: string;
   wireModelId?: string;
+  selectedModel?: ModelSizeSource;
   modelParams?: Readonly<Record<string, unknown>>;
   runtime: string;
   policy?: ProviderModelProfilePolicy;
   previous?: PreparedCandidateModelProfile;
 }): PreparedCandidateModelProfile {
   const runtime = params.runtime === "openclaw" ? "embedded" : params.runtime;
+  const modelSizeClass = resolveModelSizeClass(runtime, params.selectedModel);
   const catalogCanonicalModelId = readStringValue(params.modelParams?.canonicalModelId);
   const selection = resolveModelProfileSelection(params.config, params.agentId);
   const previous = params.previous;
@@ -44,6 +47,7 @@ export function prepareCandidateModelProfile(params: {
     context?.providerId === params.provider &&
     context.canonicalModelId === params.modelId &&
     context.wireModelId === params.wireModelId &&
+    context.modelSizeClass === modelSizeClass &&
     context.runtime === runtime &&
     previous.catalogCanonicalModelId === catalogCanonicalModelId &&
     previous.selection?.agent === selection?.agent &&
@@ -60,6 +64,7 @@ export function prepareCandidateModelProfile(params: {
         providerId: params.provider,
         canonicalModelId: params.modelId,
         wireModelId: params.wireModelId,
+        ...(modelSizeClass ? { modelSizeClass } : {}),
         catalogCanonicalModelId,
         runtime,
         task: "chat",

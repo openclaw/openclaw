@@ -1,3 +1,4 @@
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -11,7 +12,11 @@ import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { findModelCatalogEntry, modelSupportsInput } from "../agents/model-catalog-lookup.js";
+import {
+  findModelCatalogEntry,
+  findModelInCatalog,
+  modelSupportsInput,
+} from "../agents/model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js";
@@ -38,9 +43,12 @@ import {
   type ThinkingCatalogResolver,
 } from "../auto-reply/thinking.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
+import { materializeConfiguredProviderModelRows } from "../config/model-provider-rows.js";
+import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
 import { resolveAgentMainSessionKey, type SessionEntry } from "../config/sessions.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -181,7 +189,9 @@ function resolveGatewayModelThinkingFacts(
       providerPolicySource: { providers: [] },
     });
   }
-  const thinkingLevels = thinkingProfile.levels.map(({ id, label }) => ({ id, label }));
+  const thinkingLevels = thinkingProfile.levels.map(({ id, label, fallback }) =>
+    fallback ? { id, label, fallback } : { id, label },
+  );
   const facts = { profile: thinkingProfile, metadata: { thinkingLevels, thinkingDefault } };
   params.rowContext?.thinkingFactsByModelRef.set(key, facts);
   return facts;
@@ -439,6 +449,28 @@ function normalizeGatewayModelCapabilityBaseUrl(value: string | undefined): stri
   return normalizeCatalogRouteBaseUrl(normalizeOptionalString(value));
 }
 
+function findConfiguredGatewayModel(
+  models: ModelDefinitionConfig[] | undefined,
+  provider: string,
+  modelId: string,
+): ModelDefinitionConfig | undefined {
+  if (!models?.length) {
+    return undefined;
+  }
+  const normalizeModelId = (id: string) => normalizeConfiguredProviderCatalogModelId(provider, id);
+  const rows = materializeConfiguredProviderModelRows({ models }, normalizeModelId).models.map(
+    (model) => ({ id: model.id, provider, model }),
+  );
+  const exact = findModelInCatalog(rows, provider, modelId);
+  if (exact) {
+    return exact.model;
+  }
+  const normalizedModelId = normalizeModelId(modelId.trim());
+  return normalizedModelId && normalizedModelId !== modelId.trim()
+    ? findModelInCatalog(rows, provider, normalizedModelId)?.model
+    : undefined;
+}
+
 function isGatewayModelExplicitlyConfiguredTextOnly(params: {
   snapshot: GatewayModelCatalogSnapshot;
   provider?: string;
@@ -447,12 +479,13 @@ function isGatewayModelExplicitlyConfiguredTextOnly(params: {
   if (!params.provider) {
     return false;
   }
-  const configuredModel = findNormalizedProviderValue(
-    params.snapshot.config.models?.providers,
+  const configuredModel = findConfiguredGatewayModel(
+    findNormalizedProviderValue(
+      projectConfigOntoRuntimeSourceSnapshot(params.snapshot.config).models?.providers,
+      params.provider,
+    )?.models,
     params.provider,
-  )?.models?.find(
-    (model) =>
-      normalizeLowercaseStringOrEmpty(model.id) === normalizeLowercaseStringOrEmpty(params.model),
+    params.model,
   );
   return configuredModel?.input !== undefined && !configuredModel.input.includes("image");
 }
@@ -491,13 +524,11 @@ function resolveGatewayProviderStaticModel(params: {
     params.snapshot.config.models?.providers,
     params.provider,
   );
-  const normalizedModelId = normalizeLowercaseStringOrEmpty(params.model);
-  const configuredModel = configuredProvider?.models?.find(
-    (model) => normalizeLowercaseStringOrEmpty(model.id) === normalizedModelId,
+  const configuredModel = findConfiguredGatewayModel(
+    configuredProvider?.models,
+    params.provider,
+    params.model,
   );
-  if (configuredModel?.input !== undefined && !configuredModel.input.includes("image")) {
-    return undefined;
-  }
   const configuredApi = configuredModel?.api ?? configuredProvider?.api;
   if (configuredApi && configuredApi !== staticEntry.api) {
     return undefined;
@@ -544,6 +575,16 @@ export async function resolveGatewayModelSupportsImages(params: {
         provider: params.provider,
         modelId: params.model,
       });
+      if (
+        snapshot &&
+        isGatewayModelExplicitlyConfiguredTextOnly({
+          snapshot,
+          provider: params.provider ?? catalogEntry?.provider,
+          model: params.model,
+        })
+      ) {
+        return false;
+      }
       const staticEntry =
         snapshot && (!catalogEntry || !modelSupportsInput(catalogEntry, "image"))
           ? resolveGatewayProviderStaticModel({
@@ -592,17 +633,7 @@ export async function resolveGatewayModelSupportsImages(params: {
       if (claudeCliSupportsImages) {
         return true;
       }
-      if (
-        readOnly &&
-        !snapshot?.catalogComplete &&
-        (!modelEntry ||
-          !snapshot ||
-          !isGatewayModelExplicitlyConfiguredTextOnly({
-            snapshot,
-            provider: params.provider,
-            model: params.model,
-          }))
-      ) {
+      if (readOnly && !snapshot?.catalogComplete) {
         continue;
       }
       return false;

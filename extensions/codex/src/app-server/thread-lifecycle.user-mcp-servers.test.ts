@@ -156,7 +156,6 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
     );
 
     for (const method of ["thread/start", "thread/resume"]) {
@@ -288,7 +287,6 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
     );
     expect(request).toHaveBeenCalledWith(
       "thread/resume",

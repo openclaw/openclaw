@@ -10,7 +10,7 @@ import {
   createNodeTestShardBundles,
   resolveUiE2ePrTestSelection,
 } from "../../scripts/lib/ci-node-test-plan.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import {
   isReleaseOnlyRuntimeTestFile,
   listPrExemptRuntimeTestFiles,
@@ -202,10 +202,9 @@ it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (
   expect(targets).not.toContain("src/audit/execution-decision-facts.test.ts");
   expect(new Set(targets).size).toBe(targets.length);
   expect(new Set(shards?.map((shard) => shard.checkName)).size).toBe(shards?.length);
+  const protectedFiles = getPrProtectedRuntimeTestFiles();
   expect(
-    targets
-      .filter(isReleaseOnlyRuntimeTestFile)
-      .every((file) => PR_PROTECTED_RUNTIME_TEST_FILES.includes(file)),
+    targets.filter(isReleaseOnlyRuntimeTestFile).every((file) => protectedFiles.includes(file)),
   ).toBe(true);
   expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
   const deletedDocumentationPaths = [paths[1]!, "ui/src/AGENTS.md"];

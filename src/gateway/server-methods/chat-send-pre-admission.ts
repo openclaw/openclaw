@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
@@ -215,7 +216,21 @@ export function respondChatSendRetry(
   }
   const cached = readChatSendDedupeResponse(context.dedupe, clientRunId);
   if (cached && comparison?.state !== "queued") {
-    respond(cached.ok, cached.payload, cached.error, { cached: true });
+    const error =
+      !params.request.activeSteer &&
+      !cached.ok &&
+      cached.error?.code === ErrorCodes.UNAVAILABLE &&
+      comparison?.completion?.status === "error" &&
+      !comparison.completion.activeSteer
+        ? {
+            ...cached.error,
+            details: {
+              ...asOptionalRecord(cached.error.details),
+              reason: "chat-input-failed",
+            },
+          }
+        : cached.error;
+    respond(cached.ok, cached.payload, error, { cached: true });
     return true;
   }
   if (abortMarker !== undefined && comparison?.state !== "queued") {

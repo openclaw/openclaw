@@ -6,10 +6,12 @@ import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
+import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { projectVibeMistralModels } from "./vibe-model.js";
 
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
 const NATIVE_PROMPT_TEXT_LIMIT_BYTES: Readonly<Record<string, number>> = {
@@ -62,6 +64,18 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "image_generate",
   ],
   pi: LOCAL_TOOL_REQUIREMENTS,
+  vibe: [
+    ...LOCAL_TOOL_REQUIREMENTS,
+    "process",
+    "web_fetch",
+    "web_search",
+    "skills_read",
+    "sessions_spawn",
+    "sessions_send",
+    "sessions_list",
+    "subagents",
+    "ask_user",
+  ],
   kilocode: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "apply_patch",
@@ -138,6 +152,99 @@ function isAuthRequiredError(error: unknown): boolean {
   );
 }
 
+function agentInspectionOptions(
+  rawConfig: unknown,
+  agentCommand: string[],
+  signal: AbortSignal,
+  workspaceDir?: string,
+) {
+  const config = resolveAcpxPluginConfig({ rawConfig, workspaceDir });
+  return {
+    agentCommand,
+    cwd: workspaceDir ?? config.cwd,
+    signal,
+    agentProcessEnvAllow: config.agentProcessEnvAllow,
+    agentProcessEnvBlock: config.agentProcessEnvBlock,
+    timeoutMs:
+      config.timeoutSeconds === undefined
+        ? undefined
+        : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
+  };
+}
+
+export type AcpNativeSessionChat = Record<
+  "agentId" | "sessionId" | "sessionKey" | "workspaceDir" | "cwd",
+  string
+>;
+
+export function createAcpNativeSessionControls(params: {
+  agent: keyof typeof NATIVE_TOOL_REQUIREMENTS;
+  label: string;
+  api: OpenClawPluginApi;
+  getRuntime: (context: OpenClawPluginServiceContext) => Promise<CompleteAcpRuntime>;
+}) {
+  const inspect = () => createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
+  const launch = () => {
+    const inspection = inspect();
+    if (inspection?.launch.kind !== "installed") {
+      throw new Error(`${params.label} is not installed; refresh the model catalog`);
+    }
+    return inspection.launch.argv;
+  };
+  const session = async (chat: AcpNativeSessionChat) => {
+    const runtime = await params.getRuntime({
+      config: params.api.config,
+      workspaceDir: chat.workspaceDir,
+      stateDir: params.api.runtime.state.resolveStateDir(),
+      logger: params.api.logger,
+    });
+    const sessionKey = harnessSessionKey(chat.agentId, `acp-${params.agent}`, chat.sessionId);
+    const existing = await runtime.findSession({
+      sessionKey,
+      agent: params.agent,
+      agentId: chat.agentId,
+    });
+    return { runtime, sessionKey, cwd: existing?.cwd || chat.cwd };
+  };
+  return {
+    installed: () => inspect()?.launch.kind === "installed",
+    async list(chat: AcpNativeSessionChat, signal: AbortSignal, cursor?: string) {
+      const { cwd } = await session(chat);
+      const { listAgentSessions } = await import("acpx/runtime");
+      return await listAgentSessions({
+        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
+        cursor,
+      });
+    },
+    async fork(chat: AcpNativeSessionChat, sessionId: string, signal: AbortSignal) {
+      const { cwd } = await session(chat);
+      const { forkAgentSession } = await import("acpx/runtime");
+      return await forkAgentSession({
+        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
+        sessionId,
+      });
+    },
+    async bind(chat: AcpNativeSessionChat, agentSessionId: string) {
+      const { runtime, sessionKey, cwd } = await session(chat);
+      const target = () => ({
+        agentId: chat.agentId,
+        sessionKey,
+        agent: params.agent,
+        agentCommand: launch(),
+        mode: "persistent" as const,
+        bridgeSession: { agentId: chat.agentId, sessionKey: chat.sessionKey, native: true },
+        cwd,
+        resumeSessionId: agentSessionId,
+      });
+      await runtime.close({
+        handle: await runtime.ensureSession(target()),
+        reason: "agent-session-attached",
+        discardPersistentState: false,
+      });
+    },
+  };
+}
+
 export function createAcpAgentHarness(params: {
   agent: keyof typeof NATIVE_TOOL_REQUIREMENTS;
   label: string;
@@ -163,20 +270,7 @@ export function createAcpAgentHarness(params: {
     agentCommand: string[],
     signal: AbortSignal,
     workspaceDir?: string,
-  ) => {
-    const config = resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig, workspaceDir });
-    return {
-      agentCommand,
-      cwd: workspaceDir ?? config.cwd,
-      signal,
-      agentProcessEnvAllow: config.agentProcessEnvAllow,
-      agentProcessEnvBlock: config.agentProcessEnvBlock,
-      timeoutMs:
-        config.timeoutSeconds === undefined
-          ? undefined
-          : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
-    };
-  };
+  ) => agentInspectionOptions(params.api.pluginConfig, agentCommand, signal, workspaceDir);
   const inspectModels = async <T>(
     options: ReturnType<typeof modelInspectionOptions>,
     run: (options: ReturnType<typeof modelInspectionOptions>) => Promise<T>,
@@ -195,7 +289,7 @@ export function createAcpAgentHarness(params: {
     );
   };
   const resource = (agentId: string, sessionId: string) =>
-    `agent:${agentId}:harness:${id}:${sessionId}`;
+    harnessSessionKey(agentId, id, sessionId);
   const findOwnedSessions = async (
     input: { agentId: string; sessionId: string; sessionKey: string; workspaceDir?: string },
     variants: readonly string[],
@@ -280,10 +374,11 @@ export function createAcpAgentHarness(params: {
       }
     }
   };
+  const sharedProvider = params.agent === "vibe" ? "mistral" : undefined;
   return {
     id,
     label: params.label,
-    modelCatalogProviderIds: [id],
+    modelCatalogProviderIds: sharedProvider ? [id, sharedProvider] : [id],
     autoSelection: { providerIds: [id] },
     authBootstrap: "harness",
     executionEnvironment: "host-only",
@@ -298,7 +393,9 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
-      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
+      const providerVouches =
+        provider !== id && modelProvider?.runtimePolicy?.compatibleIds?.includes(id) === true;
+      if (provider !== id && !providerVouches) {
         return { supported: false, reason: `${params.label} does not own the ${provider} route` };
       }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
@@ -308,8 +405,8 @@ export function createAcpAgentHarness(params: {
         return { supported: false, reason: "Update OpenClaw to use this native runtime." };
       }
       if (
-        modelProvider?.requestTransportOverrides === "present" ||
-        modelProvider?.endpointOverrides === "present" ||
+        modelProvider.requestTransportOverrides === "present" ||
+        (modelProvider.endpointOverrides === "present" && !providerVouches) ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
         (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))
@@ -330,6 +427,7 @@ export function createAcpAgentHarness(params: {
       if (inspection?.launch.kind !== "installed") {
         return { entries: [] };
       }
+      const providers = sharedProvider ? [id, sharedProvider] : [id];
       try {
         const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
         const entries = await inspectModels(
@@ -341,8 +439,11 @@ export function createAcpAgentHarness(params: {
         );
         generation.signal.throwIfAborted();
         return {
-          entries,
-          outcomes: [{ provider: id, status: "ready" as const }],
+          entries: [
+            ...entries,
+            ...(sharedProvider ? projectVibeMistralModels(entries, input.configuredModelRefs) : []),
+          ],
+          outcomes: providers.map((provider) => ({ provider, status: "ready" as const })),
         };
       } catch (error) {
         generation.signal.throwIfAborted();

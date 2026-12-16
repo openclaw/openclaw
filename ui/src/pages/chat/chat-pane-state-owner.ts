@@ -634,6 +634,7 @@ export abstract class ChatPaneStateOwner {
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
+    catalogAttachments: SessionsCatalogReadResult["attachments"];
     catalogMessages: unknown[];
     catalogLoading: boolean;
     loadingOlder: boolean;
@@ -643,6 +644,7 @@ export abstract class ChatPaneStateOwner {
     catalogHost: SessionCatalogHost | null;
   }>({
     catalogPreviewImage: undefined,
+    catalogAttachments: undefined,
     catalogMessages: [],
     catalogLoading: false,
     loadingOlder: false,
@@ -699,7 +701,12 @@ export abstract class ChatPaneStateOwner {
   protected abstract reconcileWaitingApprovalSnapshot(
     approvalQueue?: ApplicationContext["overlays"]["snapshot"]["approvalQueue"],
   ): boolean;
-  protected abstract publishHeaderError(error: unknown, owner?: string, expected?: boolean): void;
+  protected abstract publishHeaderError(
+    error: unknown,
+    owner?: string,
+    expected?: boolean,
+    dashboardDefault?: string,
+  ): void;
   protected abstract probeSessionDiscussion(sessionKey: string): Promise<void>;
   protected abstract initialProgressCardTarget():
     | ReturnType<typeof resolveUiConversationIdentity>

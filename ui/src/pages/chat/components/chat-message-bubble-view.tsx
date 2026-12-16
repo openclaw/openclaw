@@ -257,17 +257,34 @@ export function GroupedMessage(props: {
 function MessageText(props: ContentProps) {
   const OrderedMedia = (media: { item: PositionedMedia }) => (
     <Show
-      when={media.item.type === "image" ? media.item.image : undefined}
+      when={media.item.type === "clawhub" ? media.item : undefined}
       fallback={
-        <AssistantAttachments
-          attachments={media.item.type === "image" ? [] : [media.item]}
-          options={props.state().imageRenderOptions}
-          onOpenSidebar={props.onOpenSidebar}
-          onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
-        />
+        <Show
+          when={media.item.type === "image" ? media.item.image : undefined}
+          fallback={
+            <AssistantAttachments
+              attachments={
+                media.item.type === "image" || media.item.type === "clawhub" ? [] : [media.item]
+              }
+              options={props.state().imageRenderOptions}
+              onOpenSidebar={props.onOpenSidebar}
+              onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
+            />
+          }
+        >
+          {(image) => (
+            <MessageImages images={[image()]} options={props.state().imageRenderOptions} />
+          )}
+        </Show>
       }
     >
-      {(image) => <MessageImages images={[image()]} options={props.state().imageRenderOptions} />}
+      {(card) => (
+        <ChatClawHubCard
+          recommendation={card()}
+          agentId={props.options.agentId}
+          sessionKey={props.options.sessionKey}
+        />
+      )}
     </Show>
   );
   const prepared = createMemo(() => {

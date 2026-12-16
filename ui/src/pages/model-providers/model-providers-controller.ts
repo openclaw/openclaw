@@ -255,6 +255,7 @@ export function createModelProviders(
       return {
         context,
         connectionEpoch: gateway.epoch,
+        firstRun: inputs.routeData?.firstRun === true,
         agentId: state.selectedAgentId,
         authStatus: state.data?.authStatus ?? null,
       };
@@ -544,6 +545,7 @@ export function createModelProviders(
 
   const configActions = createModelProviderConfigActions({
     context,
+    isFirstRun: () => inputs.routeData?.firstRun === true,
     gateway,
     state,
     mutations,
@@ -692,8 +694,8 @@ export function createModelProviders(
       },
       onCloseKeyEditor: () => closeKeyEditor(),
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
-      onSaveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, state.keyDraft.trim()),
+      onSaveKey: (provider: string, configKey: string, profileId?: string) =>
+        void mutateApiKey(provider, configKey, state.keyDraft.trim(), profileId),
       onProbe: (cardId: string, providerName: string, providers: string[]) =>
         void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>

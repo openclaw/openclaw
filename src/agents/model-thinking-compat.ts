@@ -33,6 +33,35 @@ export function withoutOverriddenThinkingProfile(
   return copyProfileDefaultOrigin(rest, undefined);
 }
 
+const profileFields = [
+  "defaultThinkingLevel",
+  "thinkingLevels",
+  "adaptiveThinking",
+  "thinkingRequired",
+  "thinkingLevelLabels",
+] as const;
+const thinkingFields = [
+  ...profileFields,
+  "thinkingFormat",
+  "supportedReasoningEfforts",
+  "supportsReasoningEffort",
+  "reasoningEffortMap",
+] as const;
+
+export function projectCatalogThinkingFields(
+  compat: ModelCompatConfig | undefined,
+  scope: "profile" | "request",
+): ModelCompatConfig | undefined {
+  if (!compat) {
+    return undefined;
+  }
+  const fields = scope === "profile" ? profileFields : thinkingFields;
+  const selected = fields.flatMap((key) => (compat[key] === undefined ? [] : [[key, compat[key]]]));
+  return selected.length
+    ? copyProfileDefaultOrigin(Object.fromEntries(selected), compat)
+    : undefined;
+}
+
 export function resolveCatalogOwnedModelCompat(params: {
   catalogRoute?: ModelTransportRoute;
   catalogCompat?: ModelCompatConfig;
@@ -46,24 +75,14 @@ export function resolveCatalogOwnedModelCompat(params: {
     return params.configuredCompat;
   }
   const configured = params.configuredCompat;
-  const thinkingOverrides = Object.fromEntries(
-    (
-      [
-        "defaultThinkingLevel",
-        "thinkingLevels",
-        "adaptiveThinking",
-        "thinkingRequired",
-        "thinkingLevelLabels",
-      ] as const
-    ).flatMap((key) => (configured?.[key] === undefined ? [] : [[key, configured[key]]])),
-  );
+  const thinkingOverrides = projectCatalogThinkingFields(configured, "profile");
   const efforts = configured?.supportedReasoningEfforts;
   if (
     efforts === undefined &&
     configured?.supportsReasoningEffort === undefined &&
     configured?.reasoningEffortMap === undefined
   ) {
-    return Object.keys(thinkingOverrides).length > 0
+    return thinkingOverrides
       ? mergeProfileDefaultOrigin(
           { ...params.catalogCompat, ...thinkingOverrides },
           params.catalogCompat,

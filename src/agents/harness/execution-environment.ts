@@ -17,6 +17,7 @@ import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { NO_REQUESTER_SENDER } from "../requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../requester-tool-policy.js";
 import {
   resolveSandboxRuntimeStatus,
@@ -31,10 +32,14 @@ import {
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
+  classifyToolPolicyScope,
+  isSessionEventSteerEligible,
+  resolveRequestedToolPolicy,
+} from "../tool-policy-scope.js";
+import {
   expandToolGroups,
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
-  readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
 import {
@@ -441,6 +446,7 @@ export type ResolvedPluginHarnessToolPolicies = {
   safeDeniedToolNames: string[];
   requiresLiveToolAuthority: boolean;
   toolPolicyScope: "conversation" | "turn";
+  sessionEventSteerEligible: boolean;
   toolPolicyRestricted: boolean;
   requesterIsSubagent: boolean;
 };
@@ -667,14 +673,7 @@ export function resolvePluginHarnessToolPolicies(
     senderPolicyMode: params.scheduledToolPolicy ? ("never" as const) : ("always" as const),
   };
   const { policy } = capabilityProfile;
-  const runtimeRestrictions =
-    params.toolsAllow && (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow]);
-  const requestedToolPolicy =
-    params.disableTools || runtimeRestrictions?.some((allow) => allow.length === 0)
-      ? { deny: ["*"] }
-      : params.toolsAllow
-        ? { allow: params.toolsAllow }
-        : undefined;
+  const requestedToolPolicy = resolveRequestedToolPolicy(params);
   const explicitPolicies = [
     policy.globalPolicy,
     policy.globalProviderPolicy,
@@ -701,21 +700,30 @@ export function resolvePluginHarnessToolPolicies(
     policy.groupPolicy,
   );
   return {
-    toolPolicyScope:
-      params.disableTools ||
-      (!systemAgentOnlyAllowlist && toolPolicyRestrictsTools(requestedToolPolicy)) ||
-      (params.scheduledToolPolicy?.mode === "account" &&
+    toolPolicyScope: classifyToolPolicyScope({
+      disableTools: params.disableTools,
+      requestedToolPolicy,
+      exemptRequestedToolPolicy: systemAgentOnlyAllowlist,
+      scheduledPolicyRestricts:
+        params.scheduledToolPolicy?.mode === "account" &&
         (explicitPolicies.some(toolPolicyRestrictsTools) ||
-          profilePolicies.some(toolPolicyRestrictsTools))) ||
-      params.runtimePluginToolGrant !== undefined ||
-      Boolean(policy.delegatedToolPolicy) ||
-      (policy.requesterPolicySource === "completion-handoff" &&
-        toolPolicyRestrictsTools(policy.inheritedToolPolicy)) ||
-      params.swarmCollector === true ||
-      toolPolicyRestrictsTools(policy.senderPolicy) ||
-      toolPolicyRestrictsTools(senderScopedGroupPolicy)
-        ? "turn"
-        : "conversation",
+          profilePolicies.some(toolPolicyRestrictsTools)),
+      runtimePluginToolGrant: params.runtimePluginToolGrant,
+      swarmCollector: params.swarmCollector,
+      policy,
+      senderScopedGroupPolicy,
+    }),
+    sessionEventSteerEligible:
+      !systemAgentOnlyAllowlist &&
+      !toolPolicyRestrictsTools(senderScopedGroupPolicy) &&
+      isSessionEventSteerEligible({
+        disableTools: params.disableTools,
+        toolsAllow: params.toolsAllow,
+        scheduled: params.scheduledToolPolicy !== undefined,
+        runtimePluginToolGrant: params.runtimePluginToolGrant,
+        swarmCollector: params.swarmCollector,
+        policy,
+      }),
     senderPolicy: policy.senderPolicy,
     senderScopedGroupPolicy,
     groupPolicy: policy.groupPolicy,
@@ -760,18 +768,9 @@ function resolveSenderScopedGroupToolPolicy(
   const groupPolicyWithoutSender = resolveRequesterConversationToolPolicy({
     ...groupPolicyParams,
     requesterOrigin: params.requesterOrigin
-      ? {
-          ...params.requesterOrigin,
-          senderId: undefined,
-          senderName: undefined,
-          senderUsername: undefined,
-          senderE164: undefined,
-        }
+      ? { ...params.requesterOrigin, ...NO_REQUESTER_SENDER }
       : undefined,
-    senderId: undefined,
-    senderName: undefined,
-    senderUsername: undefined,
-    senderE164: undefined,
+    ...NO_REQUESTER_SENDER,
   });
   return policyDeniesAllTools(groupPolicyWithoutSender) ? undefined : groupPolicy;
 }

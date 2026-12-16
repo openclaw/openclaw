@@ -328,6 +328,23 @@ automations:
     message: Summarize active incidents.
 ```
 
+### Optional scripts in public Templates
+
+When you publish a draft, OpenClaw moves workspace and bundled skill scripts
+to `template-scripts/` in the package. The rest of each path is where the
+script belongs in the new workspace. For example, `template-scripts/scripts/brief.py`
+becomes `scripts/brief.py` only after the recipient turns it on. Keep these
+files outside the folders and workspace files declared in `CLAW.md`. Older
+clients can add the agent and ignore the optional scripts.
+
+**Add** leaves the scripts out. In **Settings → Agents**, choose the new
+agent and open **Files → Optional scripts**. Select **Review script** to
+read the code. Choose **Turn on script** only if you trust it. This copies
+the file without running it or replacing an existing file. Private drafts
+and local projects keep their original files.
+
+### Bundled skills
+
 A bundled skill folder must contain a valid root `SKILL.md`. Add installs that
 folder under the new agent's ordinary workspace `skills/` directory, using its
 native skill identity. Supporting files are included automatically, including
@@ -507,7 +524,10 @@ local path takes precedence over a registry name; use `./name` to make a local
 source explicit.
 
 Registry previews require network access but do not create an agent, workspace,
-installed dependency, or retained Template source. Review the exact version,
+installed dependency, or retained Template source. A `templates.add.plan` request
+from a client without `operator.admin` checks bundled plugins without installing
+their npm dependencies, so dependency install-policy warnings appear only in the
+review of a client that can add the Template. Review the exact version,
 digest, requirements, and trust warnings in `--dry-run --json` output. A warned
 Template release requires `--acknowledge-clawhub-risk` when adding it. Template
 approval never approves its skill or plugin dependencies: their existing trust

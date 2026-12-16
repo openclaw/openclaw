@@ -106,6 +106,122 @@ describe("anthropic provider policy public artifact", () => {
     ).toBe("short");
   });
 
+  const modelProfileId = "openclaw/anthropic-opus-sonnet-5";
+  const opus55Default = {
+    modelProfileId: "openclaw/anthropic-opus-5-5",
+    modelProfileDefaultThinkingLevel: "medium",
+  } as const;
+
+  it.each(["opus", "sonnet"])(
+    "keeps the ordinary high default and full ladder for Claude %s 5",
+    (family) => {
+      const modelId = `claude-${family}-5`;
+      const input = { provider: "anthropic", agentRuntime: "openclaw", modelId };
+      const legacy = resolveThinkingProfile(input);
+      const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max"];
+      expect(legacy).toStrictEqual({ levels: levels.map((id) => ({ id })), defaultLevel: "high" });
+      expect(resolveThinkingProfile({ ...input, modelId: `${family}-5` })).toStrictEqual(legacy);
+      expect(resolveThinkingProfile({ ...input, ...opus55Default })).toStrictEqual(legacy);
+      const prepared = {
+        ...input,
+        modelProfileId,
+        modelProfileDefaultThinkingLevel: "high" as const,
+      };
+      expect(
+        resolveThinkingProfile({ ...prepared, modelProfileDefaultThinkingLevel: "xhigh" }),
+      ).toStrictEqual({ ...legacy, requestedDefaultLevel: "xhigh" });
+      expect(resolveThinkingProfile({ ...prepared, agentRuntime: "claude-cli" })).toStrictEqual(
+        legacy,
+      );
+      const expected = { ...legacy, requestedDefaultLevel: "high" };
+      expect(resolveThinkingProfile(prepared)).toStrictEqual(expected);
+      expect(
+        resolveThinkingProfile({ ...prepared, thinkingLevelMap: { high: null } }),
+      ).toStrictEqual(expected);
+      expect(
+        resolveThinkingProfile({
+          ...prepared,
+          modelId: `${modelId}-20261101`,
+          params: { canonicalModelId: `anthropic/CLAUDE.${family}.5` },
+        }),
+      ).toStrictEqual(expected);
+    },
+  );
+
+  it.each([
+    ["us.anthropic.claude-opus-5-v1:0", "claude-opus-5"],
+    ["team/claude-sonnet-5-20261101", "sonnet-5"],
+  ])(
+    "keeps alternate profile intent separate from the %s native ladder",
+    (modelId, canonicalModelId) => {
+      const params = Object.freeze({ canonicalModelId });
+      const input = Object.freeze({
+        provider: "anthropic",
+        agentRuntime: "openclaw",
+        modelId,
+        params,
+      });
+      const legacy = resolveThinkingProfile(input);
+      expect(
+        resolveThinkingProfile({
+          ...input,
+          modelProfileId,
+          modelProfileDefaultThinkingLevel: "low",
+        }),
+      ).toStrictEqual({ ...legacy, requestedDefaultLevel: "low" });
+      expect(legacy?.defaultLevel).toBe("high");
+      expect(input.params).toEqual({ canonicalModelId });
+    },
+  );
+
+  it.each([
+    ["deployment", "claude-opus-5"],
+    ["deployment", "claude-sonnet-5-20261101"],
+    ["opus", "claude-opus-5"],
+    ["claude-sonnet-5-5", "sonnet-5"],
+    ["claude-opus-5-1", "claude-opus-5"],
+  ])("keeps native policy for %s with 5.0 metadata %s", (modelId, canonicalModelId) => {
+    const input = {
+      provider: "anthropic",
+      agentRuntime: "openclaw",
+      modelId,
+      params: { canonicalModelId },
+    };
+    const legacy = resolveThinkingProfile(input);
+    expect(legacy?.defaultLevel).toBe("high");
+    expect(legacy).not.toHaveProperty("requestedDefaultLevel");
+    expect(
+      resolveThinkingProfile({ ...input, modelProfileId, modelProfileDefaultThinkingLevel: "low" }),
+    ).toStrictEqual(legacy);
+  });
+
+  it.each(["", "   ", "claude-opus-5-1", "gpt-5.5"])(
+    "does not consume 5.0 profile intent after a nonmatching canonical identity %j",
+    (canonicalModelId) => {
+      expect(
+        resolveThinkingProfile({
+          provider: "anthropic",
+          agentRuntime: "openclaw",
+          modelId: "claude-opus-5",
+          params: { canonicalModelId },
+          modelProfileId,
+          modelProfileDefaultThinkingLevel: "low",
+        }),
+      ).not.toHaveProperty("requestedDefaultLevel");
+    },
+  );
+
+  it.each(["opus", "sonnet"])("keeps the bare %s alias on Claude 5.5", (family) => {
+    const input = {
+      provider: "anthropic",
+      agentRuntime: "openclaw",
+      modelProfileDefaultThinkingLevel: "low" as const,
+    };
+    expect(resolveThinkingProfile({ ...input, modelId: family })).toStrictEqual(
+      resolveThinkingProfile({ ...input, modelId: `claude-${family}-5-5` }),
+    );
+  });
+
   it.each(["https://api.anthropic.com", "https://proxy.example/v1", undefined])(
     "uses the prepared Opus 5.5 default without changing its ladder (%s)",
     (baseUrl) => {
@@ -154,10 +270,23 @@ describe("anthropic provider policy public artifact", () => {
       ...legacy,
       requestedDefaultLevel: "medium",
     });
+    expect(resolveThinkingProfile({ ...input, ...opus55Default })).toStrictEqual({
+      ...legacy,
+      requestedDefaultLevel: "medium",
+    });
   });
 
   it.each([
     ["anthropic", "openclaw", "claude-opus-5", "high"],
+    ["anthropic", "openclaw", "claude-sonnet-5", "high"],
+    ["anthropic", "openclaw", "claude-opus-5-1", "high"],
+    ["anthropic", "openclaw", "claude-sonnet-5-50", "high"],
+    ["anthropic", "claude-cli", "claude-opus-5", "high"],
+    ["anthropic", "claude-cli", "claude-sonnet-5", "high"],
+    ["anthropic", undefined, "claude-opus-5", "high"],
+    ["anthropic", undefined, "claude-sonnet-5", "high"],
+    ["claude-cli", "claude-cli", "claude-opus-5", "high"],
+    ["claude-cli", "claude-cli", "claude-sonnet-5", "high"],
     ["anthropic", "claude-cli", "claude-opus-5-5", "medium"],
     ["anthropic", undefined, "claude-opus-5-5", "medium"],
     ["claude-cli", "claude-cli", "claude-opus-5-5", "medium"],
@@ -213,6 +342,21 @@ describe("anthropic provider policy public artifact", () => {
       levels: [{ id: "off" }],
       defaultLevel: "off",
     });
+  });
+
+  it.each([
+    ["amazon-bedrock", "us.anthropic.claude-opus-5-v1:0"],
+    ["google-vertex", "claude-sonnet-5"],
+  ])("leaves Claude 5 thinking policy to %s", (provider, modelId) => {
+    expect(
+      resolveThinkingProfile({
+        provider,
+        modelId,
+        agentRuntime: "openclaw",
+        modelProfileId,
+        modelProfileDefaultThinkingLevel: "high",
+      }),
+    ).toBeNull();
   });
 
   it("does not expose Anthropic thinking profiles for unrelated providers", () => {

@@ -589,6 +589,7 @@ const startupEnglish = {
     page: {},
     error: "Couldn’t update OpenClaw. {error}",
     checkError: "Couldn’t check for updates. {error}",
+    runStatusReadError: "Couldn’t check the update status. {error}",
     status: "Update {status}: {reason}. {guidance}",
     outcomeUnknown:
       "Couldn’t confirm the update outcome. Run `openclaw triage` on the computer running OpenClaw and inspect the result before retrying.",
@@ -851,6 +852,8 @@ const startupEnglish = {
       messageSend: "Sends to {count} recipient(s) via {target}",
       payment: "Pays {amount} {currency} to {target}",
       externalPost: "Posts externally to {target}",
+      participantSessionGrant:
+        "Allow for this session lets {participant} use {tool} on their later messages here, until revoked or the session is reset",
     },
 
     reviewOnly: "You can review this request, but you don’t have permission to approve or deny it.",
@@ -1301,7 +1304,7 @@ const startupEnglish = {
       },
       reconnecting: {
         title: "Still connecting",
-        description: "No answer from the Gateway yet. We’ll keep trying.",
+        description: "The Gateway hasn’t answered yet. Retrying automatically.",
       },
       pausing: {
         title: "OpenClaw is pausing",
@@ -1477,6 +1480,7 @@ const startupEnglish = {
       credentialsRejected: "{provider} didn’t accept the saved credentials",
       billingProblem: "{provider} reports a billing problem",
       openModels: "Open Models",
+      chooseAnotherModel: "Choose another model",
       failedRepeatCount: "{count} times",
       tryAgain: "Try again",
       startNewSession: "Start a new session",

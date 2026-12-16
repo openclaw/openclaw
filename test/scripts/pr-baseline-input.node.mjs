@@ -15,12 +15,150 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import {
+  inspectGitObjects,
+  objectBatchBytes,
+  objectBatchCount,
+  readGitBlobs,
+} from "../../scripts/pr-lib/git-object-batch.mjs";
 
 const helper = resolve("scripts/pr-lib/baseline-refresh.mjs");
 const lifetimePreload = resolve("scripts/pr-lib/dependency-lifetime-inherit.cjs");
 const oid = (bytes) =>
   createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 const posix = { skip: process.platform === "win32" };
+
+function batchFixture(t) {
+  const f = fixture(t);
+  const calls = [];
+  const run = async (args, input, options) => {
+    calls.push({ args, input, options });
+    return execFileSync("git", args, { cwd: f.root, env: f.env, input, ...options });
+  };
+  const blob = (bytes) =>
+    execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: f.root,
+      env: f.env,
+      input: bytes,
+      encoding: "utf8",
+    }).trim();
+  return { ...f, calls, run, blob };
+}
+
+test("Git batches retain binary, empty, duplicate and boundary requests", posix, async (t) => {
+  const f = batchFixture(t);
+  const payloads = [Buffer.alloc(0), Buffer.from([0, 255, 10]), Buffer.from("tail\n")];
+  const ids = payloads.map(f.blob);
+  const requested = Array.from({ length: objectBatchCount }, (_, index) => ids[index % ids.length]);
+  const info = await inspectGitObjects(f.run, requested);
+  const actual = await readGitBlobs(
+    f.run,
+    requested.map((id) => info.get(id)),
+  );
+  assert.deepEqual(
+    actual,
+    requested.map((_, index) => payloads[index % payloads.length]),
+  );
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[1].input.split("\n").length - 1, objectBatchCount);
+});
+
+test("Git batches preserve oversized inputs in separate chunks", posix, async (t) => {
+  const f = batchFixture(t);
+  const payloads = [
+    Buffer.from("small"),
+    Buffer.alloc(objectBatchBytes + 1, 0xa5),
+    Buffer.from("last"),
+  ];
+  const ids = payloads.map(f.blob);
+  const info = await inspectGitObjects(f.run, ids);
+  assert.deepEqual(
+    await readGitBlobs(
+      f.run,
+      ids.map((id) => info.get(id)),
+    ),
+    payloads,
+  );
+  assert.deepEqual(
+    f.calls.slice(1).map(({ input }) => input.trim()),
+    ids,
+  );
+});
+
+test("Git batches leave missing and non-blob metadata to the consumer", posix, async (t) => {
+  const f = batchFixture(t);
+  const missing = "1".repeat(40);
+  const commit = f.git(["rev-parse", "HEAD"]);
+  const info = await inspectGitObjects(f.run, [missing, commit]);
+  assert.equal(info.get(missing), null);
+  assert.equal(info.get(commit).type, "commit");
+});
+
+test("Git batches retain replacement bodies and reject changed sizes", posix, async (t) => {
+  const f = batchFixture(t);
+  const original = f.blob(Buffer.from("original"));
+  const first = f.blob(Buffer.from("replaced"));
+  const sameSize = f.blob(Buffer.from("changed!"));
+  const longer = f.blob(Buffer.from("different size"));
+  f.git(["replace", original, first]);
+  const info = await inspectGitObjects(f.run, [original]);
+  assert.deepEqual(await readGitBlobs(f.run, [info.get(original)]), [Buffer.from("replaced")]);
+  f.git(["replace", "-f", original, sameSize]);
+  assert.deepEqual(await readGitBlobs(f.run, [info.get(original)]), [Buffer.from("changed!")]);
+  f.git(["replace", "-f", original, longer]);
+  await assert.rejects(readGitBlobs(f.run, [info.get(original)]), /metadata changed/);
+});
+
+test("Git blob reads retain annotated replacement-tag coercion", posix, async (t) => {
+  const f = batchFixture(t);
+  const original = f.blob(Buffer.from("original"));
+  const replacement = f.blob(Buffer.from("replacement body"));
+  f.git(["tag", "-a", "replacement", replacement, "-m", "replacement fixture"]);
+  f.git(["replace", "-f", original, f.git(["rev-parse", "replacement"])]);
+  const info = await inspectGitObjects(f.run, [original]);
+  assert.equal(info.get(original).type, "tag");
+  assert.deepEqual(await readGitBlobs(f.run, [info.get(original)]), [
+    Buffer.from("replacement body"),
+  ]);
+});
+
+test(
+  "Git batches reject malformed metadata and content after successful child exit",
+  posix,
+  async (t) => {
+    const f = batchFixture(t);
+    const id = f.blob(Buffer.from("abc"));
+    const info = await inspectGitObjects(f.run, [id]);
+    const valid = await f.run(["cat-file", "--batch"], `${id}\n`, {});
+    const badContents = [
+      valid.subarray(0, 20),
+      Buffer.from(valid.toString().replace(id, "2".repeat(40))),
+      Buffer.from(valid.toString().replace("blob 3", "tree 3")),
+      Buffer.from(valid.toString().replace("blob 3", "blob 2")),
+      valid.subarray(0, -1),
+      Buffer.concat([valid, Buffer.from("extra")]),
+      Buffer.from(`${id} missing\n`),
+    ];
+    for (const bytes of badContents) {
+      await assert.rejects(readGitBlobs(async () => bytes, [info.get(id)]));
+    }
+    for (const header of [
+      `${id} blob -1\n`,
+      `${id} blob 9007199254740992\n`,
+      `${id} blob 3\nextra`,
+      `${"2".repeat(40)} blob 3\n`,
+      `${id} blob 3`,
+    ]) {
+      await assert.rejects(inspectGitObjects(async () => Buffer.from(header), [id]));
+    }
+    await assert.rejects(
+      readGitBlobs(async () => {
+        throw new Error("child failed");
+      }, [info.get(id)]),
+      /child failed/,
+    );
+  },
+);
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "pr-captured-input-")));
