@@ -2030,10 +2030,12 @@ uses this signal in its database-open fact, so its existing manager registry
 re-admits the next request instead of reusing a terminal worker.
 
 Released raw SQLite callbacks retain their named native compatibility adapters.
-Deprecated approval callbacks instead run at worker precommit, with a shared
-warning on actual legacy use and signature removal at the next Plugin SDK major.
-They can reject the write, but cannot inspect tentative worker rows through a
-host connection. Test-labeled SQLite/state barrels are limited to
+The deprecated approval callback `sessionMutationCommitGuard` warns on use and
+runs at worker precommit. It can reject the write but cannot inspect tentative
+worker rows through a host connection. Its signature stays until an announced
+ordinary stable release. Use [host-bound approval requests](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#use-worker-owned-approval-requests).
+
+Test-labeled SQLite/state barrels are limited to
 isolated fixtures, read-only QA trajectory inspection, and offline recovery
 fixtures. Workspace deletion already uses the shared-state `workspace.delete`
 command with alias and deletion custody. Worktree run-lease release remains
@@ -6841,10 +6843,15 @@ the agent transaction and revalidates them at admission and commit; the worker
 rereads the exact session incarnation and preserves mention source ordering.
 Acknowledged results invalidate session rows through their existing owner.
 The Inbox FIFO joins accepted involvement and Inbox persistence before shutdown
-closes either database owner. Unknown outcomes are never replayed. The deprecated
-synchronous MentionInbox SDK signatures remain deprecated until the next Plugin
-SDK major, but reject calls in favor of the awaited worker operations.
-Schemas, stored bytes, retention, permissions, and update behavior are unchanged.
+closes either database owner. Unknown outcomes are never replayed.
+
+Deprecated Mention Inbox signatures stay until a separately announced ordinary
+stable release. `validateRecipients` still validates synchronously. `list` and
+`dismiss` return `UNAVAILABLE`, and `invalidate` throws. `recordCommittedInput`
+queues work after any enclosing transaction commits. Use the
+[awaited Mention Inbox methods](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations)
+to confirm completion. Schemas, stored bytes, retention, permissions, and update
+behavior are unchanged.
 
 Sharing management retains the original session and physical source before
 membership preparation yields. Member add/remove grants and list disclosure
