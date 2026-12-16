@@ -304,6 +304,7 @@ it("carries the admitted V4 Pro default through each catalog to the request", as
         providerCatalogEntry: "./provider-discovery.ts",
         provider: "deepseek",
         model: modelId,
+        scope: "catalog",
         defaultThinkingLevel: "high",
       },
     ]);
