@@ -671,6 +671,18 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  it("keeps the soft trigger on the runner budget when a native window is smaller", async () => {
+    const f = await fixture({
+      history: SessionManager.inMemory(),
+      model: { ...model, provider: "ollama", api: "ollama", params: { num_ctx: 8_000 } },
+      outputProvider: "ollama",
+      contextTokenBudget: 32_000,
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    await f.prepareRequest(7_000);
+    expect(compact).not.toHaveBeenCalled();
+  });
+
   it("rejects a prompt above the native window even below the runner threshold", async () => {
     const f = await fixture({
       history: SessionManager.inMemory(),
@@ -887,6 +899,20 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
+  it("keeps the requested warm summary budget without a verified stream cap", async () => {
+    const f = await fixture({
+      model: { ...model, contextWindow: 8_000, maxTokens: 4_096 },
+      outputProvider: null,
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    await f.prepareRequest(6_200, { maxTokens: 512 });
+    const warm = expectDefined(compact.mock.calls[0]?.[0], "warm summary");
+    replies = ["summary"];
+    await warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(requests[0]?.max_tokens).toBe(512);
+  });
+
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {
     replies = ["summary"];
     const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
@@ -984,105 +1010,14 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
-  const google = {
-    ...model,
-    api: "google-generative-ai",
-    provider: "google",
-    baseUrl: "https://generativelanguage.googleapis.com",
-    id: "gemini-2.5-pro",
-    reasoning: true,
-    maxTokens: 3_000,
-  };
-  const explicitReply = { maxTokens: 1_200, reasoning: "off" } as const;
-  const wrappedChat = (provider: string, id: string, maxTokens: number) =>
-    [
-      { ...model, api: "openai-completions", provider, id, maxTokens, reasoning: true },
-      explicitReply,
-      true,
-      false,
-      provider,
-    ] as const;
-  const native = { ...model, api: "ollama", provider: "ollama", maxTokens: 1_200 };
-  const converse = {
-    ...model,
-    api: "bedrock-converse-stream",
-    provider: "amazon-bedrock",
-    id: "us.anthropic.claude-opus-4-8",
-    maxTokens: 3_000,
-  };
-  const googleOptions = {
-    maxTokens: 1_200,
-    reasoning: "low",
-    thinkingBudgets: { low: 1_024 },
-  } as const;
   it.each([
-    [model, { maxTokens: 512 }, true, false],
-    [model, { maxTokens: 512 }, true, true],
-    [model, { maxTokens: 512, onPayload: () => ({ max_tokens: 3000 }) }, false, false],
-    [model, { maxTokens: 512, responseFormat: { type: "json_schema" } }, false, false],
-    [
-      { ...model, api: "openai-completions", provider: "lmstudio", maxTokens: 8_192 },
-      { maxTokens: 128, reasoning: "off" },
-      true,
-      false,
-      "lmstudio",
-    ],
-    [
-      { ...model, api: "openai-completions", maxTokens: 1_200, params: { maxTokens: 3_000 } },
-      {},
-      false,
-      false,
-      null,
-    ],
-    wrappedChat("baseten", "zai-org/GLM-5.2", 262_000),
-    wrappedChat("deepseek", "deepseek-v4-pro", 384_000),
-    wrappedChat("zai", "glm-5.2", 131_072),
-    [
-      {
-        ...model,
-        api: "anthropic-messages",
-        provider: "anthropic",
-        id: "claude-sonnet-4-5",
-        maxTokens: 8192,
-      },
-      explicitReply,
-      true,
-      false,
-      "anthropic",
-    ],
-    wrappedChat("groq", "openai/gpt-oss-120b", 65_536),
-    wrappedChat("gmi", "openai/gpt-5.6-sol", 128_000),
-    wrappedChat("openrouter", "openai/gpt-4.1", 8_192),
-    wrappedChat("clawrouter", "openai/gpt-oss-120b", 32_768),
-    wrappedChat("vllm", "deepseek-ai/DeepSeek-V4-Flash", 4_096),
-    wrappedChat("longcat", "LongCat-2.0", 131_072),
-    [google, explicitReply, true, false, "google"],
-    [{ ...google, api: "google-vertex" }, explicitReply, true, false, "google"],
-    [
-      { ...google, api: "google-interactions" },
-      { ...explicitReply, maxTokens: 1_800 },
-      true,
-      false,
-      "google",
-    ],
-    [{ ...google, maxTokens: 1_800 }, googleOptions, true, false, "google"],
-    [google, googleOptions, false, false, "google"],
-    [{ ...native, params: { num_predict: 3_000 } }, {}, false, false, "ollama"],
-    [{ ...native, params: { num_predict: -1 } }, {}, false, false, "ollama"],
-    [native, { ...explicitReply, responseFormat: { type: "json_schema" } }, true, false, "ollama"],
-    [{ ...native, params: { format: { type: "object" } } }, explicitReply, false, false, "ollama"],
-    [converse, { maxTokens: 1_200, reasoning: "off" }, true, false, "amazon-bedrock"],
-    [converse, { maxTokens: 3_000, reasoning: "off" }, false, false, "amazon-bedrock"],
-    [
-      { ...model, api: "openai-chatgpt-responses", provider: "openai", maxTokens: 3_000 },
-      { maxTokens: 256 },
-      false,
-      false,
-      null,
-    ],
-  ] as const)(
-    "defers once across rebuilt attempt boundaries only with room for the reply %#",
-    async (selected, options, defer, carrier, outputProvider?: string | null) => {
+    { carrier: false, requested: 512, verified: undefined, defer: true, measured: true },
+    { carrier: true, requested: 512, verified: 3_000, defer: true, measured: true },
+    { carrier: false, requested: 2_048, verified: 512, defer: false, measured: true },
+    { carrier: true, requested: 2_048, verified: 512, defer: false, measured: false },
+  ])(
+    "uses the requested reply after tools (requested $requested, verified $verified, measured $measured)",
+    async ({ carrier, requested, verified, defer, measured }) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -1101,13 +1036,12 @@ describe("warm text compaction at the request boundary", () => {
         content: "context",
         timestamp: 2,
       };
-      const resolveOutputTokens = await outputResolver(selected, outputProvider);
       const send = () => {
         const messages = carrier ? [result, context] : [result];
         return createRequestBoundaryCompaction({
           session: f.session,
+          resolveOutputTokens: () => verified,
           runId: "pr205959-check-" + String(carrier),
-          resolveOutputTokens,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => true,
@@ -1117,18 +1051,12 @@ describe("warm text compaction at the request boundary", () => {
           onCompacted: () => {},
         })(
           f.session.agent.streamFn,
-          selected,
-          {
-            messages,
-            tools: "responseFormat" in options ? f.session.agent.state.tools : undefined,
-          },
-          options,
-          {
-            requestIndex: 1,
-            messageCount: messages.length,
-            contextTokens:
-              outputProvider === undefined || outputProvider === "lmstudio" ? 6_988 : 6_100,
-          },
+          { ...model, maxTokens: 4_096 },
+          { messages, systemPrompt: measured ? undefined : "Read a record. ".repeat(1_400) },
+          { maxTokens: requested },
+          measured
+            ? { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 }
+            : undefined,
         );
       };
       await expect(send()).resolves.toBeUndefined();

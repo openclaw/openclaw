@@ -1,6 +1,6 @@
 import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
@@ -170,25 +170,9 @@ export function createRequestBoundaryCompaction(params: {
       params.assertActive();
     };
     assertActive();
-    const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
-    const limit = await params.resolveOutputTokens?.(model, {
-      maxTokens: requestedMaxTokens,
-      reasoning: options?.reasoning,
-      thinkingBudgets: options?.thinkingBudgets,
-      hasTools: Boolean(context.tools?.length),
-      responseFormat: options?.responseFormat,
-    });
-    assertActive();
-    const { maxTokens, contextWindow, omitsResponseFormat, additionalInput } =
-      limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
-    const window = Math.min(
-      model.contextWindow ?? params.contextTokenBudget,
-      contextWindow ?? Number.POSITIVE_INFINITY,
-    );
-    const contextTokens = Math.min(params.contextTokenBudget, window);
     const budget = {
       fixedTokenPressure,
-      contextTokenBudget: contextTokens,
+      contextTokenBudget: params.contextTokenBudget,
       reserveTokens: params.reserveTokens,
       model,
     };
@@ -197,11 +181,6 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
-    const additionalInputTokens =
-      outgoing.pressureSource === "transcript_estimate" && additionalInput !== undefined
-        ? Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN)
-        : 0;
-    const inputTokens = outgoing.estimatedPromptTokens + additionalInputTokens;
     const priceTextReplay =
       !requestAnchor &&
       params.session.messages[0]?.role === "compactionSummary" &&
@@ -220,6 +199,10 @@ export function createRequestBoundaryCompaction(params: {
               : estimateToolSchemaTokenPressure(context.tools),
           });
     const maintenance = preflight ?? outgoing;
+    const contextTokens = Math.min(
+      params.contextTokenBudget,
+      model.contextWindow ?? params.contextTokenBudget,
+    );
     const softTriggerTokens = Math.min(
       outgoing.promptBudgetBeforeReserve,
       Math.max(
@@ -228,10 +211,10 @@ export function createRequestBoundaryCompaction(params: {
       ),
     );
     const conservativeInputTokens = Math.max(
-      inputTokens,
+      outgoing.estimatedPromptTokens,
       priceTextReplay
-        ? Math.ceil(inputTokens * SAFETY_MARGIN)
-        : maintenance.estimatedPromptTokens + additionalInputTokens,
+        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens,
     );
     const { agentId, sessionKey } = params.postCompaction ?? {};
     const idleKey =
@@ -293,8 +276,8 @@ export function createRequestBoundaryCompaction(params: {
           metrics: {
             messageCountOriginal: context.messages.length,
             messageCountBefore: context.messages.length,
-            tokenCountOriginal: inputTokens,
-            tokenCountBefore: inputTokens,
+            tokenCountOriginal: outgoing.estimatedPromptTokens,
+            tokenCountBefore: outgoing.estimatedPromptTokens,
           },
         });
       }
@@ -416,45 +399,61 @@ export function createRequestBoundaryCompaction(params: {
         await reconcile();
       }
     }
-    if (conservativeInputTokens < softTriggerTokens) {
+    const limit = await params.resolveOutputTokens?.(model, {
+      maxTokens: options?.maxTokens ?? params.maxOutputTokens,
+      reasoning: options?.reasoning,
+      thinkingBudgets: options?.thinkingBudgets,
+      hasTools: Boolean(context.tools?.length),
+      responseFormat: options?.responseFormat,
+    });
+    assertActive();
+    const { maxTokens, contextWindow, omitsResponseFormat, additionalInput } =
+      limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
+    const window = Math.min(
+      model.contextWindow ?? params.contextTokenBudget,
+      contextWindow ?? Number.POSITIVE_INFINITY,
+    );
+    const overWindow = outgoing.estimatedPromptTokens > window;
+    if (!overWindow && conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
-    const reservation =
-      (options?.responseFormat && !omitsResponseFormat) ||
-      hasMutableModelPayloadHook(options?.onPayload)
-        ? null
-        : maxTokens;
-    const bounded =
-      typeof reservation === "number" && Number.isFinite(reservation) && reservation > 0;
     if (
       !afterToolResult &&
       !requestAnchor &&
-      bounded &&
-      inputTokens + reservation <= contextTokens &&
+      typeof maxTokens === "number" &&
+      Number.isFinite(maxTokens) &&
+      maxTokens > 0 &&
+      (!options?.responseFormat || omitsResponseFormat) &&
+      !hasMutableModelPayloadHook(options?.onPayload) &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
-      }) +
-        additionalInputTokens >=
-        softTriggerTokens
+      }) >= softTriggerTokens
     ) {
-      return undefined;
+      const extraTokens =
+        additionalInput === undefined
+          ? 0
+          : Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN);
+      if (
+        outgoing.estimatedPromptTokens + extraTokens + maxTokens <=
+        Math.min(contextTokens, window)
+      ) {
+        return undefined;
+      }
     }
-    const maxOutputTokens =
-      reservation === null
-        ? Number.POSITIVE_INFINITY
-        : bounded
-          ? reservation
-          : Math.max(
-              model.maxTokens,
-              requestedMaxTokens ?? 0,
-              resolveMaxTokensParam(model.params) ?? 0,
-            );
+    const maxOutputTokens = resolveCompletionTokenReservation(
+      model,
+      options?.thinkingBudgets
+        ? model.maxTokens
+        : (options?.maxTokens ?? params.maxOutputTokens ?? model.maxTokens),
+      options?.reasoning,
+    );
     if (
       !failed &&
+      !overWindow &&
       afterToolResult &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
@@ -464,7 +463,6 @@ export function createRequestBoundaryCompaction(params: {
     ) {
       return undefined;
     }
-    const overWindow = inputTokens > window;
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
@@ -502,10 +500,10 @@ export function createRequestBoundaryCompaction(params: {
         ? undefined
         : async (instructions, signal, onProgress) => {
             if (
-              inputTokens +
+              outgoing.estimatedPromptTokens +
                 Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
                 maxOutputTokens >
-              window
+              (model.contextWindow ?? params.contextTokenBudget)
             ) {
               throw new Error("the request, instruction and output exceed the context window");
             }

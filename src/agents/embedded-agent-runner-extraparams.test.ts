@@ -236,6 +236,36 @@ describe("applyExtraParamsToAgent", () => {
     expect("nativeWebSearchPolicyContext" in (capturedContext ?? {})).toBe(false);
   });
 
+  it("withholds the fixed-cost exception when a prebuilt cache replaces the local prefix", () => {
+    const { agent, calls } = createOptionsCaptureAgent();
+    const model = makeProviderModelFixture<"google-generative-ai">({
+      api: "google-generative-ai",
+      provider: "google",
+      id: "gemini-2.5-pro",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    });
+    const cachedContent = "cachedContents/remote-prefix";
+    const applied = withMinimalProviderRuntimeDepsForTest(() =>
+      applyExtraParamsToAgent(
+        agent,
+        undefined,
+        model.provider,
+        model.id,
+        { cachedContent },
+        undefined,
+        undefined,
+        undefined,
+        model,
+        undefined,
+        undefined,
+        { resolveOutputTokens: () => 1_200 },
+      ),
+    );
+    void agent.streamFn(model, { messages: [] });
+    expect(calls[0]).toMatchObject({ cachedContent });
+    expect(applied.resolveOutputTokens).toBeUndefined();
+  });
+
   function runResponsesPayloadMutationCase(params: {
     model:
       | Model<"openai-responses">

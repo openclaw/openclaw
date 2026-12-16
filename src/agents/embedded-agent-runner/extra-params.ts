@@ -740,6 +740,8 @@ export function applyExtraParamsToAgent(
   return {
     effectiveExtraParams,
     nativeWebSearchAllowedByToolPolicy,
-    resolveOutputTokens: payloadPolicy.resolveOutputTokens,
+    resolveOutputTokens: resolveExplicitCachedContent(streamParams)
+      ? undefined
+      : payloadPolicy.resolveOutputTokens,
   };
 }
