@@ -2,7 +2,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { findInlineSlashCompletion, subscribeSlashCommands } from "../../lib/chat/commands.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
 import {
-  isSlashCommandCatalogCurrent,
+  matchSlashCommandCatalogOwner,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
 import {
@@ -81,18 +81,21 @@ export function createNewSessionComposerTextarea() {
       control.slashMenu.reset();
       unsubscribeSkillCommands = client
         ? subscribeSlashCommands(() => {
-            if (
-              isSlashCommandCatalogCurrent(client, {
-                agentId: skillCommandAgentId,
-                projectId: skillCommandProjectId || undefined,
-              })
-            ) {
+            const owner = matchSlashCommandCatalogOwner(client, {
+              agentId: skillCommandAgentId,
+              projectId: skillCommandProjectId || undefined,
+            });
+            if (owner === "current") {
               return;
             }
             skillCommandHello = undefined;
             control.skillMenu.reset();
-            control.slashMenu.dispose();
-            control.slashMenu.reset();
+            if (owner === "other") {
+              control.slashMenu.dispose();
+              control.slashMenu.reset();
+            } else {
+              control.slashMenu.refresh();
+            }
           })
         : undefined;
     },

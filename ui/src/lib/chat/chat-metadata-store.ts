@@ -89,6 +89,7 @@ function metadataEntryFor(
         notifyChatMetadataListeners(entry, {
           type: "invalidated",
           scope: sessionOnly ? "session" : "full",
+          commandsChanged,
           refreshSessionFacts,
           ...(retireCatalog ? { retireCatalog: true } : {}),
         });

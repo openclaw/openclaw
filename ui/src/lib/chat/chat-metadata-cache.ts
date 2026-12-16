@@ -28,6 +28,7 @@ export type ChatMetadataUpdate =
       type: "invalidated";
       scope: "session" | "full";
       refreshSessionFacts: boolean;
+      commandsChanged: boolean;
       retireCatalog?: boolean;
     }
   | { type: "loading" }
@@ -187,7 +188,8 @@ export function invalidateChatMetadataForSessionEvent(
       : 0;
   chatMetadataCache.get(client)?.invalidate(scope, sessionDefaults, {
     sessionOnly: true,
-    matchesCatalog,
+    commandsChanged,
+    matchesCatalog: commandsChanged ? undefined : matchesCatalog,
     delayMs,
   });
 }

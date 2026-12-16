@@ -176,15 +176,20 @@ export function invalidateSessionSlashCommands(
   }
 }
 
-export function isSlashCommandCatalogCurrent(
+export function matchSlashCommandCatalogOwner(
   client: GatewayBrowserClient,
   scope: RemoteSlashCommandScope,
-): boolean {
+): "current" | "other" | "none" {
+  if (!activeOwner) {
+    return "none";
+  }
   return sameCommandOwner(activeOwner, {
     client,
     scope: sessionCacheKey(scope, { hello: client.hello }),
     variant: variantCacheKey(scope),
-  });
+  })
+    ? "current"
+    : "other";
 }
 
 export async function refreshSlashCommands(params: {

@@ -101,6 +101,7 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
 export function createSlashMenu() {
   let refreshPending = false;
   let refreshGeneration = 0;
+  let currentHost: SlashMenuHost | undefined;
   const [presentation, setState] = createStore<SlashMenuState>({
     slashMenuOpen: false,
     slashMenuItems: [],
@@ -461,6 +462,7 @@ export function createSlashMenu() {
   return {
     state: presentation,
     update(value: string, host: SlashMenuHost) {
+      currentHost = host;
       let open = false;
       setState((draft) => {
         updateSlashMenu(value, draft, host);
@@ -468,10 +470,23 @@ export function createSlashMenu() {
       });
       return open;
     },
+    refresh() {
+      refreshGeneration += 1;
+      refreshPending = false;
+      const host = currentHost;
+      if (host) {
+        setState((draft) => {
+          if (draft.slashMenuOpen || draft.slashMenuCompletion) {
+            updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
+          }
+        });
+      }
+    },
     reset: () => setState(resetSlashMenuState),
     dispose: () => {
       refreshGeneration += 1;
       refreshPending = false;
+      currentHost = undefined;
     },
     handleKeydown(event: KeyboardEvent, host: SlashMenuHost, sendShortcut?: ChatSendShortcut) {
       let handled = false;

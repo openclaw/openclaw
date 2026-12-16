@@ -22,7 +22,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { renderControls } from "./chat-pane-session-controls.test-support.ts";
-import { refreshChatCommands } from "./chat-session-commands.ts";
+import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshChatMetadata, retireChatMetadataRequests } from "./chat-state-refresh.ts";
 import { ChatPermissionPicker } from "./components/chat-permission-picker.tsx";
@@ -77,12 +77,19 @@ it("reuses unchanged scoped commands and refreshes only changed catalogs", async
   });
   let writerName: string | null = "writer_before";
   let readerName = "reader_before";
+  let metadataUnavailable = false;
+  let metadataRejected = false;
   const pendingReader = createDeferred<ReturnType<typeof commandResult>>();
   const request = makeRequestMock({
-    "chat.metadata": (params: unknown) =>
-      asNullableRecord(params)?.ifRevision
+    "chat.metadata": (params: unknown) => {
+      if (metadataUnavailable) {
+        metadataRejected = true;
+        throw new Error("Metadata unavailable");
+      }
+      return asNullableRecord(params)?.ifRevision
         ? { revision: "same-metadata", unchanged: true }
-        : { ...commandResult("agent_only"), revision: "same-metadata" },
+        : { ...commandResult("agent_only"), revision: "same-metadata" };
+    },
     "commands.list": (params: unknown) => {
       const scope = asNullableRecord(params);
       if (scope?.sessionKey === "agent:reader:pending") {
@@ -173,6 +180,28 @@ it("reuses unchanged scoped commands and refreshes only changed catalogs", async
   expect(names()).toContain("reader_after");
   expect(names()).not.toContain("reader_before");
   expect(requestCalls(request, "commands.list")).toHaveLength(7);
+
+  writerName = "writer_retiring";
+  changed({ agentId: "writer", modelCatalogChanged: false, authChanged: false });
+  await refreshChatMetadata(host);
+  await refreshChatCommands(host);
+  const retained = readChatSessionCommands(host);
+  expect(retained).toContainEqual(expect.objectContaining({ name: "writer_retiring" }));
+  changed({
+    agentId: "writer",
+    modelCatalogChanged: true,
+    authChanged: false,
+    commandsChanged: false,
+  });
+  expect(readChatSessionCommands(host)).toBe(retained);
+  await refreshChatMetadata(host);
+  metadataUnavailable = true;
+  writerName = null;
+  changed({ agentId: "writer", modelCatalogChanged: false, authChanged: false });
+  expect(readChatSessionCommands(host)).toBeUndefined();
+  await refreshChatMetadata(host);
+  expect(metadataRejected).toBe(true);
+  expect(readChatSessionCommands(host)).toBeUndefined();
 });
 
 it("keeps unrelated chat metadata when deletion also refreshes the roster", async () => {

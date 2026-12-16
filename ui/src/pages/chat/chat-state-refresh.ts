@@ -204,6 +204,9 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           }
         }
         if (update.type === "invalidated") {
+          if (update.commandsChanged) {
+            host.chatSessionCommandCatalog = undefined;
+          }
           if (update.scope === "full") {
             binding.catalogRequest?.controller.abort();
             binding.catalogRequest = undefined;

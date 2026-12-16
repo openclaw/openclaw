@@ -394,6 +394,24 @@ describe("new-session composer keyboard submission", () => {
       );
     }
     expect(request).toHaveBeenCalledTimes(5);
+
+    typeDraft(textarea, "/nam");
+    const selected = () =>
+      composer.querySelector<HTMLElement>('.slash-menu [aria-selected="true"]')?.id;
+    let selectedBefore: string | undefined;
+    await waitForSolid(() => {
+      const state = composerTextarea.slashMenu.state;
+      expect(state.slashMenuItems[state.slashMenuIndex]?.name).toBe("name");
+      selectedBefore = selected();
+      expect(selectedBefore).toBeTruthy();
+    });
+    handleShellMetadataEvent(context, {
+      type: "event",
+      event: "chat.metadata.changed",
+      payload: { agentId: "main", modelCatalogChanged: false, authChanged: false },
+    });
+    flush();
+    expect(selected()).toBe(selectedBefore);
   });
 
   it("requests the new project's slash catalog while the previous project's is pending", async () => {
