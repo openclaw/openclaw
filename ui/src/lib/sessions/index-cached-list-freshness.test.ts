@@ -403,3 +403,20 @@ it("applies an unclocked rename after a quiet roster read but rejects stale titl
   event({ ...patch, label: "Stale", snapshotAt: 200 });
   expect(current().label).toBe("Fresh");
 });
+
+it("keeps a quiet roster sample after the parent leaves All and its run settles", async () => {
+  const running = { ...parent(100, active, "Current"), ...activeRun };
+  const { sessions, read, current } = await sidebar(running);
+  await read({ ...running, snapshotAt: 300, childSessions: all }, true);
+  await read({ ...background, key: "agent:main:other", sessionId: "other" }, true);
+  expect(
+    sessions.reconcileRunTerminal({
+      sessionKeys: [background.key],
+      runId: "new-run",
+      status: "done",
+      endedAt: 10,
+    }),
+  ).toBe(true);
+  await read(parent(200, active, "Stale"));
+  expect(current().label).toBe("Current");
+});
