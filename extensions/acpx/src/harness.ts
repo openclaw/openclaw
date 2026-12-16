@@ -660,8 +660,15 @@ export function createAcpAgentHarness(params: {
         signal: timed,
         assertActive,
       });
+      const dispatchedNativeCompact =
+        result.ok &&
+        (result.compacted ||
+          result.compactionKind === "native-harness" ||
+          (typeof result.result?.details === "object" &&
+            result.result.details !== null &&
+            Reflect.get(result.result.details, "pending") === true));
       if (
-        result.compacted ||
+        dispatchedNativeCompact ||
         (!result.ok && result.failure?.reason !== "unsupported_harness_compaction")
       ) {
         await getContextEngineBindings()?.delete(handle.sessionKey);

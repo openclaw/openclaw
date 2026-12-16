@@ -287,6 +287,7 @@ describe("Antigravity compaction session", () => {
       ...makeRuntime("user-entry-1:acp:r1"),
       findSession: async (input) => ({ sessionKey: input.sessionKey }) as AcpRuntimeHandle,
     };
+    const deleteBinding = vi.fn(async () => {});
     const antigravity = createAcpAgentHarness({
       agent: "antigravity",
       label: "Antigravity",
@@ -295,7 +296,16 @@ describe("Antigravity compaction session", () => {
       api: createTestPluginApi({
         id: "acpx",
         pluginConfig: { agents: { antigravity: { command: process.execPath } } },
-        runtime: createPluginRuntimeMock(),
+        runtime: createPluginRuntimeMock({
+          state: {
+            openKeyedStoreV2: () =>
+              ({
+                lookup: async () => undefined,
+                register: async () => {},
+                delete: deleteBinding,
+              }) as never,
+          },
+        }),
       }),
       getRuntime: async () => runtime,
     });
@@ -317,5 +327,8 @@ describe("Antigravity compaction session", () => {
       `agent:main:harness:acp-antigravity:${sessionId}${variant}`,
     );
     expect(sent.turn.handle.bridgeSession?.contained).toBe(variant ? true : undefined);
+    expect(deleteBinding).toHaveBeenCalledWith(
+      `agent:main:harness:acp-antigravity:${sessionId}${variant}`,
+    );
   });
 });
