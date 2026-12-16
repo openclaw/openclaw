@@ -137,6 +137,8 @@ it.each([false, true])("retains native runner and owner (revoked=%s)", async (re
 
 it.each([
   "refresh",
+  "mismatched-xdg",
+  "mismatched-xdg-reload-failed",
   "repairable",
   "reload-failed",
   "reload-unsettled",
@@ -154,6 +156,11 @@ it.each([
   const custom = scenario.startsWith("custom");
   const stopSeconds = scenario === "custom" ? 600 : scenario.startsWith("current") ? 330 : 30;
   const f = await policyFixture(stopSeconds);
+  const mismatched = scenario.startsWith("mismatched-xdg");
+  const reloadFailed = scenario.endsWith("reload-failed");
+  if (mismatched) {
+    f.env.XDG_CONFIG_HOME = path.join(f.env.HOME!, "shell-config");
+  }
   const { warnings } = f;
   const original = custom
     ? f.original
@@ -193,7 +200,7 @@ it.each([
       if (unsettled) {
         throw cleanupError;
       }
-      if (scenario === "reload-failed" && reloads === 1) {
+      if (reloadFailed && reloads === 1) {
         return { code: 1, stdout: "", stderr: "injected reload failure", termination: "exit" };
       }
       const unit = await f.read();
@@ -203,15 +210,35 @@ it.each([
     operations.push("show");
     return nativeResult(managerTimeout, scenario === "unavailable" ? 1 : 0);
   });
-  const run = () => prepare(f, { stopping });
+  const run = () =>
+    prepare(f, {
+      stopping,
+      ...(mismatched
+        ? {
+            state: {
+              ...installedState(f),
+              systemdInstallation: {
+                kind: "user" as const,
+                user: {
+                  scope: "user" as const,
+                  unitName: path.basename(f.sourcePath),
+                  unitPath: f.sourcePath,
+                },
+              },
+            },
+          }
+        : {}),
+    });
   if (unsettled) {
     await expect(run()).rejects.toBe(cleanupError);
     expect(reloads).toBe(1);
     expect(operations.at(-1)).toBe("reload");
     expect(await hasBackup(f)).toBe(true);
-  } else if (scenario !== "reload-failed") {
+  } else if (!reloadFailed) {
     const refreshRequired = !scenario.startsWith("current") || (stopping && unsafeOverride);
-    expect(await run()).toEqual({ kind: refreshRequired ? "refreshed" : "unchanged" });
+    expect(await run(), warnings.join("\n")).toEqual({
+      kind: refreshRequired ? "refreshed" : "unchanged",
+    });
     expect(managerTimeout).toBe(
       unsafeOverride ? 30 : Math.max(stopSeconds, GATEWAY_SERVICE_STOP_TIMEOUT_MS / 1_000),
     );
@@ -238,10 +265,15 @@ it.each([
     expect(warnings.join(" ")).toContain("refresh skipped");
     expect(await f.read()).toBe(original);
     expect(managerTimeout).toBe(30);
-    expect(reloads).toBe(2);
+    expect(reloads, warnings.join("\n")).toBe(2);
   }
   if (hasDropIn) {
     expect(await fs.readFile(dropIn, "utf8")).toBe(override);
+  }
+  if (mismatched) {
+    await expect(
+      fs.stat(path.join(f.env.XDG_CONFIG_HOME!, "systemd/user", path.basename(f.sourcePath))),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   }
   expect(await fs.readFile(`${f.sourcePath}.bak`, "utf8")).toBe("previous backup\n");
 });

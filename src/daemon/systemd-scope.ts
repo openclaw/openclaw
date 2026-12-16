@@ -684,6 +684,27 @@ export async function resolveLegacySystemdUninstallTarget(
   return target;
 }
 
+async function readSystemdManagerUnitPath(
+  env: GatewayServiceEnv,
+  options?: SystemdDiscoveryOptions,
+): Promise<string> {
+  const manager = await execSystemctlUser(
+    env,
+    ["show-environment"],
+    options?.checkDeadline?.() ?? options?.timeoutMs ?? 5000,
+    options?.loadForInspection?.assertReadCurrent ?? options?.loadForInspection?.assertCurrent,
+  );
+  options?.checkDeadline?.();
+  if (manager.code !== 0 || manager.termination !== "exit") {
+    throw new Error("The user service manager configuration could not be inspected.");
+  }
+  const value = manager.stdout.match(/^XDG_CONFIG_HOME=(.*)$/mu)?.[1];
+  return resolveSystemdUnitPath({
+    ...env,
+    XDG_CONFIG_HOME: value ? decodeShellText(value, "ansi-c") : undefined,
+  });
+}
+
 export async function resolveSystemdManagedDefinitionTarget(
   env: GatewayServiceEnv,
   sourcePath?: string,
@@ -701,13 +722,8 @@ export async function resolveSystemdManagedDefinitionTarget(
   ) {
     return expected;
   }
-  const selected = await resolveSystemdInstallUnit(
-    { ...env, OPENCLAW_SYSTEMD_UNIT: expected.unitName },
-    options,
-  );
-  return selected && path.resolve(selected.unitPath) === path.resolve(sourcePath)
-    ? selected
-    : expected;
+  const unitPath = await readSystemdManagerUnitPath(env, options);
+  return path.resolve(unitPath) === path.resolve(sourcePath) ? { ...expected, unitPath } : expected;
 }
 
 export async function resolveSystemdInstallUnit(
@@ -753,20 +769,9 @@ export async function resolveSystemdInstallUnit(
   }
   const selectedEnv = { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   if (path.resolve(target.unitPath) !== path.resolve(resolveSystemdUnitPath(selectedEnv))) {
-    const manager = await execSystemctlUser(
-      env,
-      ["show-environment"],
-      remaining(),
-      options?.loadForInspection?.assertReadCurrent ?? options?.loadForInspection?.assertCurrent,
-    );
-    remaining();
-    if (manager.code !== 0 || manager.termination !== "exit") {
-      throw new Error("The user service manager configuration could not be inspected.");
-    }
-    const value = manager.stdout.match(/^XDG_CONFIG_HOME=(.*)$/mu)?.[1];
-    const managedPath = resolveSystemdUnitPath({
-      ...selectedEnv,
-      XDG_CONFIG_HOME: value ? decodeShellText(value, "ansi-c") : undefined,
+    const managedPath = await readSystemdManagerUnitPath(selectedEnv, {
+      ...options,
+      checkDeadline: remaining,
     });
     if (path.resolve(target.unitPath) !== path.resolve(managedPath)) {
       throw new Error(

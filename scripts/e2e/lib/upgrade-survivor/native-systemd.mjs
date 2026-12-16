@@ -53,6 +53,7 @@ if (system) {
     "e2e/lib/upgrade-survivor/native-systemd-contract.mjs",
     "e2e/lib/upgrade-survivor/observations.mjs",
     "lib/release-version.mjs",
+    "lib/update-receipt.mjs",
   ]) {
     const destination = path.join(inspectorRoot, relative);
     fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });

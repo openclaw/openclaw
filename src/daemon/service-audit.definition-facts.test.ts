@@ -22,6 +22,7 @@ import { buildScheduledTaskXml } from "./schtasks-xml.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import type { ServiceDefinitionDrift } from "./service-audit-types.js";
 import { auditGatewayServiceConfig as inspectGatewayServiceConfig } from "./service-audit.js";
+import * as systemdQuery from "./systemd-command-query.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { buildSystemdUnit } from "./systemd-unit.js";
 import {
@@ -191,7 +192,7 @@ it.each(["drop-in-dependency", "description"])(
   },
 );
 
-it.each(["other-source", "unreadable-drop-in"])(
+it.each(["other-source", "package-owned", "unreadable-drop-in"])(
   "does not report a complete definition inspection when %s",
   async (state) => {
     const fixture = await systemdFixture();
@@ -202,13 +203,42 @@ it.each(["other-source", "unreadable-drop-in"])(
       fixture.command.definitionPaths = [fixture.command.sourcePath];
       await fs.unlink(fixture.sourcePath);
     }
-    const result = await auditGatewayServiceConfig(fixture);
-    expect(result.definitionDrift).toBeUndefined();
-    expect(result.definitionDriftError).toEqual(expect.any(String));
-    expect(result.definitionUnmanaged).toBe(state === "other-source" ? true : undefined);
-    if (state === "unreadable-drop-in") {
-      expect(result.issues).toEqual([]);
-      expect(result.definitionDriftError).toContain("inspection could not be completed");
+    const packagePath = path.join(
+      fixture.env.HOME,
+      ".local/share/systemd/user/openclaw-gateway.service",
+    );
+    if (state === "package-owned") {
+      await fs.mkdir(path.dirname(packagePath), { recursive: true });
+      await fs.rename(fixture.sourcePath, packagePath);
+      fixture.command.sourcePath = packagePath;
+      fixture.command.definitionPaths = [packagePath];
+      execSystemctlUserMock.mockResolvedValue(nativeExit());
+    }
+    const query =
+      state === "package-owned"
+        ? vi.spyOn(systemdQuery, "createSystemdCommandQuery").mockResolvedValue({
+            query: async () => [[path.dirname(packagePath)]],
+            close: async () => {},
+            destination: "org.freedesktop.systemd1",
+            binding: undefined,
+          })
+        : undefined;
+    try {
+      const result = await auditGatewayServiceConfig({
+        ...fixture,
+        env: { ...fixture.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus" },
+      });
+      expect(result.definitionDrift).toBeUndefined();
+      expect(result.definitionDriftError).toEqual(expect.any(String));
+      expect(result.definitionUnmanaged).toBe(state !== "unreadable-drop-in" ? true : undefined);
+      if (state === "unreadable-drop-in") {
+        expect(result.issues).toEqual([]);
+        expect(result.definitionDriftError).toContain("inspection could not be completed");
+      } else if (state === "package-owned") {
+        expect(await fs.readFile(packagePath, "utf8")).toBe(fixture.content);
+      }
+    } finally {
+      query?.mockRestore();
     }
   },
 );
