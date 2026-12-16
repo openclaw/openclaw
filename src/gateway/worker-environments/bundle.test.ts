@@ -79,7 +79,6 @@ function withBundleFixture(
   );
 }
 
-// mock-isolation: keep archive fault injection beside the builder; the worker suite covers isolation.
 vi.mock("tar/raw", async (importOriginal) => ({
   ...(await importOriginal<typeof import("tar/raw")>()),
 }));
@@ -88,6 +87,7 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/exec.js")>()),
 }));
 
+// mock-isolation: keep archive fault injection beside the builder; the worker suite covers isolation.
 vi.mock("./node-bootstrap-artifact-worker.js", () => ({
   prepareNodeArtifactInWorker: async (_kind: "bundle", options: WorkerBundleBuildOptions) => {
     const { prepareWorkerBundle } = await import("./bundle.js");
