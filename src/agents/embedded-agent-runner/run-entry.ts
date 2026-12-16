@@ -23,6 +23,7 @@ import {
   type ContextEngineTurnAttemptFacts,
 } from "../harness/context-engine-turn-attempt.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
+import { getRegisteredAgentHarness } from "../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending } from "../live-model-switch.js";
@@ -209,8 +210,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     if (executionMode === "remote-exec") {
       return;
     }
-    // A plugin harness may not be registered until its candidate is prepared.
-    if (executionMode === undefined && effectiveRuntime !== OPENCLAW_AGENT_RUNTIME_ID) {
+    // A plugin harness may not be registered until its candidate is prepared;
+    // a registered harness without remote-exec support is already incompatible.
+    if (
+      executionMode === undefined &&
+      effectiveRuntime !== OPENCLAW_AGENT_RUNTIME_ID &&
+      getRegisteredAgentHarness(effectiveRuntime) === undefined
+    ) {
       return;
     }
     throw new Error(

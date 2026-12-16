@@ -100,6 +100,38 @@ vi.mock("../../node-host/node-worker-transfer-client.js", async (importOriginal)
 beforeEach(setupWorkerTurnLauncherTest);
 afterEach(cleanupWorkerTurnLauncherTest);
 
+it("rejects an incompatible runtime on a remote-exec placement before local execution", async () => {
+  const placement = await activePlacement();
+  const inputTurn = {
+    ...turn("remote-exec-incompatible-runtime"),
+    provider: "openai",
+    agentHarnessRuntimeOverride: "openclaw",
+  };
+  const turnClaim = await claimLocalTurn(inputTurn.runId);
+  const runLocal = vi.fn(async () => ({ meta: { durationMs: 1 } }));
+  await expect(
+    executeRemoteExecTurnCore({
+      environments: {
+        get: attachedEnvironment,
+        startTunnel: async () => {
+          throw new Error("tunnel must not start for an incompatible runtime");
+        },
+      },
+      onHandoff: () => {
+        throw new Error("handoff must not happen for an incompatible runtime");
+      },
+      placement,
+      placements,
+      workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
+      turn: inputTurn,
+      turnClaim,
+      workspace: { kind: "local", path: root },
+      runLocal,
+    }),
+  ).rejects.toThrow(/remote-exec placement cannot continue/);
+  expect(runLocal).not.toHaveBeenCalled();
+});
+
 it.each(["reconcile", "cancel", "resume"] as const)(
   "preserves the first %s failure when resuming a workspace fails",
   async (stage) => {
