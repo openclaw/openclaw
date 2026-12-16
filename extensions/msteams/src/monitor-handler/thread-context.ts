@@ -26,6 +26,8 @@ import {
   shouldInjectParentContext,
 } from "../thread-parent-context.js";
 
+const PENDING_HISTORY_PROMPT_LIMIT = 20;
+
 export async function resolveMSTeamsThreadContext(params: {
   route: ResolvedAgentRoute;
   threadRootId?: string;
@@ -134,10 +136,10 @@ export async function resolveMSTeamsThreadContext(params: {
             }).allowed,
         });
       const parentContextEvent = formatParentContextEvent(parentMsg);
+      const visibleHistory = params.localHistory?.slice(-PENDING_HISTORY_PROMPT_LIMIT);
       const { items: threadMessages } = filterSupplementalContextItems({
         items: (parentMsg ? [parentMsg, ...replies] : replies).filter(
-          (message) =>
-            !message.id || !params.localHistory?.some((row) => row.messageId === message.id),
+          (message) => !message.id || !visibleHistory?.some((row) => row.messageId === message.id),
         ),
         mode: params.contextVisibilityMode,
         kind: "thread",

@@ -851,6 +851,20 @@ describe("msteams message authorization and supplemental context", () => {
       },
     );
 
+    it("keeps the Graph parent outside the pending prompt window", async () => {
+      const { handle, handler } = setup({ groupPolicy: "open", requireMention: true });
+      await handle({ id: parentId, text: "Project Beacon" });
+      for (let i = 0; i < 20; i++) {
+        await handle({ id: `reply-${i}`, replyToId: parentId, text: `Local note ${i}` });
+      }
+      graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Project Beacon"));
+      graph.fetchThreadReplies.mockResolvedValue([threadMessage("reply-0", "Stale copy")]);
+      const question = threadActivity();
+      question.activity.entities = buildChannelActivity().entities;
+      await handler(question);
+      expectThreadContext([{ message_id: parentId, sender: "Alice", body: "Project Beacon" }]);
+    });
+
     it("isolates pending history and cleanup per channel thread", async () => {
       const send = historyHandler();
       await send("root-a");
