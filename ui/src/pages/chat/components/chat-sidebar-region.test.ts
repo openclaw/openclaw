@@ -510,6 +510,33 @@ describe("chat sidebar region", () => {
     expect(region.layout.columns[0]?.panels).toEqual(saved.columns[0]?.panels);
   });
 
+  it("delivers the launcher request after Browser is visible", async () => {
+    const layout = slots("browser");
+    const region = await createRegion(openSidebarNewTab(layout));
+    const visible = vi.fn();
+    const panel = Object.assign(div("browser"), {
+      handleToggleRequest: () => visible(!panel.closest("[hidden]")),
+    });
+    region.callbacks!.newTab = {
+      open: vi.fn(),
+      close: vi.fn(),
+      finishCloseAll: vi.fn(),
+      openPanel: () => {
+        region.layout = layout;
+      },
+    };
+    await update(region, {
+      panelDefinitions: region.panelDefinitions.map((definition) => ({
+        ...definition,
+        available: definition.slot === "browser",
+      })),
+    });
+    await mountPanel(region, "browser", panel, true);
+    expect(panel.closest("[hidden]")).not.toBeNull();
+    query(region, ".side-panel-launcher button")!.click();
+    await waitForSolid(() => expect(visible).toHaveBeenCalledWith(true));
+  });
+
   it("keeps Browser available in the plus menu to create another hosted tab", async () => {
     const slot = "browser";
     const handleToggleRequest = vi.fn();

@@ -459,6 +459,21 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
+    async followOpenedTab(
+      targetId: string,
+      client: BrowserRequestClient,
+      current: () => boolean,
+    ): Promise<void> {
+      if (host.fixedTab || host.dashboardTarget) {
+        return;
+      }
+      const refreshed = await snapshots.refreshTabs(client, current);
+      const tab = panel.tabs.find((candidate) => candidate.targetId === targetId);
+      if (refreshed === "accepted" && current() && tab) {
+        await panel.selectTab(tab.id);
+      }
+    },
+
     async selectTab(
       targetId: string,
       route?: BrowserRoute,
@@ -722,7 +737,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         void native.beginNewTab();
         return;
       }
-      panel.setState("pendingNewTab", true);
+      if (panel.activeTargetId) {
+        void panel.openUrl("about:blank", { newTab: true });
+      } else {
+        panel.setState("pendingNewTab", true);
+      }
       panel.setState("urlDraft", "");
       const epoch = operations.epoch;
       void host.updateComplete.then(() => {

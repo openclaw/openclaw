@@ -66,6 +66,11 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
     action: (client: BrowserRequestClient) => Promise<void>,
     refreshView?: boolean,
   ): Promise<boolean>;
+  followOpenedTab(
+    targetId: string,
+    client: BrowserRequestClient,
+    current: () => boolean,
+  ): Promise<void>;
   reportError(error: unknown): void;
   exitCaptureModes(): void;
 }
@@ -433,6 +438,7 @@ export class BrowserPanelInputOwner {
         this.host.activeTargetId === targetId &&
         this.host.mode === "interact";
       let outcome: {
+        openedTargetId?: string;
         navigated: boolean;
         blockedByDialog: boolean;
         unsent: number;
@@ -476,10 +482,13 @@ export class BrowserPanelInputOwner {
           this.focusUncertain = false;
         }
         this.host.setState("noticeText", t("browser.inputBlockedByDialog"));
-      } else if (outcome.navigated) {
+      } else if (outcome.navigated || outcome.openedTargetId) {
         if (outcome.unsent > 0 || this.queuedInputs.length > 0) {
           this.queuedInputs = [];
           this.host.setState("noticeText", t("browser.inputDroppedAfterNavigation"));
+        }
+        if (clicked && outcome.openedTargetId) {
+          await this.host.followOpenedTab(outcome.openedTargetId, client, current);
         }
       } else if (opened) {
         const click = inputs[sentCount - 1];
@@ -515,6 +524,7 @@ export class BrowserPanelInputOwner {
     inputs: BrowserOperatorInput[],
     current: () => boolean,
   ): Promise<{
+    openedTargetId?: string;
     navigated: boolean;
     blockedByDialog: boolean;
     unsent: number;
@@ -524,6 +534,7 @@ export class BrowserPanelInputOwner {
       try {
         const result = await sendBrowserOperatorInput(client, { targetId, inputs });
         return {
+          openedTargetId: result.openedTargetId,
           navigated: result.navigated,
           blockedByDialog: result.blockedByDialog,
           unsent: inputs.length - result.sent,

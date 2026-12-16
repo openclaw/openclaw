@@ -492,9 +492,25 @@ describe("session tab scope", () => {
             ? createBrowserNodeSessionTabRoute({ ...node, nodeId: "other-node" })
             : undefined,
       });
+      const input = { sent: 1, openedTargetId: "child" };
+      hostResponse(input);
+      const popupResponse = await runRequest(
+        "/operator/input",
+        {
+          target,
+          method: "POST",
+          body: { targetId: "t0", inputs: [{ kind: "clickCoords", x: 1, y: 2 }] },
+          tabScope,
+        },
+        { ok: true, payload: { result: input, route: routeResult } },
+        [node],
+      );
+      expect(reply(popupResponse.respond)).toEqual([true, input]);
+      const child = { targetId: "child", tabId: "t7" };
       const referenced = { targetId: "referenced", tabId: "t9" };
       const tabs = [
         owned,
+        child,
         referenced,
         { targetId: "other-owned" },
         { targetId: "outside-openclaw" },
@@ -531,7 +547,7 @@ describe("session tab scope", () => {
         { ok: true, payload: { result, route: routeResult } },
         [node],
       );
-      expect(reply(respond)).toEqual([true, { running: true, tabs: [owned, referenced] }]);
+      expect(reply(respond)).toEqual([true, { running: true, tabs: [owned, child, referenced] }]);
       if (target === "host") {
         const dock = await runRequest("/tabs", { target });
         expect(reply(dock.respond)).toEqual([true, result]);

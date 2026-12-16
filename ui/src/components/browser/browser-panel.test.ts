@@ -37,7 +37,7 @@ function mountPanel(properties: Partial<Panel> = {}) {
   const mounted = mountSolid(() => panel);
   return { panel, mounted };
 }
-function toggle(panel: Panel, detail: { open: boolean; newTab?: boolean }) {
+function toggle(panel: Panel, detail: { open: boolean; newTab?: boolean; url?: string }) {
   panel.handleToggleRequest(new CustomEvent("openclaw:browser-toggle", { detail }));
 }
 async function annotate(panel: Panel) {
@@ -385,6 +385,26 @@ describe("Browser panel", () => {
     const pending = panel.updateComplete;
     mounted.unmount();
     await expect(pending).resolves.toBe(false);
+  });
+
+  it.each([
+    [undefined, "about:blank"],
+    ["", "about:blank"],
+    ["   ", "about:blank"],
+    [" example.test ", "https://example.test/"],
+  ])("opens the requested new tab for URL %j", async (url, expected) => {
+    stubScreenshotMedia();
+    const { client, request } = createBrowserPageClient("target-1");
+    const { panel } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    toggle(panel, { open: true, newTab: true, url });
+    expect(request).toHaveBeenCalledWith(
+      "browser.request",
+      expect.objectContaining({
+        path: "/tabs/open",
+        body: { url: expected },
+      }),
+    );
   });
 
   it("starts a fresh browser tab draft when an embedded panel receives a new-tab request", async () => {

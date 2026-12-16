@@ -82,6 +82,59 @@ function expectRequest(
 }
 
 describe("BrowserPanel capture and input ownership", () => {
+  it("opens a blank tab alongside the active page", async () => {
+    stubScreenshotMedia();
+    const blank = makeTab("blank-tab", "about:blank", "");
+    const { controller, calls } = scenario("active-tab", initialUrl, {
+      "/tabs/open": () => blank,
+      "/tabs": () => ({
+        running: true,
+        tabs: [makeTab("active-tab", initialUrl, "Active"), blank],
+      }),
+      ...captureRoutes(() => blank),
+    });
+    controller.beginNewTab();
+    await vi.waitFor(() => expect(controller.tabs).toHaveLength(2));
+    expect(calls("/tabs/open")[0]?.body).toEqual({ url: "about:blank" });
+    expect(controller.activeTargetId).toBe("blank-tab");
+  });
+
+  it.each([undefined, "", "  ", "raw-child"])(
+    "follows the clicked popup or ignores absent popup %s",
+    async (openedTargetId) => {
+      stubScreenshotMedia();
+      const child = makeTab("child-tab", initialUrl, "Child");
+      const { controller } = scenario("active-tab", initialUrl, {
+        "/operator/input": () => ({ sent: 1, openedTargetId }),
+        "/tabs": () => ({
+          running: true,
+          tabs: [makeTab("other-tab", initialUrl, "Other"), child],
+        }),
+        "/tabs/focus": () => ({}),
+        ...captureRoutes(() => child),
+      });
+      controller.input.handleStageClick(new MouseEvent("click", { clientX: 20, clientY: 20 }));
+      await vi.waitFor(() =>
+        expect(controller.activeTargetId).toBe(openedTargetId?.trim() ? "child-tab" : "active-tab"),
+      );
+    },
+  );
+
+  it("ignores late popup replies after a tab switch", async () => {
+    const reply = createDeferred<unknown>();
+    const { controller, calls } = scenario("active-tab", initialUrl, {
+      "/operator/input": () => reply.promise,
+      "/tabs/focus": () => ({}),
+    });
+    controller.input.handleStageClick(new MouseEvent("click", { clientX: 20, clientY: 20 }));
+    expect(calls("/operator/input")).toHaveLength(1);
+    await controller.selectTab("other-tab");
+    reply.resolve({ sent: 1, openedTargetId: "child" });
+    await flushBrowserResponses();
+    expect(controller.activeTargetId).toBe("other-tab");
+    expect(calls("/tabs")).toHaveLength(0);
+  });
+
   it("restores the prior selected screenshot when tab focus is rejected", async () => {
     const previousCapture = createDeferred<unknown>();
     const focus = createDeferred<unknown>();

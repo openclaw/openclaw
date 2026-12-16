@@ -255,7 +255,22 @@ function Region(props: RegionProps, host: RegionElement) {
             ? ([TERMINAL_PANEL_TOGGLE_EVENT, { open: true, newSession: true }] as const)
             : undefined;
     if (request) {
-      host.deliverPanelEvent(slot, new CustomEvent(request[0], { detail: request[1] }));
+      const event = new CustomEvent(request[0], { detail: request[1] });
+      if (slot !== "browser") {
+        host.deliverPanelEvent(slot, event);
+        return;
+      }
+      const panel = host.readPanelHost(slot);
+      void host.awaitPanelCommit(slot).then(() => {
+        if (
+          host.isConnected &&
+          panel &&
+          host.readPanelHost(slot) === panel &&
+          sidebarActivePanel(props.layout)?.slot === slot
+        ) {
+          host.deliverPanelEvent(slot, event);
+        }
+      });
     }
   };
   const hasNativeFileBack = () => {
