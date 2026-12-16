@@ -2,11 +2,11 @@ import { isAcpRuntimeSpawnAvailable } from "../../../acp/runtime/availability.js
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/command-registry-state.js";
+import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import {
   resolveProviderSystemPromptContribution,
   transformProviderSystemPrompt,
 } from "../../../plugins/provider-runtime.js";
-import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
@@ -25,24 +25,32 @@ import {
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
 import {
+  buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
+import type { PreparedModelProfile } from "../../model-profile.types.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
+import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
-import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagent-system-prompt.js";
-import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
+import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
+import {
+  callableAgentToolNames,
+  type buildConfiguredAgentSystemPrompt,
+} from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import {
   buildWatchedSessionsPromptLines,
   prepareWatchedSessionsPromptAsync,
+  WATCHED_SESSIONS_HEADING,
 } from "../../watched-sessions-prompt.js";
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "../sandbox-info.js";
 import type { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
@@ -60,6 +68,7 @@ type PromptTools = NonNullable<Parameters<typeof buildConfiguredAgentSystemPromp
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
+  modelProfile?: PreparedModelProfile;
   attempt: Omit<
     EmbeddedRunAttemptParams,
     | "workspaceDir"
@@ -87,15 +96,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   };
   referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
   remoteWorkspace?: boolean;
-  /** Session tools are the worker-placed variants. */
   workerPlacement?: boolean;
   toolSchemaDirectoryPrompt?: () => string | undefined;
-  /** Pre-rendered run-granted listing for callers whose catalog is gone after projection. */
   runGrantedToolDirectory?: () => string | undefined;
   bootstrap: PreparedBootstrap;
   capabilityToolNames: Set<string>;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
+  readTurnInstructionReferenceSupport?: () => boolean | undefined | Promise<boolean | undefined>;
   modelToolsEnabled: boolean;
   skillsPrompt: string;
   codeModeActive?: boolean;
@@ -104,6 +112,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   toolSearchDirectoryEnabled: boolean;
   deferredToolsDirectlyCallable?: boolean;
+  toolSearchConfig?: ToolSearchConfig;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
 }) {
   const { attempt } = params;
@@ -113,8 +122,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       attempt.sessionPersistence === "detached" &&
       attempt.disableTools === true)
   ) {
-    // These requests send only the caller's prompt. Preparing an ambient prompt
-    // for discarded diagnostics would still read workspace, node, and plugin state.
     params.setup.prepStages?.mark("system-prompt");
     return {
       runtimeChannel: undefined,
@@ -139,7 +146,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     if (!params.setup.sandbox?.enabled) {
       return undefined;
     }
-    // Keep the original lifetime check when no elevation policy is needed.
     assertPreparationCurrent();
     const sandboxInfoExecPolicy =
       attempt.bashElevated?.enabled === true
@@ -191,6 +197,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             {
               config: attempt.config,
               runtimeConfig: params.toolSearchRuntimeConfig,
+              toolSearchConfig: params.toolSearchConfig,
               agentId: params.setup.sessionAgentId,
               sessionKey: params.setup.sandboxSessionKey,
               sessionId: attempt.sessionId,
@@ -204,11 +211,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           )
         : undefined);
 
-  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
-  // The cached directory omits run-granted tools; the turn holding the grant lists them.
-  let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
-
-  // Only externally publishable origins need the admitted session's sharing facts.
   phases.mark("attempt.system-prompt.session-entry");
   const preparedSessionEntry = resolveControlUiLinkLocation(attempt.config)?.origin.startsWith(
     "https://",
@@ -267,9 +269,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     attempt.promptMode ??
     (params.isRawModelRun ? "none" : resolvePromptModeForSession(attempt.sessionKey));
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(attempt.sessionKey);
-  // A host system turn (an exec or child completion wake) inherits its producer's tool
-  // ceiling. That ceiling gates calls; it does not make the session a narrowly scoped run.
-  // Keep the session's prompt mode so the cached prefix survives the wake.
   const toolPolicyRestricted =
     !isHostSystemTurn(attempt) && toolPolicyRestrictsTools({ allow: attempt.toolsAllow });
   const effectivePromptMode = toolPolicyRestricted ? ("minimal" as const) : promptMode;
@@ -286,15 +285,20 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     agentId: params.setup.sessionAgentId,
   };
   const promptContributionContext = { ...providerPromptContext, trigger: attempt.trigger };
-  const promptContribution =
-    attempt.runtimePlan?.prompt.resolveSystemPromptContribution(promptContributionContext) ??
-    resolveProviderSystemPromptContribution({
-      provider: attempt.provider,
-      config: attempt.config,
-      workspaceDir: params.setup.effectiveWorkspace,
-      runtimeHandle: params.setup.getProviderRuntimeHandle(),
-      context: promptContributionContext,
-    });
+  const preparedProfile = params.modelProfile ? { modelProfile: params.modelProfile } : undefined;
+  const promptContribution = attempt.runtimePlan
+    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(
+        promptContributionContext,
+        preparedProfile,
+      )
+    : resolveProviderSystemPromptContribution({
+        ...preparedProfile,
+        provider: attempt.provider,
+        config: attempt.config,
+        workspaceDir: params.setup.effectiveWorkspace,
+        runtimeHandle: params.setup.getProviderRuntimeHandle(),
+        context: promptContributionContext,
+      });
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
@@ -304,7 +308,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     sandboxed: boolean,
   ) => {
     const toolContext = {
-      toolNames: tools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(tools),
       capabilityToolNames,
       sandboxed,
     };
@@ -331,8 +335,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   };
   phases.mark("attempt.system-prompt.context");
   const activeProjectKeys = attempt.preparedModelRuntime?.activeProjectKeys ?? [];
-  // These owners read independent prompt facts. Budgeted project recall may settle
-  // later; it retains the turn's live authority checks and owns its provider cleanup.
+  const projectMemoryBudget = attempt.projectMemoryBudget ?? new ProjectMemoryBudget();
   const [
     { preparedMemoryPrompt, preparedWatchedSessions },
     projectMemoryBootstrap,
@@ -348,6 +351,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           cfg: attempt.config ?? {},
           agentId: params.setup.sessionAgentId,
           activeProjectKeys,
+          budget: projectMemoryBudget,
+          contextFiles: params.bootstrap.contextFiles,
           context: policyPreparation.assertCurrent
             ? {
                 authority: attempt.sessionKey
@@ -369,55 +374,24 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
   ] as const);
   let currentWatchedSessions = preparedWatchedSessions;
+  phases.mark("attempt.system-prompt.transcript-inputs");
+  const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
+  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
+  let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
   const extraPrompt = splitExtraSystemPrompt(attempt);
-  const subagent = isSubagentSessionKey(attempt.sessionKey);
-  let subagentInstructions: string | undefined;
-  if (subagent && attempt.sessionKey) {
-    const [
-      { getSubagentDepthFromSessionStoreInWorker },
-      { getLatestSubagentRunByChildSessionKey },
-    ] = await Promise.all([
-      import("../../subagents/spawn/subagent-depth.js"),
-      import("../../subagents/registry/subagent-registry-read.js"),
-    ]);
-    const [childDepth, recordedRun] = await Promise.all([
-      preparedSessionEntry?.spawnDepth ??
-        getSubagentDepthFromSessionStoreInWorker(attempt.sessionKey, {
-          cfg: attempt.config,
-          agentId: params.setup.sessionAgentId,
-        }),
-      getLatestSubagentRunByChildSessionKey(attempt.sessionKey, params.setup.sessionAgentId),
-    ]);
-    // Ordinary launches precede registry registration; their cleanup flag carries
-    // the producer's mode until the retained child record is available.
-    subagentInstructions = buildSubagentStandingInstructions({
-      childDepth,
-      maxSpawnDepth: attempt.config?.agents?.defaults?.subagents?.maxSpawnDepth,
-      spawnMode:
-        recordedRun?.spawnMode ?? (attempt.cleanupBundleMcpOnRunEnd === false ? "session" : "run"),
-    });
-  }
-  // The spawn envelope also serves harnesses that do not render embedded prompts.
-  // Embedded sessions supply the same standing policy on launch and follow-up.
-  const persistent =
-    subagentInstructions &&
-    (extraPrompt.persistent === subagentInstructions ||
-      extraPrompt.persistent?.startsWith(`${subagentInstructions}\n\n`))
-      ? extraPrompt.persistent.slice(subagentInstructions.length).trimStart()
-      : extraPrompt.persistent;
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
-      ? [
-          {
-            kind: "runtime-instruction",
-            text: `Current turn instructions (apply only to this turn):\n\n${extraPrompt.turn}`,
-          },
-        ]
+      ? [buildCurrentTurnInstructions(extraPrompt.turn, supportsTurnInstructionReferences)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
-    subagentInstructions,
-    persistent,
+    await withSubagentStandingInstructions({
+      sessionKey: attempt.sessionKey,
+      agentId: params.setup.sessionAgentId,
+      config: attempt.config,
+      spawnDepth: preparedSessionEntry?.spawnDepth,
+      persistent: extraPrompt.persistent,
+    }),
     buildModelToolsUnavailablePrompt(params.modelToolsEnabled),
   ]);
 
@@ -442,7 +416,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       extraSystemPrompt,
       ownerNumbers: attempt.ownerNumbers,
       reasoningTagHint,
-      // Finite caps can still read skills; the renderer gates on the callable tools.
       skillsPrompt: params.skillsPrompt,
       codeModeActive: params.codeModeActive,
       webSearchUnconfigured: params.webSearchUnconfigured?.(),
@@ -452,8 +425,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         ? params.bootstrap.workspaceNotes
         : undefined,
       promptMode: effectivePromptMode,
-      // The cached prompt uses session delivery facts; a turn that differs gets
-      // its delivery rules in the turn's runtime context instead.
       ...resolveSessionPromptDelivery(promptDeliveryFacts),
       silentReplyPromptMode: attempt.silentReplyPromptMode,
       proactiveSubagentOrchestration: params.setup.proactiveSubagentOrchestration,
@@ -492,6 +463,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const reportInputs: Parameters<typeof buildSystemPromptReport>[0] = {
     source: "run",
     generatedAt: Date.now(),
+    modelProfile: params.modelProfile ?? attempt.runtimePlan?.modelProfile,
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
     provider: attempt.provider,
@@ -522,6 +494,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     permissionChanged,
     usageRanking: params.getUsageRanking?.(),
   });
+  const transforms: Array<(prompt: string) => string> = [];
   let toolPromptPreparation = {
     ...readToolPromptInputs([...params.effectiveTools]),
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
@@ -531,22 +504,27 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     runtimeChannel,
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
+    projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
-    // Current run facts belong beside their turn, not ahead of all prior history.
+    registerSystemPromptTransform: (transform: (prompt: string) => string) => {
+      transforms.push(transform);
+    },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
+          messageToolAvailable: params.capabilityToolNames.has("message"),
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
       ];
-      if (readRunOperatorAuthority(attempt)?.participationCeiling) {
+      const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
+      if (participationCeiling) {
         fragments.push({
           kind: "runtime-instruction",
-          text: "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
+          text: formatParticipationAccessNote(participationCeiling),
         });
       }
       const runGrantedTools = runGrantedToolsListed
@@ -561,7 +539,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           kind: "conversation-data",
           text: currentWatchedSessions.sessions.length
             ? buildWatchedSessionsPromptLines(currentWatchedSessions).join("\n").trim()
-            : "## Watched Sessions\nnone",
+            : `${WATCHED_SESSIONS_HEADING}\nnone`,
         });
       }
       return fragments;
@@ -584,8 +562,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       ) {
         return toolPromptPreparation.promise;
       }
-      // Prepare once per tool/policy generation. Memory supplements may await;
-      // keep their immutable context separate until the model boundary accepts it.
       const tools = [...effectiveTools];
       const refreshedToolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
       const sandboxInfoPreparation = resolveSandboxInfo();
@@ -613,7 +589,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const permissionNotice = permissionChanged
           ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
           : undefined;
-        const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
+        const refresh: SystemPromptRefresh = (currentSystemPrompt, separateNotice) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
           }
@@ -621,10 +597,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           currentWatchedSessions = refreshedWatchedSessions;
           runGrantedToolsListed =
             !params.codeModeActive && refreshedToolSchemaDirectoryPrompt !== undefined;
-          const systemPrompt = nextSystemPrompt.refreshSystemPrompt(
-            currentSystemPrompt,
-            permissionNotice,
+          const composed = transforms.reduce(
+            (prompt, transform) => transform(prompt),
+            nextSystemPrompt.systemPrompt,
           );
+          const systemPrompt =
+            permissionNotice && !separateNotice ? `${composed}\n\n${permissionNotice}` : composed;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({
@@ -639,6 +617,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           return systemPrompt;
         };
         refresh.freshlyRendered = !params.isRawModelRun;
+        refresh.permissionNotice = params.isRawModelRun ? undefined : permissionNotice;
         return refresh;
       })();
       toolPromptPreparation = {

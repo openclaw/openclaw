@@ -5,8 +5,16 @@ import {
   readSystemAgentInferenceUnavailableErrorDetails,
 } from "../../../../packages/gateway-protocol/src/system-agent-error-details.ts";
 import { inferBasePathFromPathname, routeIdFromPath } from "../../app-route-paths.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 
 export type CustodianSessionVariant = "onboarding" | "new-agent" | "caretaker";
+
+export function canCallCustodianChat(snapshot: ApplicationGatewaySnapshot): boolean {
+  return canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin", {
+    requireAdvertisement: false,
+  });
+}
 
 export function sessionVariant(
   onboarding: boolean,

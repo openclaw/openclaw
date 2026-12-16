@@ -4,6 +4,7 @@ export function createTerminalToolPresentationTracker() {
   let value: string | undefined;
   return {
     allocateOrdinal: () => nextOrdinal++,
+    allocatedCount: () => nextOrdinal,
     observe: (observation: { terminalPresentation?: string; toolCallOrdinal?: number }): void => {
       const ordinal = observation.toolCallOrdinal ?? latestOrdinal + 1;
       if (ordinal >= latestOrdinal) {

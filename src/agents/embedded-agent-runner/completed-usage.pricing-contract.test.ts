@@ -12,8 +12,6 @@ import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./comple
 import type { EmbeddedAgentMeta } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
-// Every bundled row, priced by a hosted catalog newer than the build, records that price even
-// when the transport reported its all-zero placeholder cost (a discovery or manifest zero).
 const HOSTED_ONLY_MODEL = "hosted-only-live-model";
 const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const transportUsage = () => ({
@@ -56,12 +54,10 @@ describe("recorded turn cost over every bundled and hosted row", () => {
       providers.set(row.provider, providers.get(row.provider) || row.id.includes("/"));
       hosted.push({ provider: row.provider, id: row.id, input: 0, output: 0 });
     }
-    // A live-listed id that no bundled manifest knows, shaped like the provider's own ids.
     for (const [provider, vendorIds] of providers) {
       const id = vendorIds ? `fixture-vendor/${HOSTED_ONLY_MODEL}` : HOSTED_ONLY_MODEL;
       hosted.push({ provider, id, input: 0, output: 0 });
     }
-    // A refreshable gateway that declares no static rows still owns its hosted prices.
     providers.set("vercel-ai-gateway", true);
     hosted.push({
       provider: "vercel-ai-gateway",
@@ -124,7 +120,6 @@ describe("recorded turn cost over every bundled and hosted row", () => {
     for (const row of hosted) {
       const expected = row.input + row.output;
       const recorded = await recordedTurnCost(config, row.provider, row.id);
-      // The transport bills from this runtime answer; a manifest or discovery zero yields to it.
       const runtime = await resolveModelCostConfig({
         provider: row.provider,
         model: row.id,

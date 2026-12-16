@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { routeBoatNodeTestJobs } from "../../scripts/lib/ci-node-test-capacity.mts";
 import { nodeTestVolumeEnvironment } from "../../scripts/lib/ci-node-test-groups-codec.mts";
@@ -52,7 +52,6 @@ it("retains the original eligible denominator across selected subsets and runtim
   const volumes = files.map((file) => {
     const jobs = createSelectedNodeTestShardBundles([file, sibling], {
       runnerBackend: "hybrid",
-      // Execution has already admitted these targets. Metadata must not use these flags.
       includeReleaseOnlyRuntimeTests: true,
       includePrExemptRuntimeTests: true,
       volumeContext,
@@ -122,6 +121,84 @@ const planFiles = (
   ...(job.groups ?? []).flatMap((group) => group.includePatterns ?? []),
 ];
 
+it.each(["blacksmith", "hybrid", "boat"] as const)(
+  "retains measured storage work when selecting one file on %s",
+  (runnerBackend) => {
+    const target = "src/system-agent/setup-inference-activate.test.ts";
+    const jobs = expectDefined(
+      createSelectedNodeTestShardBundles([target], { runnerBackend }),
+      "measured storage selection",
+    );
+    expect(jobs.flatMap(planFiles)).toEqual([target]);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.predictedSeconds).toBeGreaterThanOrEqual(90);
+    expect(jobs[0]?.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+  },
+);
+
+it("does not charge an unselected storage file's measured work", () => {
+  const target = "src/infra/sqlite-worker-client.test.ts";
+  const jobs = expectDefined(
+    createSelectedNodeTestShardBundles([target], { runnerBackend: "hybrid" }),
+    "narrow storage selection",
+  );
+  expect(jobs.flatMap(planFiles)).toEqual([target]);
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0]?.predictedSeconds).toBeLessThan(90);
+});
+
+it("retains measured storage work after bounding a large changed-test plan", async () => {
+  const target = "src/system-agent/setup-inference-activate.test.ts";
+  const targets = [
+    target,
+    ...expectDefined(
+      inventoryOwner.listNodeTestVolumeConfigFiles("test/vitest/vitest.infra.config.ts"),
+      "infrastructure inventory",
+    )
+      .filter((file) => file !== target)
+      .slice(0, 96),
+  ];
+  const options = {
+    runnerBackend: "hybrid",
+    includeReleaseOnlyRuntimeTests: true,
+    includePrExemptRuntimeTests: true,
+  };
+  const original = expectDefined(
+    createSelectedNodeTestShardBundles(targets, options),
+    "large selected plan",
+  ).map((job) =>
+    planFiles(job).includes(target)
+      ? Object.assign({}, job, { predictedSeconds: 200, predictedTestSeconds: 200 })
+      : job,
+  );
+  expect(
+    original.find((job) => planFiles(job).includes(target))?.predictedTestSeconds,
+  ).toBeGreaterThan(150);
+  const selection = vi
+    .spyOn(
+      await import("../../scripts/lib/ci-node-test-plan.mts"),
+      "createSelectedNodeTestShardBundles",
+    )
+    .mockReturnValue(original);
+  try {
+    const bounded = expectDefined(
+      createChangedNodeTestShards(targets, { ...options, selectedTestTargets: targets }),
+      "bounded changed plan",
+    );
+    expect(selection).toHaveBeenCalled();
+    expect(bounded.flatMap(planFiles).toSorted()).toEqual(targets.toSorted());
+    const owner = expectDefined(
+      bounded.find((job) => planFiles(job).includes(target)),
+      "measured file owner",
+    );
+    expect(owner.predictedSeconds).toBeGreaterThanOrEqual(90);
+    expect(owner.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+    expect(owner.predictedTestSeconds).toBeLessThanOrEqual(150);
+  } finally {
+    selection.mockRestore();
+  }
+});
+
 it.each([
   ["src/commands/doctor-auth-canonical-api-key-alias.test.ts", undefined],
   ["src/config/config-startup-corpus.test.ts", "runtime"],
@@ -163,8 +240,6 @@ it("retains canonical capacity and exact scope for a compact selection", () => {
       .flatMap((job) => job.groups.flatMap((group) => group.includePatterns ?? []))
       .toSorted(),
   ).toEqual(targets.toSorted());
-  // Selection may serialize singleton owners to share setup, without increasing
-  // any original job's concurrency or its child worker allowance.
   for (const job of selected) {
     expect(job.requiresDist).toBe(false);
     expect([1, 2]).toContain(job.planConcurrency);
@@ -182,7 +257,6 @@ it("retains canonical capacity and exact scope for a compact selection", () => {
       expect(
         group.env?.OPENCLAW_VITEST_MAX_WORKERS ??
           job.env?.OPENCLAW_VITEST_MAX_WORKERS ??
-          // CI gives overlapping children two workers without a serialized pin.
           String(group.fallbackMaxWorkers ?? (job.planConcurrency === 2 ? 2 : undefined)),
         `${job.checkName}/${group.shard_name}`,
       ).toBe("2");

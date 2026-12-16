@@ -1,4 +1,3 @@
-// Tests node-role capability approvals stored on canonical paired-device records.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -1008,8 +1007,6 @@ describe("node surface approvals", () => {
       await setupPairedNode(baseDir);
       const pendingSurface = await requestExpandedSurface(baseDir);
 
-      // A device repair (same id, fresh keypair) rebuilds the paired record;
-      // approved and pending node surfaces must survive that rebuild.
       const repair = await requestDevicePairing(
         {
           deviceId: "node-1",
@@ -1048,10 +1045,11 @@ describe("node surface approvals", () => {
         },
         baseDir,
       );
-      expect(upgrade.request.displayName).toBe("Reported iPad (updated)");
+      expect(upgrade.request.displayName).toBe("Reported iPad");
 
       const renamed = await renamePairedNode("node-1", "Living Room iPad", baseDir);
       expect(renamed?.displayName).toBe("Living Room iPad");
+      expect((await listNodePairing(baseDir)).pending[0]?.displayName).toBe("Living Room iPad");
       await expect(renamePairedNode("missing", "Nope", baseDir)).resolves.toBeNull();
 
       await expect(

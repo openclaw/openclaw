@@ -4,6 +4,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../app/context.ts";
 import { hasOperatorAdminAccess } from "../app/operator-access.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
@@ -125,8 +126,9 @@ export async function changeSessionPlacement(params: {
       const selectedRequiredProfile = params.requiredProfile();
       const presentation = params.presentation;
       const suppliedSource = params.source;
-      const { showSessionPlacementTargetDialog } =
-        await import("./session-placement-move-dialog.tsx");
+      const { showSessionPlacementTargetDialog } = await retryControlUiImport(
+        () => import("./session-placement-move-dialog.tsx"),
+      );
       const runtime = selectedRow.agentRuntime;
       const targetPlacement = selectedRow.placement;
       const source: SessionPlacementSource | undefined =

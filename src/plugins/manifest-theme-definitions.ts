@@ -15,7 +15,6 @@ import {
 
 const BACKGROUND_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
-/** Capture palettes and artwork so a published generation never reads changed files. */
 export function loadManifestThemeDefinitions(params: {
   pluginId: string;
   rootDir: string;
@@ -37,7 +36,6 @@ export function loadManifestThemeDefinitions(params: {
         rootDir: params.rootDir,
         relativePath: theme.source,
         rejectHardlinks: params.rejectHardlinks,
-        // Formatting whitespace is allowed; normalized portable definitions remain <=4 KiB.
         maxBytes: MAX_THEME_DEFINITION_BYTES * 4,
       });
       if (!file.ok) {

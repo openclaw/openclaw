@@ -62,7 +62,6 @@ async function settleGatewayCleanups(cleanups: Array<() => unknown>) {
 }
 
 async function cleanupGateways(instances: GatewayInstance[], clients: GatewayClient[]) {
-  // Failed client cleanup must not release files their Gateway may still use.
   let clientsJoined = false;
   await runQaGatewayFixture(
     async () => {
@@ -86,7 +85,6 @@ describe("gateway multi-instance e2e", () => {
   const modelCleanups: Array<() => Promise<void>> = [];
 
   afterAll(async () => {
-    // Join failed acquisitions' siblings before reading their retained owners.
     await Promise.allSettled(acquisitions);
     await runQaGatewayFixture(() => cleanupGateways(instances, nodeClients), ...modelCleanups);
   });
@@ -109,8 +107,6 @@ describe("gateway multi-instance e2e", () => {
       });
       modelCleanups.push(model.close);
       const spawnOwnedGateway = async (name: string) => {
-        // Immediate wakes run ordinary agent work, so these Gateways need a
-        // real configured runtime instead of the transport-only minimal fixture.
         const inst = await createOpenClawTestInstance({
           name,
           config: createOpenAiResponsesModelConfig({
@@ -188,7 +184,6 @@ describe("gateway multi-instance e2e", () => {
       let managerClient: GatewayClient | undefined;
       await runQaGatewayFixture(
         async () => {
-          // Creation captures a durable account; only the injected offline runner executes it.
           await manager.state.writeAuthProfiles({
             version: 1,
             profiles: {
@@ -226,7 +221,6 @@ describe("gateway multi-instance e2e", () => {
 
           await managerClient.request("cron.list", { includeDisabled: true });
 
-          // Exclusive cron custody requires stopping the Gateway before the offline scheduler.
           await managerClient.stopAndWait();
           managerClient = undefined;
           await manager.stopGateway();

@@ -37,7 +37,6 @@ import { prepareSessionTranscriptHydration } from "./session-transcript-hydratio
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
 
-/** Prepare one source snapshot; the creation owner commits its copy with the child entry. */
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & { sessionActor?: SessionActorStorageBinding },
 ): Promise<
@@ -174,7 +173,6 @@ export async function forkSessionTranscriptFromParent(
   return forkParentTranscriptInWorker(params);
 }
 
-/** Fork parent context and commit the child through its worker-owned store. */
 export async function forkSessionEntryFromParentTarget(
   params: ForkSessionEntryFromParentTargetParams,
 ): Promise<ForkSessionEntryFromParentTargetResult> {

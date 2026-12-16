@@ -15,6 +15,8 @@ import type { createSubagentRegistryCompletionRuntime } from "./subagent-registr
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { restoreUncertainWatchdogWrites } from "./subagent-registry-persistence.js";
+import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
 import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
   reconcileDurableSubagentKillIntent,
@@ -49,6 +51,7 @@ export function createSubagentRegistrySweeper(params: {
   notifyContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
   retireSupersededRun: (runId: string, entry: SubagentRunRecord) => Promise<void>;
   retireObligations: (entry: SubagentRunRecord) => Promise<void>;
+  deliverLateExecCompletion?: (entry: SubagentRunRecord) => Promise<void>;
   getRunsForChildSession: (
     childSessionKey: string,
     childAgentId?: string,
@@ -137,7 +140,6 @@ export function createSubagentRegistrySweeper(params: {
   }
 
   function runCleanupTail(runId: string, label: string, run: () => Promise<unknown>) {
-    // Cleanup can outlive the tick as well as the request that armed its timer.
     void trackWork(() =>
       runWithGatewayDetachedWorkAdmission(run, "subagents:sweeper-cleanup").catch(
         (error: unknown) => params.warn(`subagent sweep ${label} failed`, { runId, error }),
@@ -152,6 +154,9 @@ export function createSubagentRegistrySweeper(params: {
     sweepInProgress = true;
     const drainSignal = getGatewayRestartDrainSignal();
     try {
+      await restoreUncertainWatchdogWrites(runs)?.catch((error: unknown) =>
+        params.warn("watchdog registry readback is pending", { error }),
+      );
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);
       if (runEntries.length === 0) {
@@ -169,12 +174,10 @@ export function createSubagentRegistrySweeper(params: {
       let yieldAt = performance.now() + 4;
       let visited = 0;
       for (const [runId, snapshot] of runEntries) {
-        // Break resolved-promise drains without yielding for every cheap batch.
         if (++visited % 128 === 0 && performance.now() >= yieldAt) {
           await yieldToEventLoop();
           yieldAt = performance.now() + 4;
         }
-        // Finish admitted cleanup, but leave the remaining durable backlog for the next Gateway.
         if (drainSignal.aborted) {
           return;
         }
@@ -195,7 +198,11 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           const entry = reconciled;
-          // A yielded run no continuation can reach settles instead of parking forever.
+          const correction = entry.lateExecCompletion;
+          if (correction && !correction.settled && params.deliverLateExecCompletion) {
+            const deliver = params.deliverLateExecCompletion;
+            runCleanupTail(runId, "late completion", () => deliver(entry));
+          }
           const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
           if (
             isYieldedSubagentRun(entry) &&
@@ -209,15 +216,11 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           if (isDeliverySuspended(entry)) {
-            // Older builds parked this result. Settle it into requester history once, then
-            // finish cleanup as delivered.
             if (await settleSubagentCompletionInHistory({ subagent: entry })) {
               params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
             }
             continue;
           }
-          // Retry live receipts even when the last child has already settled.
-          // The lifecycle and controller still own evaluation and turn admission.
           if (
             !executionRetired &&
             entry.requesterSettleWake &&
@@ -236,7 +239,6 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           if (!executionRetired && entry.killReconciliation) {
-            // Live operation settlement confirms kills immediately; this is the dormant fallback.
             if (entry.killReconciliation.killedAt + PROVISIONAL_KILL_RECONCILIATION_MS <= now) {
               await reconcileProvisionalSubagentKill({
                 ...params,
@@ -248,8 +250,6 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           if (typeof entry.execution.endedAt !== "number") {
-            // A running row from an earlier process never resumes; its requester still
-            // needs a terminal outcome. Any other unended row is retained history.
             await settleRestartInterruptedSubagentRun({
               runId,
               entry,
@@ -261,8 +261,6 @@ export function createSubagentRegistrySweeper(params: {
 
           await readScope.sweepRun(runId, entry);
         } catch (error) {
-          // One run's unreadable state (a cold requester transcript) must not starve every
-          // later run: keep it for the next sweep and continue while this sweep stays current.
           if (isGatewayRestartDrainError(error)) {
             throw error;
           }
@@ -270,6 +268,12 @@ export function createSubagentRegistrySweeper(params: {
           params.warn("subagent sweep skipped a run; retrying next sweep", { runId, error });
         }
       }
+      await noticeStalledSubagentRuns({
+        runs: runs.values(),
+        now,
+        runDetached: runCleanupTail,
+        warn: params.warn,
+      });
       if (!(await readScope.sweepCollectorGroups())) {
         return;
       }
@@ -290,7 +294,6 @@ export function createSubagentRegistrySweeper(params: {
     runTick: () => trackWork(runTick),
     async reset() {
       stop();
-      // Accepted sweeps can start cleanup tails before they settle.
       while (pendingWork.size > 0) {
         await Promise.allSettled(pendingWork);
       }

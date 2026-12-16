@@ -85,7 +85,6 @@ export function createOverlay(
     if (event.newState === "open") {
       registry.nativeOrder.set(api, ++registry.nextOrder);
     }
-    // A coalesced native close/open must not inherit children from the old opening.
     children.forEach((child) => child.retire());
     if (event.newState === "closed") {
       surface.inert = true;
@@ -447,7 +446,6 @@ export function createOverlay(
     if (next === registry && !rebind) {
       return;
     }
-    // Solid refs can bind in an inert template before the surface is adopted.
     if (registry) {
       removeFromStack();
       unregister?.();
@@ -531,7 +529,6 @@ export function createOverlay(
       if (token !== generation || disposed) {
         return;
       }
-      // An unrelated spinner must not prevent the overlay from settling forever.
       const animations = pendingPresentation();
       void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
         if (
@@ -551,7 +548,6 @@ export function createOverlay(
             }
             return;
           }
-          // Native close can start a fresh exit after an interrupted entry settles.
           if (!native.isOpen(surface) && hasPendingPresentation()) {
             complete(false, token);
             return;
@@ -566,14 +562,11 @@ export function createOverlay(
     });
   }
   function nativeToggle() {
-    // Synchronous native autofocus must not publish this request halfway through admission.
     if (!surface || nativeMutation) {
       return;
     }
     refreshRegistry();
     const next = native.isOpen(surface);
-    // Accepted close authority is already false while its finite exit still
-    // needs the native top layer. Reconciliation must not turn that into a reopen.
     if (phase === "closing" && !opened && next) {
       return;
     }
@@ -590,7 +583,6 @@ export function createOverlay(
     const token = ++generation;
     publish(next);
     complete(next, token);
-    // A later beforetoggle listener can admit a child after early retirement.
     if (!next) {
       children.forEach((child) => child.retire());
     }

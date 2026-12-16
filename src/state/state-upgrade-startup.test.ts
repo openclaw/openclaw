@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
@@ -178,7 +179,6 @@ it.each([false, true])(
         }).readConfigFileSnapshot(),
       });
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
-      // The first runtime store use bootstraps the database after config admission.
       const database = openOpenClawStateDatabase({ env: state.env });
       if (missingVersion) {
         database.db
@@ -278,6 +278,7 @@ it.each([
       gateway: { mode: "local" },
       agents: { defaults: { workspace } },
       models: layout === "inline" ? models : { $include: include },
+      ...(trial ? { meta: { lastTouchedVersion: "9999.1.1" } } : {}),
     });
     fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, authored);
     fs.mkdirSync(path.join(stateDir, "state"));
@@ -328,9 +329,10 @@ it.each([
       }
       await upgradeStateOnGatewayStart(env, ({ mode }) => mode === "local");
       expect(fs.readdirSync(stateDir).some((name) => name.startsWith(".upgrade-"))).toBe(false);
-      expect(JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"))).toMatchObject(
-        JSON.parse(authored),
-      );
+      expect(JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"))).toMatchObject({
+        ...JSON.parse(authored),
+        ...(trial ? { meta: { lastTouchedVersion: VERSION } } : {}),
+      });
       if (layout !== "inline") {
         expect(fs.readFileSync(includePath, "utf8")).toBe(JSON.stringify(models));
       }
@@ -338,6 +340,10 @@ it.each([
         const encoded = fs.readFileSync(manifestFile, "utf8");
         const manifest = JSON.parse(encoded);
         expect(manifest.runId).toBe("startup-trial");
+        const configPreimage = manifest.files.find(
+          (entry: { live: string }) => entry.live === env.OPENCLAW_CONFIG_PATH,
+        ).preimage;
+        expect(fs.readFileSync(configPreimage, "utf8")).toBe(authored);
         const previous = manifest.files.find(
           (entry: { live: string }) =>
             entry.live === path.join(stateDir, "state", "openclaw.sqlite"),
@@ -349,7 +355,6 @@ it.each([
       } else {
         expect(fs.existsSync(manifestFile)).toBe(false);
       }
-      // Startup reopens the published database in WAL mode before preparing secrets.
       using runtime = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
       runtime.exec("PRAGMA journal_mode = WAL");
       await expect(prepareSharedAuthStoreOwnership(env)).resolves.toEqual({ location: "state-db" });
@@ -410,6 +415,6 @@ it.each([true, false])(
     } else {
       expect(fs.existsSync(manifest)).toBe(false);
     }
-    expect(fs.readFileSync(file)).toEqual(original);
+    expectBytesEqual(fs.readFileSync(file), original, "converged state database");
   },
 );

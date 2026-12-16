@@ -4,6 +4,7 @@ import type {
   WorkerLiveEventParams,
   WorkerLiveEventResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { isToolCallDispatcherName } from "../../agents/tool-display-call.js";
 import { normalizeToolPolicyName } from "../../agents/tool-policy.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
 import {
@@ -94,8 +95,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
   });
 
   const resyncWindow = (window: LiveEventWindow): WorkerLiveEventFailure => {
-    // Resync replays the unacked suffix from expectedSeq. Drop speculative state
-    // so stable or renumbered replay sequences cannot collide with stale pending.
     window.pending.clear();
     window.pendingBytes = 0;
     return resyncRequired(window.ackedSeq);
@@ -132,8 +131,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
         return resyncRequired(ackedSeq);
       }
       if (windows.size >= maxSessions) {
-        // Evict the oldest settled, registry-quiescent window; it rebinds via
-        // resync. Stale activeRuns entries alone do not imply live ownership.
         let evicted = false;
         for (const candidate of windows.values()) {
           const busy =
@@ -213,7 +210,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
         owned.lifecycleGeneration,
       );
       if (ownerStatus === undefined) {
-        // A process sweep lost sequencing state; restart the transient cursor.
         clearWindow(window);
         return resyncRequired(0);
       }
@@ -252,8 +248,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     }
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const existingContext = getAgentRunContext(runId);
-    // Existing dispatch contexts must admit their outer terminal. Ownerless contexts still need
-    // worker-owned cleanup so a definitive worker terminal cannot leave the session active.
     const controlUiVisible = existingContext?.isControlUiVisible ?? false;
     if (
       existingContext &&
@@ -300,7 +294,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       emissionMode,
       lifecycleGeneration,
       trajectoryRecorder: createWorkerLiveTrajectoryRecorder({ runId, source: window.source }),
-      toolArgsByCallId: new Map<string, unknown>(),
+      openToolCalls: new Map(),
     };
     window.activeRuns.set(runId, claimed);
     return claimed;
@@ -316,8 +310,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       if (!runOwner.isCancelledFinishing(request)) {
         return invalidEvent();
       }
-      // Cancellation retires live publication before the worker finishes.
-      // Its exact owner can still settle the ACK without recreating a run claim.
       window.terminalRuns.set(request.runId, request.seq);
       releaseWorkerLiveRun(window, request.runId);
       return undefined;
@@ -333,8 +325,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     }
     const definitiveTerminal = isDefinitiveWorkerTerminalEvent(request.event);
     if (definitiveTerminal) {
-      // Emission runs synchronous listeners that can clear this claim reentrantly.
-      // Fence first so terminal delivery cannot reopen the run ID.
       window.terminalRuns.set(request.runId, request.seq);
     }
     const event = {
@@ -358,16 +348,27 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     let activity;
     if (request.event.kind === "tool") {
       const tool = request.event.payload;
+      const name = normalizeToolPolicyName(tool.name);
       if (tool.phase === "start") {
-        owned.toolArgsByCallId.set(tool.toolCallId, tool.args);
+        const parent =
+          tool.parentToolCallId === undefined
+            ? undefined
+            : owned.openToolCalls.get(tool.parentToolCallId);
+        owned.openToolCalls.set(tool.toolCallId, {
+          args: tool.args,
+          displayedByParent: parent?.dispatchedTool === name,
+        });
       }
-      activity = projectAgentToolActivity({
-        ...tool,
-        name: normalizeToolPolicyName(tool.name),
-        args: owned.toolArgsByCallId.get(tool.toolCallId),
-      });
+      const call = owned.openToolCalls.get(tool.toolCallId);
+      activity = projectAgentToolActivity({ ...tool, name, args: call?.args });
+      if (call?.displayedByParent) {
+        event.data.display = false;
+        activity = { ...activity, display: false };
+      } else if (call && activity.name && isToolCallDispatcherName(name)) {
+        call.dispatchedTool = normalizeToolPolicyName(activity.name);
+      }
       if (tool.phase === "result") {
-        owned.toolArgsByCallId.delete(tool.toolCallId);
+        owned.openToolCalls.delete(tool.toolCallId);
       }
     }
     const itemEvent = activity
@@ -415,7 +416,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     window.trajectoryWrites.add(write);
     void write.then(() => window.trajectoryWrites.delete(write));
     recordApplied?.(request.event);
-    // Gateway handler owns cleanup so detach can revoke deferred terminal delivery.
     return undefined;
   };
 
@@ -431,8 +431,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       const { request } = publication;
       const failed = await publish(window, publication, buffered !== undefined);
       if (failed?.details.reason === "capacity-exceeded" && buffered) {
-        // Keep the ordered tail retryable while the active prefix claim drains.
-        // Later gaps still hit the sequence/byte bounds and force normal resync.
         return { ok: true, result: { ackedSeq: window.ackedSeq } };
       }
       if (buffered && window.pending.delete(request.seq)) {
@@ -440,7 +438,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       }
       if (failed) {
         if (failed.details.reason === "capacity-exceeded" && !publishedPrefix) {
-          // A fresh head cannot advance. Reset its cursor and release every claim.
           clearWindow(window);
           return failed;
         }
@@ -450,8 +447,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       publishedPrefix = true;
       const oldestRetainedSeq = window.ackedSeq - windowSize;
       for (const [runId, terminalSeq] of window.terminalRuns) {
-        // Active terminal claims stay fenced until owner cleanup. Released run IDs
-        // age out after windowSize later events and may then start a fresh claim.
         if (!window.activeRuns.has(runId) && terminalSeq <= oldestRetainedSeq) {
           window.terminalRuns.delete(runId);
         }
@@ -538,12 +533,9 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       try {
         result = await applyToWindow(window, params, runOwner);
       } finally {
-        // Snapshot this accepted prefix, including duplicate ACKs, even if a later
-        // callback throws. Later requests own their own writes.
         await Promise.all(window.trajectoryWrites);
       }
       if (result.ok) {
-        // Source closure after publication does not revoke the accepted prefix's ACK.
         if (windows.get(sessionId) !== window) {
           return { ok: false, details: { reason: "session-not-attached" } };
         }

@@ -1,4 +1,3 @@
-// Prepare native process probes before their liveness, readiness, and retention deadlines.
 export const agentProcessTestEntrypoints = {
   inlineAuthFailure: {
     currentModuleUrl: import.meta.url,
@@ -14,6 +13,11 @@ export const agentProcessTestEntrypoints = {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "bash-durable-process-store.test-support",
     distWorkerPath: "agents/bash-durable-process-store.test-support.js",
+  },
+  execRetention: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "bash-tools.exec-retention.test-support",
+    distWorkerPath: "agents/bash-tools.exec-retention.test-support.js",
   },
   blockChunker: {
     currentModuleUrl: import.meta.url,

@@ -1,4 +1,3 @@
-// Tests inbound metadata normalization before prompt injection.
 import { describe, expect, it, vi } from "vitest";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { SessionEntry, SessionGoalStatus } from "../../config/sessions/types.js";
@@ -20,7 +19,6 @@ import { prepareReplyConversation } from "./prompt-session-context.js";
 
 const EMPTY_CFG = {} as OpenClawConfig;
 
-// Delivery formatting has its own reply-turn coverage; keep these tests on the metadata block.
 vi.mock("../../infra/outbound/delivery-format-prompt.js", () => ({
   buildDeliveryFormatPrompt: () => undefined,
 }));
@@ -162,14 +160,14 @@ describe("buildInboundUserContext", () => {
     ).text;
 
     expect(text).toBe(
-      `Active goal: ${"x".repeat(199)}… — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.`,
+      `Active goal: ${"x".repeat(199)}… — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.`,
     );
     expect(text).not.toContain("\n");
   });
 
   it("removes a captured goal line when a queued turn is admitted after completion", () => {
     const goalContext =
-      "Active goal: Publish the release evidence — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.";
+      "Active goal: Publish the release evidence — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.";
     const context = {
       text: ["Conversation info:", goalContext, "Current message:\nmessage_id=next-turn"].join(
         "\n\n",
@@ -191,7 +189,7 @@ describe("buildInboundUserContext", () => {
     );
 
     expect(refreshed?.text).toBe(
-      "Active goal: Publish the release evidence — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.\n\nCurrent message:\nmessage_id=queued-turn",
+      "Active goal: Publish the release evidence — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.\n\nCurrent message:\nmessage_id=queued-turn",
     );
   });
 
@@ -285,6 +283,19 @@ describe("buildInboundUserContext", () => {
         ],
       },
       expected: { source_modality: "document" },
+    },
+    {
+      name: "anchors a sender-relative date to their local day at message arrival",
+      context: { SenderTimeZone: "America/Los_Angeles", Timestamp: Date.UTC(2026, 0, 2, 3) },
+      expected: {
+        sender_time_zone: "America/Los_Angeles",
+        timestamp: "Thu 2026-01-01 19:00:00 PST",
+      },
+    },
+    {
+      name: "distinguishes an unknown shared sender zone from the ordinary direct clock",
+      context: { SenderTimeZone: null },
+      expected: { sender_time_zone: null },
     },
     {
       name: "omits invalid timestamps instead of throwing",
@@ -723,6 +734,13 @@ describe("buildInboundUserContext", () => {
         sender: `sender-${index}`,
         body: `body-${index}`,
         timestamp: index,
+        structuredContext: [
+          {
+            label: "Contact",
+            payload: { name: `card-${index}!` },
+            sessionTranscriptDedupeMessageIds: ["transcript-only-id"],
+          },
+        ],
       })),
     } as TemplateContext).text;
 
@@ -734,6 +752,36 @@ describe("buildInboundUserContext", () => {
     expect(historyLines).toHaveLength(20);
     expect(historyLines[0]).toContain("sender-5: body-5");
     expect(historyLines.at(-1)).toContain("sender-24: body-24");
+    expect(text).not.toContain("transcript-only-id");
+    expect(text).not.toContain("card-4!");
+    expect(historyLines[0]).toContain("card-5!");
+  });
+
+  it("drops the media marker when a pending history row is withdrawn", () => {
+    const entry = {
+      sender: "Sam",
+      body: "see image",
+      messageId: "removed",
+      media: [{ contentType: "image/png", kind: "image" as const, path: "/tmp/sample.png" }],
+    };
+    const { pendingGroupHistory } = buildInboundUserContext(
+      { ChatType: "group", InboundHistory: [entry] },
+      undefined,
+      undefined,
+      {
+        owner: Symbol("queued history"),
+        key: "group",
+        limit: 1,
+        rowCount: 1,
+        senders: new WeakMap([[entry, ["sam"]]]),
+        includesSender: () => true,
+        retainQueuedRows: () => (row) => row.body,
+      },
+    );
+    const line = pendingGroupHistory!.own[0]!.editable!;
+    expect(line.format(entry.body)).toContain("image/png");
+    delete line.entry.media;
+    expect(line.format("")).toBeUndefined();
   });
 
   it("preserves every media content type for a history message with multiple attachments", () => {

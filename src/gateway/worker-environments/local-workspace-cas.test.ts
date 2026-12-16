@@ -43,6 +43,7 @@ import {
 import { localWorkspaceProjectionFixture } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceManifestAction } from "./local-workspace-store.types.js";
 import { withWorkspaceHashMemo } from "./workspace-hash-memo.js";
+import { MAX_RECONCILIATION_FILE_BYTES } from "./workspace-manifest.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -118,7 +119,6 @@ it("materializes a manifest snapshot after its database closes", async () => {
       reads.restore();
       expect(reads.counts.paths).toBe(0);
       expect(captured.row.source_paths_json).toBe("[]");
-      // Only the tree/source digests are needed, not fingerprint or admitted-path payloads.
       expect(reads.blobBytes.projection).toBe(64);
       const cached = readLocalWorkspaceManifestRows(database, {
         id: worktreeId,
@@ -134,7 +134,6 @@ it("materializes a manifest snapshot after its database closes", async () => {
       database.close();
     }
   })();
-  // The read scope is closed: materialization must own all facts, not a live SQLite cursor.
   const value = await executeLocalWorkspaceManifestRead(snapshot, action);
   const expected = JSON.stringify({
     version: 1,
@@ -232,9 +231,13 @@ it.each(["inline", "CAS"] as const)(
   },
 );
 
-it.each(["canonical", "projection"] as const)(
-  "preserves opposite-side hash reuse after accepting changes toward %s",
-  async (target) => {
+it.each([
+  ["canonical", false],
+  ["projection", false],
+  ["canonical", true],
+] as const)(
+  "preserves hash reuse after accepting changes toward %s (oversized edit: %s)",
+  async (target, oversized) => {
     using database = new DatabaseSync(":memory:");
     const root = await fs.realpath(dirs.make("workspace-manifest-fingerprint-"));
     const canonicalRoot = path.join(root, "canonical");
@@ -321,7 +324,15 @@ it.each(["canonical", "projection"] as const)(
       await requireGit(canonicalRoot, ["add", "--all"]);
     };
     await changeFiles(target === "canonical" ? projectionRoot : canonicalRoot);
-    const action = { kind: "scan" as const, target, canonicalRoot };
+    if (oversized) {
+      await fs.truncate(path.join(projectionRoot, "kept.txt"), MAX_RECONCILIATION_FILE_BYTES + 1);
+    }
+    const action = {
+      kind: "scan",
+      target,
+      canonicalRoot,
+      omitOversizedFiles: oversized || undefined,
+    } as const;
     const checkpoint = await executeLocalWorkspaceManifestRead(
       readLocalWorkspaceManifestRows(database, { id: row.worktree_id, revision: 0, action }),
       action,
@@ -334,7 +345,6 @@ it.each(["canonical", "projection"] as const)(
         deserialize(inflateRawSync(preparation)) as LocalWorkspacePreparation,
       );
     }
-    // Model successful patch application; manifest production and acceptance stay real.
     await changeFiles(target === "canonical" ? canonicalRoot : projectionRoot);
     mutateLocalWorkspaceProjection(database, row.worktree_id, {
       kind: "update",
@@ -343,12 +353,11 @@ it.each(["canonical", "projection"] as const)(
       manifest: checkpoint,
     });
     const metrics = { contentHashCount: 0, memoHitCount: 0 };
-    const probe = {
-      kind: "probe" as const,
-      target: target === "canonical" ? ("projection" as const) : ("canonical" as const),
-      canonicalRoot,
+    const probe: LocalWorkspaceManifestAction = {
+      ...action,
+      kind: "probe",
+      target: oversized || target === "projection" ? "canonical" : "projection",
     };
-    // A fresh tree read and empty memo model a worker restart after acceptance.
     const observed = await withWorkspaceHashMemo(
       new Map(),
       () =>
@@ -385,8 +394,8 @@ it.each(["canonical", "projection"] as const)(
         sha256: createHash("sha256").update(content).digest("hex"),
       });
     }
-    expect(metrics.contentHashCount).toBe(3);
-    expect(metrics.memoHitCount).toBe(1);
+    expect(metrics.contentHashCount).toBe(oversized ? 0 : 3);
+    expect(metrics.memoHitCount).toBe(oversized ? 3 : 1);
   },
 );
 
@@ -439,7 +448,6 @@ it.each([2, 64])("loads %i directories with reads bounded by tree depth", (count
   cleanup.defer(counter.restore);
   const root = localWorkspaceDigestBytes(records.get("")!.treeRef);
   expect(decodeLocalWorkspaceTree(readLocalWorkspaceTree(db, root))).toEqual(records);
-  // Width changes the number of packs, never the number of levels fetched.
   expect(counter.counts.reads).toBeLessThanOrEqual(3);
   counter.restore();
   const childRoot = records.get(records.get("dir-0")!.children!)!;
@@ -559,7 +567,6 @@ it("releases sweep read pages for checkpoints while retaining live and concurren
     prepareTreePacks(db, records);
   }
   const livePaths = prepareLocalWorkspaceSourcePathSet('["entry.txt"]');
-  // This digest sorts after the live path set, exercising the final unbounded range.
   const orphanPaths = prepareLocalWorkspaceSourcePathSet('["orphan-after-retained.txt"]');
   const reusedPaths = prepareLocalWorkspaceSourcePathSet('["reused.txt"]');
   for (const paths of [livePaths, orphanPaths, reusedPaths]) {
@@ -568,7 +575,6 @@ it("releases sweep read pages for checkpoints while retaining live and concurren
   const root = (records: ReturnType<typeof tree>) => records.get("")!.treeRef;
   const reference = (records: ReturnType<typeof tree>) =>
     localWorkspaceManifestRootReference(records, "a".repeat(40));
-  // The pending checkpoint owns both sides even when neither is the current baseline.
   const checkpoint = {
     version: 1,
     kind: "scan",
@@ -607,7 +613,6 @@ it("releases sweep read pages for checkpoints while retaining live and concurren
       return null;
     }
     if (!checkpointBusy.length) {
-      // Publish behind the projection cursor, after its first page but before graph reads.
       prepareTreePacks(db, published);
       mutateLocalWorkspaceProjection(db, "a-new-projection", {
         kind: "create",
@@ -629,7 +634,6 @@ it("releases sweep read pages for checkpoints while retaining live and concurren
   expect(checkpointBusy).toEqual([0]);
   expect(candidates.packs).toHaveLength(4);
   expect(candidates.paths).toHaveLength(2);
-  // A writer reusing content after discovery protects it with the current epoch.
   prepareTreePacks(db, reused, reusedPaths);
   deleteLocalWorkspaceSweepBatchInDatabase(db, epoch, candidates);
   for (const records of [baseline, previous, pending, reused, published]) {
@@ -651,7 +655,6 @@ it("releases sweep read pages for checkpoints while retaining live and concurren
   expect(() =>
     readLocalWorkspaceSourcePaths(db, localWorkspaceDigestBytes(orphanPaths.digest)),
   ).toThrow("source path set is missing");
-  // With no retained path roots, the same paging still collects expired content.
   mutateLocalWorkspaceProjection(db, id, {
     kind: "update",
     revision: 1,

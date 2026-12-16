@@ -279,7 +279,6 @@ test("sessions.reset preserves spawned session ownership metadata", async () => 
       ...ownedChildMetadata,
       ...provenance,
     });
-    // Spawned children retain CLI bindings and reseed receipts (fa56682b3ced).
     expect(entry?.cliSessionIds).toEqual(ownedChildMetadata.cliSessionIds);
     expect(entry?.cliSessionBindings).toEqual(ownedChildMetadata.cliSessionBindings);
   }

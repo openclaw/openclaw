@@ -16,7 +16,6 @@ async function makeClient(handler?: (ws: WebSocket) => void, openTimeoutMs = 800
   onTestFinished(async () => {
     closing = true;
     client?.close();
-    // Join both peers and TCP sockets, including after a failed assertion.
     for (const peer of wss?.clients ?? []) {
       peer.terminate();
     }
@@ -39,7 +38,6 @@ async function makeClient(handler?: (ws: WebSocket) => void, openTimeoutMs = 800
     wss = new WebSocketServer({ server });
     wss.on("connection", handler);
   } else {
-    // Leave upgrades open to exercise pre-handshake close and timeout paths.
     server.on("upgrade", () => {});
   }
   await new Promise<void>((resolve) => {

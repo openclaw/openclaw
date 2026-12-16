@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as threadPrompt from "./thread-prompt.js";
 
 const mocks = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -84,6 +85,65 @@ describe("Codex attempt client prewarm", () => {
     mocks.getSharedCodexAppServerClient.mockReset();
     mocks.getSharedCodexAppServerClient.mockResolvedValue({});
   });
+
+  it.each(
+    ["materialized", "pending", "unknown"].flatMap((state) =>
+      ["auto", "openclaw/gpt-5"].map((modelProfile) => ({ state, modelProfile })),
+    ),
+  )(
+    "prepares the agent's native profile only for a materialized identity ($state, $modelProfile)",
+    async ({ state, modelProfile }) => {
+      const input = createInput();
+      input.params.agentId = "worker";
+      input.params.config = {
+        agents: {
+          defaults: { workspace: "/tmp/workspace", modelProfile: "openclaw/base" },
+          entries: { worker: { modelProfile } },
+        },
+      };
+      input.usesSupervisionConnection = true;
+      input.params.disableTools = true;
+      input.mutable.startupBinding = {
+        threadId: "native-thread",
+        cwd: "/tmp/workspace",
+        connectionScope: "supervision",
+        model: state === "unknown" ? undefined : "gpt-5.4",
+        modelProvider: state === "unknown" ? undefined : "openai",
+        ...(state === "pending"
+          ? { pendingSupervisionBranch: { sourceThreadId: "source-thread" } }
+          : {}),
+      };
+      const prepare = vi.spyOn(threadPrompt, "prepareCodexThreadPrompt");
+      try {
+        const runtime = await prepareCodexAttemptRuntime(input);
+        try {
+          if (state === "materialized") {
+            expect(prepare).toHaveBeenCalledOnce();
+            expect(runtime.preparedRuntimePrompt?.modelProfile?.resolved.context).toMatchObject({
+              providerId: "openai",
+              canonicalModelId: "gpt-5.4",
+              runtime: "codex",
+            });
+            expect(runtime.preparedRuntimePrompt?.modelProfile?.resolved.profileId).toBe(
+              modelProfile === "auto" ? "openclaw/openai-gpt-5" : modelProfile,
+            );
+            expect(runtime.preparedRuntimePrompt?.modelProfile?.resolved.selection.source).toBe(
+              modelProfile === "auto" ? "class" : "agent-explicit",
+            );
+            expect(runtime.runtimeParams.provider).toBe("codex");
+            expect(runtime.runtimeParams.agentId).toBe("worker");
+          } else {
+            expect(prepare).not.toHaveBeenCalled();
+            expect(runtime.preparedRuntimePrompt).toBeUndefined();
+          }
+        } finally {
+          runtime.nativeExecutionPolicy.release();
+        }
+      } finally {
+        prepare.mockRestore();
+      }
+    },
+  );
 
   it("starts the shared client before the attempt needs its lease", async () => {
     const input = createInput();

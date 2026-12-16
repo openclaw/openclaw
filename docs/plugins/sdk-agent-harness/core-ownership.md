@@ -39,6 +39,15 @@ applies it when building the surface; harnesses do not need to forward that fact
 and plugin-supplied options cannot replace it. Tool profiles still filter the
 catalog, and each executable remains bound to the host's live authority.
 
+`params.hostCapabilities.openToolLoopback(options)` serves the turn's OpenClaw
+tools to an MCP-capable native agent. `toolNames` lists the names the agent can
+call on that server. With [Tool Search](/tools/tool-search) on, these are the
+Tool Search controls plus tools that stay direct, and the optional
+`targetToolNames` lists the authorized tools the controls reach. Check tool
+restrictions and tool availability, such as whether `message` exists, against
+`targetToolNames` when present. Match native permission titles against
+`toolNames`.
+
 Core also passes optional `params.preparedWebSearchPolicy` to attempts and V2
 side questions with `allowed`, `persistentAllowed`, the `modelRef` provider/model
 tuple, and `requesterFacts` containing the session-policy and lineage reads
@@ -161,13 +170,19 @@ preserves the existing 50 MiB staging allowance and higher configured limits.
 The host supplies `createBridge(assertCurrent, signal)` over its own backend;
 check that authority and signal before each transport command.
 
-A failed enabled transfer prevents dispatch. Harnesses that require prepared
+A file whose size is already over the staging allowance before any transfer
+starts is not transferred. The execution note then carries a
+`[media unavailable: ...]` line naming the file, its size, the limit and
+`agents.defaults.mediaMaxMb` instead of a Harness path, and the turn runs.
+Any other failed enabled transfer (I/O, bridge or partial write) prevents
+dispatch. Harnesses that require prepared
 files pass `requirePreparation: true` to `prepareAgentWorkspaceAttachments`.
 This resolves stored attachment facts, including deferred transcript input,
 and requires a nonblank execution-path note for each file with a path or URL.
 Preparation runs one file at a time under the same workspace binding and total
-timeout. If any file cannot be prepared, dispatch fails even when other files
-were prepared successfully. Text-only input still needs no attachment provider.
+timeout. If any file cannot be prepared, including a file over the staging
+allowance, dispatch fails even when other files were prepared successfully.
+Text-only input still needs no attachment provider.
 
 When `requirePreparation` is omitted, bindings without the optional callback
 keep their existing input handling, including inline images; they do not gain
@@ -192,7 +207,7 @@ permission to remove a required sandbox or other configured restrictions.
 
 Set `conversationToolPolicySupport: "exact"` only when `runAttempt` enforces every
 explicit OpenClaw tool-policy layer across native and built-in tools, OpenClaw
-tools, requester and configured MCP servers, apps, delegation, and resumed
+tools, requester, configured and plugin bundle MCP servers, apps, delegation, and resumed
 threads. Core passes `params.pluginHarnessToolPolicyRestricted` as the prepared
 decision that the native surface must be isolated.
 
@@ -222,7 +237,8 @@ Omit the declaration when any native capability can bypass those layers.
 OpenClaw then visibly rejects explicitly restricted turns before invoking the
 harness. The operator can switch the session to the embedded runtime or upgrade
 the harness. Channel `/btw` side questions with a restrictive direct policy are
-rejected by core and are not covered by this declaration.
+rejected by core and are not covered by this declaration. Other `/btw` forks
+run only the read-only tools the chat's policy allows.
 
 A harness that resolves hosted `web_search` availability itself should await
 `resolveWebSearchToolPolicyAsync(...)` from `openclaw/plugin-sdk/agent-harness`.
@@ -236,6 +252,12 @@ For a known, actionable refusal, `AgentHarnessPreflightError` accepts an optiona
 `userMessage`. Core renders this owner-authored public copy across chat surfaces
 without a verbose setting or generic retry/reset advice. Keep technical context
 in the error's `message` and `cause`; omit `userMessage` for diagnostic failures.
+
+For a terminal refusal whose public copy should also be the durable failure title,
+set `summaryAsTitle: true` together with `userMessage`. This explicit opt-in
+preserves the supplied guidance instead of applying typed provider recovery copy.
+Include a safe next step. Ordinary preflight errors retain their existing reply
+shape and recovery handling when the option is omitted.
 
 ### Harness-owned auth bootstrap
 
@@ -499,6 +521,13 @@ When auth preparation yields multiple retry routes, one harness must support
 all of them before dispatch. Implicit selection uses OpenClaw if no plugin can
 own the full set; an explicit or persisted plugin selection blocks execution unless
 the plugin declares the lossless OpenClaw fallback.
+
+### Compact skill catalogs
+
+`compactCatalogForSkillRead` from `openclaw/plugin-sdk/agent-harness-runtime`
+keeps skill descriptions when you call it with just the catalog. Pass `false`
+as the second argument to show only skill names and any location notes, for
+example when the harness also offers `skills_search`.
 
 ### Per-turn temporal context
 

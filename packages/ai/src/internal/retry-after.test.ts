@@ -34,7 +34,6 @@ describe("retry header floors", () => {
     [quotaHeaders("tokens", "1", "1m"), undefined],
     [{ "x-ratelimit-reset-tokens": "1m" }, undefined],
     [quotaHeaders("tokens", "0", "tomorrow"), undefined],
-    // An explicit retry instruction outranks a bucket's full-refill time.
     [{ "retry-after": "7", ...quotaHeaders("tokens", "0", "9s") }, 7],
     [anthropicQuotaHeaders("output-tokens", "0", "1994-11-06T08:49:42Z"), 12],
     [anthropicQuotaHeaders("requests", "0", "1994-11-06T08:49:31.5Z"), 1.5],

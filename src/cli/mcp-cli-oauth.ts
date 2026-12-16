@@ -33,7 +33,6 @@ type McpOAuthCommandDeps = {
   fail: (message: string) => never;
 };
 
-/** A running Gateway owns shared sign-in; the local flows serve only a stopped Gateway. */
 export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: McpOAuthCommandDeps) {
   mcp
     .command("login")
@@ -60,7 +59,6 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           });
           if (result.status === "redirect") {
             defaultRuntime.log(terminalText`Open this URL to authorize "${name}":`);
-            // Straight to stdout, as in the offline flow below: redaction masks a JWT client_id.
             defaultRuntime.writeStdout(result.authorizationUrl);
             defaultRuntime.log(
               "After the page says you're connected, the next MCP call can use this account.",
@@ -197,10 +195,7 @@ async function loginMcpServer(
       }
     }
     defaultRuntime.log(`Open this URL to authorize "${name}":`);
-    // Preserve JWT-shaped client IDs in the URL the operator opens.
     defaultRuntime.writeStdout(session.authorizationUrl);
-    // A terminal can take the address the browser ended on, racing the local callback; a
-    // script without one completes with a second command.
     const interactive = process.stdin.isTTY;
     if (!interactive) {
       if (callbackServer) {

@@ -435,7 +435,8 @@ describe("broadcast serialization failures", () => {
     const recipients = new Set([sender.client.connId]);
     const payload = {
       sessionKey: "agent:main:visible",
-      errorMessage: "Your message was posted, but mention notifications could not be delivered.",
+      errorMessage:
+        "Your message was posted, but the people you mentioned may not get an Inbox notification. You don’t need to post it again.",
     };
     broadcastToConnIds("mentions.failed", payload, recipients);
     expect(frameSummaries(sender)).toEqual([{ event: "mentions.failed", seq: 1 }]);

@@ -1,6 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover service worker cache behavior.
-// Explicit package entry: Bun maps the bare "undici" import to Bun.fetch.
 import { createHash } from "node:crypto";
 import { fetch as fetchWithIntegrity } from "undici/index.js";
 import { describe, expect, it, vi } from "vitest";
@@ -45,6 +43,10 @@ describe("Control UI service worker HTTP recovery", () => {
       {
         route: "assets/app-AbCd1234.js",
         headers: new Headers({ Authorization: "Bearer synthetic" }),
+      },
+      {
+        route: "assets/app-AbCd1234.js",
+        headers: new Headers({ "X-OpenClaw-Gateway-Authorization": "Bearer synthetic" }),
       },
       {
         route: "fonts/custom.woff2?v=public-fixture",
@@ -429,7 +431,6 @@ describe("Control UI offline app shell", () => {
         worker.cache.set(worker.scope + asset.path, new Response("build asset"));
       }
       worker.fetch.mockClear();
-      // Exercise fetch's SRI contract on fixed bytes without opening a port.
       worker.fetch.mockImplementation(async (_url, options) => {
         const response = await fetchWithIntegrity("data:text/javascript,corrupt", {
           integrity: options?.integrity,
@@ -519,8 +520,6 @@ describe("Control UI offline app shell", () => {
     const secondProbe = worker.probe();
     expect(worker.probeReply).toHaveBeenCalledTimes(3);
     expect(worker.probeReply).toHaveBeenLastCalledWith({ type: "sw-updated", version: "dev" });
-    // A pre-fix worker never starts the request: fail at its missing event
-    // lifetime instead of leaving the regression waiting on a real timeout.
     expect(worker.waitUntil).toHaveBeenCalledTimes(4);
     expect(worker.waitUntil.mock.calls[2]?.[0]).toBe(worker.waitUntil.mock.calls[3]?.[0]);
     await started.promise;

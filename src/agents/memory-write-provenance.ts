@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
-import { canonicalPathFromExistingAncestor } from "../infra/fs-safe.js";
+import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
 import { logWarn } from "../logger.js";
 import {
   clearMemoryArtifactProvenance,
@@ -98,14 +98,11 @@ export function createMemoryWriteProvenanceObserver(params: {
   now?: () => number;
 }): MemoryWriteProvenanceObserver {
   const now = params.now ?? Date.now;
-  const resolvePath = params.resolvePath ?? canonicalPathFromExistingAncestor;
+  const resolvePath = params.resolvePath;
   const resolveRelativePath = async (absolutePath: string) => {
-    // Both paths must be canonicalized by the same filesystem owner: container
-    // paths are not host paths, and aliases must retain memory quarantine.
-    const [root, target] = await Promise.all([
-      resolvePath(params.mutationRoot),
-      resolvePath(absolutePath),
-    ]);
+    const [root, target] = resolvePath
+      ? await Promise.all([resolvePath(params.mutationRoot), resolvePath(absolutePath)])
+      : await resolveFilesystemPathPair([params.mutationRoot, absolutePath]);
     return resolveMemoryRelativePath(root, target);
   };
   return {
@@ -152,8 +149,6 @@ export function createMemoryWriteProvenanceObserver(params: {
           contentBefore,
         });
       } catch (error) {
-        // The file is already gone. Retaining stale quarantine is safer than
-        // reporting the filesystem mutation as failed after it committed.
         logWarn(`memory provenance cleanup failed for ${relativePath}: ${String(error)}`);
       }
     },

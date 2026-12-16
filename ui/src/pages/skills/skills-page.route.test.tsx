@@ -6,8 +6,10 @@ import {
   skillPageFromPath,
 } from "../../app-route-paths.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { canonicalSkillsRouteLocation } from "./route-location.ts";
+import { pages as skillPages } from "./route.ts";
 import { mountSkills, personalLibrary } from "./skills-page.test-support.tsx";
 import { createReport, createSkill } from "./view.test-support.ts";
 
@@ -32,7 +34,6 @@ describe("Skill page addresses", () => {
       kind: "clawhub",
       ref: "@steipete/gog",
     });
-    // The workshop keeps its own address.
     expect(skillPageFromPath("/skills/workshop")).toBeNull();
     expect(skillPageFromPath("/skills/installed/..")).toBeNull();
   });
@@ -49,6 +50,51 @@ describe("Skill page addresses", () => {
       canonicalSkillsRouteLocation({ pathname: "/skills", search: "?agent=main", hash: "" }),
     ).toBeNull();
   });
+});
+
+it("reads the linked agent after a cold start without overriding a later agent switch", async () => {
+  const statusReads: unknown[] = [];
+  const request = async (method: string, params: unknown) => {
+    if (method === "skills.status") {
+      statusReads.push(params);
+      return createReport([]);
+    }
+    if (method === "skills.library.list") {
+      return personalLibrary;
+    }
+    if (method === "skills.search") {
+      return { results: [] };
+    }
+    throw new Error("Unexpected method: " + method);
+  };
+  const mounted = mountSkills(request, "discovery", { pendingRoute: true });
+  const connected = mounted.context.gateway.snapshot;
+  const connecting = { ...connected, phase: "connecting", hello: null } as const;
+  mounted.connection.publish(connecting);
+  const route = await skillPages[0].loader!(
+    mounted.context,
+    createRouteLoaderOptions({
+      pathname: "/skills/clawhub/@alice/calendar",
+      search: "?agent=research",
+      hash: "",
+    }),
+  );
+  mounted.publishRouteData({ ...route, report: null });
+  expect(statusReads).toEqual([]);
+
+  mounted.connection.publish(connected);
+  await waitForFast(() => expect(statusReads).toEqual([{ agentId: "research" }]));
+  expect(mounted.context.agentSelection.state.selectedId).toBe("research");
+
+  mounted.context.agentSelection.set("main");
+  await waitForFast(() => expect(statusReads.at(-1)).toEqual({ agentId: "main" }));
+  const beforeReconnect = statusReads.length;
+  mounted.connection.publish({ ...connected, phase: "reconnecting" });
+  mounted.connection.publish(connected);
+  await waitForFast(() =>
+    expect(statusReads.slice(beforeReconnect)).toEqual([{ agentId: "main" }]),
+  );
+  expect(mounted.context.agentSelection.state.selectedId).toBe("main");
 });
 
 describe("Installed skill page route", () => {
@@ -72,22 +118,28 @@ describe("Installed skill page route", () => {
     });
     const mounted = mountSkills(request, "settings");
     mounted.publishRouteData({ report });
-    return mounted;
+    return {
+      mounted,
+      navigate: (pathname: string, search = "") =>
+        mounted.router.navigate(
+          "skill-settings",
+          mounted.context,
+          {},
+          { pathname, search, hash: "" },
+        ),
+      waitForList: () =>
+        waitForFast(() =>
+          expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
+        ),
+    };
   }
 
   it.each(["", "?agent=main"])(
     "keeps the list and its agent search %s when opening a skill and going back",
     async (search) => {
-      const mounted = inventory();
-      await mounted.router.navigate(
-        "skill-settings",
-        mounted.context,
-        {},
-        { pathname: "/settings/skills", search, hash: "" },
-      );
-      await waitForFast(() =>
-        expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
-      );
+      const { mounted, navigate, waitForList } = inventory();
+      await navigate("/settings/skills", search);
+      await waitForList();
       await waitForFast(() =>
         expect(
           [...mounted.page.querySelectorAll(".skills-group h2")].map((heading) =>
@@ -128,22 +180,14 @@ describe("Installed skill page route", () => {
       });
       await waitForFast(() => expect(mounted.page.querySelector(".skill-page")).toBeNull());
       expect(list.hidden).toBe(false);
-      // The same list comes back, not a reloaded one.
       expect(mounted.page.querySelector(".plugins-item")).toBe(row);
     },
   );
 
   it("shows a skill that is not installed as not found, with the way back", async () => {
-    const mounted = inventory();
-    await waitForFast(() =>
-      expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
-    );
-    await mounted.router.navigate(
-      "skill-settings",
-      mounted.context,
-      {},
-      { pathname: "/settings/skills/missing-skill", search: "", hash: "" },
-    );
+    const { mounted, navigate, waitForList } = inventory();
+    await waitForList();
+    await navigate("/settings/skills/missing-skill");
     await waitForFast(() =>
       expect(mounted.page.querySelector(".skill-page__absent")?.textContent).toContain(
         "Skill not found.",

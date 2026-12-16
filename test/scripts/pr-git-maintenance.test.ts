@@ -61,8 +61,6 @@ function createMaintenanceFixture(command: string, exitCode: number) {
   git(["remote", "add", "origin", repo]);
   git(["fetch", "-q", "origin", "main"]);
 
-  // Two tiny packs make auto-GC eligible; old unreachable objects exercise
-  // the documented recentObjectsHook after maintenance's daemonization point.
   for (let index = 0; index < 2; index++) {
     const oid = git(["hash-object", "-w", "--stdin"], `unreachable fixture ${index}\n`);
     const packed = git(["pack-objects", join(repo, ".git/objects/pack/pack")], `${oid}\n`);
@@ -159,7 +157,6 @@ describePosix("scripts/pr Git maintenance ownership", () => {
             Promise.race([
               receipts.waitFor(f.ready, "ready"),
               closed.then(() => {
-                // The hook writes before its receipt; separate pipes may reorder.
                 expect(existsSync(f.ready), stderr).toBe(true);
               }),
             ]),
@@ -200,7 +197,6 @@ describePosix("scripts/pr Git maintenance ownership", () => {
         if (automatic && child.exitCode === null && child.signalCode === null) {
           child.kill("SIGKILL");
         }
-        // Only this fixture releases the hook; always join Git before cleanup.
         if (!automatic) {
           receipts.release(f.ready, "release");
         }

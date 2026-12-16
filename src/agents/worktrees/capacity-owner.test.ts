@@ -5,6 +5,7 @@ import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import type { GitWorktreeOperation, WorktreeEvictionReason } from "./git-worktree-operations.js";
+import type { PendingWorktreeSlot } from "./pending-slots.worker.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import { makeWorktreeRecord } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -17,6 +18,7 @@ const inventory = vi.hoisted(() => ({
   failures: new Set<string>(),
   evictions: new Array<string>(),
   pendingCount: 0,
+  pending: new Array<PendingWorktreeSlot>(),
   beforeScan: undefined as (() => Promise<void>) | undefined,
   beforeEvict: undefined as ((id: string) => Promise<void>) | undefined,
   unreadable: false,
@@ -25,6 +27,7 @@ vi.mock("./registry-read.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./registry-read.js")>()),
   readRegistryWorktrees: async () => inventory.records,
   readLiveRegistryWorktreeIds: async () => inventory.records.map((item) => item.id),
+  readLiveWorktreeRunLeaseScopes: async () => [...inventory.live].map(worktreeRunLeaseScope),
   readWorktreeCleanupState: async () => ({
     records: inventory.records,
     leases: {
@@ -36,7 +39,7 @@ vi.mock("./registry-read.js", async (importOriginal) => ({
 vi.mock("./pending-slots.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./pending-slots.js")>()),
   readWorktreeSlotCount: async () => inventory.records.length + inventory.pendingCount,
-  readPendingWorktrees: async () => [],
+  readPendingWorktrees: async () => inventory.pending,
 }));
 vi.mock("../../infra/git-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/git-worker.js")>()),
@@ -97,6 +100,7 @@ beforeEach(() => {
   inventory.failures.clear();
   inventory.evictions = [];
   inventory.pendingCount = 0;
+  inventory.pending = [];
   inventory.beforeScan = undefined;
   inventory.beforeEvict = undefined;
   inventory.unreadable = false;
@@ -135,9 +139,23 @@ it("evicts merged, cumulative squash, then oldest protected manual work, retaini
     limitsSatisfied: false,
     protectionReasons: { "live-refused": 1 },
   });
-  await expect(owner(1).withAllocation({ env }, (guard) => owner(1).admit(guard))).rejects.toThrow(
-    /cap 1.*owner-live.*worktreeMaxCount/,
-  );
+  const capacity = owner(1);
+  await expect(capacity.withAllocation({ env }, capacity.admit)).rejects.toMatchObject({
+    reason: "capacity-active-runs",
+    message: expect.stringMatching(/cap 1.*owner-live.*Wait for active runs to finish/),
+  });
+});
+
+it("keeps a pending reservation distinct from a capacity cleanup refusal", async () => {
+  const pending = record("pending", 0);
+  inventory.pendingCount = 1;
+  inventory.pending = [{ record: pending, state: "pending" }];
+  const capacity = owner(1);
+  await expect(capacity.withAllocation({ env }, capacity.admit)).rejects.toMatchObject({
+    worktreeId: pending.id,
+    capacityLimit: expect.any(Function),
+  });
+  expect(inventory.evictions).toEqual([]);
 });
 
 it("does no Git classification below the cap and stops after freeing the requested slot", async () => {
@@ -191,7 +209,6 @@ it("admits the first waiter before the next purge and shares the scan across ind
     record("second-idle", 3),
     record("extra-idle", 4),
   ];
-  // An unrelated producer owns a pending slot already. It keeps counting during this drain.
   inventory.pendingCount = 1;
   inventory.live.add("left-source");
   inventory.live.add("right-source");

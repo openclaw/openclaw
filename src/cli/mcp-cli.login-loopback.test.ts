@@ -197,7 +197,6 @@ describe("mcp login loopback callback", () => {
       const url = mockRedirectFlow(`http://127.0.0.1:${port}/oauth/callback`);
 
       await login();
-      // Console redaction masks a JWT client id, so the URL must bypass it to stay usable.
       expect(redactSensitiveText(url)).not.toBe(url);
       expect(mocks.runtime.writeStdout).toHaveBeenCalledWith(url);
       expectLogged("Could not start");

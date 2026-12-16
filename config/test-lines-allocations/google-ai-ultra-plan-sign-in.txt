@@ -1,5 +1,0 @@
-# Google AI Ultra plan as a second sign-in method of `google`: one owner-boundary test per new
-# contract across four owners (stored DPoP/refresh-grant fields, per-user-quota transport,
-# generic billing-class route fence including the ended-grant case, Google sign-in/refresh/errors).
-# Replaces the retired private plugin's ~2,900 test lines.
-395

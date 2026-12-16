@@ -175,8 +175,6 @@ it.each([
     source.runRegistration(pluginId, () => api.registerContextEngine(pluginId, contextEngine));
     setActivePluginRegistry(builder.registry);
     let privateDir: string | undefined;
-    const timeout = new AbortController();
-    const timeoutSignal = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
     complete.mockImplementation(async (params) => {
       if (credentialSource === "direct") {
         expect(params.auth.apiKey).toBe("synthetic-probe-credential");
@@ -191,7 +189,7 @@ it.each([
       }
       expect(fs.existsSync(path.join(state.agentDir(), "sessions"))).toBe(false);
       if (status === "timeout") {
-        timeout.abort(new DOMException("The operation timed out", "TimeoutError"));
+        throw new DOMException("The operation timed out", "TimeoutError");
       }
       return makeAssistantMessageFixture({
         content:
@@ -203,7 +201,7 @@ it.each([
         provider,
         model: "probe-model",
         api: "openai-completions",
-        stopReason: status === "timeout" ? "aborted" : status === "auth" ? "error" : "stop",
+        stopReason: status === "auth" ? "error" : "stop",
         errorMessage:
           status === "auth"
             ? "401 Invalid API key Authorization: Bearer sk-synthetic-private"
@@ -275,7 +273,7 @@ it.each([
       expect(fs.existsSync(state.agentDir())).toBe(true);
     } finally {
       await parent.drain();
-      for (const spy of [capture, timeoutSignal, credentialWrites, stateWrites]) {
+      for (const spy of [capture, credentialWrites, stateWrites]) {
         spy.mockRestore();
       }
       complete.mockReset();

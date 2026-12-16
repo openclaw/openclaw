@@ -170,7 +170,6 @@ describe("Code Mode subscribed host denial", () => {
           : { params: { command: "printf host-corrected", host: "gateway" } };
       });
       const timeoutMs = 1_500;
-      // Exhaust the budget after the command completes, before VM restore.
       const exhaustBudget = () => {
         vi.advanceTimersByTime(timeoutMs);
       };
@@ -397,7 +396,6 @@ describe("Code Mode subscribed host denial", () => {
           : `const results = await Promise.allSettled([${expressions.join(",")}]); throw new Error(results.find(r => r.status === "rejected").reason.message);`;
       let details = await harness.run(code);
       if (order === "late-settlement") {
-        // Rejection settles the cell without replaying or draining its late sibling.
         expect(details.status).toBe("failed");
         await expect(fs.readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
         releaseLateMutation.resolve();

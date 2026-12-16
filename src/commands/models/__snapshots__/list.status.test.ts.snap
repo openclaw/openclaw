@@ -1,0 +1,820 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`models status output snapshots > preserves configured JSON, plain and terminal output 1`] = `
+[
+  {
+    "exit": [
+      [
+        0,
+      ],
+    ],
+    "mode": "json",
+    "stderr": [],
+    "stdout": [
+      [
+        "{
+  "configPath": "/tmp/openclaw-dev/openclaw.json",
+  "agentDir": "/tmp/openclaw-agent",
+  "defaultModel": "status",
+  "resolvedDefault": "anthropic/status-primary",
+  "fallbacks": [
+    "anthropic/status-fallback"
+  ],
+  "imageModel": "google/status-image",
+  "imageFallbacks": [
+    "google/status-image-fallback"
+  ],
+  "utilityModel": {
+    "ref": "anthropic/status-utility",
+    "source": "config"
+  },
+  "utilityFallbacks": [
+    "anthropic/status-secondary"
+  ],
+  "aliases": {
+    "status": "anthropic/status-primary"
+  },
+  "allowed": [
+    "anthropic/status-primary"
+  ],
+  "auth": {
+    "storePath": "/tmp/openclaw-agent/auth-profiles.json",
+    "shellEnvFallback": {
+      "enabled": false,
+      "appliedKeys": []
+    },
+    "providersWithOAuth": [],
+    "missingProvidersInUse": [],
+    "modelRouteIssues": [],
+    "runtimeAuthRoutes": [],
+    "providers": [
+      {
+        "provider": "anthropic",
+        "effective": {
+          "kind": "profiles",
+          "detail": "/tmp/openclaw-agent/auth-profiles.json"
+        },
+        "profiles": {
+          "count": 1,
+          "oauth": 0,
+          "token": 0,
+          "apiKey": 1,
+          "labels": [
+            "anthropic:work=syntheti...atus-key"
+          ]
+        }
+      },
+      {
+        "provider": "google",
+        "effective": {
+          "kind": "profiles",
+          "detail": "/tmp/openclaw-agent/auth-profiles.json"
+        },
+        "profiles": {
+          "count": 1,
+          "oauth": 0,
+          "token": 0,
+          "apiKey": 1,
+          "labels": [
+            "google:work=syntheti...mage-key"
+          ]
+        }
+      }
+    ],
+    "unusableProfiles": [],
+    "oauth": {
+      "warnAfterMs": 86400000,
+      "profiles": [
+        {
+          "profileId": "anthropic:work",
+          "provider": "anthropic",
+          "type": "api_key",
+          "source": "store",
+          "label": "anthropic:work",
+          "status": "static"
+        },
+        {
+          "profileId": "google:work",
+          "provider": "google",
+          "type": "api_key",
+          "source": "store",
+          "label": "google:work",
+          "status": "static"
+        }
+      ],
+      "providers": [
+        {
+          "provider": "anthropic",
+          "status": "static",
+          "profiles": [
+            {
+              "profileId": "anthropic:work",
+              "provider": "anthropic",
+              "type": "api_key",
+              "source": "store",
+              "label": "anthropic:work",
+              "status": "static"
+            }
+          ],
+          "effectiveProfiles": [
+            {
+              "profileId": "anthropic:work",
+              "provider": "anthropic",
+              "type": "api_key",
+              "source": "store",
+              "label": "anthropic:work",
+              "status": "static"
+            }
+          ]
+        },
+        {
+          "provider": "google",
+          "status": "static",
+          "profiles": [
+            {
+              "profileId": "google:work",
+              "provider": "google",
+              "type": "api_key",
+              "source": "store",
+              "label": "google:work",
+              "status": "static"
+            }
+          ],
+          "effectiveProfiles": [
+            {
+              "profileId": "google:work",
+              "provider": "google",
+              "type": "api_key",
+              "source": "store",
+              "label": "google:work",
+              "status": "static"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        0,
+      ],
+    ],
+    "mode": "plain",
+    "stderr": [],
+    "stdout": [
+      [
+        "anthropic/status-primary",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        0,
+      ],
+    ],
+    "mode": "text",
+    "stderr": [],
+    "stdout": [
+      [
+        "Config        : /tmp/openclaw-dev/openclaw.json",
+      ],
+      [
+        "Agent dir     : /tmp/openclaw-agent",
+      ],
+      [
+        "Default       : anthropic/status-primary (from status)",
+      ],
+      [
+        "Fallbacks (1) : anthropic/status-fallback",
+      ],
+      [
+        "Utility model : anthropic/status-utility",
+      ],
+      [
+        "Utility fallbacks (1): anthropic/status-secondary",
+      ],
+      [
+        "Image model   : google/status-image",
+      ],
+      [
+        "Image fallbacks (1): google/status-image-fallback",
+      ],
+      [
+        "Aliases (1)   : status -> anthropic/status-primary",
+      ],
+      [
+        "Allowed models (1): anthropic/status-primary",
+      ],
+      [
+        "",
+      ],
+      [
+        "Auth overview",
+      ],
+      [
+        "Auth store    : /tmp/openclaw-agent/auth-profiles.json",
+      ],
+      [
+        "Shell env     : off",
+      ],
+      [
+        "Providers w/ OAuth/tokens (0): -",
+      ],
+      [
+        "- anthropic effective=profiles:/tmp/openclaw-agent/auth-profiles.json | profiles=1 (0 oauth, 0 token, 1 api-key) | anthropic:work=syntheti...atus-key",
+      ],
+      [
+        "- google effective=profiles:/tmp/openclaw-agent/auth-profiles.json | profiles=1 (0 oauth, 0 token, 1 api-key) | google:work=syntheti...mage-key",
+      ],
+      [
+        "",
+      ],
+      [
+        "OAuth/token status",
+      ],
+      [
+        "- none",
+      ],
+    ],
+  },
+]
+`;
+
+exports[`models status output snapshots > preserves missing JSON, plain and terminal output 1`] = `
+[
+  {
+    "exit": [
+      [
+        1,
+      ],
+    ],
+    "mode": "json",
+    "stderr": [],
+    "stdout": [
+      [
+        "{
+  "configPath": "/tmp/openclaw-dev/openclaw.json",
+  "agentDir": "/tmp/openclaw-agent",
+  "defaultModel": "anthropic/status-primary",
+  "resolvedDefault": "anthropic/status-primary",
+  "fallbacks": [
+    "anthropic/status-fallback"
+  ],
+  "imageModel": null,
+  "imageFallbacks": [],
+  "utilityModel": {
+    "ref": null,
+    "source": "disabled"
+  },
+  "utilityFallbacks": [],
+  "aliases": {},
+  "allowed": [
+    "anthropic/status-fallback",
+    "anthropic/status-primary"
+  ],
+  "auth": {
+    "storePath": "/tmp/openclaw-agent/auth-profiles.json",
+    "shellEnvFallback": {
+      "enabled": false,
+      "appliedKeys": []
+    },
+    "providersWithOAuth": [],
+    "missingProvidersInUse": [],
+    "modelRouteIssues": [
+      {
+        "kind": "indeterminate",
+        "provider": "anthropic",
+        "model": "status-primary",
+        "message": "Auth readiness could not be confirmed for anthropic/status-primary."
+      },
+      {
+        "kind": "indeterminate",
+        "provider": "anthropic",
+        "model": "status-fallback",
+        "message": "Auth readiness could not be confirmed for anthropic/status-fallback."
+      }
+    ],
+    "runtimeAuthRoutes": [],
+    "providers": [],
+    "unusableProfiles": [],
+    "oauth": {
+      "warnAfterMs": 86400000,
+      "profiles": [],
+      "providers": []
+    }
+  }
+}",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        1,
+      ],
+    ],
+    "mode": "plain",
+    "stderr": [],
+    "stdout": [
+      [
+        "anthropic/status-primary",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        1,
+      ],
+    ],
+    "mode": "text",
+    "stderr": [],
+    "stdout": [
+      [
+        "Config        : /tmp/openclaw-dev/openclaw.json",
+      ],
+      [
+        "Agent dir     : /tmp/openclaw-agent",
+      ],
+      [
+        "Default       : anthropic/status-primary",
+      ],
+      [
+        "Fallbacks (1) : anthropic/status-fallback",
+      ],
+      [
+        "Utility model : off",
+      ],
+      [
+        "Utility fallbacks (0): -",
+      ],
+      [
+        "Image model   : -",
+      ],
+      [
+        "Image fallbacks (0): -",
+      ],
+      [
+        "Aliases (0)   : -",
+      ],
+      [
+        "Allowed models (2): anthropic/status-fallback, anthropic/status-primary",
+      ],
+      [
+        "",
+      ],
+      [
+        "Auth overview",
+      ],
+      [
+        "Auth store    : /tmp/openclaw-agent/auth-profiles.json",
+      ],
+      [
+        "Shell env     : off",
+      ],
+      [
+        "Providers w/ OAuth/tokens (0): -",
+      ],
+      [
+        "",
+      ],
+      [
+        "Model route issues",
+      ],
+      [
+        "- anthropic/status-primary [indeterminate] Auth readiness could not be confirmed for anthropic/status-primary.",
+      ],
+      [
+        "- anthropic/status-fallback [indeterminate] Auth readiness could not be confirmed for anthropic/status-fallback.",
+      ],
+      [
+        "",
+      ],
+      [
+        "OAuth/token status",
+      ],
+      [
+        "- none",
+      ],
+    ],
+  },
+]
+`;
+
+exports[`models status output snapshots > preserves native JSON, plain and terminal output 1`] = `
+[
+  {
+    "exit": [
+      [
+        0,
+      ],
+    ],
+    "mode": "json",
+    "stderr": [],
+    "stdout": [
+      [
+        "{
+  "configPath": "/tmp/openclaw-dev/openclaw.json",
+  "agentDir": "/tmp/openclaw-agent",
+  "defaultModel": "openai/gpt-5.5",
+  "resolvedDefault": "openai/gpt-5.5",
+  "fallbacks": [],
+  "imageModel": null,
+  "imageFallbacks": [],
+  "utilityModel": {
+    "ref": null,
+    "source": "disabled"
+  },
+  "utilityFallbacks": [],
+  "aliases": {},
+  "allowed": [
+    "openai/gpt-5.5"
+  ],
+  "auth": {
+    "storePath": "/tmp/openclaw-agent/auth-profiles.json",
+    "shellEnvFallback": {
+      "enabled": false,
+      "appliedKeys": []
+    },
+    "providersWithOAuth": [
+      "openai (1)"
+    ],
+    "missingProvidersInUse": [],
+    "modelRouteIssues": [],
+    "runtimeAuthRoutes": [
+      {
+        "provider": "openai",
+        "runtime": "codex",
+        "authProvider": "openai",
+        "status": "usable",
+        "effective": {
+          "kind": "profiles",
+          "detail": "/tmp/openclaw-agent/auth-profiles.json"
+        }
+      }
+    ],
+    "providers": [
+      {
+        "provider": "openai",
+        "effective": {
+          "kind": "profiles",
+          "detail": "/tmp/openclaw-agent/auth-profiles.json"
+        },
+        "profiles": {
+          "count": 1,
+          "oauth": 1,
+          "token": 0,
+          "apiKey": 0,
+          "labels": [
+            "openai:work=OAuth"
+          ]
+        }
+      }
+    ],
+    "unusableProfiles": [],
+    "oauth": {
+      "warnAfterMs": 86400000,
+      "profiles": [
+        {
+          "profileId": "openai:work",
+          "provider": "openai",
+          "type": "oauth",
+          "source": "store",
+          "label": "openai:work",
+          "status": "ok"
+        }
+      ],
+      "providers": [
+        {
+          "provider": "openai",
+          "status": "ok",
+          "profiles": [
+            {
+              "profileId": "openai:work",
+              "provider": "openai",
+              "type": "oauth",
+              "source": "store",
+              "label": "openai:work",
+              "status": "ok"
+            }
+          ],
+          "effectiveProfiles": [
+            {
+              "profileId": "openai:work",
+              "provider": "openai",
+              "type": "oauth",
+              "source": "store",
+              "label": "openai:work",
+              "status": "ok"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        0,
+      ],
+    ],
+    "mode": "plain",
+    "stderr": [],
+    "stdout": [
+      [
+        "openai/gpt-5.5",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        0,
+      ],
+    ],
+    "mode": "text",
+    "stderr": [],
+    "stdout": [
+      [
+        "Config        : /tmp/openclaw-dev/openclaw.json",
+      ],
+      [
+        "Agent dir     : /tmp/openclaw-agent",
+      ],
+      [
+        "Default       : openai/gpt-5.5",
+      ],
+      [
+        "Fallbacks (0) : -",
+      ],
+      [
+        "Utility model : off",
+      ],
+      [
+        "Utility fallbacks (0): -",
+      ],
+      [
+        "Image model   : -",
+      ],
+      [
+        "Image fallbacks (0): -",
+      ],
+      [
+        "Aliases (0)   : -",
+      ],
+      [
+        "Allowed models (1): openai/gpt-5.5",
+      ],
+      [
+        "",
+      ],
+      [
+        "Auth overview",
+      ],
+      [
+        "Auth store    : /tmp/openclaw-agent/auth-profiles.json",
+      ],
+      [
+        "Shell env     : off",
+      ],
+      [
+        "Providers w/ OAuth/tokens (1): openai (1)",
+      ],
+      [
+        "- openai effective=profiles:/tmp/openclaw-agent/auth-profiles.json | profiles=1 (1 oauth, 0 token, 0 api-key) | openai:work=OAuth",
+      ],
+      [
+        "",
+      ],
+      [
+        "Runtime auth",
+      ],
+      [
+        "- openai via codex uses openai effective=profiles:/tmp/openclaw-agent/auth-profiles.json | status=usable",
+      ],
+      [
+        "",
+      ],
+      [
+        "OAuth/token status",
+      ],
+      [
+        "- openai",
+      ],
+      [
+        "  - openai:work ok (auto-refresh configured)",
+      ],
+    ],
+  },
+]
+`;
+
+exports[`models status output snapshots > preserves probe JSON, plain and terminal output 1`] = `
+[
+  {
+    "exit": [
+      [
+        1,
+      ],
+    ],
+    "mode": "json",
+    "stderr": [],
+    "stdout": [
+      [
+        "{
+  "configPath": "/tmp/openclaw-dev/openclaw.json",
+  "agentDir": "/tmp/openclaw-agent",
+  "defaultModel": "anthropic/status-primary",
+  "resolvedDefault": "anthropic/status-primary",
+  "fallbacks": [
+    "anthropic/status-fallback"
+  ],
+  "imageModel": null,
+  "imageFallbacks": [],
+  "utilityModel": {
+    "ref": null,
+    "source": "disabled"
+  },
+  "utilityFallbacks": [],
+  "aliases": {},
+  "allowed": [
+    "anthropic/status-fallback",
+    "anthropic/status-primary"
+  ],
+  "auth": {
+    "storePath": "/tmp/openclaw-agent/auth-profiles.json",
+    "shellEnvFallback": {
+      "enabled": false,
+      "appliedKeys": []
+    },
+    "providersWithOAuth": [],
+    "missingProvidersInUse": [],
+    "modelRouteIssues": [
+      {
+        "kind": "indeterminate",
+        "provider": "anthropic",
+        "model": "status-primary",
+        "message": "Auth readiness could not be confirmed for anthropic/status-primary."
+      },
+      {
+        "kind": "indeterminate",
+        "provider": "anthropic",
+        "model": "status-fallback",
+        "message": "Auth readiness could not be confirmed for anthropic/status-fallback."
+      }
+    ],
+    "runtimeAuthRoutes": [],
+    "providers": [],
+    "unusableProfiles": [],
+    "oauth": {
+      "warnAfterMs": 86400000,
+      "profiles": [],
+      "providers": []
+    },
+    "probes": {
+      "startedAt": 0,
+      "finishedAt": 0,
+      "durationMs": 0,
+      "totalTargets": 1,
+      "options": {
+        "profileIds": [],
+        "timeoutMs": 8000,
+        "concurrency": 2
+      },
+      "results": [
+        {
+          "provider": "anthropic",
+          "model": "anthropic/status-primary",
+          "profileId": "anthropic:work",
+          "label": "work",
+          "source": "profile",
+          "mode": "api_key",
+          "status": "ok",
+          "latencyMs": 12
+        }
+      ]
+    }
+  }
+}",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        1,
+      ],
+    ],
+    "mode": "plain",
+    "stderr": [],
+    "stdout": [
+      [
+        "anthropic/status-primary",
+      ],
+    ],
+  },
+  {
+    "exit": [
+      [
+        1,
+      ],
+    ],
+    "mode": "text",
+    "stderr": [],
+    "stdout": [
+      [
+        "Config        : /tmp/openclaw-dev/openclaw.json",
+      ],
+      [
+        "Agent dir     : /tmp/openclaw-agent",
+      ],
+      [
+        "Default       : anthropic/status-primary",
+      ],
+      [
+        "Fallbacks (1) : anthropic/status-fallback",
+      ],
+      [
+        "Utility model : off",
+      ],
+      [
+        "Utility fallbacks (0): -",
+      ],
+      [
+        "Image model   : -",
+      ],
+      [
+        "Image fallbacks (0): -",
+      ],
+      [
+        "Aliases (0)   : -",
+      ],
+      [
+        "Allowed models (2): anthropic/status-fallback, anthropic/status-primary",
+      ],
+      [
+        "",
+      ],
+      [
+        "Auth overview",
+      ],
+      [
+        "Auth store    : /tmp/openclaw-agent/auth-profiles.json",
+      ],
+      [
+        "Shell env     : off",
+      ],
+      [
+        "Providers w/ OAuth/tokens (0): -",
+      ],
+      [
+        "",
+      ],
+      [
+        "Model route issues",
+      ],
+      [
+        "- anthropic/status-primary [indeterminate] Auth readiness could not be confirmed for anthropic/status-primary.",
+      ],
+      [
+        "- anthropic/status-fallback [indeterminate] Auth readiness could not be confirmed for anthropic/status-fallback.",
+      ],
+      [
+        "",
+      ],
+      [
+        "OAuth/token status",
+      ],
+      [
+        "- none",
+      ],
+      [
+        "",
+      ],
+      [
+        "Auth checks",
+      ],
+      [
+        "┌──────────────────────────┬────────────────────────┬────────────┐
+│ Model                    │ Profile                │ Status     │
+├──────────────────────────┼────────────────────────┼────────────┤
+│ anthropic/status-primary │ work (api_key)         │ ok · 12ms  │
+└──────────────────────────┴────────────────────────┴────────────┘",
+      ],
+      [
+        "Checked 1 target in 0ms",
+      ],
+    ],
+  },
+]
+`;

@@ -37,6 +37,5 @@ export function findStartupMaintenanceRequiredError(
     (candidate): candidate is StartupMaintenanceRequiredError =>
       candidate instanceof StartupMaintenanceRequiredError,
   );
-  // A repairable failure must not hide a database this build cannot open.
   return failures.find((failure) => failure.kind === "newer-schema") ?? failures[0];
 }
