@@ -59,4 +59,18 @@ describe("plugin compatibility registry", () => {
       expectNonEmptyStringList(record.diagnostics, `${record.code}: diagnostics`);
     }
   });
+
+  it("tracks synchronous placement reads under one stable release condition", () => {
+    const records = listPluginCompatRecords();
+    const prefix = "GatewayRequestHandlerOptions.context.workerSessionPlacementService.";
+    for (const method of ["get", "getMany", "list", "listForReconcile"]) {
+      const owners = records.filter(({ surfaces }) =>
+        surfaces.some((surface) => surface === prefix + method),
+      );
+      expect(owners, method).toMatchObject([
+        { code: "gateway-placement-sync-results", removalGate: "stable-deprecation-period" },
+      ]);
+      expect(owners[0]?.removeAfter, method).toBeUndefined();
+    }
+  });
 });

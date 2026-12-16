@@ -1047,6 +1047,57 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
+  it.each([false, true])(
+    "distinguishes a failed idle removal from sweep cancellation (cancel sweep: %s)",
+    async (cancelSweep) => {
+      const first = await materializeRunOwnedFixture("abort-a", "session");
+      const second = await materializeRunOwnedFixture("abort-b", "session");
+      await ageForCollection(first.id);
+      await ageForCollection(second.id);
+      const controller = new AbortController();
+      const failure = new DOMException("Aborted", "AbortError");
+      const workspace =
+        await import("../../gateway/worker-environments/local-workspace-projection.js");
+      const settle = vi
+        .spyOn(workspace, "withSettledLocalWorkspace")
+        .mockImplementationOnce(async () => {
+          if (cancelSweep) {
+            controller.abort(failure);
+          }
+          throw failure;
+        });
+      try {
+        const sweep = service.gc({ signal: controller.signal });
+        if (cancelSweep) {
+          await expect(sweep).rejects.toBe(failure);
+          expect(settle).toHaveBeenCalledTimes(1);
+          for (const record of [first, second]) {
+            expect(await fs.readFile(path.join(record.path, "README.md"), "utf8")).toBe("base\n");
+          }
+        } else {
+          const result = await sweep;
+          const failed = settle.mock.calls[0]![0].worktree;
+          expect(result).toMatchObject({
+            outcome: "partial",
+            failedCount: 1,
+            removed: [failed.id === first.id ? second.id : first.id],
+            issues: [
+              {
+                stage: "idle",
+                outcome: "failed",
+                id: failed.id,
+                reason: "cleanup-failed: Aborted",
+              },
+            ],
+          });
+          expect(await fs.readFile(path.join(failed.path, "README.md"), "utf8")).toBe("base\n");
+        }
+      } finally {
+        settle.mockRestore();
+      }
+    },
+  );
+
   it("spreads equal-age expiry across a stable extra hour without shortening retention", async () => {
     const later = await materializeRunOwnedFixture("jitter-a", "session");
     const earlier = await materializeRunOwnedFixture("jitter-b", "session");

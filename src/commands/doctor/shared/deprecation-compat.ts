@@ -197,10 +197,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   julyDeprecatedCompatRecord("doctor-mcp-timeout-aliases", {
     owner: "config",
     introduced: "2026-07-18",
-    source: "mcp.servers.*.connectTimeout; connect_timeout; timeout",
+    source:
+      "connectTimeout, connect_timeout and timeout in mcp.servers.* and nodeHost.mcp.servers.*",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.mcp.ts",
-    replacement: "connectionTimeoutMs; requestTimeoutMs",
-    docsPath: "/cli/mcp",
+    replacement:
+      "Convert connection and request timeouts from seconds to connectionTimeoutMs and requestTimeoutMs. Existing millisecond values win.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
   }),
   julyDeprecatedCompatRecord("doctor-cron-webhook-fallback", {
     owner: "config",
@@ -265,12 +267,13 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-mcp-server-type-alias", "removal-pending", {
     owner: "config",
     introduced: "2026-04-27",
-    source: "mcp.servers.*.type",
+    source: "mcp.servers.*.type and nodeHost.mcp.servers.*.type",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.mcp.ts",
-    replacement: "mcp.servers.*.transport",
-    docsPath: "/cli/mcp",
+    replacement:
+      "Keep an explicit transport. Map http to streamable-http, preserve streamable-http and sse, and drop the stdio type on command servers.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
     notes:
-      "OpenClaw stores transport names; CLI backends receive their own type fields through runtime adapters.",
+      "Preserve the repair for supported upgrades with CLI-native server types. Runtime adapters supply the backend-specific type fields.",
   }),
   compatRecord("doctor-gateway-bind-host-aliases", "removal-pending", {
     owner: "gateway",
@@ -285,8 +288,11 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "audio.transcription",
     migration: "src/commands/doctor/shared/legacy-config-migrations.audio.ts",
-    replacement: "capability-tagged tools.media.models",
+    replacement:
+      "Add the CLI command to tools.media.models with the audio capability unless an audio model is already configured.",
     docsPath: "/tools/media-overview",
+    notes:
+      "The 2026.6.35 and 2026.7.35 config schemas still accept audio.transcription. Keep the repair while supported upgrades can preserve the command, its arguments and timeout.",
   }),
   compatRecord("doctor-channel-thread-binding-ttl", "removed", {
     owner: "channel",
@@ -350,11 +356,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     owner: "tts",
     introduced: "2026-04-29",
     source:
-      "messages.tts.enabled, agents.list[].tts.enabled, supported channel TTS enabled fields, and voice-call plugin tts.enabled",
+      "tts.enabled (formerly messages.tts.enabled), agent entries, supported channel or account TTS blocks and Voice Call defaults",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
-    replacement:
-      'supported top-level/agents/channels/plugins TTS auto mode, for example auto: "always" or auto: "off"',
+    replacement: 'tts.auto in the same block ("always" for true, "off" for false)',
     docsPath: "/tools/tts",
+    notes:
+      "2026.12.12 still accepts enabled. Keep this repair while supported versions can write the toggle. An explicit auto in the same block wins. Review inherited modes before upgrading.",
   }),
   compatRecord("doctor-tts-speaker-selection-fields", "removal-pending", {
     owner: "tts",
@@ -442,8 +449,10 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "untyped toolsBySender keys",
     migration: "src/commands/doctor/shared/legacy-tools-by-sender.ts",
-    replacement: "typed id:, e164:, username:, or name: sender keys",
-    docsPath: "/tools/exec-approvals",
+    replacement: "Convert untyped sender IDs to id: keys. Preserve typed keys and the * wildcard.",
+    docsPath: "/gateway/doctor/config-migrations#sender-tool-policies",
+    notes:
+      "OpenClaw 2026.9.35 accepted unprefixed keys as sender IDs. Keep the repair for upgrades from that format. Strip a leading @ and preserve the first policy when IDs match without regard to case.",
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 

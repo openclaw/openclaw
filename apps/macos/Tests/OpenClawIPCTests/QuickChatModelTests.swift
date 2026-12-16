@@ -428,6 +428,39 @@ struct QuickChatModelTests {
         #expect(model.text == (sending ? "" : "Offline draft"))
     }
 
+    @Test func `dismiss before routing keeps the draft across quit and resolves it once`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "test")
+        let target = OpenClawChatSessionTarget(sessionKey: "agent:work:main", agentID: nil)
+        store.saveQuickChatDraft("Earlier", for: target) { _ in }
+        let model = self.makeModel(draftStore: store)
+        _ = model.beginPresentation()
+        model.text = "Unsent"
+        model.endPresentation()
+        await model.persistDrafts()
+
+        var online = false
+        let reopened = self.makeModel(
+            fallbackKey: "main", draftStore: store, gate: online ? .available : .disconnected,
+            agentsProvider: {
+                guard online else { throw FakeSendError.rejected }
+                return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
+            })
+        let id = reopened.beginPresentation()
+        await reopened.refreshForPresentation(id: id)
+        #expect(reopened.text == "Unsent")
+        online = true
+        await reopened.refreshForPresentation(id: id)
+        reopened.endPresentation()
+        await self.prepare(reopened)
+        await reopened.persistDrafts()
+        #expect(reopened.text == "Earlier\n\nUnsent")
+        #expect(await store.quickChatDraft(for: target) == reopened.text)
+    }
+
     @Test(.testWaitLimit, arguments: [false, true])
     func `quit saves the next edit while a send is pending for offline reopening`(screenshot: Bool) async throws {
         let directory = try makeTempDirForTests()

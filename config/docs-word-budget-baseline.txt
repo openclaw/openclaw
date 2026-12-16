@@ -56,9 +56,9 @@ docs/cli/path.md	35
 docs/cli/plugins/install.md	43
 docs/cli/plugins/uninstall-and-update.md	42
 docs/cli/sessions.md	43
-docs/cli/skills.md	34
+docs/cli/skills.md	35
 docs/cli/status.md	33
-docs/cli/templates.md	60
+docs/cli/templates.md	61
 docs/cli/transcripts.md	42
 docs/cli/triage.md	33
 docs/cli/update.md	122
@@ -103,7 +103,7 @@ docs/gateway/cloud-workers/warm-images.md	47
 docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
-docs/gateway/config-extensions.md	32
+docs/gateway/config-extensions.md	33
 docs/gateway/config-gateway.md	77
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
