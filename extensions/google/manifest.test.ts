@@ -132,7 +132,9 @@ describe("google manifest model catalog", () => {
       api: "google-generative-ai",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     });
-    expect(modelIds).toHaveLength(17);
+    expect(modelIds).toHaveLength(18);
+    expect(modelIds).toContain("gemini-decision-1");
+    expect(modelIds).toContain("gemini-decision-2");
     expect(modelIds.slice(0, 2)).toEqual(["gemini-4-argon", "gemini-4-hydrogen"]);
     expect(
       modelIds.slice(
