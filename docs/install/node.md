@@ -43,6 +43,11 @@ Runtime discovery uses the environment inherited when the CLI starts, before
 OpenClaw loads any `.env` file. Configure version-manager roots in your shell environment;
 workspace `.env` values cannot select a Node executable for recovery.
 
+On macOS and Linux, runtime checks use a private directory under `/tmp` if the
+configured temporary directory is unavailable, matching the installer. You do
+not need to unset `TMPDIR` to reuse or install a compatible Node runtime. This
+does not change your shell environment or recreate the unavailable directory.
+
 On Windows, Node discovery accepts double-quoted absolute PATH directories such
 as `"C:\Program Files\nodejs"`, including a trailing semicolon. You do not need
 to remove those quotes to recover the CLI or discover Node when running under Bun.

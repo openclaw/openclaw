@@ -2016,6 +2016,16 @@ describe("cron method validation", () => {
     });
   }
 
+  failureAlertUpdateAccepted(
+    "moves delivery to the job's alert chat even when the global alert is a webhook",
+    { delivery: { to: "telegram:2" } },
+    createRoutedCronJob("telegram", "telegram:1", { failureAlert: { to: "telegram:2" } }),
+    globalFailureAlertConfig(telegramConfig(), {
+      mode: "webhook",
+      to: "https://alerts.example.invalid/cron",
+    }),
+  );
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",

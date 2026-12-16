@@ -22,6 +22,7 @@ import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   parkedChatQueueRows,
@@ -113,6 +114,7 @@ export function clearChatQueue(host: ChatHost): void {
   for (const item of host.chatQueue) {
     if (
       parked?.has(item.id) &&
+      !isQueuedSendInlineState(item) &&
       !isQueuedMessageBeingEdited(host, item.id) &&
       removeQueuedMessage(host, item.id, { discard: true }) === "rejected"
     ) {

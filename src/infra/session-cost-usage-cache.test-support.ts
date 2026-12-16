@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect } from "vitest";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
+import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import {
   readSessionCostUsageRollupRowsInDatabase,
   readSessionCostUsageRollupBodyInDatabase,
@@ -9,6 +10,7 @@ import {
   type SessionCostUsageRollupSnapshot,
 } from "./session-cost-usage-cache.kernel.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
+import { readSessionUsageSourceCheckpointsInDatabase } from "./session-cost-usage-partitions.worker.js";
 import {
   decodeUsageCostRollup,
   decodeUsageCostRollupEnvelope,
@@ -35,7 +37,25 @@ export function readSessionCostUsageRollupRows(
   databasePath?: string,
 ): SessionCostUsageRollupRow[] {
   const result = withOpenClawAgentDatabaseReadOnly(
-    ({ db }) => readSessionCostUsageRollupRowsInDatabase(db),
+    ({ db }) => {
+      if (hasSessionUsageTables(db)) {
+        const checkpoints = readSessionUsageSourceCheckpointsInDatabase(db);
+        if (checkpoints && checkpoints.size > 0) {
+          const rows = [...checkpoints.entries()]
+            .filter(([, cp]) => cp.rollupFacts !== null)
+            .map(([key, cp]) => ({
+              key,
+              valueJson: cp.rollupFacts ?? "",
+              updatedAt: cp.updatedAt,
+            }))
+            .toSorted((left, right) => left.key.localeCompare(right.key));
+          if (rows.length > 0) {
+            return rows;
+          }
+        }
+      }
+      return readSessionCostUsageRollupRowsInDatabase(db);
+    },
     { agentId: normalizeAgentId(agentId), ...(databasePath ? { path: databasePath } : {}) },
   );
   return result.found ? result.value : [];

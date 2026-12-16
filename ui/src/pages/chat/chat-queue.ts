@@ -34,8 +34,13 @@ export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   return isMovableChatQueueItem(item) && item.sendState !== "failed" && !item.localCommandName;
 }
 
-export function steerableQueuedMessage(queue: readonly ChatQueueItem[]): ChatQueueItem | undefined {
-  return queue.toSorted(compareChatQueueOrder).find(isSteerableQueuedMessage);
+export function steerableQueuedMessage(
+  queue: readonly ChatQueueItem[],
+  pausedQueueIds: ReadonlySet<string> | undefined,
+): ChatQueueItem | undefined {
+  return queue
+    .toSorted(compareChatQueueOrder)
+    .find((item) => !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item));
 }
 
 export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(

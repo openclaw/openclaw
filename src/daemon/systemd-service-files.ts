@@ -576,10 +576,14 @@ async function readSystemdServiceCommand(
     let inlineEnvironment: Record<string, string> = {};
     const environmentFileSpecs: SystemdEnvironmentFileSpec[] = [];
     const unsetEnvironment: string[] = [];
+    let section = "";
     for (const rawLine of splitSystemdLogicalLines(content ?? "")) {
       const line = rawLine.trim();
       const separator = line.indexOf("=");
-      if (separator < 0 || line.startsWith("#")) {
+      if (line.startsWith("[")) {
+        section = line;
+      }
+      if (separator < 0 || line.startsWith("#") || section !== "[Service]") {
         continue;
       }
       const directive = line.slice(0, separator).trim();
