@@ -1,7 +1,11 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-import { hasOperatorReadAccess, invitedSessionAccess } from "../../app/operator-access.ts";
+import {
+  hasOperatorReadAccess,
+  invitedSessionAccess,
+  isSendOnlyParticipant,
+} from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
@@ -436,10 +440,7 @@ export function renderChatPaneComposerControls(params: {
     },
     permissionPicker: {
       canSelectFull,
-      participant:
-        selectedSession?.invitedAccess === "send" &&
-        selectedSession.sharingRole !== "owner" &&
-        selectedSession.sharingRole !== "admin",
+      participant: isSendOnlyParticipant(selectedSession),
       defaultMode: agents
         ? agents.agents.find((agent) => agent.id === resolveChatAgentId(state))
             ?.defaultPermissionMode
@@ -454,10 +455,8 @@ export function renderChatPaneComposerControls(params: {
         ? currentChange.nextMode
         : permissionSnapshot
           ? permissionSnapshot.permissionMode
-          : selectedSession?.invitedAccess === "send" &&
-              selectedSession.sharingRole !== "owner" &&
-              selectedSession.sharingRole !== "admin"
-            ? selectedSession.invitedPermission
+          : isSendOnlyParticipant(selectedSession)
+            ? selectedSession?.invitedPermission
             : selectedSession?.permissionMode,
       pending: permissionPending,
       appliesNextTurn:

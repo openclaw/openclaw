@@ -110,6 +110,16 @@ export function canReactToSession(
     : visibility === "suggest" && cap !== "view";
 }
 
+export function isSendOnlyParticipant(
+  session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
+) {
+  return (
+    session?.invitedAccess === "send" &&
+    session.sharingRole !== "owner" &&
+    session.sharingRole !== "admin"
+  );
+}
+
 export function invitedSessionAccess(
   session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
 ) {

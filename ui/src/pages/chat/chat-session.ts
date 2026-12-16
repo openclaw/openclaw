@@ -26,6 +26,7 @@ import {
 import {
   isSessionRuntimePinned,
   resolveModelRuntimeEntry,
+  resolveSessionModelRuntimeEntry,
 } from "../../lib/model-runtime-choice.ts";
 import { readSessionMethodScopeAccess } from "../../lib/session-method-access.ts";
 import type {
@@ -308,18 +309,7 @@ export function reconcileChatAccessProgram(
   row: GatewaySessionRow,
   sessionKey: string,
 ): Promise<boolean> | undefined {
-  if (!row.model) {
-    return undefined;
-  }
-  const entry = resolveModelRuntimeEntry(
-    host.chatModelCatalog.find(
-      (candidate) =>
-        candidate.provider === row.modelProvider &&
-        (candidate.id === row.model ||
-          buildQualifiedChatModelValue(candidate.id, candidate.provider) === row.model),
-    ),
-    row.agentRuntime?.id,
-  );
+  const entry = resolveSessionModelRuntimeEntry(host.chatModelCatalog, row);
   if (!entry?.availableAccessPrograms || entry.available === false) {
     return undefined;
   }

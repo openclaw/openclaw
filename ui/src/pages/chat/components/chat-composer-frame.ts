@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isSendOnlyParticipant } from "../../../app/operator-access.ts";
 import {
   normalizeChatSendShortcut,
   patchSettings,
@@ -6,8 +7,8 @@ import {
 } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
-import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import "../../../components/tooltip.ts";
+import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import {
   canSubmitBeforeChatHistory,
   isChatControlCommand,
@@ -15,10 +16,9 @@ import {
   parseSlashCommand,
 } from "../../../lib/chat/commands.ts";
 import { updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
-import { buildQualifiedChatModelValue } from "../../../lib/chat/model-ref.ts";
 import * as composerInput from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
-import { resolveModelRuntimeEntry } from "../../../lib/model-runtime-choice.ts";
+import { resolveSessionModelRuntimeEntry } from "../../../lib/model-runtime-choice.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
@@ -119,18 +119,9 @@ export function createChatComposerContext(
       ? recording
       : undefined;
   const session = props.selectedSession;
-  const recordingRoute =
-    currentRecording?.audio && session?.model && session.modelProvider
-      ? resolveModelRuntimeEntry(
-          props.modelCatalog.find(
-            (entry) =>
-              entry.provider === session.modelProvider &&
-              (entry.id === session.model ||
-                buildQualifiedChatModelValue(entry.id, entry.provider) === session.model),
-          ),
-          session.agentRuntime?.id,
-        )
-      : undefined;
+  const recordingRoute = currentRecording?.audio
+    ? resolveSessionModelRuntimeEntry(props.modelCatalog, session)
+    : undefined;
   const supportsRecording = Boolean(
     currentRecording?.audio &&
     uploadsEnabled(props.uploadConfig) &&
@@ -146,11 +137,7 @@ export function createChatComposerContext(
     !props.suggestionComposer &&
     !visibleDraft.trimStart().startsWith("/") &&
     (session?.placement?.state ?? "local") === "local" &&
-    !(
-      session?.invitedAccess === "send" &&
-      session.sharingRole !== "owner" &&
-      session.sharingRole !== "admin"
-    ) &&
+    !isSendOnlyParticipant(session) &&
     recordingRoute?.available === true &&
     recordingRoute.dictationAudio === true,
   );
