@@ -99,13 +99,31 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
   "navigation_last_type",
   "navigation_last_custom_type",
   "navigation_valid",
+  "owner_lineage_id",
   "created_at",
 ] as const;
+
+function readSessionOwnerLineageIdForTranscript(
+  database: EngineConnection,
+  sessionId: string,
+): string | null {
+  try {
+    const row = database
+      .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
+      .get(sessionId) as { owner_lineage_id?: string | null } | undefined;
+    return typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0
+      ? row.owner_lineage_id
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Physical payload writes participate in the transcript owner's admitted transaction. */
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
     getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
+  const ownerLineageId = readSessionOwnerLineageIdForTranscript(database, sessionId);
   const prepare = (row: TranscriptEventInsertRow): PreparedTranscriptPayload => {
     const prepared = row.preparedPayload;
     return prepared?.eventJson === row.eventJson &&
@@ -118,6 +136,7 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     session_id: sessionId,
     seq: row.seq,
     ...prepare(row).payload,
+    owner_lineage_id: ownerLineageId,
     created_at: row.createdAt,
   });
   type StoredRow = ReturnType<typeof prepareRow>;
@@ -153,6 +172,7 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
             (chunk) => chunk.events[index]!.navigation_last_custom_type,
           ),
           navigation_valid: parameter((chunk) => chunk.events[index]!.navigation_valid),
+          owner_lineage_id: parameter((chunk) => chunk.events[index]!.owner_lineage_id),
           created_at: parameter((chunk) => chunk.events[index]!.created_at),
         })),
       );

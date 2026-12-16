@@ -272,6 +272,22 @@ export function readTranscriptEventAtSeqSync(
   });
 }
 
+function readCurrentSessionOwnerLineageId(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+): string | null {
+  try {
+    const row = database.db
+      .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
+      .get(sessionId) as { owner_lineage_id?: string | null } | undefined;
+    return typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0
+      ? row.owner_lineage_id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Select the same fenced rows for synchronous materialization and worker transfer. */
 export function prepareTranscriptEventReadQuery(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -279,9 +295,15 @@ export function prepareTranscriptEventReadQuery(
   options: Omit<TranscriptEventReadOptions, "projection"> = {},
 ) {
   assertTranscriptEventReadBudget(database, sessionId, options);
+  const currentOwnerLineageId = readCurrentSessionOwnerLineageId(database, sessionId);
   return getSessionKysely(database.db)
     .selectFrom("transcript_events")
     .where("session_id", "=", sessionId)
+    .$if(currentOwnerLineageId !== null, (query) =>
+      query.where((eb) =>
+        eb.or([eb("owner_lineage_id", "is", null), eb("owner_lineage_id", "=", currentOwnerLineageId)]),
+      ),
+    )
     .$if(options.afterEventSeq !== undefined, (query) =>
       query.where("seq", ">", options.afterEventSeq!),
     )

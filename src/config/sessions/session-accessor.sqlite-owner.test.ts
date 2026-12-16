@@ -289,4 +289,99 @@ describe("SQLite session owner assignment", () => {
       expect(journalRows.every((r) => r.status === "committed")).toBe(true);
     });
   });
+
+  it("C13_item6_part4_owner_lineage_id_stamped_on_transcript_writes_and_filtered_after_handover_and_cold_restart", async () => {
+    const { appendTranscriptEventsInTransaction } =
+      await import("./session-accessor.sqlite-transcript-store.js");
+    const { loadTranscriptEventsFromDatabase } = await import("./session-accessor.sqlite-read.js");
+    await withOpenClawTestState("openclaw-item6-part4-lineage-", async (state) => {
+      setRuntimeConfigSnapshot({});
+      const scope = { sessionKey: "agent:main:handover-isolation", env: state.env };
+      await upsertSessionEntryCore(scope, {
+        sessionId: "sess-handover-iso",
+        updatedAt: 1000,
+      });
+      // Assign owner-A -> stamps lin-A on session_nodes
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: "owner-A" },
+        assignedBy: { type: "human", id: "owner-A" },
+        assignedAt: 1001,
+      });
+      const dbA = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+      const linA = (
+        dbA.db
+          .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE session_key = ?`)
+          .get(scope.sessionKey) as { owner_lineage_id: string | null }
+      ).owner_lineage_id;
+      expect(linA).toBeTruthy();
+
+      // Append owner-A's private transcript event through real appendTranscriptEventsInTransaction
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          appendTranscriptEventsInTransaction(
+            database,
+            { sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
+            [
+              {
+                type: "message",
+                id: "msg-owner-A",
+                timestamp: new Date(1002).toISOString(),
+                message: { role: "user", content: "owner-A confidential payload" },
+              },
+            ],
+          );
+        },
+        { agentId: "main", env: state.env },
+      );
+      const stamped = dbA.db
+        .prepare(`SELECT owner_lineage_id FROM transcript_events WHERE session_id = ?`)
+        .all("sess-handover-iso") as Array<{ owner_lineage_id: string | null }>;
+      expect(stamped.length).toBeGreaterThanOrEqual(1);
+      expect(stamped.every((r) => r.owner_lineage_id === linA)).toBe(true);
+
+      // Handover to owner-B -> rotates owner_lineage_id to lin-B
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: "owner-B" },
+        assignedBy: { type: "human", id: "owner-A" },
+        assignedAt: 1005,
+      });
+
+      // Cold restart: close all agent DBs and reopen fresh
+      await closeOpenClawAgentDatabasesAsync();
+      closeOpenClawAgentDatabasesForTest();
+      const dbB = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+
+      // Replacement owner-B reading through canonical loadTranscriptEventsFromDatabase sees 0 old-owner bytes!
+      const visibleToB = loadTranscriptEventsFromDatabase(dbB, "sess-handover-iso");
+      expect(
+        visibleToB.some((ev) => JSON.stringify(ev).includes("owner-A confidential payload")),
+      ).toBe(false);
+
+      // New event appended under owner-B IS visible to owner-B
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          appendTranscriptEventsInTransaction(
+            database,
+            { sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
+            [
+              {
+                type: "message",
+                id: "msg-owner-B",
+                timestamp: new Date(1006).toISOString(),
+                message: { role: "user", content: "owner-B fresh message" },
+              },
+            ],
+          );
+        },
+        { agentId: "main", env: state.env },
+      );
+      const visibleAfterB = loadTranscriptEventsFromDatabase(dbB, "sess-handover-iso");
+      expect(
+        visibleAfterB.some((ev) => JSON.stringify(ev).includes("owner-B fresh message")),
+      ).toBe(true);
+      expect(
+        visibleAfterB.some((ev) => JSON.stringify(ev).includes("owner-A confidential payload")),
+      ).toBe(false);
+    });
+  });
 });
