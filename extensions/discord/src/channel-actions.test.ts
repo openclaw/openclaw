@@ -92,6 +92,14 @@ describe("discordMessageActions", () => {
     });
   });
 
+  it("only requests the direct operator role for thread controls",()=>{
+    const asOwner=discordMessageActions.requiresDirectOperatorOwner!;
+    expect(asOwner("thread-archive")).toBe(true);
+    expect(asOwner("thread-reopen")).toBe(true);
+    expect(asOwner("thread-reply")).toBe(false);
+    expect(asOwner("channel-delete")).toBe(false);
+  });
+
   it("requires both thread and channel management in a single Discord account",()=>{
     const cfg=discordCfg({accounts:{
       a:{token:"Bot token-a",actions:{threads:false}},

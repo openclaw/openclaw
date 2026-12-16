@@ -82,6 +82,7 @@ const actionFields = (
   actions: readonly ChannelMessageActionName[],
   properties: Record<string, TSchema>,
 ): ChannelMessageToolSchemaContribution => ({ actions, properties, visibility: "all-configured" });
+const threadManagementActions:readonly ChannelMessageActionName[]=["thread-archive","thread-reopen"];
 const channelLayoutActions: readonly ChannelMessageActionName[] = [
   "channel-create",
   "channel-edit",
@@ -174,7 +175,7 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
     "voice-status",
     "event-list",
   ],
-  writeAuthorityActions: ["channel-edit", "thread-archive", "thread-reopen", "delete", "edit", "pin", "unpin"],
+  writeAuthorityActions: ["channel-edit", ...threadManagementActions, "delete", "edit", "pin", "unpin"],
   resolveExecutionMode: ({ action }) => (localExecutionActions.has(action) ? "local" : "gateway"),
   describeMessageTool: ({ cfg, accountId }) => {
     const accounts = (accountId ? [accountId] : listDiscordAccountIds(cfg))
@@ -199,8 +200,7 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
       }
     }
     if (gates.some((gate)=>gate("threads") && gate("channels"))) {
-      actions.add("thread-archive");
-      actions.add("thread-reopen");
+      for(const action of threadManagementActions){actions.add(action);}
     }
     const schema: ChannelMessageToolSchemaContribution[] = [];
     if (actions.has("react")) {
@@ -287,7 +287,7 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
       },
     },
   },
-  requiresDirectOperatorOwner: isTrustedRequesterGuildAdminAction,
+  requiresDirectOperatorOwner: (action)=>threadManagementActions.includes(action),
   requiresTrustedRequesterSender: ({ action, toolContext }) =>
     Boolean(toolContext) && isTrustedRequesterGuildAdminAction(action),
   extractToolSend: ({ args }) => {

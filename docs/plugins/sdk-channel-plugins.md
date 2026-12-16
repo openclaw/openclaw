@@ -924,11 +924,16 @@ Write colocated tests in `src/channel.test.ts`:
 
 `channels capabilities` recognizes the account's advertised `thread-create`,
 `thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
-`thread-hide` and `thread-unhide` actions. If your adapter uses a
+`thread-archive`, `thread-hide` and `thread-unhide` actions. If your adapter uses a
 different action for an operation, declare it in `threading.operations`.
 Discovery checks each operation against the account's enabled actions.
 A reply mode, a binding or a channel's ordinary send action alone cannot
 advertise thread support.
+
+For controls that need a verified operator, use
+`actions.requiresDirectOperatorOwner(action)` to select the exact actions.
+The CLI requests Gateway admin scope only for a direct owner invocation. Agent and tool calls keep their existing scopes. Check the sender,
+account and target permissions in the plugin before making changes.
 
 Choose `threading.threadAddressing` by how a normal reply affects placement.
 
