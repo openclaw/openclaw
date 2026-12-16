@@ -5,6 +5,7 @@ import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { createOpenClawCodingTools } from "../agents/agent-tools.js";
 import { createHostWorkspaceWriteTool } from "../agents/agent-tools.read.js";
 import { createExecTool } from "../agents/bash-tools.js";
@@ -208,7 +209,7 @@ export async function runTalkCallerReplay({
             ...execution,
             sessionPermissionPolicy: {
               root: params.workspaceDir,
-              mode: params.permissionMode ?? "read-only",
+              mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only",
             },
             runtimeToolAllowlist: params.toolsAllow,
             senderIsOwner: params.senderIsOwner,
@@ -489,7 +490,7 @@ export async function runTalkNativeActionParity(fixture: {
     const policy = projectEffectiveExecPolicy({
       base: { host: "gateway", mode: "full" },
       overrides: params.execOverrides,
-      permissionPolicy: { mode: params.permissionMode ?? "read-only" },
+      permissionPolicy: { mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only" },
     });
     marker = path.join(workspaceDir, "voice-parity-effects");
     const [tool, writeTool] = host.capabilities.bindToolSurface([
