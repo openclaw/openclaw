@@ -1,4 +1,5 @@
 import {
+  listExplicitlyDisabledChannelIdsForConfig,
   listPotentialConfiguredChannelPresenceSignals,
   type AmbientEnvTriggerPolicy,
 } from "../channels/config-presence.js";
@@ -11,7 +12,6 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import type { PluginDiscoveryResult } from "../plugins/discovery.types.js";
 import { hasExplicitManifestOwnerTrust } from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.types.js";
-import { isAccountEnabled } from "../shared/account-enabled.js";
 import { isChannelConfigured } from "./channel-configured.js";
 import type { PluginAutoEnableCandidate } from "./plugin-auto-enable.types.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -65,6 +65,9 @@ export function collectAutoEnableChannelIds(
   discovery?: PluginDiscoveryResult,
   ambientEnvTriggers?: AmbientEnvTriggerPolicy,
 ): string[] {
+  const disabledChannelIds = new Set(
+    listExplicitlyDisabledChannelIdsForConfig(cfg).map(normalizeManifestChannelId),
+  );
   const configuredStateChannelIds = new Set(
     listBundledChannelIdsForPackageState("configuredState", discovery),
   );
@@ -74,7 +77,7 @@ export function collectAutoEnableChannelIds(
     ambientEnvTriggers,
   }).flatMap((signal) => {
     const channelId = normalizeManifestChannelId(signal.channelId);
-    if (!isAccountEnabled(cfg.channels?.[channelId])) {
+    if (disabledChannelIds.has(channelId.toLowerCase())) {
       return [];
     }
     if (
