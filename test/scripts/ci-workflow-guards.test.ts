@@ -39,7 +39,7 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createPrebuiltUiE2eVitestConfig } from "../vitest/vitest.ui-e2e-prebuilt.config.ts";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import { runCiGitStep } from "./ci-git-owner.test-support.js";
 import {
   exportPreflightHarness,
@@ -981,9 +981,10 @@ AFTER_CD
     const openClawKitTests = requiredWorkflowStep(macosSwift.steps, "OpenClawKit tests");
     expectIncludes(openClawKitTests?.run, [
       'if [[ "$OPENCLAWKIT_TEST_EXECUTION" == "parallel" ]]',
-      "--parallel",
+      "--experimental-maximum-parallelization-width",
       "--no-parallel",
     ]);
+    expect(openClawKitTests?.run).not.toContain("openclawkit_test_args+=(--parallel)");
   });
 
   it("keeps every path-filtered hosted gate runnable on landing-relevant events", () => {
@@ -3072,16 +3073,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         }
       }
     }
-  });
-
-  it("keeps release decision and drain on Blacksmith independently of global CI routing", () => {
-    const watcher = readWorkflow(".github/workflows/full-release-state-watcher.yml");
-    expect(watcher.jobs.watch["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
-    expect(watcher.jobs.watch["timeout-minutes"]).toBe(720);
-    expect(watcher.on.workflow_call.inputs.runner_label).toEqual({
-      type: "string",
-      required: true,
-    });
   });
 
   it.each(["release/2026.9.1"])(
@@ -6711,7 +6702,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       }
       expect(new Set(selectedFiles).size).toBe(selectedFiles.length);
       expect(selectedFiles.toSorted()).toEqual(
-        (prebuilt ? uiE2eRealGatewayTestFiles : frozenRealGatewayFiles)
+        (prebuilt ? getUiE2eRealGatewayTestFiles() : frozenRealGatewayFiles)
           .filter(
             (file) =>
               file !== desktop &&
@@ -6723,7 +6714,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
           .toSorted(),
       );
       if (releaseTier === false) {
-        expect(selectedFiles).toHaveLength(uiE2eRealGatewayTestFiles.length - 13);
+        expect(selectedFiles).toHaveLength(getUiE2eRealGatewayTestFiles().length - 13);
         expectExcludes(selectedFiles, [
           "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
           "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",

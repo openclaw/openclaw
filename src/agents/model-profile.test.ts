@@ -5,11 +5,13 @@ import {
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { describe, expect, it } from "vitest";
+import { resolveCodeModeConfig } from "./code-mode-runtime.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash.generated.js";
+import { DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./model-profiles/deepseek-v4-pro.generated.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 
 const baseProfileId = "openclaw/base";
@@ -101,6 +103,36 @@ describe("OpenClaw model profiles", () => {
     expect(resolveToolSearchConfig({ tools: { toolSearch: {} } }).enabled).toBe(false);
   });
 
+  it("projects Code Mode inheritance and field origins only for embedded chat", () => {
+    const codeProfile = (codeMode: Record<string, unknown>) =>
+      fixtureProfile("code", {
+        "openclaw.ai": {
+          schemaVersion: 1,
+          embedded: { chat: { defaults: { tools: { codeMode } } } },
+        },
+      });
+    const resolve = prepareFixture([codeProfile({ timeoutMs: 2345 })]);
+    expect(resolve(selectedContext).codeMode.defaults).toEqual(resolveCodeModeConfig());
+    const selection = { agent: "openclaw/code" };
+    const { codeMode } = resolve(selectedContext, selection);
+    expect(codeMode.defaults).toMatchObject({
+      enabled: "auto",
+      timeoutMs: 2345,
+      maxSearchLimit: 50,
+    });
+    expect(codeMode.origins).toMatchObject({
+      timeoutMs: { kind: "profile", profileId: "openclaw/code", inherited: false },
+      executor: { kind: "base", profileId: baseProfileId, inherited: true },
+    });
+    expect(Object.isFrozen(codeMode.defaults)).toBe(true);
+    expect(Object.isFrozen(codeMode.origins)).toBe(true);
+    const native = resolve({ ...selectedContext, runtime: "native-fixture" }, selection);
+    expect(native).not.toHaveProperty("codeMode");
+    expect(() => prepareFixture([codeProfile({ timeoutMs: 0 })])).toThrow(
+      "Invalid openclaw.ai settings in model profile openclaw/code.",
+    );
+  });
+
   it("binds the authored Opus 5.5 default only to embedded Anthropic chat", () => {
     const profileId = "openclaw/anthropic-opus-5-5";
     const context = {
@@ -131,53 +163,77 @@ describe("OpenClaw model profiles", () => {
     ).toBe(baseProfileId);
   });
 
-  it("binds DeepSeek V4 Flash only to its direct embedded chat identity", () => {
-    const context = {
+  it.each([
+    {
+      modelId: "deepseek-v4-flash",
+      profileId: "openclaw/deepseek-v4-flash",
+      profile: DEEPSEEK_V4_FLASH_MODEL_PROFILE,
+    },
+    {
+      modelId: "deepseek-v4-pro",
+      profileId: "openclaw/deepseek-v4-pro",
+      profile: DEEPSEEK_V4_PRO_MODEL_PROFILE,
+    },
+  ])(
+    "binds $modelId only to its direct embedded DeepSeek chat identity",
+    ({ modelId, profileId, profile }) => {
+      const context = {
+        ...selectedContext,
+        providerId: "deepseek",
+        canonicalModelId: modelId,
+        wireModelId: modelId,
+      };
+      const { resolved } = resolveBuiltInModelProfile(context);
+      expect(resolved.profileId).toBe(profileId);
+      expect(resolved.selection.source).toBe("model");
+      expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([baseProfileId, profileId]);
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId,
+        packIdentity: "openclaw/built-in",
+        inherited: false,
+      });
+      for (const other of [
+        { providerId: "openrouter" },
+        { canonicalModelId: "deepseek-v4-flash-vision-exp" },
+        { canonicalModelId: "deepseek-flash" },
+        { canonicalModelId: `${modelId}:preview` },
+        { canonicalModelId: `${modelId}-preview` },
+        { runtime: "codex" },
+      ] as const) {
+        expect(resolveBuiltInModelProfile({ ...context, ...other }).resolved.profileId).toBe(
+          baseProfileId,
+        );
+      }
+      const portable = prepareAgentProfileRegistryV2({
+        schemaVersion: 2,
+        profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), profile],
+        bindings: [{ selector: { canonicalModelId: modelId }, profileId }],
+      });
+      expect(
+        resolveAgentProfileV2(
+          portable,
+          { ...context, task: "transcription" },
+          { fallbackProfileId: baseProfileId },
+        ).profileId,
+      ).toBe(baseProfileId);
+    },
+  );
+
+  it("selects canonical DeepSeek V4 Pro even with Flash on the wire", () => {
+    const { resolved } = resolveBuiltInModelProfile({
       ...selectedContext,
       providerId: "deepseek",
-      canonicalModelId: "deepseek-v4-flash",
+      canonicalModelId: "deepseek-v4-pro",
       wireModelId: "deepseek-v4-flash",
-    };
-    const { resolved } = resolveBuiltInModelProfile(context);
-    expect(resolved.profileId).toBe("openclaw/deepseek-v4-flash");
-    expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
-      baseProfileId,
-      "openclaw/deepseek-v4-flash",
-    ]);
-    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+    });
+    expect(resolved.profileId).toBe("openclaw/deepseek-v4-pro");
+    expect(resolved.selection.source).toBe("model");
     expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId: "openclaw/deepseek-v4-flash",
+      profileId: "openclaw/deepseek-v4-pro",
       packIdentity: "openclaw/built-in",
       inherited: false,
     });
-    for (const other of [
-      { providerId: "openrouter" },
-      { canonicalModelId: "deepseek-v4-pro" },
-      { canonicalModelId: "deepseek-v4-flash-vision-exp" },
-      { canonicalModelId: "deepseek-flash" },
-      { runtime: "codex" },
-    ] as const) {
-      expect(resolveBuiltInModelProfile({ ...context, ...other }).resolved.profileId).toBe(
-        baseProfileId,
-      );
-    }
-    const portable = prepareAgentProfileRegistryV2({
-      schemaVersion: 2,
-      profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), DEEPSEEK_V4_FLASH_MODEL_PROFILE],
-      bindings: [
-        {
-          selector: { canonicalModelId: context.canonicalModelId },
-          profileId: "openclaw/deepseek-v4-flash",
-        },
-      ],
-    });
-    expect(
-      resolveAgentProfileV2(
-        portable,
-        { ...context, task: "transcription" },
-        { fallbackProfileId: baseProfileId },
-      ).profileId,
-    ).toBe(baseProfileId);
   });
 
   it.each([
@@ -329,11 +385,17 @@ describe("OpenClaw model profiles", () => {
         profileId: baseProfileId,
         inherited: true,
       });
+      const tokenPlan = { ...context, providerId: "qwen-token-plan" };
+      expect(resolveBuiltInModelProfile(tokenPlan).resolved.profileId).toBe(
+        variant === "flash" ? "openclaw/qwen-token-plan-qwen-3-8-flash" : baseProfileId,
+      );
       for (const other of [
         { ...context, canonicalModelId: "qwen4-max-preview" },
         { ...context, canonicalModelId: `qwen3.8-${variant}-preview` },
         { ...context, canonicalModelId: `QWEN3.8-${variant.toUpperCase()}` },
-        { ...context, providerId: "qwen-token-plan" },
+        { ...tokenPlan, canonicalModelId: `qwen3.8-${variant}-preview` },
+        { ...tokenPlan, canonicalModelId: `QWEN3.8-${variant.toUpperCase()}` },
+        { ...tokenPlan, providerId: "bailian-token-plan" },
         { ...context, providerId: "modelstudio" },
         { ...context, runtime: "codex" },
       ]) {
@@ -342,7 +404,7 @@ describe("OpenClaw model profiles", () => {
     },
   );
 
-  it("binds Qwen4 Max high only to its direct embedded canonical identity", () => {
+  it("keeps direct Qwen4 Max and Token Plan high on distinct embedded leaves", () => {
     const profileId = "openclaw/qwen-4-max";
     const context = {
       ...selectedContext,
@@ -367,10 +429,21 @@ describe("OpenClaw model profiles", () => {
       profileId: baseProfileId,
       inherited: true,
     });
+    const tokenPlan = resolveBuiltInModelProfile({
+      ...context,
+      providerId: "qwen-token-plan",
+    }).resolved;
+    expect(tokenPlan.profileId).toBe("openclaw/qwen-token-plan-qwen-4-max");
+    expect(tokenPlan.selection.source).toBe("model");
+    expect(tokenPlan.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+    expect(tokenPlan.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId: tokenPlan.profileId,
+      inherited: false,
+    });
     for (const other of [
       { ...context, canonicalModelId: "qwen4-max-preview" },
       { ...context, canonicalModelId: "QWEN4-MAX" },
-      { ...context, providerId: "qwen-token-plan" },
+      { ...context, providerId: "bailian-token-plan" },
       { ...context, providerId: "modelstudio" },
       { ...context, runtime: "codex" },
     ]) {

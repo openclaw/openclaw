@@ -9,6 +9,7 @@ import {
   normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveModelSizeClass } from "../agents/model-profile-size.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
@@ -238,6 +239,8 @@ function resolveModelThinkingProfile(
     resolvedModelProfile.context.providerId === providerRaw &&
     resolvedModelProfile.context.canonicalModelId === modelId &&
     resolvedModelProfile.context.wireModelId === candidate?.id &&
+    resolvedModelProfile.context.modelSizeClass ===
+      resolveModelSizeClass(resolvedModelProfile.context.runtime, candidate) &&
     resolvedModelProfile.context.runtime === (runtime === "openclaw" ? "embedded" : runtime) &&
     prepared?.catalogCanonicalModelId === readStringValue(candidate?.params?.canonicalModelId)
       ? resolvedModelProfile.common?.behavior?.chat?.defaults?.reasoning?.level
@@ -246,7 +249,9 @@ function resolveModelThinkingProfile(
     provider,
     modelId,
     agentRuntime: params.agentRuntime,
-    ...(modelProfileDefaultThinkingLevel !== undefined ? { modelProfileDefaultThinkingLevel } : {}),
+    ...(resolvedModelProfile && modelProfileDefaultThinkingLevel !== undefined
+      ? { modelProfileId: resolvedModelProfile.profileId, modelProfileDefaultThinkingLevel }
+      : {}),
     api: candidate?.api,
     baseUrl: candidate?.baseUrl,
     reasoning: params.configuredReasoning ?? candidate?.configuredReasoning ?? candidate?.reasoning,
@@ -347,7 +352,9 @@ function resolveModelThinkingProfile(
     rowLevels?.length ? [] : mappedLevels,
   );
   const requestedDefaultLevel =
-    rowOwned && hasProfileDefaultOrigin(compat)
+    rowOwned &&
+    hasProfileDefaultOrigin(compat) &&
+    normalized.levels.some(({ id }) => isProviderThinkLevel(id))
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
       : undefined;
   return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)

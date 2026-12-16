@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
-import { isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
+  appendFailoverErrorDetail,
   ERROR_DETAILS_HINT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantRequestFailureCopy,
@@ -74,7 +75,10 @@ describe("renderAssistantRequestFailureCopy", () => {
       { errorCode: "incomplete_tool_call", errorMessage: "PRIVATE_PROVIDER_DETAIL" },
       "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
     ],
-    [{ errorMessage: '{"error":{"message":"database is locked PRIVATE_CANARY"}}' }, runFailure],
+    [
+      { errorMessage: '{"error":{"message":"database is locked PRIVATE_CANARY"}}' },
+      `${runFailure}\n\nError details: database is locked PRIVATE_CANARY`,
+    ],
   ])("renders safe live guidance for %j", (fields, expected) => {
     expect(live(fields)).toBe(expected);
   });
@@ -119,11 +123,16 @@ describe("renderAssistantRequestFailureCopy", () => {
   });
 
   it("keeps provider-owned 57014 errors out of storage cancellation handling", () => {
-    expectBoth("⚠️ The AI service needs a short break. Please try again in a few minutes.", {
-      errorCode: "57014",
-      errorType: "rate_limit_error",
-      errorMessage: "Rate limit reached PRIVATE_PROVIDER_DETAIL",
-    });
+    const copy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
+    expect(
+      copies(
+        makeAssistant({
+          errorCode: "57014",
+          errorType: "rate_limit_error",
+          errorMessage: "Rate limit reached PRIVATE_PROVIDER_DETAIL",
+        }),
+      ),
+    ).toEqual([`${copy}\n\nError details: Rate limit reached PRIVATE_PROVIDER_DETAIL`, copy]);
   });
 
   it.each([true, false])(
@@ -174,11 +183,13 @@ describe("renderAssistantRequestFailureCopy", () => {
     expect(copy.length).toBeLessThan(500);
   });
 
-  it("keeps malformed loading facts private", () => {
+  it("keeps malformed loading facts out of the copy", () => {
     const assistant = loading({
       errorBody: JSON.stringify({ requestedContextLength: Number.MAX_SAFE_INTEGER + 1 }),
     });
-    expect(formatUserFacingAssistantErrorText(assistant)).toBe(runFailure);
+    expect(formatUserFacingAssistantErrorText(assistant)).toBe(
+      `${runFailure}\n\nError details: PRIVATE_DETAIL`,
+    );
     expect(renderRecordedAssistantFailureCopy(assistant)).toBeUndefined();
   });
 
@@ -300,4 +311,76 @@ it("gives compacted-history recovery guidance for structured and terminal item c
     ).toBe(expected);
   }
   expect(renderRecordedAssistantFailureCopy({ errorMessage: expected })).toBe(expected);
+});
+
+it("appends the provider's reason to classified and generic failure copy", () => {
+  const cases = [
+    [
+      '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}',
+      "Upstream provider openai returned 429: Rate limit reached",
+    ],
+    [
+      '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+      "Overloaded",
+    ],
+    [
+      '402 {"error":{"message":"Your credit balance is too low."}}',
+      "Your credit balance is too low.",
+    ],
+    ["Provider stream ended without a reason", "Provider stream ended without a reason"],
+  ] as const;
+  for (const [raw, detail] of cases) {
+    const assistant = makeAssistant({ errorMessage: raw });
+    const live = formatUserFacingAssistantErrorText(assistant);
+    expect(live.endsWith(`\n\nError details: ${detail}`)).toBe(true);
+    expect(live.split(detail)).toHaveLength(2);
+  }
+  for (const raw of [
+    "Request timed out.",
+    "connect ECONNREFUSED 10.0.0.5:11434",
+    '400 {"error":{"type":"invalid_request_error","message":"Bad tool schema"}}',
+    '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached: try again in 20s"}}',
+  ]) {
+    const text = formatUserFacingAssistantErrorText(makeAssistant({ errorMessage: raw }));
+    expect(text).not.toContain("Error details:");
+  }
+});
+
+it("reads the requested model's reason after fallbacks fail", () => {
+  const error = new FailoverError("All models failed (2)", {
+    reason: "server_error",
+    rawError: "fallback timed out",
+    requested: { provider: "openai", model: "gpt-5.4" },
+    attempts: [
+      {
+        provider: "openai",
+        model: "gpt-5.4",
+        reason: "server_error",
+        status: 502,
+        error: '502 {"error":{"message":"Upstream gateway failed"}}',
+        errorIsProviderDiagnostic: true,
+      },
+      { provider: "anthropic", model: "claude", reason: "timeout", error: "timed out" },
+    ],
+  });
+  expect(appendFailoverErrorDetail("⚠️ Failed.", error)).toBe(
+    "⚠️ Failed.\n\nError details: Upstream gateway failed",
+  );
+});
+
+it("strips account identifiers from the provider's reason", () => {
+  const live = (message: string) =>
+    formatUserFacingAssistantErrorText(
+      makeAssistant({ errorMessage: `429 ${JSON.stringify({ error: { message } })}` }),
+    ).split("\n\nError details: ")[1];
+  expect(
+    live(
+      "Rate limit reached for gpt-6.3-astra in organization org-Xy12AbCdEf on tokens per min (TPM): Limit 2000000, Used 1998500, Requested 4200. Please try again in 30ms.",
+    ),
+  ).toBe(
+    "Rate limit reached for gpt-6.3-astra in organization [id] on tokens per min (TPM): Limit 2000000, Used 1998500, Requested 4200. Please try again in 30ms.",
+  );
+  expect(live("Quota exceeded for proj_Ab12Cd34Ef. Contact owner@example.com.")).toBe(
+    "Quota exceeded for [id]. Contact [email].",
+  );
 });

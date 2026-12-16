@@ -254,7 +254,16 @@ Gateway is stopped, run `gateway start` or `gateway restart` from the new global
 npm installation. The Gateway uses the new installation's script and keeps its
 recorded Node if it still exists, including a Node pinned with `--runtime-path`.
 If an unpinned Node is missing, the Gateway uses a supported replacement. An
-existing script or custom launcher is kept.
+existing script or custom launcher is kept. OpenClaw recognizes its own resident
+launcher (`openclaw-launcher.mjs`) by the digest line the launcher carries, so a
+launcher from any release is reused. A hand-edited launcher no longer matches its
+digest and is kept as a custom launcher.
+After an update commits, the new Gateway writes its own release's launcher. The
+running launcher on macOS and Linux loads that file the next time it starts the
+Gateway, without a service restart. A launcher process from a release without
+this reload cannot reload itself, so it needs one `openclaw gateway restart` to
+pick up launcher fixes. On Windows, the new launcher takes effect when the scheduled
+task restarts.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.

@@ -48,8 +48,8 @@ function deferStartup() {
   child.mockReturnValueOnce(startup.promise);
   return startup;
 }
-async function start(input: Parameters<typeof spawn>[0] = {}, adapter = createStubChildAdapter()) {
-  prepare(adapter);
+async function start(input: Parameters<typeof spawn>[0]) {
+  const adapter = prepare();
   return { adapter, run: await spawn(input) };
 }
 function owned() {

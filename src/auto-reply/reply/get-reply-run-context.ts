@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
@@ -30,6 +31,7 @@ import { updateSessionControllerSourcePolicy } from "../../sessions/session-cont
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { hasControlCommand } from "../command-detection.js";
+import { readChannelCommandSource } from "../command-source.js";
 import {
   isExplicitFollowupCommandTurn,
   isNativeCommandTurn,
@@ -64,6 +66,7 @@ import {
   OPTIONAL_CURRENT_MESSAGE_MARKER,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
+import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -576,16 +579,15 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         : isRoomEvent
           ? resolveRoomEventTranscriptBody(ctx.MediaUnderstandingTranscriptText)
           : ctx.MediaUnderstandingTranscriptText;
+    const conversationData = normalizedInboundUserContext
+      ? {
+          kind: "conversation-data" as const,
+          text: projectTelegramCurrentMessageCarrier(normalizedInboundUserContext, sessionCtx),
+        }
+      : undefined;
     const fragments: RuntimeContextFragment[] = [
       ...(isRoomEvent ? [{ kind: "runtime-instruction" as const, text: ROOM_EVENT_PROMPT }] : []),
-      ...(normalizedInboundUserContext
-        ? [
-            {
-              kind: "conversation-data" as const,
-              text: projectTelegramCurrentMessageCarrier(normalizedInboundUserContext, sessionCtx),
-            },
-          ]
-        : []),
+      ...(conversationData ? [conversationData] : []),
       ...(deliveryDirective
         ? [{ kind: "runtime-instruction" as const, text: deliveryDirective }]
         : []),
@@ -620,6 +622,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       effectiveBaseBody,
       transcriptBody,
       currentInboundContext,
+      conversationData,
     };
   };
 
@@ -657,11 +660,79 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);
+    const queuedBody = annotateBody(base.effectiveBaseBody);
+    const lifecycle = opts?.turnAdoptionLifecycle;
+    const read = lifecycle?.readQueuedEdit;
+    const readEditedBodies =
+      lifecycle?.admission === "exclusive" &&
+      read &&
+      inboundEventKind !== "room_event" &&
+      !isBareSessionReset
+        ? async () => {
+            const latest = await read();
+            if (latest === undefined) {
+              return undefined;
+            }
+            const raw = (
+              readChannelCommandSource(sessionCtx)?.text ??
+              sessionCtx.RawBody ??
+              ""
+            ).trim();
+            const outputs = sessionCtx.MediaUnderstanding ?? [];
+            const render = (body: string) =>
+              normalizeInboundTextNewlines(formatMediaUnderstandingBody({ body, outputs }));
+            const original = render(raw);
+            const body = render(latest);
+            const pages = sessionCtx.LinkUnderstanding?.length
+              ? normalizeInboundTextNewlines(`\n\n${sessionCtx.LinkUnderstanding.join("\n")}`)
+              : undefined;
+            const retainedPages = normalizeInboundTextNewlines(
+              params.selectPreparedLinks?.(latest) ?? "",
+            );
+            const replace = (prepared: string) => {
+              const text = normalizeInboundTextNewlines(prepared);
+              if (latest === raw) {
+                return text;
+              }
+              if (!text.startsWith(original)) {
+                return undefined;
+              }
+              const tail = text.slice(original.length);
+              const retained = pages && tail.endsWith(pages) ? tail.slice(0, -pages.length) : tail;
+              return [body, retained.trim(), retainedPages].filter(Boolean).join("\n\n");
+            };
+            const agentText = replace(baseBodyFinal);
+            const transcriptText =
+              ctx.MediaUnderstandingTranscriptText === undefined
+                ? agentText
+                : replace(ctx.MediaUnderstandingTranscriptText);
+            if (agentText === undefined || transcriptText === undefined) {
+              return undefined;
+            }
+            if (base.conversationData && inboundUserContextPromptJoiner === " ") {
+              base.conversationData.text = projectTelegramCurrentMessageCarrier(
+                inboundUserContext.trim(),
+                {
+                  ...sessionCtx,
+                  agentText,
+                  BodyForAgent: agentText,
+                  Body: agentText,
+                },
+              );
+            }
+            return {
+              prompt: annotateBody(agentText || MEDIA_ONLY_USER_TEXT),
+              transcriptPrompt: prependMediaNote(transcriptText || MEDIA_ONLY_USER_TEXT),
+              text: transcriptText,
+            };
+          }
+        : undefined;
     return {
       inboundMediaIndexes: generatedMedia.mediaIndexes,
       ...(media.length > 0 ? { media } : {}),
       prefixedCommandBody: annotateBody(additions.prefixedBody ?? base.effectiveBaseBody),
-      queuedBody: annotateBody(base.effectiveBaseBody),
+      queuedBody,
+      readEditedBodies,
       transcriptCommandBody:
         inboundEventKind === "room_event"
           ? base.transcriptBody
