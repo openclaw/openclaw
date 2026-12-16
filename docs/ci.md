@@ -62,7 +62,7 @@ retain their single-invocation semantics.
 
 The existing `live-cache` release job has a 30-minute budget for three sequential
 eight-minute checks on one runner: stored cache floors, transport prefixes, and
-agent-turn prefixes. See [prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage).
+agent-turn prefixes. See [prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage).
 
 Native video smoke coverage uses four shards of four providers. Each provider has a ten-minute operation timeout plus 30 seconds of test overhead; each shard has a 50-minute job budget, leaving eight minutes for setup. These shards keep full-mode video testing disabled.
 
@@ -122,7 +122,7 @@ back to its local build if the shared runtime is missing or fails input and
 output admission. Manual runs, frozen and compatibility targets keep their local builds.
 
 Storage-engine PRs, scheduled main runs, and manual CI validations include six PostgreSQL 17
-[conformance shards](/help/testing/suites#postgresql-conformance), required by the CI gate when selected.
+[conformance shards](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#postgresql-conformance), required by the CI gate when selected.
 They run in parallel with separate databases and unchanged three-worker test limits,
 with a 30-minute job budget each. The conformance runner estimates each job's preparation time
 and adds the time for each Vitest project. It models three file workers in parallel projects

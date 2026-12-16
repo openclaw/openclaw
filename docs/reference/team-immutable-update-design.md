@@ -146,7 +146,7 @@ The CLI entry is `src/cli/update-cli.ts` and `src/cli/update-cli/*`, rather than
 `src/commands/update*` implementation. The maintained user references are
 [Update](/cli/update), [How updates run](/cli/update/how-updates-run),
 [Status and history](/cli/update/status-and-history), and
-[Update and plugin testing](/help/testing-updates-plugins). There is no matching
+[Update and plugin testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md). There is no matching
 `docs/help/update*` family at this revision.
 
 ### Installation, preparation, and activation
