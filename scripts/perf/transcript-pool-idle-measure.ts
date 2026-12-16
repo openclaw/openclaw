@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -219,13 +220,7 @@ const run = async (label: string, width: number, count: number) => {
   let sampledMainAllocationBytes: number | undefined;
   if (inspector) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledMainAllocationBytes = 0;
-    const pending = [profile.head];
-    while (pending.length) {
-      const node = pending.pop()!;
-      sampledMainAllocationBytes += node.selfSize;
-      pending.push(...node.children);
-    }
+    sampledMainAllocationBytes = sumSampledHeapBytes(profile.head);
   }
   const result = {
     label,
