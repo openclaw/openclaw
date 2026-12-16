@@ -80,6 +80,11 @@ it.each([
 
 it.each([
   [
+    "The model reached its output limit before finishing. Please resend the recording or send the transcript as text.",
+    "The model reached its output limit before finishing.",
+    "Please resend the recording or send the transcript as text.",
+  ],
+  [
     `⚠️ ${SKILL_READ_CHANGED_MESSAGE}`,
     "This skill's folder changed while it was in use.",
     "Wait for any update to finish, open Skills, choose Refresh, and try again.",

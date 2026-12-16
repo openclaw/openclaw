@@ -6,6 +6,7 @@ import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { DICTATION_OUTPUT_LIMIT_GUIDANCE } from "../../../shared/run-failure-notice.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
@@ -514,10 +515,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     !signalOwnedInterruption
   ) {
     recordRecoveryDecision("rejected", "replay_unsafe");
-    return completeBlocked(
-      "incomplete_turn",
-      "The model reached its output limit before finishing. Please resend the recording or send the transcript as text.",
-    );
+    return completeBlocked("incomplete_turn", DICTATION_OUTPUT_LIMIT_GUIDANCE);
   }
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;

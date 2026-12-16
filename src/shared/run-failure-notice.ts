@@ -42,6 +42,15 @@ export type RunFailurePresentation = {
   details?: string;
 };
 
+export const DICTATION_OUTPUT_LIMIT_PRESENTATION = {
+  title: "The model reached its output limit before finishing.",
+  description: "Please resend the recording or send the transcript as text.",
+} satisfies RunFailurePresentation;
+
+export const DICTATION_OUTPUT_LIMIT_GUIDANCE = formatRunFailurePresentationText(
+  DICTATION_OUTPUT_LIMIT_PRESENTATION,
+);
+
 export const SESSION_REFRESH_PRESENTATION: RunFailurePresentation = {
   title: "Your message didn't run because the conversation changed.",
   description: "Refresh the conversation, then send it again.",

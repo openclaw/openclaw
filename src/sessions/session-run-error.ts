@@ -21,6 +21,7 @@ import {
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
 import {
+  DICTATION_OUTPUT_LIMIT_GUIDANCE,
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
   RUN_FAILURE_FALLBACK_SUMMARY,
@@ -84,7 +85,9 @@ export async function recordGatewaySessionRunFailure(
         (isProviderRefusalNoticeText(sanitized)
           ? `Your request couldn't be completed: ${sanitized}`
           : undefined) ??
-        (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        (sanitized === DICTATION_OUTPUT_LIMIT_GUIDANCE || isHostMissingReplyNoticeText(sanitized)
+          ? sanitized
+          : undefined) ??
         (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
         authNotice ??
         renderRecordedAssistantFailureCopy(

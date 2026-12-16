@@ -9,6 +9,7 @@ import {
   readProviderRunFailurePresentation,
 } from "../shared/provider-run-failure-presentation.js";
 import {
+  DICTATION_OUTPUT_LIMIT_PRESENTATION,
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
@@ -45,6 +46,7 @@ const managedWorktreeRecovery = {
 const skillReadRecovery = Object.values(SKILL_READ_RECOVERY_COPY);
 const hostRecoveryBySummary = new Map<string, RunFailurePresentation>([
   ...[
+    DICTATION_OUTPUT_LIMIT_PRESENTATION,
     SELECTED_AUTH_PROFILE_UNAVAILABLE_PRESENTATION,
     ...Object.values(managedWorktreeRecovery),
     ...skillReadRecovery,
