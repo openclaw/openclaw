@@ -81,7 +81,10 @@ export function isDefaultResponsePreference(key: string): boolean {
   );
 }
 
-export function isModelStreamingOnlyChange(before: OpenClawConfig, after: OpenClawConfig): boolean {
+export function isModelPreferenceOnlyChange(
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): boolean {
   const previous = before.agents?.defaults?.models;
   const next = after.agents?.defaults?.models;
   if (
@@ -101,17 +104,18 @@ export function isModelStreamingOnlyChange(before: OpenClawConfig, after: OpenCl
     if (isDeepStrictEqual(left, right)) {
       continue;
     }
-    const { streaming: previousStreaming, ...previousOptions } = left;
-    const { streaming, ...options } = right;
+    const { alias: previousAlias, streaming: previousStreaming, ...previousOptions } = left;
+    const { alias, streaming, ...options } = right;
     if (!isDeepStrictEqual(previousOptions, options)) {
       return false;
     }
-    changed ||= previousStreaming !== streaming;
+    changed ||= previousAlias !== alias || previousStreaming !== streaming;
   }
-  const otherInputs = ({ agents, meta, ...rest }: OpenClawConfig) => {
+  const otherInputs = ({ agents, meta, ui, ...rest }: OpenClawConfig) => {
     const { models: _models, ...defaults } = agents?.defaults ?? {};
     const { lastTouchedVersion: _version, ...runtimeMeta } = meta ?? {};
-    return { ...rest, agents: { ...agents, defaults }, meta: runtimeMeta };
+    const { prefs: _prefs, ...otherUi } = ui ?? {};
+    return { ...rest, agents: { ...agents, defaults }, meta: runtimeMeta, ui: otherUi };
   };
   return changed && isDeepStrictEqual(otherInputs(before), otherInputs(after));
 }
@@ -131,7 +135,7 @@ export function isDisplayOnlyConfigChange(
   ) {
     return false;
   }
-  if (!sameDefaults && isModelStreamingOnlyChange(sourceConfig, config)) {
+  if (!sameDefaults && isModelPreferenceOnlyChange(sourceConfig, config)) {
     return true;
   }
   const runtimeInputs = ({ ui: _ui, meta, ...rest }: OpenClawConfig) => {

@@ -55,21 +55,55 @@ it("distinguishes alias creation and removal from other edits under collapsed mo
   expect(retains({}, named, ["<root>"])).toBe(false);
 });
 
-it("reuses plugins only for streaming edits on existing models without retaining native inventory", () => {
+function modelReloadScope(before: OpenClawConfig, after: OpenClawConfig) {
+  return createGatewayModelRuntimeReload().prepare(
+    buildGatewayReloadPlan(diffConfigPaths(before, after)),
+    before,
+    after,
+  ).scope;
+}
+
+it("reuses plugins for an existing model alias alongside a chat preference", () => {
+  const ref = "provider/model.with.dots";
+  const before: OpenClawConfig = {
+    agents: { defaults: { models: { [ref]: { alias: "first" } } } },
+  };
+  const after: OpenClawConfig = {
+    agents: { defaults: { models: { [ref]: { alias: "second" } } } },
+    ui: { prefs: { chatShowToolCalls: true } },
+  };
+  const reuses = (next: OpenClawConfig) =>
+    modelReloadScope(before, next).preservePluginGenerations === true;
+  expect(modelReloadScope(before, after)).toEqual({ preservePluginGenerations: true });
+  expect(
+    reuses({ ...after, agents: { ...after.agents, entries: { main: { workspace: "/new" } } } }),
+  ).toBe(false);
+  expect(reuses({ ...after, models: { mode: "replace" } })).toBe(false);
+  expect(
+    reuses({
+      ...after,
+      agents: { defaults: { models: { [ref]: { alias: "second", params: { temperature: 1 } } } } },
+    }),
+  ).toBe(false);
+  expect(
+    reuses({
+      ...after,
+      agents: { defaults: { models: { "provider/other": { alias: "second" } } } },
+    }),
+  ).toBe(false);
+});
+
+it("reuses plugins for streaming edits on existing models without retaining native inventory", () => {
   const model = (streaming: boolean, params?: { temperature: number }): OpenClawConfig => ({
     agents: { defaults: { models: { "provider/model.with.dots": { streaming, params } } } },
   });
-  const scope = (before: OpenClawConfig, after: OpenClawConfig) =>
-    createGatewayModelRuntimeReload().prepare(
-      buildGatewayReloadPlan(diffConfigPaths(before, after)),
-      before,
-      after,
-    ).scope;
   const enabled = model(true);
-  expect(scope(model(false), enabled)).toEqual({ preservePluginGenerations: true });
-  expect(scope({}, enabled).preservePluginGenerations).not.toBe(true);
-  expect(scope(enabled, {}).preservePluginGenerations).not.toBe(true);
-  expect(scope(enabled, model(false, { temperature: 1 })).preservePluginGenerations).not.toBe(true);
+  expect(modelReloadScope(model(false), enabled)).toEqual({ preservePluginGenerations: true });
+  expect(modelReloadScope({}, enabled).preservePluginGenerations).not.toBe(true);
+  expect(modelReloadScope(enabled, {}).preservePluginGenerations).not.toBe(true);
+  expect(
+    modelReloadScope(enabled, model(false, { temperature: 1 })).preservePluginGenerations,
+  ).not.toBe(true);
 });
 
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([

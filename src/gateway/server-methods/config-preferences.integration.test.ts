@@ -80,6 +80,12 @@ it(
     });
     expect(lookups.mock.calls.length).toBe(0);
     expect(getRuntimeConfig().models?.providers?.fixture?.apiKey).toBe("before-rotation");
+    await patchAgents({ defaults: { models: { "fixture/one": { alias: "renamed" } } } });
+    expect(getRuntimeConfig().agents?.defaults?.models?.["fixture/one"]).toMatchObject({
+      alias: "renamed",
+      streaming: false,
+    });
+    expect(lookups.mock.calls.length).toBe(0);
     const inherited = getRuntimeConfig().agents?.defaults;
     const defaults = {
       verboseDefault: "on",

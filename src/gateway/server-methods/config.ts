@@ -25,7 +25,7 @@ import { redactConfigObject, restoreRedactedValues } from "../../config/redact-s
 import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
 import {
   isDefaultResponsePreference,
-  isModelStreamingOnlyChange,
+  isModelPreferenceOnlyChange,
 } from "../../config/runtime-config-snapshot-match.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
@@ -729,7 +729,7 @@ export const configHandlers: GatewayRequestHandlers = {
           Object.hasOwn(validatedConfig.agents?.entries ?? {}, id)
         );
       }) ||
-      isModelStreamingOnlyChange(sourceConfig, writeConfig)
+      isModelPreferenceOnlyChange(sourceConfig, writeConfig)
     ) {
       copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
     }

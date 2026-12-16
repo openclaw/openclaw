@@ -5,7 +5,7 @@ import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { pruneRemovedProviderPluginModelCatalogs } from "../agents/plugin-model-catalog.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/io.js";
-import { isModelStreamingOnlyChange } from "../config/runtime-config-snapshot-match.js";
+import { isModelPreferenceOnlyChange } from "../config/runtime-config-snapshot-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -62,29 +62,30 @@ export function createGatewayModelRuntimeReload() {
         nextConfig,
       );
       const changedPaths = resolveModelRuntimeReloadPaths(plan, baseline.config, nextConfig);
-      const modelOptionsOnly =
-        !pluginCapabilitiesChanged &&
-        changedPaths.every(
-          (path) =>
-            path === "meta" ||
-            path.startsWith("meta.") ||
-            path === "agents" ||
-            path === "agents.defaults" ||
-            path === "agents.defaults.models" ||
-            path.startsWith("agents.defaults.models."),
-        );
+      const isModelOptionPath = (path: string) =>
+        path === "meta" ||
+        path.startsWith("meta.") ||
+        path === "agents" ||
+        path === "agents.defaults" ||
+        path === "agents.defaults.models" ||
+        path.startsWith("agents.defaults.models.");
       const retainNativeInventory =
-        modelOptionsOnly && isModelAliasOnlyReload(baseline.config, nextConfig);
+        !pluginCapabilitiesChanged &&
+        changedPaths.every(isModelOptionPath) &&
+        isModelAliasOnlyReload(baseline.config, nextConfig);
       const preservePluginGenerations =
-        retainNativeInventory ||
-        (modelOptionsOnly && isModelStreamingOnlyChange(baseline.config, nextConfig)) ||
-        (!pluginCapabilitiesChanged &&
+        !pluginCapabilitiesChanged &&
+        (retainNativeInventory ||
           changedPaths.every(
             (path) =>
               !isProviderAuthRelevantReloadPath(path) ||
               path === "auth" ||
               path.startsWith("auth."),
-          ));
+          ) ||
+          (changedPaths.every(
+            (path) => isModelOptionPath(path) || path === "ui" || path.startsWith("ui."),
+          ) &&
+            isModelPreferenceOnlyChange(baseline.config, nextConfig)));
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
       return {
         required:
