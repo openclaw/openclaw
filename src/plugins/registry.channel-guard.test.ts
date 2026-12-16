@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createChannelHandler } from "../infra/outbound/deliver-channel.js";
+import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { createChatChannelPlugin } from "../plugin-sdk/channel-core.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
@@ -66,6 +67,61 @@ it("sends through a live channel after an unrelated channel was disposed", async
         await expect(load("first")).rejects.toThrow(/reloaded or disabled/);
       });
     }
+  } finally {
+    rollbackStagedPluginRegistry(previous);
+    await live.dispose();
+    await donor.dispose();
+  }
+});
+
+it("admits and sends a normal outbound reply after an unrelated channel was disposed", async () => {
+  const builder = createTestRegistry();
+  const sends: string[] = [];
+  const register = (id: string) => {
+    const record = createPluginRecord({ id: `${id}-owner` });
+    builder.registry.plugins.push(record);
+    builder.createApi(record, { config: {}, registrationMode: "full" }).registerChannel({
+      plugin: {
+        ...createChannelPlugin(id),
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ text }) => {
+            sends.push(`${id}:${text}`);
+            return { channel: id, messageId: `${id}:${text}` };
+          },
+        },
+      },
+    });
+    return getPluginInstance(record)!;
+  };
+  const donor = register("irc");
+  const live = register("signal");
+  const local = createPluginRecord({ id: "prepared" });
+  builder.registry.plugins.push(local);
+  builder.createApi(local, { config: {} });
+  const borrower = getPluginInstance(local)!;
+  // The prepared request scope borrows IRC ahead of Signal; the active registry keeps its own entries.
+  const [irc, signal] = builder.registry.channels;
+  const borrowed = { ...borrower.wrap(donor.wrap(irc!)), channelAliases: irc!.channelAliases };
+  const scope = { ...builder.registry, channels: [borrowed, signal!] };
+  const previous = captureActivePluginRegistrySnapshot();
+  try {
+    stageActivePluginRegistry(builder.registry, null, "default");
+    await borrower.dispose();
+    await withPluginRuntimeRegistryScope(scope, async () => {
+      const send = (channel: string) =>
+        deliverOutboundPayloads({
+          cfg: {},
+          channel,
+          to: "recipient",
+          payloads: [{ text: "hello" }],
+          skipQueue: true,
+        });
+      await expect(send("signal")).resolves.toMatchObject([{ messageId: "signal:hello" }]);
+      expect(sends).toEqual(["signal:hello"]);
+      await expect(send("irc")).rejects.toThrow(/reloaded or disabled/);
+      expect(sends).toEqual(["signal:hello"]);
+    });
   } finally {
     rollbackStagedPluginRegistry(previous);
     await live.dispose();

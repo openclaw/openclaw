@@ -474,6 +474,7 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
     }
     const metadata = {
       channelId: id,
+      channelAliases: Object.freeze([...(plugin.meta.aliases ?? [])]),
       plugin: wrapCurrentPluginInstance(plugin),
       pluginName: record.name,
       origin: record.origin,

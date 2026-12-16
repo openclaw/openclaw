@@ -9,6 +9,7 @@ import {
   SecretSurfaceUnavailableError,
 } from "../../secrets/runtime-degraded-state.js";
 import { isChannelAccountExplicitlyDisabled } from "../account-config-enabled.js";
+import { findChannelRegistration } from "../plugins/registry-loader.js";
 import type { ChannelAccountLinkState } from "../plugins/types.adapters.js";
 import type {
   ChannelAccountSnapshot,
@@ -43,7 +44,7 @@ export function resolveUnavailableChannelAccountSnapshot(
   const owner = findActiveDegradedSecretOwner("account", `${params.channelId}:${accountId}`);
   const registry = params.registry ?? getActivePluginRegistry();
   const failedPlugin =
-    !registry?.channels.some(({ plugin }) => plugin.id === params.channelId) &&
+    !findChannelRegistration(registry, params.channelId) &&
     registry?.plugins.find(
       (plugin) =>
         plugin.enabled && plugin.status === "error" && plugin.channelIds.includes(params.channelId),
