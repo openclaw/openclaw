@@ -40,14 +40,10 @@ Once set, any `exec` call with `host=node` runs on the node host (subject to the
 
 Quote arguments containing literal shell separators, such as OAuth callback URLs:
 `/usr/bin/printf '%s\n' 'http://127.0.0.1:9876/oauth2/callback?state=example&code=example'`.
-Single or double quotes preserve literal separators through approval preparation.
-An escaped `\&` also passes preparation; quote the full URL to prevent shell
-wildcard expansion. The normal node execution policy and human approval still apply.
 
-Child commands retain the node's profile and state paths, but do not inherit its
-daemon identity or native service selectors. This lets `openclaw gateway status`
-and `openclaw update` inspect the Gateway independently of the node service.
-Explicit service selectors in permitted environment overrides still apply.
+Child commands keep the node's profile and state paths but not its service
+identity, so `openclaw gateway status` and `openclaw update` inspect the Gateway
+independently of the node service.
 
 `host=auto` will not implicitly choose the node on its own. An explicit per-call `host=node` request is allowed from `auto` only when no sandbox runtime is active; while a sandbox runtime is active, `auto` rejects it. To run on a node from a sandboxed session, or to make node exec the session default, set `tools.exec.host=node` or `/exec host=node ...` explicitly.
 
@@ -63,30 +59,14 @@ Nodes advertising `system.run.execution-context.v1` receive optional
 `executionContext` on both `system.run.prepare` and `system.run`. Its only fields
 are `senderId`, `chatId` (nonempty strings), and `subagent` (`true` when present).
 The node injects `OPENCLAW_CHANNEL_CONTEXT` with the sender/chat identity JSON and
-`OPENCLAW_SUBAGENT_EXEC=1` into the child environment. These routing hints do not
-grant session, turn, or command approval authority, and do not modify approved argv.
-When context is present, it replaces both routing markers, including inherited
-values. Omitted fields do not retain a previous channel or subagent hint. Requests
-without typed context keep their existing environment behavior.
+`OPENCLAW_SUBAGENT_EXEC=1` into the child environment. These are routing hints
+only; they grant no approval authority and do not change approved argv. Omitted
+fields clear any inherited marker.
 
-Custom `env` overrides still follow the node's existing restrictions. Supporting
-this context does not enable arbitrary environment overrides on Windows companion
-nodes that reject them. A node must support the context through its preparation,
-approval, and launch paths before advertising the capability.
-
-Update both the Gateway and node to use this transport, and approve an updated
-node capability surface in **Devices** if requested after reconnecting. Older Gateways keep sending
-the markers through `env`; newer Gateways do the same for nodes without the
-capability. That compatibility path preserves existing behavior, including
-`custom-env-not-supported` on older Windows companions. The Gateway does not omit
-markers to bypass that rejection. An unsupported context request is rejected
-before dispatch; reconnecting a node without the capability does not silently
-downgrade a prepared request. No protocol-version or configuration change is needed.
-
-For `openclaw agent --local` connected to a remote Gateway, the CLI also checks the
-Gateway's advertised capability. An older Gateway selects the existing `env`
-transport even with an updated node. A Gateway downgrade after discovery rejects
-the typed request before dispatch rather than dropping its context.
+Update both the Gateway and node to use this, and approve the updated node
+capability surface in **Devices** if asked. Nodes without the capability get the
+markers through `env`, which older Windows companions reject with
+`custom-env-not-supported`.
 
 ## Invoking commands
 
@@ -98,17 +78,12 @@ openclaw nodes invoke --node <idOrNameOrIp> --command device.info --params '{}'
 
 `nodes invoke` blocks `system.run` and `system.run.prepare`; those commands only run through the `exec` tool with `host=node` (see above). Higher-level helpers exist for the common "give the agent a MEDIA attachment" workflows (camera, screen, location: see [Node device commands](/nodes/device-commands)).
 
-Long-running streaming node commands use additive `node.invoke.progress`
-events. Each event carries the invoke ID, a zero-based sequence number, and a
-bounded UTF-8 text chunk; the Gateway orders chunks before delivering them to
-the caller. The existing `node.invoke.result` remains the single terminal
-response. Streaming callers can set an inactivity deadline that starts with the
-first progress event and resets after later progress while retaining the
-invoke's separate hard timeout during approval and execution. Result, hard
-timeout, inactivity timeout, and node disconnect all discard pending stream
-state. Caller cancellation emits `node.invoke.cancel` with the published
-`NodeInvokeCancelEvent` payload (`invokeId` and `nodeId`); the node host then
-terminates the matching process tree. Existing request/response commands are unchanged.
+Long-running node commands can stream `node.invoke.progress` events (invoke ID,
+zero-based sequence number, and a UTF-8 text chunk) before the single terminal
+`node.invoke.result`. Streaming callers can set an inactivity deadline in
+addition to the hard timeout. Caller cancellation emits `node.invoke.cancel`
+with `invokeId` and `nodeId`, and the node host stops the matching process
+tree.
 
 ## Codex sessions on a node
 
