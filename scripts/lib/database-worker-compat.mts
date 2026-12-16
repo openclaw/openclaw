@@ -1094,7 +1094,27 @@ export function inspectDatabaseWorkerBoundaries(
     ),
   );
   session.checkpoint?.("reference-prefetch");
-  const referenceAliases = [...new Set([...referenceSymbols, ...bindingMembers.values()])].filter(
+  const shorthandSymbols = new Map<ts.ShorthandPropertyAssignment, Symbol | undefined>();
+  for (const { references } of sourceReferences) {
+    for (const node of references) {
+      if (!bindingMembers.has(node) && ts.isShorthandPropertyAssignment(node.parent)) {
+        shorthandSymbols.set(node.parent, undefined);
+      }
+    }
+  }
+  const shorthandNodes = [...shorthandSymbols.keys()];
+  for (let offset = 0; offset < shorthandNodes.length; offset += 256) {
+    const batch = shorthandNodes.slice(offset, offset + 256);
+    const symbols = session.api.batch(
+      ...batch.map((node) => checker.getShorthandAssignmentValueSymbol.gen(node)),
+    );
+    for (const [index, node] of batch.entries()) {
+      shorthandSymbols.set(node, symbols[index]);
+    }
+  }
+  const referenceAliases = [
+    ...new Set([...referenceSymbols, ...bindingMembers.values(), ...shorthandSymbols.values()]),
+  ].filter(
     (symbol): symbol is Symbol =>
       symbol !== undefined &&
       Boolean(symbol.flags & SymbolFlags.Alias) &&
@@ -1151,7 +1171,7 @@ export function inspectDatabaseWorkerBoundaries(
       let symbol = resolveSymbol(
         bindingMembers.get(node) ??
           (ts.isShorthandPropertyAssignment(node.parent)
-            ? checker.getShorthandAssignmentValueSymbol(node.parent)
+            ? shorthandSymbols.get(node.parent)
             : symbols[index]),
       );
       if (!symbol && ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) {

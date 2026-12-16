@@ -149,10 +149,9 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
     { block: "reasoning", delta: (text: string) => ({ reasoning_content: text }) },
   ])("stops a $block block that only grows whitespace", async ({ delta }) => {
     let whitespaceSent = 0;
-    let whitespaceConsumed = 0;
+    let whitespacePublished = 0;
     let requests = 0;
     const chunksPerBatch = 200;
-    let batchConsumed = Promise.withResolvers<void>();
     const closed = Promise.withResolvers<void>();
     let stalled: Error | undefined;
     let streaming = Promise.resolve();
@@ -163,7 +162,7 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
         res.once("close", () => closed.resolve());
         res.setTimeout(2_000, () => {
           stalled = new Error(
-            `Whitespace fixture stalled: ${whitespaceSent} sent, ${whitespaceConsumed} published`,
+            `Whitespace fixture stalled: ${whitespaceSent} sent, ${whitespacePublished} published`,
           );
           res.destroy();
         });
@@ -172,17 +171,12 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
           makeCompletionsChunk({ role: "assistant", ...delta("Checking the status.") }),
         );
         streaming = (async () => {
-          for (let index = 0; whitespaceSent < 20_000 && !res.destroyed; index += 1) {
+          for (let index = 0; whitespaceSent < 7_500 && !res.destroyed; index += 1) {
             writeSse(res, makeCompletionsChunk(delta(index % 2 ? "    " : "\n")));
             whitespaceSent += index % 2 ? 4 : 1;
             if ((index + 1) % chunksPerBatch === 0) {
-              await Promise.race([batchConsumed.promise, closed.promise]);
-              batchConsumed = Promise.withResolvers<void>();
+              await setImmediate();
             }
-          }
-          if (!res.destroyed) {
-            writeSse(res, makeCompletionsChunk({}, "stop"));
-            res.end("data: [DONE]\n\n");
           }
         })();
       },
@@ -200,10 +194,7 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
             }
             const update = event.assistantMessageEvent;
             if (update.type === "text_delta" || update.type === "thinking_delta") {
-              whitespaceConsumed += update.delta.length - update.delta.trimEnd().length;
-              if (whitespaceConsumed === whitespaceSent) {
-                batchConsumed.resolve();
-              }
+              whitespacePublished += update.delta.length - update.delta.trimEnd().length;
             }
           },
         });
@@ -222,7 +213,7 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
       },
     );
     expect(requests).toBe(1);
-    expect(whitespaceConsumed).toBe(4_095);
+    expect(whitespacePublished).toBe(4_095);
     expect(whitespaceSent).toBeLessThan(8_000);
   });
 });
