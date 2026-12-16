@@ -149,14 +149,24 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
     { block: "reasoning", delta: (text: string) => ({ reasoning_content: text }) },
   ])("stops a $block block that only grows whitespace", async ({ delta }) => {
     let whitespaceSent = 0;
+    let whitespaceConsumed = 0;
     let requests = 0;
+    const chunksPerBatch = 200;
+    let batchConsumed = Promise.withResolvers<void>();
     const closed = Promise.withResolvers<void>();
+    let stalled: Error | undefined;
     let streaming = Promise.resolve();
     await withServer(
       (_req, res) => {
         requests += 1;
         startSse(res);
-        res.on("close", () => closed.resolve());
+        res.once("close", () => closed.resolve());
+        res.setTimeout(2_000, () => {
+          stalled = new Error(
+            `Whitespace fixture stalled: ${whitespaceSent} sent, ${whitespaceConsumed} published`,
+          );
+          res.destroy();
+        });
         writeSse(
           res,
           makeCompletionsChunk({ role: "assistant", ...delta("Checking the status.") }),
@@ -165,12 +175,15 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
           for (let index = 0; whitespaceSent < 20_000 && !res.destroyed; index += 1) {
             writeSse(res, makeCompletionsChunk(delta(index % 2 ? "    " : "\n")));
             whitespaceSent += index % 2 ? 4 : 1;
-            await setImmediate();
+            if ((index + 1) % chunksPerBatch === 0) {
+              await Promise.race([batchConsumed.promise, closed.promise]);
+              batchConsumed = Promise.withResolvers<void>();
+            }
           }
           if (!res.destroyed) {
             writeSse(res, makeCompletionsChunk({}, "stop"));
+            res.end("data: [DONE]\n\n");
           }
-          res.end("data: [DONE]\n\n");
         })();
       },
       async (baseUrl) => {
@@ -181,10 +194,25 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
             apiKey: "synthetic-test-key",
           },
           streamFn: createOpenAICompletionsTransportStreamFn(),
+          onEvent(event) {
+            if (event.type !== "message_update") {
+              return;
+            }
+            const update = event.assistantMessageEvent;
+            if (update.type === "text_delta" || update.type === "thinking_delta") {
+              whitespaceConsumed += update.delta.length - update.delta.trimEnd().length;
+              if (whitespaceConsumed === whitespaceSent) {
+                batchConsumed.resolve();
+              }
+            }
+          },
         });
         const messages = await run;
         await closed.promise;
         await streaming;
+        if (stalled) {
+          throw stalled;
+        }
         expect(messages.at(-1)).toMatchObject({
           role: "assistant",
           stopReason: "error",
@@ -194,6 +222,7 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
       },
     );
     expect(requests).toBe(1);
+    expect(whitespaceConsumed).toBe(4_095);
     expect(whitespaceSent).toBeLessThan(8_000);
   });
 });

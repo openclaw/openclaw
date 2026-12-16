@@ -23,6 +23,7 @@ import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.genera
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
+import { GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE } from "./google-gemini-4-argon.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
@@ -31,8 +32,11 @@ import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
 import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./qwen-token-plan-deepseek-v4-pro.generated.js";
+import { QWEN_TOKEN_PLAN_GLM_5_2_MODEL_PROFILE } from "./qwen-token-plan-glm-5-2.generated.js";
 import { QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE } from "./qwen-token-plan-glm-5.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-token-plan-qwen-3-8-flash.generated.js";
+import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
@@ -46,6 +50,7 @@ const hostBindings: readonly HostBinding[] = [
   [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
   [OPENAI_MODEL_PROFILE, { classId: "openclaw:openai" }],
   [GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.5-flash" }],
+  [GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE, { canonicalModelId: "gemini-4-argon" }],
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
@@ -53,9 +58,12 @@ const hostBindings: readonly HostBinding[] = [
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
   [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
+  [QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
+  [VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE, { canonicalModelId: "nemotron-3-super" }],
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
   [QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE, { canonicalModelId: "glm-5" }],
+  [QWEN_TOKEN_PLAN_GLM_5_2_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [QWEN_TOKEN_PLAN_QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
   [META_MUSE_SPARK_1_3_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],

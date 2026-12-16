@@ -26,15 +26,46 @@ function expectPlacement(scripts: Record<string, string>, files: string[], budge
 }
 
 describe("Windows CI whole-file placement", () => {
-  it("covers the package-owned native inventory exactly once within five budgeted jobs", () => {
+  it("isolates the measured worker-deployment bottleneck without dropping other work", () => {
+    const deployment = "test/scripts/worker-deploy-build-plugin.test.ts";
+    const files = [
+      deployment,
+      "test/scripts/vitest-worker-artifacts.test.ts",
+      "test/scripts/write-plugin-sdk-entry-dts.test.ts",
+      "test/scripts/write-unified-entry-dts.test.ts",
+      "src/process/exec.windows.integration.test.ts",
+    ];
+    const shards = createWindowsTestShards(packageScripts(files));
+    expect(targets(shards).toSorted(compareFiles)).toEqual(files.toSorted(compareFiles));
+    expect(shards.length).toBeLessThanOrEqual(5);
+    expect(shards.find((shard) => shard.targets.includes(deployment))).toMatchObject({
+      targets: [deployment],
+      predicted_seconds: 931,
+    });
+    expect(
+      shards.filter(
+        (shard) =>
+          resolveVitestPretestBuildMode([{ includePatterns: shard.targets }]) !== undefined,
+      ),
+    ).toHaveLength(1);
+    expect(createWindowsTestShards(packageScripts(files.toReversed()))).toEqual(shards);
+  });
+
+  it("covers the native inventory in five jobs with the indivisible bottleneck isolated", () => {
     const { scripts } = JSON.parse(
       readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
     );
     const inventory = [1, 2].flatMap((part) =>
       scripts[`test:windows:ci:${part}`].slice(command.length + 1).split(" "),
     );
-    const shards = expectPlacement(scripts, inventory, 432);
+    const shards = createWindowsTestShards(scripts);
+    expect(targets(shards).toSorted(compareFiles)).toEqual(inventory.toSorted(compareFiles));
+    expect(createWindowsTestShards(packageScripts(inventory.toReversed()))).toEqual(shards);
     expect(shards).toHaveLength(5);
+    expect(Math.max(...shards.map((shard) => shard.predicted_seconds))).toBe(931);
+    expect(shards.find((shard) => shard.predicted_seconds === 931)?.targets).toEqual([
+      "test/scripts/worker-deploy-build-plugin.test.ts",
+    ]);
     expect(
       shards.filter(
         (shard) =>
