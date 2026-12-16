@@ -126,7 +126,10 @@ it("keeps an unassociated chat profile host-only", async () => {
 function setBuiltinLevel(plugin: string, leafName: string, level: string) {
   const source = `extensions/${plugin}/model-profiles/${leafName}.yml`;
   const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-  const updated = { ...profile, spec: { ...profile.spec, common: common({ reasoning: { level } }) } };
+  const updated = {
+    ...profile,
+    spec: { ...profile.spec, common: common({ reasoning: { level } }) },
+  };
   put(source, updated);
   return updated;
 }

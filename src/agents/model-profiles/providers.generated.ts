@@ -89,6 +89,10 @@ export const QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-token-plan-glm-5-1","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/qwen/index.ts","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["qwen-token-plan"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+export const XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"xiaomi-mimo-2-6-pro","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/f53e7ad353ef3853238ad72c33414a44543fa35b/extensions/xiaomi/index.ts#L52-L57","revision":"f53e7ad353ef3853238ad72c33414a44543fa35b"}]},"extends":"openclaw/base","appliesTo":{"providers":["xiaomi","xiaomi-token-plan"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 export const QWEN_4_MAX_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-4-max","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/af42b39f7aa22bd10c0b305d8bc039d4014a2821/extensions/qwen/index.ts","revision":"af42b39f7aa22bd10c0b305d8bc039d4014a2821"}]},"extends":"openclaw/base","appliesTo":{"providers":["qwen"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
