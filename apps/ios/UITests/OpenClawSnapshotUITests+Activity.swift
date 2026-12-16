@@ -943,7 +943,7 @@ extension OpenClawSnapshotUITests {
                 XCTAssertTrue(draft.waitForExistence(timeout: 5))
                 app.buttons["chat-activity-sheet-close"].tap()
                 app.buttons["Chat actions"].tap()
-                app.buttons["Pull requests"].tap()
+                app.buttons["Hidden Pull Requests"].tap()
                 app.buttons["Show #32"].tap()
                 XCTAssertTrue(self.activityPill("pr-paper-trail/review-notes#32", in: app).waitForExistence(timeout: 5))
             }
@@ -1019,11 +1019,11 @@ extension OpenClawSnapshotUITests {
             "--openclaw-activity-fixture-bulk-prs",
         ]
         for style in ["light", "dark"] {
-            func launch() throws -> XCUIApplication {
-                self.launchApp(for: Self.activityTarget, appearance: style, additionalArguments: fixture)
+            func launch(overrides: [String] = []) throws -> XCUIApplication {
+                self.launchApp(for: Self.activityTarget, appearance: style, additionalArguments: fixture + overrides)
                 return try XCTUnwrap(self.app)
             }
-            var app = try launch()
+            var app = try launch(overrides: ["-openclaw.chat.hiddenPullRequests", "{}"])
             func pill(_ number: Int) -> XCUIElement {
                 self
                     .activityPill("pr-paper-trail/review-notes#\(number)", in: app)
@@ -1054,7 +1054,7 @@ extension OpenClawSnapshotUITests {
             XCTAssertTrue(pill(12).exists && pill(15).exists)
             XCTAssertFalse(pill(13).exists || pill(14).exists)
             app.buttons["Chat actions"].tap()
-            app.buttons["Pull requests"].tap()
+            app.buttons["Hidden Pull Requests"].tap()
             let show = app.buttons["Show all"]
             XCTAssertTrue(show.waitForExistence(timeout: 5))
             self.attachScreenshot(named: "bulk-restore-" + style)
