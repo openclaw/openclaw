@@ -4,18 +4,20 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { GIT_RELEASE_LAUNCHER } from "./git-release-paths.js";
-import { resolveServingBunFrontend } from "./update-npm-frontend.js";
+import { resolveServingPackageFrontend } from "./update-npm-frontend.js";
+import { resolveNpmGlobalPrefixLayoutFromPrefix } from "./update-npm-prefix.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
 let base: string;
 beforeEach(() => {
-  base = dirs.make("openclaw-bun-frontend-");
+  base = dirs.make("openclaw-package-frontend-");
 });
 
 async function setupGitRelease(params: {
   stateDir: string;
   bunGlobalRoot: string;
+  npmGlobalRoot?: string;
   releaseId: string;
   version: string;
   forwardLauncher?: boolean;
@@ -35,27 +37,32 @@ async function setupGitRelease(params: {
   const relativeTarget = path.relative(path.dirname(slotPath), releaseRoot);
   await fs.symlink(relativeTarget, slotPath);
 
-  // Set up Bun global package with forwarding marker
+  // Create the launcher file so realpath resolves
+  const launcherPath = path.join(gitInstallDir, GIT_RELEASE_LAUNCHER);
+  await fs.writeFile(launcherPath, "#!/usr/bin/env node\n// launcher\n");
+
+  // Set up the Bun global package with a forwarding marker
   const bunPackageRoot = path.join(params.bunGlobalRoot, "openclaw");
   await fs.mkdir(bunPackageRoot, { recursive: true });
-  const launcherPath = path.join(gitInstallDir, GIT_RELEASE_LAUNCHER);
-
   if (params.forwardLauncher !== false) {
     const target = params.launcherTarget ?? launcherPath;
     await fs.writeFile(path.join(bunPackageRoot, ".openclaw-launcher"), `${target}\n`);
   }
 
-  // Create the launcher file so realpath resolves
-  await fs.writeFile(launcherPath, "#!/usr/bin/env node\n// launcher\n");
+  // Optionally set up an npm global root (without a forwarding marker by default)
+  if (params.npmGlobalRoot) {
+    await fs.mkdir(params.npmGlobalRoot, { recursive: true });
+  }
 
   return { releaseRoot, launcherPath, slotPath };
 }
 
-describe("resolveServingBunFrontend", () => {
-  it("returns the Bun global frontend path when the forwarding launcher matches the serving release", async () => {
+describe("resolveServingPackageFrontend", () => {
+  it("returns the Bun frontend when npm has no matching frontend but the Bun marker matches", async () => {
     const stateDir = path.join(base, "state");
     const bunInstall = path.join(base, "bun");
     const bunGlobalRoot = path.join(bunInstall, "install", "global", "node_modules");
+    const npmPrefix = path.join(base, "npm-prefix");
 
     await withEnvAsync(
       { OPENCLAW_STATE_DIR: stateDir, BUN_INSTALL: bunInstall, BUN_INSTALL_GLOBAL_DIR: undefined },
@@ -63,12 +70,46 @@ describe("resolveServingBunFrontend", () => {
         const { releaseRoot } = await setupGitRelease({
           stateDir,
           bunGlobalRoot,
+          // Use the platform's npm global layout (<prefix>/node_modules on Windows)
+          npmGlobalRoot: resolveNpmGlobalPrefixLayoutFromPrefix(npmPrefix).globalRoot,
           releaseId: "2026.12.11",
           version: "2026.12.11",
         });
 
-        const result = await resolveServingBunFrontend(releaseRoot);
-        expect(result).toBe(path.join(bunGlobalRoot, "openclaw"));
+        // npm reports a global prefix, but its global root has no forwarding marker
+        const runCommand = async () => ({ code: 0, stdout: `${npmPrefix}\n`, stderr: "" });
+        const result = await resolveServingPackageFrontend(releaseRoot, 1000, runCommand);
+        expect(result?.manager).toBe("bun");
+        expect(result?.frontend).toBe(path.join(bunGlobalRoot, "openclaw"));
+      },
+    );
+  });
+
+  it("returns the npm frontend when the npm marker matches the serving launcher", async () => {
+    const stateDir = path.join(base, "state");
+    const bunInstall = path.join(base, "bun");
+    const bunGlobalRoot = path.join(bunInstall, "install", "global", "node_modules");
+    const npmPrefix = path.join(base, "npm-prefix");
+    const npmGlobalRoot = resolveNpmGlobalPrefixLayoutFromPrefix(npmPrefix).globalRoot;
+
+    await withEnvAsync(
+      { OPENCLAW_STATE_DIR: stateDir, BUN_INSTALL: bunInstall, BUN_INSTALL_GLOBAL_DIR: undefined },
+      async () => {
+        const { releaseRoot, launcherPath } = await setupGitRelease({
+          stateDir,
+          bunGlobalRoot,
+          releaseId: "2026.12.11",
+          version: "2026.12.11",
+        });
+        // npm global package forwards to the same launcher
+        const npmPackageRoot = path.join(npmGlobalRoot, "openclaw");
+        await fs.mkdir(npmPackageRoot, { recursive: true });
+        await fs.writeFile(path.join(npmPackageRoot, ".openclaw-launcher"), `${launcherPath}\n`);
+
+        const runCommand = async () => ({ code: 0, stdout: `${npmPrefix}\n`, stderr: "" });
+        const result = await resolveServingPackageFrontend(releaseRoot, 1000, runCommand);
+        expect(result?.manager).toBe("npm");
+        expect(result?.frontend).toBe(npmPackageRoot);
       },
     );
   });
@@ -81,7 +122,7 @@ describe("resolveServingBunFrontend", () => {
     await withEnvAsync(
       { OPENCLAW_STATE_DIR: stateDir, BUN_INSTALL: bunInstall, BUN_INSTALL_GLOBAL_DIR: undefined },
       async () => {
-        const { releaseRoot } = await setupGitRelease({
+        await setupGitRelease({
           stateDir,
           bunGlobalRoot,
           releaseId: "2026.12.11",
@@ -91,9 +132,9 @@ describe("resolveServingBunFrontend", () => {
         // Pass a different root that doesn't match the slot
         const otherRoot = path.join(base, "other-release");
         await fs.mkdir(otherRoot, { recursive: true });
-        const result = await resolveServingBunFrontend(otherRoot);
+        const runCommand = async () => ({ code: 1, stdout: "", stderr: "" });
+        const result = await resolveServingPackageFrontend(otherRoot, 1000, runCommand);
         expect(result).toBeUndefined();
-        expect(releaseRoot).toBeDefined(); // suppress unused warning
       },
     );
   });
@@ -114,7 +155,8 @@ describe("resolveServingBunFrontend", () => {
           forwardLauncher: false,
         });
 
-        const result = await resolveServingBunFrontend(releaseRoot);
+        const runCommand = async () => ({ code: 1, stdout: "", stderr: "" });
+        const result = await resolveServingPackageFrontend(releaseRoot, 1000, runCommand);
         expect(result).toBeUndefined();
       },
     );
@@ -143,7 +185,8 @@ describe("resolveServingBunFrontend", () => {
           "#!/usr/bin/env node\n",
         );
 
-        const result = await resolveServingBunFrontend(releaseRoot);
+        const runCommand = async () => ({ code: 1, stdout: "", stderr: "" });
+        const result = await resolveServingPackageFrontend(releaseRoot, 1000, runCommand);
         expect(result).toBeUndefined();
       },
     );

@@ -25,10 +25,7 @@ import {
   resolveNpmLifecyclePolicyGate,
   type ResolvedGlobalInstallTarget,
 } from "../../infra/update-global.js";
-import {
-  resolveServingBunFrontend,
-  resolveServingNpmFrontend,
-} from "../../infra/update-npm-frontend.js";
+import { resolveServingPackageFrontend } from "../../infra/update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import { isFailedUpdateStep, updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import { describeUnsupportedGit } from "../../infra/update-runner-git-commands.js";
@@ -386,10 +383,8 @@ export async function resolveUpdateCommandTarget(
         if (previewPackage) {
           previewFrontend =
             installedUpdate?.root ??
-            (await resolveServingNpmFrontend(root, updateStepTimeoutMs, runCommandWithTimeout));
-          if (!previewFrontend) {
-            previewFrontend = await resolveServingBunFrontend(root).catch(() => undefined);
-          }
+            (await resolveServingPackageFrontend(root, updateStepTimeoutMs, runCommandWithTimeout))
+              ?.frontend;
         }
         const ownerRoot = previewFrontend ?? root;
         const manager = switchToPackage
