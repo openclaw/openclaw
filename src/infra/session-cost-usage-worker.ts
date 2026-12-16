@@ -40,7 +40,6 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
-  hasSqliteUsageReportingSchema,
   readBehindSessionUsageSourcesPageInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
@@ -404,24 +403,13 @@ export async function executeUsageCostWorker(
     sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates, sqliteBackgroundRefresh] = await readCacheOrEmpty(
-    (db) => {
-      const fastPath =
-        operation.background === true &&
-        !operation.sessionFiles &&
-        hasSqliteUsageReportingSchema(db);
-      const updates = readSessionUsageSourceUpdatesInDatabase(
-        db,
-        gapIds,
-        fastPath ? operation.pricingFingerprint : undefined,
-      );
-      return [
+  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty(
+    (db) =>
+      [
         listUsageCostQuarterGapsInDatabase(db, gapIds),
-        updates,
-        fastPath && updates !== undefined,
-      ] as const;
-    },
-    () => [new Set<string>(), undefined, false] as const,
+        readSessionUsageSourceUpdatesInDatabase(db, gapIds),
+      ] as const,
+    () => [new Set<string>(), undefined] as const,
   );
   const behindRebuild = new Set<string>();
   if (!operation.sessionFiles) {
@@ -454,53 +442,32 @@ export async function executeUsageCostWorker(
   const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
   const currentSqlite = new Set<string>();
   if (sourcesByPath.size > 0) {
-    if (sqliteBackgroundRefresh && sourceUpdates) {
-      for (const [key, source] of sourcesByPath) {
-        const stored = sourceUpdates.get(key);
-        if (!stored) {
+    for await (const rows of metadataPages({
+      include: ({ key, updatedAt }) => {
+        const source = sourcesByPath.get(key);
+        if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
           quarterGaps.add(key);
-          continue;
         }
+        return (
+          source?.kind === "sqlite" &&
+          !quarterGaps.has(key) &&
+          !rebuildByPath.has(key) &&
+          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
+        );
+      },
+    })) {
+      for (const row of rows) {
+        const source = sourcesByPath.get(row.key)!;
+        const envelope = decodeEnvelope(row);
+        const checkpoint = envelope?.checkpoint;
         if (
           source.kind === "sqlite" &&
-          !quarterGaps.has(key) &&
-          !behindRebuild.has(key) &&
-          !rebuildByPath.has(key) &&
-          stored.checkpointMtimeMs === source.mtimeMs &&
-          (stored.checkpointGeneration ?? null) === (source.generation ?? null) &&
-          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
+          checkpoint?.kind === "sqlite" &&
+          matchesUsageCostSqliteMutation(checkpoint, source) &&
+          envelope?.projection &&
+          row.bodyBytes === envelope.body.storedBytes
         ) {
-          currentSqlite.add(key);
-        }
-      }
-    } else {
-      for await (const rows of metadataPages({
-        include: ({ key, updatedAt }) => {
-          const source = sourcesByPath.get(key);
-          if (source && sourceUpdates && sourceUpdates.get(key)?.updatedAt !== updatedAt) {
-            quarterGaps.add(key);
-          }
-          return (
-            source?.kind === "sqlite" &&
-            !quarterGaps.has(key) &&
-            !rebuildByPath.has(key) &&
-            (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
-          );
-        },
-      })) {
-        for (const row of rows) {
-          const source = sourcesByPath.get(row.key)!;
-          const envelope = decodeEnvelope(row);
-          const checkpoint = envelope?.checkpoint;
-          if (
-            source.kind === "sqlite" &&
-            checkpoint?.kind === "sqlite" &&
-            matchesUsageCostSqliteMutation(checkpoint, source) &&
-            envelope?.projection &&
-            row.bodyBytes === envelope.body.storedBytes
-          ) {
-            currentSqlite.add(row.key);
-          }
+          currentSqlite.add(row.key);
         }
       }
     }
@@ -696,7 +663,7 @@ export async function executeUsageCostWorker(
       operation.sessionFiles &&
       row &&
       sourceUpdates &&
-      sourceUpdates.get(filePath)?.updatedAt !== row.updatedAt
+      sourceUpdates.get(filePath) !== row.updatedAt
     ) {
       quarterGaps.add(filePath);
     }

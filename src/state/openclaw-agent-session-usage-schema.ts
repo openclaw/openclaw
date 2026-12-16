@@ -44,13 +44,14 @@ export function hasSessionUsageIndex(db: EngineConnection, name: string): boolea
   return readSqliteSchemaObjects(db).some((row) => row.type === "index" && row.name === name);
 }
 
-export function sessionNodeUsageRestrictedQuery() {
+export function sessionNodeUsageRestrictedQuery(sessionKeys: readonly string[]) {
   return /* kysely-allow-raw: the partial index predicate and projection are schema constants. */ sql<{
     session_key: string;
     kind: number;
   }>`SELECT session_key, (${SESSION_NODE_USAGE_RESTRICTED_KIND}) AS kind
-    FROM session_nodes
-    WHERE (${SESSION_NODE_USAGE_RESTRICTED_KIND}) IS NOT NULL`;
+    FROM session_nodes INDEXED BY idx_agent_session_nodes_usage_restricted
+    WHERE session_key IN ${sqliteStringSet(sessionKeys)}
+      AND (${SESSION_NODE_USAGE_RESTRICTED_KIND}) IS NOT NULL`;
 }
 
 export const SESSION_NODE_USAGE_FACT_FIELDS = [

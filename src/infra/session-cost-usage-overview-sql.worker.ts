@@ -259,11 +259,21 @@ function readVisibleOverviewKeys(
 ): Set<string> {
   const creatorIds = new Set(viewer.creatorIds);
   const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
-  const candidates: Array<{ session_key: string; shared: number; member: number }> = [];
+  const visible = new Set<string>();
+  const includeIfVisible = (sessionKey: string, shared: number, member: number) => {
+    if (viewer.sessionCap !== "none" && member === 1 && shared === 1) {
+      visible.add(sessionKey);
+      return;
+    }
+    const creator = sessionCreatorProfileId(stored.get(sessionKey).createdActor);
+    if (creator !== undefined && creatorIds.has(creator)) {
+      visible.add(sessionKey);
+    }
+  };
   if (hasSessionUsageIndex(db, SESSION_NODE_USAGE_RESTRICTED_INDEX)) {
     const draftKeys = new Set<string>();
     const incognitoKeys = new Set<string>();
-    for (const row of iterateStatement(db, sessionNodeUsageRestrictedQuery())) {
+    for (const row of iterateStatement(db, sessionNodeUsageRestrictedQuery(keys))) {
       if (row.kind === 2) {
         incognitoKeys.add(row.session_key);
       } else if (row.kind === 1) {
@@ -273,13 +283,13 @@ function readVisibleOverviewKeys(
     let memberKeys: Set<string> | undefined;
     if (viewer.sessionCap === "invited") {
       memberKeys = new Set<string>();
-      if (viewer.creatorIds.length > 0) {
-        const kysely = getNodeSqliteKysely<Pick<DB, "session_members">>(db);
-        const query = kysely
-          .selectFrom("session_members")
-          .select("session_key")
-          .where("identity_id", "in", viewer.creatorIds);
-        for (const row of iterateSqliteQuerySync(db, query)) {
+      if (viewer.creatorIds.length > 0 && keys.length > 0) {
+        const query = /* kysely-allow-raw: scoped membership lookup using the identity index. */ sql<{
+          session_key: string;
+        }>`SELECT session_key FROM session_members
+          WHERE identity_id IN ${sqliteStringSet(viewer.creatorIds)}
+            AND session_key IN ${sqliteStringSet(keys)}`;
+        for (const row of iterateStatement(db, query)) {
           memberKeys.add(row.session_key);
         }
       }
@@ -288,40 +298,29 @@ function readVisibleOverviewKeys(
       if (incognitoKeys.has(key)) {
         continue;
       }
-      candidates.push({
-        session_key: key,
-        shared: draftKeys.has(key) ? 0 : 1,
-        member: memberKeys === undefined || memberKeys.has(key) ? 1 : 0,
-      });
+      includeIfVisible(
+        key,
+        draftKeys.has(key) ? 0 : 1,
+        memberKeys === undefined || memberKeys.has(key) ? 1 : 0,
+      );
     }
-  } else {
-    const entry = expressionBuilder<{ n: DB["session_nodes"] }, "n">().ref("n.entry_json");
-    for (const row of iterateStatement(
-      db,
-      /* kysely-allow-raw: visibility facts of the range's session rows, by primary key. */
-      sql<{ session_key: string; shared: number; member: number }>`SELECT n.session_key,
-        ${jsonExtractText(db, entry, "visibility")} IS NOT 'draft' AS shared, ${
-          viewer.sessionCap === "invited"
-            ? sql`EXISTS (SELECT 1 FROM session_members m WHERE m.session_key = n.session_key
-              AND m.identity_id IN ${sqliteStringSet(viewer.creatorIds)})`
-            : sql`1`
-        } AS member
-        FROM session_nodes n WHERE n.session_key IN ${sqliteStringSet(keys)}
-          AND ${jsonType(db, entry, ["incognito"])} IS NOT 'true'`,
-    )) {
-      candidates.push(row);
-    }
+    return visible;
   }
-  const visible = new Set<string>();
-  for (const row of candidates) {
-    if (viewer.sessionCap !== "none" && row.member === 1 && row.shared === 1) {
-      visible.add(row.session_key);
-      continue;
-    }
-    const creator = sessionCreatorProfileId(stored.get(row.session_key).createdActor);
-    if (creator !== undefined && creatorIds.has(creator)) {
-      visible.add(row.session_key);
-    }
+  const entry = expressionBuilder<{ n: DB["session_nodes"] }, "n">().ref("n.entry_json");
+  for (const row of iterateStatement(
+    db,
+    /* kysely-allow-raw: visibility facts of the range's session rows, by primary key. */
+    sql<{ session_key: string; shared: number; member: number }>`SELECT n.session_key,
+      ${jsonExtractText(db, entry, "visibility")} IS NOT 'draft' AS shared, ${
+        viewer.sessionCap === "invited"
+          ? sql`EXISTS (SELECT 1 FROM session_members m WHERE m.session_key = n.session_key
+            AND m.identity_id IN ${sqliteStringSet(viewer.creatorIds)})`
+          : sql`1`
+      } AS member
+      FROM session_nodes n WHERE n.session_key IN ${sqliteStringSet(keys)}
+        AND ${jsonType(db, entry, ["incognito"])} IS NOT 'true'`,
+  )) {
+    includeIfVisible(row.session_key, row.shared, row.member);
   }
   return visible;
 }
