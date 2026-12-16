@@ -67,6 +67,7 @@ import {
 } from "./gateway-cli-backend.live-helpers.js";
 import { requireSuccessfulNativeCommandCompactionEvidence } from "./gateway-codex-harness.command-evidence.live-helpers.js";
 import {
+  buildCodexHarnessAgents,
   buildCodexHarnessAppServerArgs,
   buildCodexHarnessLargeOutputCommand,
   CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES,
@@ -75,6 +76,7 @@ import {
   isExpectedYieldedAgentTimeout,
   isRetryableCodexHarnessLiveError,
   isStrictExpectedCodexModelsCommandText,
+  resolveCodexHarnessNativeSession,
   shouldUseCodexHarnessSubagentOnlyFastPath,
 } from "./gateway-codex-harness.live-helpers.js";
 import {
@@ -206,7 +208,10 @@ const CODEX_HARNESS_THINKING = resolveCodexHarnessThinkingLevel(
 const describeLive = LIVE && CODEX_HARNESS_LIVE ? describe : describe.skip;
 const describeDisabled = LIVE && !CODEX_HARNESS_LIVE ? describe : describe.skip;
 const CODEX_HARNESS_TIMEOUT_MS = CODEX_HARNESS_RESTART_STRESS ? 3_600_000 : 900_000;
-const DEFAULT_CODEX_MODEL = "openai/gpt-5.6-luna";
+const CODEX_HARNESS_MODEL = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? "openai/gpt-5.6-luna";
+const nativeSession = CODEX_HARNESS_SUBAGENT_PROBE
+  ? resolveCodexHarnessNativeSession(CODEX_HARNESS_MODEL, CODEX_HARNESS_THINKING)
+  : undefined;
 const GATEWAY_CONNECT_TIMEOUT_MS = 60_000;
 // Request-local tool observation requires a negotiated capability, even for admin clients.
 const CODEX_HARNESS_CLIENT_CAPS = [
@@ -443,6 +448,7 @@ async function writeLiveGatewayConfig(params: {
   codeModeOnly?: boolean;
   compactionMode: CodexCompactionStressMode;
   nativeSupervision?: { command: string };
+  nativeModel?: string;
   sessionCatalogHomes?: string[];
   queueMode?: "steer";
   configPath: string;
@@ -488,37 +494,15 @@ async function writeLiveGatewayConfig(params: {
         },
       },
     },
-    // The Codex plugin owns the `codex/*` catalog/auth marker. Keeping runtime
-    // policy on the model entry proves the app-server harness path.
-    agents: {
-      defaults: {
-        workspace: params.workspace,
-        skipBootstrap: true,
-        timeoutSeconds: CODEX_HARNESS_AGENT_TIMEOUT_SECONDS,
-        maxConcurrent: Math.max(4, CODEX_HARNESS_SUBAGENT_COUNT + 1),
-        subagents: {
-          maxConcurrent: CODEX_HARNESS_SUBAGENT_COUNT,
-          maxChildrenPerAgent: CODEX_HARNESS_SUBAGENT_COUNT,
-        },
-        thinkingDefault: CODEX_HARNESS_THINKING,
-        model: { primary: params.modelKey },
-        models: {
-          [params.modelKey]: {
-            agentRuntime: { id: "codex" },
-            ...(params.compactionMode.kind === "full" ? { params: { fastMode: true } } : {}),
-          },
-        },
-        sandbox: { mode: "off" },
-      },
-      entries: {
-        dev: {
-          workspace: params.workspace,
-          thinkingDefault: CODEX_HARNESS_THINKING,
-          model: { primary: params.modelKey },
-          models: { [params.modelKey]: { agentRuntime: { id: "codex" } } },
-        },
-      },
-    },
+    agents: buildCodexHarnessAgents({
+      workspace: params.workspace,
+      modelKey: params.modelKey,
+      nativeModel: params.nativeModel,
+      fullContext: params.compactionMode.kind === "full",
+      thinkingLevel: CODEX_HARNESS_THINKING,
+      timeoutSeconds: CODEX_HARNESS_AGENT_TIMEOUT_SECONDS,
+      subagentCount: CODEX_HARNESS_SUBAGENT_COUNT,
+    }),
     ...(CODEX_HARNESS_AUTH_MODE === "api-key" && parsedModel.provider === "openai"
       ? {
           secrets: { providers: { default: { source: "env" } } },
@@ -632,7 +616,7 @@ function recordCodexAttemptIdentity(params: {
     `expected an actual Codex app-server turn for ${params.sessionKey}; events=${JSON.stringify(events)}`,
   ).toBeDefined();
   const expectedModel = parseModelKey(
-    process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
+    params.sessionKey === nativeSession?.key ? nativeSession.model : CODEX_HARNESS_MODEL,
   ).modelId;
   expect(turnStarting?.data).toMatchObject({ model: expectedModel });
   const actualEffort = turnStarting?.data?.effort;
@@ -1893,7 +1877,7 @@ describeLive("gateway live (Codex harness)", () => {
   it.skipIf(CODEX_HARNESS_AUTH_MODE !== "api-key")(
     "steers an active turn from another paired device with equivalent permissions",
     async () => {
-      const modelKey = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL;
+      const modelKey = CODEX_HARNESS_MODEL;
       logCodexLiveStep("cross-device-steering-start", { modelKey });
       const token = `test-${randomUUID()}`;
       const instance = await createCodexHarnessLiveInstance(token, "api-key");
@@ -2084,7 +2068,7 @@ describeLive("gateway live (Codex harness)", () => {
   it.skipIf(CODEX_HARNESS_AUTH_MODE !== "api-key")(
     "forks a supervised canonical message and continues its cold descendant on the native model",
     async () => {
-      const modelKey = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL;
+      const modelKey = CODEX_HARNESS_MODEL;
       const { modelId } = parseModelKey(modelKey);
       const codexPackagePath = bundledPluginFileAt(
         path.resolve(import.meta.dirname, "../.."),
@@ -2297,7 +2281,7 @@ describeLive("gateway live (Codex harness)", () => {
   it(
     "runs gateway agent turns through the plugin-owned Codex app-server harness",
     async (context) => {
-      const modelKey = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL;
+      const modelKey = CODEX_HARNESS_MODEL;
       const token = `test-${randomUUID()}`;
       const instance = await createCodexHarnessLiveInstance(token, CODEX_HARNESS_AUTH_MODE);
       const { configPath, port } = instance;
@@ -2385,6 +2369,7 @@ describeLive("gateway live (Codex harness)", () => {
         await createLiveWorkspace(workspace);
         const probeConfig = await writeLiveGatewayConfig({
           configPath,
+          nativeModel: nativeSession?.model,
           modelKey,
           port,
           token,
@@ -2471,7 +2456,18 @@ describeLive("gateway live (Codex harness)", () => {
             if (CODEX_HARNESS_SUBAGENT_PROBE) {
               logCodexLiveStep("subagent-probe:start", { sessionKey });
               await verifyCodexSubagentProbe({ client: activeClient, sessionKey });
-              logCodexLiveStep("native-subagent-bridge-probe:start", { sessionKey });
+              const nativeSessionKey = nativeSession?.key ?? sessionKey;
+              if (nativeSession) {
+                await activeClient.request("sessions.patch", nativeSession);
+                await assertCodexHarnessSessionSelection({
+                  client: activeClient,
+                  modelKey: nativeSession.model,
+                  sessionKey: nativeSessionKey,
+                });
+              }
+              logCodexLiveStep("native-subagent-bridge-probe:start", {
+                sessionKey: nativeSessionKey,
+              });
               // The ordinary harness is agent-scoped. Do not route its child reads
               // through the user-home codex_threads tool or the native session catalog.
               const codexPackagePath = bundledPluginFileAt(
@@ -2501,7 +2497,7 @@ describeLive("gateway live (Codex harness)", () => {
                       annotate: context.annotate,
                       client: activeClient,
                       events: gatewayEvents,
-                      sessionKey,
+                      sessionKey: nativeSessionKey,
                     },
                     {
                       requestTimeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,

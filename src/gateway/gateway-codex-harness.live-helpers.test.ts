@@ -4,6 +4,7 @@ import {
   requireSuccessfulPersistedNativeCommandExecution,
 } from "./gateway-codex-harness.command-evidence.live-helpers.js";
 import {
+  buildCodexHarnessAgents,
   CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES,
   isExpectedCodexModelsCommandText,
   isExpectedCodexStatusCommandText,
@@ -11,8 +12,40 @@ import {
   isRetryableCodexHarnessLiveError,
   isStrictExpectedCodexModelsCommandText,
   requireSuccessfulNativeCommandExecution,
+  resolveCodexHarnessNativeSession,
   shouldUseCodexHarnessSubagentOnlyFastPath,
 } from "./gateway-codex-harness.live-helpers.js";
+
+it.each(["low", "max"] as const)(
+  "keeps Luna fanout separate from native V2 at %s",
+  (thinkingLevel) => {
+    const native = resolveCodexHarnessNativeSession("openai/gpt-5.6-luna", thinkingLevel);
+    expect(native).toEqual({
+      key: "agent:dev:live-codex-harness-native-v2",
+      model: "openai/gpt-5.6-sol",
+      agentRuntime: "codex",
+      thinkingLevel,
+    });
+    const agents = buildCodexHarnessAgents({
+      workspace: "fixture",
+      modelKey: "openai/gpt-5.6-luna",
+      nativeModel: native?.model,
+      fullContext: false,
+      thinkingLevel,
+      timeoutSeconds: 60,
+      subagentCount: 1,
+    });
+    for (const agent of [agents.defaults, agents.entries.dev]) {
+      expect(agent.model.primary).toBe("openai/gpt-5.6-luna");
+      expect(agent.thinkingDefault).toBe(thinkingLevel);
+      expect(agent.models).toEqual({
+        "openai/gpt-5.6-luna": { agentRuntime: { id: "codex" } },
+        "openai/gpt-5.6-sol": { agentRuntime: { id: "codex" } },
+      });
+    }
+    expect(resolveCodexHarnessNativeSession("openai/gpt-5.6-terra", thinkingLevel)).toBeUndefined();
+  },
+);
 
 const commandMarker = "OPENCLAW-COMMAND";
 const expectedCommand = `node -e 'console.log("${commandMarker}")'`;
