@@ -250,9 +250,8 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   if (entry.titleLinkChars !== undefined) {
     item.titleLinkChars =
       typeof entry.titleLinkChars === "number" &&
-      Number.isInteger(entry.titleLinkChars) &&
-      entry.titleLinkChars >= 0 &&
-      entry.titleLinkChars <= 1000
+      Number.isSafeInteger(entry.titleLinkChars) &&
+      entry.titleLinkChars >= 0
         ? entry.titleLinkChars
         : 0;
   }

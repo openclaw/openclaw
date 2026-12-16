@@ -471,7 +471,7 @@ export function normalizeChatSendRequest(params: {
             p.message.trim(),
             normalizedAttachments,
             p.titleLinkChars,
-          )?.normalize("NFC"),
+          ),
         }
       : {}),
     ...(mentions.value ? { mentions: mentions.value } : {}),

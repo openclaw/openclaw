@@ -79,8 +79,7 @@ const SESSION_PLACEMENT_ERROR_MAX_LENGTH = 4096;
 
 function validTitleLinkChars(value: unknown) {
   return (
-    value === undefined ||
-    (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1000)
+    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
   );
 }
 const PLACEMENT_CREATE_STRING_FIELDS = [

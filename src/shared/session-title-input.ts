@@ -25,13 +25,10 @@ export function titleLookupText(
   if (!titleLinkChars) {
     return undefined;
   }
-  if (titleLinkChars === SESSION_TITLE_SOURCE_MAX_CHARS) {
-    return truncateSessionTitleInput(text);
-  }
   if (titleLinkChars < text.length && !text.startsWith("\n\n", titleLinkChars)) {
     return undefined;
   }
-  return truncateUtf16Safe(text, titleLinkChars);
+  return truncateSessionTitleInput(truncateUtf16Safe(text, titleLinkChars).normalize("NFC"));
 }
 
 const githubSubject =
@@ -70,6 +67,6 @@ export function submittedTitleLinkChars(typed: string, combined: string) {
   }
   const prefix = typed.trim();
   return prefix && (combined === prefix || combined.startsWith(`${prefix}\n\n`))
-    ? Math.min(prefix.length, SESSION_TITLE_SOURCE_MAX_CHARS)
+    ? prefix.length
     : 0;
 }

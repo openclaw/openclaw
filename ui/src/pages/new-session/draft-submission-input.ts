@@ -4,7 +4,6 @@ import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { buildChatApiAttachments } from "../chat/attachment-api.ts";
@@ -119,9 +118,7 @@ export function prepareDraftSubmission(
     ? startup.params.titleLinkChars
     : pendingPlacement
       ? pending.titleLinkChars
-      : isGatewayMethodAdvertised(context.gateway.snapshot, "sessions.title.regenerate")
-        ? submittedTitleLinkChars(draft.message, message)
-        : undefined;
+      : submittedTitleLinkChars(draft.message, message);
   return {
     titleLinkChars,
     turn: {

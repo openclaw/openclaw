@@ -86,7 +86,7 @@ export const SessionsCreateParamsSchema = closedObject({
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   task: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),
-  titleLinkChars: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
+  titleLinkChars: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
   widgetPrompt: Type.Optional(Type.Literal(true)),
   mentions: Type.Optional(HumanMentionsSchema),
   attachments: Type.Optional(ChatAttachmentsSchema),
