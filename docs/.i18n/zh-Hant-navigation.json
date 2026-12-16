@@ -1854,7 +1854,6 @@
                 "zh-TW/reference/database-schemas/layout",
                 "zh-TW/reference/database-schemas/versioning",
                 "zh-TW/reference/database-schemas/personal-data",
-                "zh-TW/reference/database-schemas/storage-changes",
                 "zh-TW/reference/database-schemas/agent-schema-history",
                 "zh-TW/reference/database-schemas/state-schema-history",
                 "zh-TW/reference/database-schemas/integrity-and-recovery"

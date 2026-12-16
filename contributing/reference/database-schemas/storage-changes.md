@@ -7,7 +7,7 @@ read_when:
 title: "Storage changes and release preflight"
 ---
 
-Runtime changes use the [existing worker owner](/reference/database-schemas/worker-access),
+Runtime changes use the [existing worker owner](worker-access.md),
 with Kysely for ordinary queries. Raw SQL is reserved for schema, migrations,
 bootstrap, or a justified primitive owned by the engine. Prepare asynchronous
 inputs before entering a write transaction; its callback must stay synchronous.
@@ -19,12 +19,12 @@ payloads with full-value loading and TypeScript assembly.
 
 Cache changes require complete writer receipt coverage, scoped to the affected
 data. Load once and consume committed postimages or invalidations rather than
-adding freshness queries. [Authority publication](/reference/database-schemas/worker-access#final-authority-without-sql)
+adding freshness queries. [Authority publication](worker-access.md#final-authority-without-sql)
 is a separate owner contract: a data receipt alone never grants permission.
 
 ## Agent JSON predicate columns
 
-[Agent schema 26](/reference/database-schemas/agent-schema-history#json-predicate-columns)
+[Agent schema 26](https://docs.openclaw.ai/reference/database-schemas/agent-schema-history#json-predicate-columns)
 implements the agent-store portion of the
 [accepted column-promotion design](https://github.com/openclaw/openclaw/issues/169254).
 The JSON remains canonical. Each writer derives its query columns in TypeScript
@@ -95,7 +95,7 @@ hold offline maintenance custody while it is stopped.
 
 Older binaries refuse the new schema. Recovery restores the verified pre-upgrade
 backup with its matching binary; a package-only rollback cannot reverse the
-migration. See the [schema 25 history](/reference/database-schemas/agent-schema-history#canonical-writer-validation)
+migration. See the [schema 25 history](https://docs.openclaw.ai/reference/database-schemas/agent-schema-history#canonical-writer-validation)
 for migration, admission, and rollback details.
 
 ## Preparing for another database backend
@@ -106,10 +106,10 @@ stored bytes, retention, backup, or rollback policy. Existing published updaters
 need no receipt migration. A confirmed write remains committed if a notification
 or result delivery fails; recovery reconciles through its original owner instead
 of repeating the write. See
-[committed facts and completeness](/reference/database-schemas/worker-access#committed-facts-and-completeness).
+[committed facts and completeness](worker-access.md#committed-facts-and-completeness).
 
 SQLite remains the default. PostgreSQL supports remote persistence for one
-Gateway on the [qualified runtime](/gateway/postgresql#support-matrix);
+Gateway on the [qualified runtime](https://docs.openclaw.ai/gateway/postgresql#support-matrix);
 multiple active Gateways would require a separate ownership and coordination
 design. A shared database alone does not make process-local writer queues,
 session lifecycles, or host-owned leases safe across Gateway instances.
@@ -323,7 +323,7 @@ COMMIT;
 Use a disposable schema for this generation check; it does not configure runtime
 engine selection or migrate an existing store.
 
-Both engines use the same [shared-state schema version](/reference/database-schemas/state-schema-history). Every
+Both engines use the same [shared-state schema version](https://docs.openclaw.ai/reference/database-schemas/state-schema-history). Every
 future version change must supply both engines' forward migration and catalog
 equivalence proof together. JSON stays canonical: a query/index projection is
 derived once in TypeScript and committed in the same statement as its JSON.
@@ -398,7 +398,7 @@ Prose, fragments without a statement prefix, and substitutions are ignored, acce
 PostgreSQL schema: state, agent, Workboard, Logbook and Team Reports. Doctor
 reports configured and observed engines and warns about mismatches and missing
 capabilities. Local safety stores remain SQLite by design.
-See [Database engines](/reference/database-engines) for SecretRef
+See [Database engines](https://docs.openclaw.ai/reference/database-engines) for SecretRef
 configuration, isolation and durability, matched anchor/schema backups,
 limitations, and engine-boundary observation. Missing secrets, connection failures,
 and admission errors never fall back to SQLite. Existing SQLite workboard data
@@ -1857,7 +1857,7 @@ untouched and unused by the runtime; no replacement ledger receives their data.
 Cron owns only the `runtime = 'cron'` rows in `task_runs` and preserves its
 history and quiet-result bounds. Native Codex pending assignments use metadata
 in the existing parent binding. The plugin-owned
-[Doctor migration](/gateway/doctor/config-migrations#native-codex-recovery-after-tasks-removal)
+[Doctor migration](https://docs.openclaw.ai/gateway/doctor/config-migrations#native-codex-recovery-after-tasks-removal)
 reads a shared SQLite snapshot and imports eligible owner-stamped native recovery
 facts and terminal results into that metadata. Its per-source Task ID marker
 commits with the assignment and survives acknowledgement, native rotation, clear,
@@ -2016,7 +2016,7 @@ retain their own batch lifecycle. Schemas, stored data, and update behavior are 
 Native readers preserve
 their existing main-key admission and raw-row parser behavior; each new reader
 checks pending keys without rescanning unrelated certified entries. Synchronous commit guards still read committed
-rows. See [incremental session validation](/reference/database-schemas/agent-schema-history#incremental-canonical-session-validation)
+rows. See [incremental session validation](https://docs.openclaw.ai/reference/database-schemas/agent-schema-history#incremental-canonical-session-validation)
 for migration and rollback behavior. The companion retires with its writer's
 native close, disposal, or replacement, including eviction and update cleanup.
 Cold session search retains one read-only connection while synchronously listing
@@ -2479,7 +2479,7 @@ and is not counted as reclaimed. After releasing its lifecycle holds, cleanup
 remeasures physical usage before considering another candidate, so space freed by
 a peer does not cause unnecessary eviction. Every admitted worker still performs
 current-owner and schema checks; integrity reuse follows the Gateway-lifetime
-policy described in [Integrity checks](/reference/database-schemas/integrity-and-recovery#integrity-checks).
+policy described in [Integrity checks](https://docs.openclaw.ai/reference/database-schemas/integrity-and-recovery#integrity-checks).
 
 Archive publication and cascading deletion remain atomic. Before COMMIT, the
 worker publishes its authorization request in shared memory and waits for the
@@ -2706,7 +2706,7 @@ Skill Workshop change-feed reads and writes and skill usage reads and writes
 execute in the existing shared-state worker. The retired proposal tables have no
 runtime worker operations; Doctor reads them once in its one-shot export before
 dropping them. See the
-[proposal retirement](/reference/database-schemas/state-schema-history#skill-workshop-proposal-retirement-state-schema-20-same-version).
+[proposal retirement](https://docs.openclaw.ai/reference/database-schemas/state-schema-history#skill-workshop-proposal-retirement-state-schema-20-same-version).
 
 Cron receipt execution identity binding runs in the shared-state worker. Its
 transaction rereads the exact live receipt owner and rechecks the caller's current
@@ -2884,7 +2884,7 @@ reconstructs its connection-owned schedules from the existing database owners.
 Keep SQLite FTS5/BM25, vector tables, JSON table-valued queries, attached shadow
 databases, WAL maintenance, integrity checks, and backup implementations behind
 the memory or database lifecycle owner. PostgreSQL supplies its own search and
-matched-backup behavior; see [database engines](/reference/database-engines).
+matched-backup behavior; see [database engines](https://docs.openclaw.ai/reference/database-engines).
 Schema, retention, migration, and multi-host changes still use the review
 checkpoint below.
 
@@ -2938,7 +2938,7 @@ expression with `COALESCE(event_utf8_bytes, octet_length(event_json))`. This kee
 retention indexed and leaves logical history limits unchanged. There is no eager
 conversion or new worker request. Native PostgreSQL uses raw JSON text and TOAST;
 engine ports decode compressed SQLite rows before copying them. See
-[trajectory payload storage](/reference/database-schemas/agent-schema-history#trajectory-payload-storage)
+[trajectory payload storage](https://docs.openclaw.ai/reference/database-schemas/agent-schema-history#trajectory-payload-storage)
 for migration and rollback details.
 
 ## Trajectory retention covering index
@@ -3466,7 +3466,7 @@ JSON output is identified by `schema: "openclaw.state-schema-preflight.v1"`.
 
 Use a SQLite online backup or another WAL-aware snapshot produced while the source is safely coordinated. The resulting preflight input must be one consolidated file with no sibling `-wal`, `-shm`, or `-journal`; sidecars make the result `indeterminate`. Do not copy only the main `.sqlite` file from an active WAL database. Preflight the exact runtime that will be activated; a package version or numeric schema version alone does not prove same-version shape compatibility.
 
-Diagnostic paths that prepare their own private read-only snapshots use the size-derived child-process budget described under [Integrity checks](/reference/database-schemas#integrity-checks).
+Diagnostic paths that prepare their own private read-only snapshots use the size-derived child-process budget described under [Integrity checks](https://docs.openclaw.ai/reference/database-schemas#integrity-checks).
 
 ### Preflight an explicit agent copy
 
