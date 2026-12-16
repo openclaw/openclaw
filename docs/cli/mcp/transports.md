@@ -252,6 +252,13 @@ On each `streamable-http` connection, OpenClaw first sends `server/discover`. A 
 
 Ordinary session tools return completed actions and server refusals on `2026-07-28`. A server can defer work using only its request state. An embedded request for client input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
 
+For an `initialize` handshake, HTTP 429 responses are
+retried up to twice within the existing connection timeout. OpenClaw waits for
+`Retry-After` (seconds or an HTTP date), or one then two seconds if the header is
+missing or invalid. Tool calls are not replayed. If a rejected initialization
+already allocated a session, OpenClaw disposes that session through its normal
+failure handling.
+
 | Field                       | Description                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------- |
 | `url`                       | HTTP or HTTPS URL of the remote server (required)                                      |
