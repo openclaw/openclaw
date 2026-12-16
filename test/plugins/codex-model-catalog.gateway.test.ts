@@ -24,6 +24,7 @@ import { WITHOUT_OPENAI_ENV_AUTH } from "../../src/gateway/test-helpers.env.js";
 import * as pluginModuleLoader from "../../src/plugins/plugin-module-loader-cache.js";
 import { withEnvAsync } from "../../src/test-utils/env.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
+import { withinTest } from "../helpers/promise.js";
 
 afterEach(() => vi.restoreAllMocks());
 it("models.list selects a native user-home API-key catalog through the prepared Gateway owner", async (ctx) => {
@@ -93,8 +94,9 @@ it("models.list selects a native user-home API-key catalog through the prepared 
             }
           });
         });
+        const listening = once(server, "listening", { signal: ctx.signal });
         httpServer.listen(socketPath);
-        await once(server, "listening");
+        await listening;
         const token = "native-catalog-gateway-token";
         const pluginConfig = {
           appServer: {
@@ -140,9 +142,15 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           configPath: state.configPath,
           token,
           scopes: ["operator.admin"],
+          beforeConnect: async (gatewayServer) => {
+            await withinTest(gatewayServer.startupSettled, ctx.signal);
+            await withinTest(
+              import("../../src/gateway/server/ws-connection/message-handler.js"),
+              ctx.signal,
+            );
+          },
         });
         try {
-          await gateway.server.startupSettled;
           const registeredList = (refresh = false) =>
             gateway.client.request<ModelsListResult>(
               "models.list",
