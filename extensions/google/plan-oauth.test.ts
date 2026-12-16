@@ -8,26 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 
-const pluginState = vi.hoisted(() => ({ entries: new Map<string, unknown>(), fails: false }));
-// mock-isolation: the real keyed store opens only on the host main thread, not in test workers.
-vi.mock("openclaw/plugin-sdk/plugin-state-store-runtime", () => ({
-  createPluginStateKeyedStore: (pluginId: string, { namespace }: { namespace: string }) => {
-    const id = (key: string) => `${pluginId}/${namespace}/${key}`;
-    const use = async <T>(run: () => T) => {
-      if (pluginState.fails) {
-        throw new Error("plugin state unavailable");
-      }
-      return run();
-    };
-    return {
-      register: (key: string, value: unknown) =>
-        use(() => void pluginState.entries.set(id(key), value)),
-      lookup: (key: string) => use(() => pluginState.entries.get(id(key))),
-      delete: (key: string) => use(() => pluginState.entries.delete(id(key))),
-    };
-  },
-}));
-
 const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleusercontent.com";
 
 type Sent = { body: URLSearchParams; dpop: string };
@@ -148,7 +128,6 @@ describe("Sign in with Google (AI Ultra)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    pluginState.entries.clear();
   });
 
   it.each([false, true])(
@@ -456,7 +435,6 @@ describe("Sign in with Google (AI Ultra)", () => {
   });
 
   function planSignIns(shortGrant: Record<string, unknown>) {
-    pluginState.entries.clear();
     const urls: URL[] = [];
     let sent = 0;
     vi.stubGlobal(
@@ -495,16 +473,19 @@ describe("Sign in with Google (AI Ultra)", () => {
     ["without the Gemini permission", { scope: "openid email" }],
     ["without a refresh token", { refresh_token: undefined }],
   ])(
-    "asks for consent on the next sign-in only after one comes back %s",
+    "asks Google for consent on every sign-in, also after one comes back %s",
     async (_case, shortGrant) => {
       const { urls, signIn } = planSignIns(shortGrant);
 
       await expect(signIn()).rejects.toThrow();
-      expect(JSON.stringify([...pluginState.entries])).not.toContain("user@example.com");
       await signIn();
       await signIn();
 
-      expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([null, "consent", null]);
+      expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([
+        "consent",
+        "consent",
+        "consent",
+      ]);
       expect(urls.some((url) => url.searchParams.has("login_hint"))).toBe(false);
     },
   );
@@ -603,11 +584,10 @@ describe("Sign in with Google (AI Ultra)", () => {
           : { oauthRefreshOutcome: { outcome: "rejected", reason: "unauthorized_client" } }),
         message: expect.stringContaining("Signing in again won’t help"),
       });
-      expect(pluginState.entries.size).toBe(0);
     },
   );
 
-  it("forces consent after fresh sign-in validation loses the Gemini permission", async () => {
+  it("fails fresh sign-in when validation loses the Gemini permission", async () => {
     const ctx = signInWithRefresh([
       Response.json({ access_token: "short-scope", expires_in: 3600, scope: "openid email" }),
     ]);
@@ -615,19 +595,10 @@ describe("Sign in with Google (AI Ultra)", () => {
       name: "ProviderAuthFailure",
       reason: "scope_missing",
     });
-    let nextUrl: URL | undefined;
-    stubPlanToken(() => nextUrl?.searchParams.get("nonce") ?? null);
-    await googlePlanAuthMethod.run(
-      signInContext(async (url) => {
-        nextUrl = url;
-        return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
-      }),
-    );
-    expect(nextUrl?.searchParams.get("prompt")).toBe("consent");
   });
 
   it.each(["short scope", "scope refusal"] as const)(
-    "forces consent after runtime refresh returns %s and retains structured failure",
+    "retains structured failure after runtime refresh returns %s",
     async (failure) => {
       stubTokenEndpoint([
         failure === "short scope"
@@ -647,32 +618,8 @@ describe("Sign in with Google (AI Ultra)", () => {
       await expect(refreshGooglePlanCredential(boundCredential())).rejects.toMatchObject({
         oauthRefreshOutcome: { outcome: "rejected", reason: "invalid_scope" },
       });
-      let nextUrl: URL | undefined;
-      stubPlanToken(() => nextUrl?.searchParams.get("nonce") ?? null);
-      await googlePlanAuthMethod.run(
-        signInContext(async (url) => {
-          nextUrl = url;
-          return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
-        }),
-      );
-      expect(nextUrl?.searchParams.get("prompt")).toBe("consent");
     },
   );
-
-  it("signs in as before when the plugin state cannot be read or written", async () => {
-    const { urls, signIn } = planSignIns({ scope: "openid email" });
-    pluginState.fails = true;
-    try {
-      await expect(signIn()).rejects.toMatchObject({ reason: "scope_missing" });
-      await expect(signIn()).resolves.toMatchObject({
-        profiles: [{ profileId: "google:1076915035" }],
-      });
-    } finally {
-      pluginState.fails = false;
-    }
-
-    expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([null, null]);
-  });
 
   const accessBlocked =
     'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';

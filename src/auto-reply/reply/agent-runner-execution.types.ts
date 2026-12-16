@@ -1,9 +1,11 @@
+import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import type {
   CompactionAccountingFact,
   CompactionAccountingTarget,
 } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -24,13 +26,11 @@ export type CompletedAgentAuthSelection = Pick<
   "authProfileId" | "authProfileIdSource"
 >;
 
-export type RuntimeFallbackAttempt = {
-  provider: string;
-  model: string;
-  error: string;
+export type RuntimeFallbackAttempt = Pick<
+  FallbackAttempt,
+  "provider" | "model" | "error" | "errorIsProviderDiagnostic" | "status" | "code"
+> & {
   reason: FailoverReason;
-  status?: number;
-  code?: string;
 };
 
 export type AgentTurnCompaction = {
@@ -50,13 +50,15 @@ export type AgentTurnInternalResult =
   | SettledAgentTurn
   | {
       kind: "final";
+      goalUsageUnavailable?: true;
+      goalTokens?: number;
       sessionWriter?: CompactionAccountingTarget;
       payload: ReplyPayload;
       resolved?: { provider: string; model: string };
       postCompactionModelFailure?: true;
     };
 
-export type SettledAgentTurn = {
+export type SettledAgentTurn = RunEntryGoalUsage & {
   kind: "settled";
   automation?: { result?: AutomationResult; includeReasoning: boolean };
   sessionWriter?: CompactionAccountingTarget;
@@ -69,17 +71,17 @@ export type SettledAgentTurn = {
   hasDirectlySentBlockReply?: true;
   directBlockDeliveries?: DirectBlockDelivery[];
 } & (
-  | {
-      status: "ok";
-      terminalFailurePayload?: never;
-      postCompactionModelFailure?: never;
-    }
-  | {
-      status: "failed";
-      terminalFailurePayload?: ReplyPayload;
-      postCompactionModelFailure?: true;
-    }
-);
+    | {
+        status: "ok";
+        terminalFailurePayload?: never;
+        postCompactionModelFailure?: never;
+      }
+    | {
+        status: "failed";
+        terminalFailurePayload?: ReplyPayload;
+        postCompactionModelFailure?: true;
+      }
+  );
 
 export type AgentTurnExecutionResult = {
   runId: string;
@@ -88,6 +90,8 @@ export type AgentTurnExecutionResult = {
     | AbortedAgentTurn
     | {
         kind: "rejected";
+        goalUsageUnavailable?: true;
+        goalTokens?: number;
         sessionWriter?: CompactionAccountingTarget;
         compaction?: AgentTurnCompaction;
         payload: ReplyPayload;
@@ -114,6 +118,7 @@ export type ReplyAgentTurnContext = {
 };
 
 export type AgentTurnParams = ReplyAgentTurnContext & {
+  goalUsage?: RunEntryGoalUsage;
   resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
   recoveryMemoryFlushAttempted?: boolean;
   implicitChildSettlement?: "turn-end";

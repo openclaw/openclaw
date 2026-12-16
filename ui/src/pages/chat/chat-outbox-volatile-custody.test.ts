@@ -127,7 +127,7 @@ it.each([
       expect(host.chatQueue).toEqual([]);
       expect(chatOutboxOwner(host).allItems(host)).toEqual([]);
       if (mode === "replay") {
-        await retryQueuedChatMessage(host, original.id);
+        await retryQueuedChatMessage(host, original.id, { source: "user" });
       }
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       select("owner-a");
@@ -226,7 +226,7 @@ it.each(["retry", "discard"])(
       expect(discarded).toHaveBeenCalledOnce();
       expect(getChatAttachmentBlob(attachment)).toBeNull();
     } else {
-      await retryQueuedChatMessage(host, original.id);
+      await retryQueuedChatMessage(host, original.id, { source: "user" });
       expect(requestCalls(request, "chat.send")).toHaveLength(1);
       expect(requestCalls(request, "chat.send")[0]?.[1]).toMatchObject({
         message: original.text,

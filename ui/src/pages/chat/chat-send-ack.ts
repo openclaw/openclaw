@@ -25,7 +25,7 @@ export function isActiveLeafChangedError(err: unknown): err is GatewayRequestErr
   );
 }
 
-export function normalizeChatSendAckStatus(status: unknown): ChatSendAckStatus {
+function normalizeChatSendAckStatus(status: unknown): ChatSendAckStatus {
   return status === "in_flight" || status === "ok" || status === "timeout" || status === "error"
     ? status
     : "started";

@@ -452,6 +452,7 @@ export function createSessionActivitySummaries(deps: {
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,
               streamParams: { temperature: 0.2 },
+              streamParamsMode: "preferred",
             });
             assertRequestCurrent();
             return result.text;

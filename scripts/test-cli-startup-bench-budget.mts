@@ -11,12 +11,22 @@ import {
   cliStartupExecutionMode,
   cliStartupMemoryMetric,
 } from "./lib/cli-startup-memory-contract.mts";
+import { collectFailedSamples } from "./lib/cli-startup-sample-contract.mts";
 import { readJsonFile } from "./test-report-utils.mts";
 
 const CLI_STARTUP_BENCH_FIXTURE_PATH = "test/fixtures/cli-startup-bench.json";
 
 const finiteNumberSchema = z.number().finite();
 const metricSchema = z.object({ avg: finiteNumberSchema, max: finiteNumberSchema }).partial();
+const startupSampleSchema = z.object({
+  exitCode: finiteNumberSchema.nullable(),
+  maxRssMb: finiteNumberSchema.nullable(),
+  signal: z.string().nullable(),
+  timedOut: z.boolean().optional(),
+  stdoutTail: z.string().optional(),
+  stderrTail: z.string().optional(),
+  memory: z.object({ error: z.string().optional() }).optional(),
+});
 const startupCaseSchema = z.object({
   contract: z
     .object({
@@ -28,18 +38,10 @@ const startupCaseSchema = z.object({
     .optional(),
   id: z.string(),
   name: z.string(),
-  samples: z
-    .array(
-      z
-        .object({
-          exitCode: finiteNumberSchema.nullable(),
-          maxRssMb: finiteNumberSchema.nullable(),
-          signal: z.string().nullable(),
-          timedOut: z.boolean(),
-        })
-        .partial(),
-    )
-    .optional(),
+  expectedExitCodes: z.array(finiteNumberSchema).optional(),
+  expectedNonzeroOutputIncludes: z.array(z.string()).optional(),
+  warmupSamples: z.array(startupSampleSchema).optional(),
+  samples: z.array(startupSampleSchema).default([]),
   summary: z
     .object({
       durationMs: metricSchema,
@@ -49,7 +51,37 @@ const startupCaseSchema = z.object({
     .partial()
     .optional(),
 });
-type StartupCase = z.infer<typeof startupCaseSchema>;
+
+function validateUniqueCaseIds(cases: { id: string }[], ctx: z.core.$RefinementCtx) {
+  const ids = new Set<string>();
+  for (const [index, entry] of cases.entries()) {
+    if (ids.has(entry.id)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [index, "id"],
+        message: `Duplicate case ID: ${entry.id}`,
+      });
+    }
+    ids.add(entry.id);
+  }
+}
+
+const startupSuiteSchema = z.object({
+  cases: z.array(startupCaseSchema).superRefine(validateUniqueCaseIds),
+});
+const startupReportSchema = z.object({
+  primary: startupSuiteSchema,
+  secondary: startupSuiteSchema.nullable().optional(),
+});
+// Baselines supply comparison metrics, not current-run outcomes. Historical
+// samples may omit fields that are required to validate a current report.
+const baselineReportSchema = z.object({
+  primary: z.object({
+    cases: z
+      .array(startupCaseSchema.pick({ id: true, name: true, summary: true }))
+      .superRefine(validateUniqueCaseIds),
+  }),
+});
 
 function formatMs(value: number) {
   return `${value.toFixed(1)}ms`;
@@ -195,23 +227,24 @@ function resolveCurrentReportPath() {
   return reportPath;
 }
 
-function indexCases(report: unknown) {
-  const cases = isRecord(report) && isRecord(report.primary) ? report.primary.cases : undefined;
-  if (!Array.isArray(cases)) {
-    return new Map<string, StartupCase>();
+function parseReport<T>(report: unknown, label: string, schema: z.ZodType<T>) {
+  const parsed = schema.safeParse(report);
+  if (!parsed.success) {
+    console.error(
+      `[test-cli-startup-bench-budget] ${label} report contains invalid cases: ${parsed.error.message}`,
+    );
+    process.exit(1);
   }
-  return new Map<string, StartupCase>(
-    cases.flatMap((entry): Array<[string, StartupCase]> => {
-      const parsed = startupCaseSchema.safeParse(entry);
-      return parsed.success ? [[parsed.data.id, parsed.data]] : [];
-    }),
-  );
+  return parsed.data;
 }
 
 const baseline = readJsonFile(opts.baseline);
 const current = readJsonFile(resolveCurrentReportPath());
-const baselineCases = indexCases(baseline);
-const currentCases = indexCases(current);
+const baselineReport = parseReport(baseline, "baseline", baselineReportSchema);
+const currentReport = parseReport(current, "current", startupReportSchema);
+const baselineCases = new Map(baselineReport.primary.cases.map((entry) => [entry.id, entry]));
+const currentCases = new Map(currentReport.primary.cases.map((entry) => [entry.id, entry]));
+
 const shouldRequireEveryBaselineCase = opts.preset === "all";
 const matchedBaselineCaseIds = [...baselineCases.keys()].filter((id) => currentCases.has(id));
 
@@ -263,18 +296,15 @@ if (
   failed = true;
 }
 
-for (const currentCase of currentCases.values()) {
-  const samples = currentCase.samples ?? [];
-  if (samples.length === 0) {
-    console.error(`[test-cli-startup-bench-budget] ${currentCase.name} has no measured samples.`);
-    failed = true;
+for (const [name, suite] of [
+  ["current report", currentReport.primary],
+  ["current secondary report", currentReport.secondary],
+] as const) {
+  if (!suite) {
+    continue;
   }
-  if (samples.some((sample) => sample.timedOut === true)) {
-    console.error(`[test-cli-startup-bench-budget] ${currentCase.name} timed out.`);
-    failed = true;
-  }
-  if (samples.some((sample) => sample.maxRssMb == null)) {
-    console.error(`[test-cli-startup-bench-budget] ${currentCase.name} did not report max RSS.`);
+  for (const failure of collectFailedSamples({ entry: name, cases: suite.cases })) {
+    console.error(`[test-cli-startup-bench-budget] ${failure}`);
     failed = true;
   }
 }
@@ -333,18 +363,6 @@ for (const currentCase of currentCases.values()) {
   const contract = currentCase.contract;
   if (!contract) {
     continue;
-  }
-
-  const badSample = (currentCase.samples ?? []).find(
-    (sample) => sample.timedOut === true || sample.exitCode !== 0 || sample.signal != null,
-  );
-  if (badSample) {
-    console.error(
-      `[test-cli-startup-bench-budget] ${currentCase.name} exited ${String(
-        badSample.timedOut === true ? "timeout" : (badSample.signal ?? badSample.exitCode),
-      )}; response contract requires a clean exit.`,
-    );
-    failed = true;
   }
 
   if (!opts.skipResponseBudgets) {

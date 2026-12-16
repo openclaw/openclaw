@@ -97,6 +97,7 @@ describe("Copilot native model catalog", () => {
             nativeRuntime: "copilot",
             input: ["text", "image"],
             reasoning: true,
+            compat: { supportsReasoningEffort: true },
             contextWindow: 65536,
           },
           {
@@ -126,6 +127,70 @@ describe("Copilot native model catalog", () => {
           }),
         }),
       );
+    } finally {
+      await f.harness.dispose?.();
+      await f.pool.dispose();
+    }
+  });
+
+  it("keeps effort capability separate from thinking and the list of levels", async () => {
+    const f = fixture();
+    f.list.mockResolvedValueOnce({
+      models: [
+        {
+          id: "fixed",
+          name: "Fixed",
+          capabilities: { supports: { reasoningEffort: false } },
+          supportedReasoningEfforts: ["high"],
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          capabilities: { supports: { reasoningEffort: false, thinking: true } },
+        },
+        {
+          id: "empty",
+          name: "Empty",
+          capabilities: { supports: { reasoningEffort: true } },
+          supportedReasoningEfforts: [],
+        },
+      ],
+    });
+    const native = { provider: "github-copilot", nativeRuntime: "copilot", input: ["text"] };
+    try {
+      await expect(f.harness.loadModelCatalog!(scope)).resolves.toStrictEqual({
+        entries: [
+          {
+            ...native,
+            id: "fixed",
+            name: "Fixed",
+            reasoning: false,
+            compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["high"] },
+          },
+          {
+            ...native,
+            id: "thinking",
+            name: "Thinking",
+            reasoning: true,
+            compat: { supportsReasoningEffort: false },
+          },
+          {
+            ...native,
+            id: "empty",
+            name: "Empty",
+            reasoning: true,
+            compat: { supportsReasoningEffort: true, supportedReasoningEfforts: [] },
+          },
+        ],
+        outcomes: [
+          {
+            provider: "github-copilot",
+            profileId: "github-copilot:test",
+            status: "ready",
+            listedModelIds: ["fixed", "thinking", "empty"],
+          },
+        ],
+      });
     } finally {
       await f.harness.dispose?.();
       await f.pool.dispose();

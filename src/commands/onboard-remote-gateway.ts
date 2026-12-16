@@ -23,6 +23,7 @@ import type {
 import { t } from "../wizard/i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "../wizard/prompts.js";
 import { answerGatewayWizardStep } from "./gateway-wizard-step.js";
+import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
 const GATEWAY_SETUP_DETECT_TIMEOUT_MS = 40_000;
 const GATEWAY_SETUP_ACTIVATE_TIMEOUT_MS = 150_000;
@@ -80,6 +81,12 @@ export async function runRemoteGatewayInferenceOnboarding(
     },
   };
   const explicitAuth = Boolean(target.token || target.password);
+  const connection = {
+    ...(explicitAuth && !target.configuredRemote ? { url: target.gatewayUrl } : {}),
+    ...(target.token ? { token: target.token } : {}),
+    ...(target.password ? { password: target.password } : {}),
+    ...(target.tlsFingerprint ? { tlsFingerprint: target.tlsFingerprint } : {}),
+  };
   let gatewayWorkspace: string | undefined;
 
   const request = async <T>(
@@ -91,10 +98,7 @@ export async function runRemoteGatewayInferenceOnboarding(
     await callGatewayCli<T>({
       ...params,
       config: boundConfig,
-      ...(explicitAuth && !target.configuredRemote ? { url: target.gatewayUrl } : {}),
-      ...(target.token ? { token: target.token } : {}),
-      ...(target.password ? { password: target.password } : {}),
-      ...(target.tlsFingerprint ? { tlsFingerprint: target.tlsFingerprint } : {}),
+      ...connection,
       ignoreEnvUrlOverride: true,
     });
 
@@ -326,10 +330,15 @@ export async function runRemoteGatewayInferenceOnboarding(
       }
 
       const { runTui } = await import("../tui/tui.js");
+      const welcomeSession = await requestOnboardingWelcome(boundConfig, connection);
       await runTui({
         config: boundConfig,
         deliver: false,
-        ...(agentDraft === "hatch" ? { message: t("wizard.finalize.bootstrapHatchMessage") } : {}),
+        ...(welcomeSession
+          ? { session: welcomeSession }
+          : agentDraft === "hatch"
+            ? { message: t("wizard.finalize.bootstrapHatchMessage") }
+            : {}),
         boundGateway: {
           url: target.gatewayUrl,
           ...(target.configuredRemote ? { configuredRemote: true } : {}),

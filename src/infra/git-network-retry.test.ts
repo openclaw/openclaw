@@ -9,7 +9,7 @@ import { executeGitCommand, executeGitCommandBytes } from "./git-exec.js";
 import { withGitNetworkRetry } from "./git-network-retry.js";
 import { buildUpdateCommandRunner, runStep } from "./update-runner-command.js";
 
-const fetch = (options: Parameters<typeof executeGitCommandBytes>[2] = {}) =>
+const fetch = (options: Parameters<typeof executeGitCommandBytes>[2]) =>
   executeGitCommandBytes("/repo", ["fetch", "origin"], { timeoutMs: 10_000, ...options });
 const networkLog = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../logging/subsystem.js", async (importOriginal) => {

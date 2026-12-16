@@ -210,6 +210,13 @@ export class SqliteDatabaseCleanCloseSeals {
       ) {
         return;
       }
+      const catalog = facts.find(([name]) => name === "sqlite-schema")?.[2];
+      const matchesCatalog = () =>
+        catalog.tableSql instanceof Map &&
+        (prepared
+          ? prepared.checkpointedSchemaVersion === catalog.schemaVersion &&
+            typeof catalog.schemaVersion === "number"
+          : matchesCheckpointedCatalog(record.descriptor, catalog));
       if (isRecord(saved) && typeof saved.sqlite !== "string") {
         if (
           !isRecord(saved.sqlite) ||
@@ -221,6 +228,7 @@ export class SqliteDatabaseCleanCloseSeals {
         }
         const schemaChanged = saved.schema !== expected.identity.schema;
         const policyChanged = saved.policy !== expected.identity.policy;
+        const { additivePredecessor } = expected;
         const featuresChanged =
           saved.sqlite.compileOptions !== expected.identity.sqlite.compileOptions;
         if (schemaChanged || policyChanged || featuresChanged) {
@@ -229,12 +237,14 @@ export class SqliteDatabaseCleanCloseSeals {
             : policyChanged
               ? "policy-mismatch"
               : "feature-mismatch";
-          const catalog = facts.find(([name]) => name === "sqlite-schema")?.[2];
           if (
             !policyChanged &&
             !featuresChanged &&
-            expected.version !== undefined &&
-            catalog.userVersion < expected.version &&
+            ((expected.version !== undefined && catalog.userVersion < expected.version) ||
+              (additivePredecessor !== undefined &&
+                additivePredecessor.before === saved.schema &&
+                catalog.userVersion === additivePredecessor.version &&
+                matchesCatalog())) &&
             facts.some(
               ([name, , value]) =>
                 name === integrityVerificationKey.name && value === seal.verifiedAt,
@@ -253,15 +263,10 @@ export class SqliteDatabaseCleanCloseSeals {
         record.cleanCloseRefusal = "identity-mismatch";
         return;
       }
-      const schema = facts.find(([name]) => name === "sqlite-schema")?.[2];
-      if (!(schema.tableSql instanceof Map)) {
+      if (!(catalog.tableSql instanceof Map)) {
         return;
       }
-      const matchesCatalog = prepared
-        ? typeof prepared.checkpointedSchemaVersion === "number" &&
-          prepared.checkpointedSchemaVersion === schema.schemaVersion
-        : matchesCheckpointedCatalog(record.descriptor, schema);
-      if (!matchesCatalog || hasPendingAgentStartupColumns(schema.tableSql)) {
+      if (!matchesCatalog() || hasPendingAgentStartupColumns(catalog.tableSql)) {
         record.cleanCloseRefusal = "schema-mismatch";
         return;
       }

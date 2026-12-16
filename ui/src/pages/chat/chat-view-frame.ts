@@ -58,6 +58,8 @@ export type ChatProps = Omit<
   | "runWorking"
   | "runFinalizing"
   | "startupLabel"
+  | "fallbackModel"
+  | "fallbackWaiting"
   | "retryAt"
   | "failureActionsRunId"
   | "failureRetirement"
@@ -89,6 +91,10 @@ export type ChatProps = Omit<
   ChatDetailsProps &
   ChatPlacementStartupNoticeProps & {
     catalogPreviewImage?: SessionsCatalogReadResult["previewImage"];
+    catalogAttachments?: SessionsCatalogReadResult["attachments"];
+    onDownloadCatalogAttachment?: (
+      file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
+    ) => Promise<void>;
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
@@ -281,6 +287,10 @@ export function createChatViewFrame(
     get startupLabel() {
       return startupLabel();
     },
+    fallbackModel: props.startupStatus?.fallbackModel,
+    fallbackWaiting:
+      props.startupStatus?.phase === "waiting_for_model" ||
+      props.startupStatus?.phase === "starting_model",
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
     failureActionsRunId: props.runActive
       ? undefined

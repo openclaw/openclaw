@@ -50,6 +50,7 @@ export type GeminiUserSettingsAttemptParams = {
   backendPreparedEnv: Record<string, string> | undefined;
   resolvePackageVersion: () => Promise<string | undefined>;
   captureKey?: string;
+  restricted?: boolean;
 };
 
 function projectGeminiUserSettings(
@@ -152,7 +153,28 @@ async function prepareGeminiUserSettingsAttempt(
   params: GeminiUserSettingsAttemptParams,
 ): Promise<{ env: Record<string, string>; cleanup: () => Promise<void> } | undefined> {
   const stagedHome = params.backendPreparedEnv?.GEMINI_CLI_HOME?.trim();
-  if (!stagedHome || process.platform === "win32" || process.getuid?.() === 0) {
+  if (!stagedHome) {
+    return undefined;
+  }
+  if (params.restricted) {
+    // A restricted run carries its settings as user settings in a home staged for that run
+    // alone, on every version, so the attempt key is written into that home directly.
+    const settingsPath = path.join(stagedHome, ".gemini", "settings.json");
+    const selected = params.captureKey ? await tryReadJson<unknown>(settingsPath) : undefined;
+    if (
+      params.captureKey &&
+      isRecord(selected) &&
+      isRecord(selected.mcpServers) &&
+      isRecord(selected.mcpServers.openclaw)
+    ) {
+      await writeJson(settingsPath, withOpenClawMcpCaptureHeader(selected, params.captureKey), {
+        mode: 0o600,
+        trailingNewline: true,
+      });
+    }
+    return undefined;
+  }
+  if (process.platform === "win32" || process.getuid?.() === 0) {
     return undefined;
   }
   const packageVersion = await params.resolvePackageVersion();
