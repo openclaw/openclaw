@@ -2220,7 +2220,8 @@
                 "group": "Overview",
                 "pages": [
                   "providers/index",
-                  "providers/models"
+                  "providers/models",
+                  "providers/openai-compatible"
                 ]
               },
               {
