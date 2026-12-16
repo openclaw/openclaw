@@ -1000,7 +1000,9 @@ extension DashboardManager {
                     } catch {
                         guard !Task.isCancelled, !(error is CancellationError), self.windowLifetime == lifetime,
                               intent.currentController(for: target, in: self) != nil else { return }
-                        self.presentGatewayError(error, title: "Could Not Open Gateway Window")
+                        self.presentGatewayError(error, title: "Could Not Open Gateway Window") { [weak self] in
+                            self?.openWindow(for: target, reuseExisting: reuseExisting)
+                        }
                         return
                     }
                 } else if target == .primary || target == .local ||
@@ -1040,7 +1042,11 @@ extension DashboardManager {
                 if opensMain {
                     self.showFailure(error)
                 } else {
-                    self.presentGatewayError(error, title: String(localized: "Could Not Open Gateway Window"))
+                    self.presentGatewayError(
+                        error, title: String(localized: "Could Not Open Gateway Window")
+                    ) { [weak self] in
+                        self?.openWindow(for: target, reuseExisting: reuseExisting)
+                    }
                 }
             }
         }
