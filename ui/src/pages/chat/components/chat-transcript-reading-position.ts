@@ -192,12 +192,14 @@ export class TranscriptReadingPosition {
     if (!initialRange.pending) {
       offsetState.syncNativeOffset?.(true);
     }
+    const command = offsetState.scrollCommand;
+    const automaticEnd = command?.target === "end" && command.behavior === "auto";
     const following =
       !initialRange.pending &&
-      !offsetState.hasPendingCommand &&
+      !offsetState.pendingScrollOffset &&
       !offsetState.touchActive &&
       element.scrollTop > 0 &&
-      this.host.followsEnd;
+      (command ? automaticEnd : this.host.followsEnd);
     let resized = false;
     let streaming = false;
     for (const entry of entries) {
@@ -209,7 +211,12 @@ export class TranscriptReadingPosition {
       const height = box?.blockSize ?? row.offsetHeight;
       const previous = layout.rowHeights.get(row);
       layout.rowHeights.set(row, height);
-      if (!following || previous === undefined || previous === height || !inFlow(row)) {
+      if (
+        !following ||
+        previous === height ||
+        (previous === undefined && !automaticEnd) ||
+        !inFlow(row)
+      ) {
         continue;
       }
       const key = row.dataset.virtualRowKey ?? "";
@@ -231,7 +238,7 @@ export class TranscriptReadingPosition {
       const end = maxTranscriptScrollOffset(element);
       if (end !== null && end > element.scrollTop) {
         const delta = end - element.scrollTop;
-        this.scrollBy(delta);
+        this.scrollBy(delta, true);
         if (streaming) {
           this.easeGrowth(delta);
         }
@@ -389,8 +396,10 @@ export class TranscriptReadingPosition {
     }
   }
 
-  release(): void {
-    this.growth?.cancel();
+  release(preserveEnd = false): void {
+    if (!preserveEnd) {
+      this.growth?.cancel();
+    }
     if (this.anchor) {
       this.anchor.pinned = false;
     }
@@ -674,7 +683,7 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollBy(delta: number): void {
+  private scrollBy(delta: number, measuring = false): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
@@ -687,6 +696,6 @@ export class TranscriptReadingPosition {
     writeTranscriptScroll(element, target, "instant");
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
-    this.host.offsetState.syncNativeOffset?.(this.host.followsEnd);
+    this.host.offsetState.syncNativeOffset?.(measuring);
   }
 }
