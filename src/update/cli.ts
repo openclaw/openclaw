@@ -5,6 +5,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
+import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
@@ -35,6 +36,7 @@ import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -73,7 +75,7 @@ function requireUpdateBudget(deadline: ReleaseUpdateDeadline): number {
 
 async function callGatewayBeforeDeadline<T>(
   deadline: ReleaseUpdateDeadline,
-  request: Omit<CallGatewayOptions, "signal">,
+  request: CallGatewayOptions,
 ): Promise<T> {
   const remaining = requireUpdateBudget(deadline);
   const controller = new AbortController();
@@ -84,7 +86,7 @@ async function callGatewayBeforeDeadline<T>(
     return await callGateway<T>({
       ...request,
       timeoutMs: Math.min(request.timeoutMs ?? remaining, remaining),
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, request.signal ?? controller.signal]),
       assertDispatchCurrent: () => {
         requireUpdateBudget(deadline);
         request.assertDispatchCurrent?.();
@@ -322,7 +324,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       throw error;
     }
   }
-  const { channel } = opts;
   let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
   const installStatus = () =>
     (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
@@ -332,7 +333,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       const selected = await resolveTarget({
         kind: "package",
         channel: resolveEffectiveUpdateChannel({
-          configChannel: channel ?? opts.storedChannel,
+          configChannel: opts.channel ?? opts.storedChannel,
           currentVersion: VERSION,
           installKind: "package",
         }).channel,
@@ -375,11 +376,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
   requireUpdateBudget(deadline);
-  const channelChanged = Boolean(channel && channel !== opts.storedChannel);
+  const channelChanged = Boolean(opts.channel && opts.channel !== opts.storedChannel);
   let channelWritten = false;
   const saveChannel = async () => {
     if (channelChanged) {
-      await writeUpdateChannel(channel);
+      await writeUpdateChannel(opts.channel);
       channelWritten = true;
     }
   };
@@ -404,7 +405,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   };
   try {
     let restartConnection: RestartConnection | null | undefined;
-    const result = request
+    record = request
       ? await followRun(request.runId, request.connection, logProgress, deadline)
       : await updateWithoutGateway(opts, deadline, installStatus, logProgress, async () => {
           if (opts.restart) {
@@ -412,7 +413,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           }
           await saveChannel();
         });
-    record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(opts.gitTag && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
@@ -661,48 +661,63 @@ async function followRun(
   deadline: ReleaseUpdateDeadline,
 ): Promise<UpdateRunRecord | undefined> {
   let record: UpdateRunRecord | undefined;
-  while (remainingUpdateBudget(deadline) > 0) {
-    try {
-      record =
-        (
-          await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
-            ...connection,
-            method: "update.runs.get",
-            params: { runId },
-            timeoutMs: 10_000,
-          })
-        ).run ?? undefined;
-    } catch (error) {
-      if (error === deadline.expired) {
-        break;
+  const interrupt = new AbortController();
+  const finished = createDeferredCore();
+  const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
+  const releaseExitGate = registerSignalExitGate(finished.promise, () =>
+    interrupt.abort(new Error(stopped)),
+  );
+  try {
+    while (remainingUpdateBudget(deadline) > 0) {
+      try {
+        record =
+          (
+            await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
+              ...connection,
+              method: "update.runs.get",
+              params: { runId },
+              timeoutMs: 10_000,
+              signal: interrupt.signal,
+            })
+          ).run ?? undefined;
+      } catch (error) {
+        interrupt.signal.throwIfAborted();
+        if (error === deadline.expired) {
+          break;
+        }
+        const restarting =
+          isGatewayTransportError(error) ||
+          (error instanceof GatewayClientRequestError &&
+            error.retryable &&
+            error.gatewayCode === "UNAVAILABLE");
+        if (!restarting) {
+          throw error;
+        }
+        const lock = await readUpdateLock().catch(() => null);
+        // A dead preparer with no active trial exited before any restart; failed reads keep polling.
+        const trial = lock?.dead ? await readTrial().catch(() => undefined) : undefined;
+        if (trial === null || trial?.phase === "committed" || trial?.phase === "rolled-back") {
+          throw new Error(
+            `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
+            { cause: error },
+          );
+        }
       }
-      const restarting =
-        isGatewayTransportError(error) ||
-        (error instanceof GatewayClientRequestError &&
-          error.retryable &&
-          error.gatewayCode === "UNAVAILABLE");
-      if (!restarting) {
-        throw error;
+      if (record) {
+        logProgress(record);
+        if (record.status !== "running") {
+          return record;
+        }
       }
-      const lock = await readUpdateLock().catch(() => null);
-      // A dead preparer with no active trial exited before any restart; failed reads keep polling.
-      const trial = lock?.dead ? await readTrial().catch(() => undefined) : undefined;
-      if (trial === null || trial?.phase === "committed" || trial?.phase === "rolled-back") {
-        throw new Error(
-          `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
-          { cause: error },
-        );
-      }
+      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
+        signal: interrupt.signal,
+      }).catch(() => interrupt.signal.throwIfAborted());
     }
-    if (record) {
-      logProgress(record);
-      if (record.status !== "running") {
-        return record;
-      }
-    }
-    await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)));
+    return record;
+  } finally {
+    releaseExitGate();
+    finished.resolve();
   }
-  return record;
 }
 
 async function updateWithoutGateway(
