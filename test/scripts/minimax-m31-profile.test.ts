@@ -133,7 +133,7 @@ it("carries the actual Flash profile through catalog, host selection, and both r
           ? { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }
           : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     });
-    const model: Model<"anthropic-messages"> = {
+    const model = {
       ...row,
       input: row.input.map((modality) => {
         if (modality !== "text" && modality !== "image") {
@@ -144,7 +144,7 @@ it("carries the actual Flash profile through catalog, host selection, and both r
       provider: providerId,
       api: "anthropic-messages",
       baseUrl: china ? "https://api.minimaxi.com/anthropic" : catalog.baseUrl,
-    };
+    } satisfies Model<"anthropic-messages">;
     for (const config of [undefined, {}]) {
       const preparedModelProfile = prepareCandidateModelProfile({
         config,
