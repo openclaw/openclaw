@@ -16,9 +16,12 @@ import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import {
   AgentDatabaseAdmissionError,
   canIsolateAgentDatabase,
+  classifyAgentDatabaseFailure,
   createAgentDatabaseHeldRefusal,
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
+  isAgentDatabaseCorruptionRefusal,
+  readAgentDatabaseCorruption,
   recordAgentDatabaseAdmissions,
 } from "./agent-database-admission.js";
 import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
@@ -133,6 +136,7 @@ export async function assertOpenClawDatabasesReady(
       ((refusal.code === "agent-database-ownership-mismatch" ||
         (options.operation === "gateway-startup" &&
           refusal.code !== "agent-database-inspection-pending")) &&
+        !isAgentDatabaseCorruptionRefusal(refusal) &&
         !canIsolateAgentDatabase(options.config, refusal.agentId))
     ) {
       failures.push(error);
@@ -440,6 +444,16 @@ export async function preflightOpenClawDatabaseSchemas(
     inspection: OpenClawDatabaseSchemaPreflight,
     error: unknown,
   ): boolean => {
+    const refused = row.agentId
+      ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
+      : error;
+    if (
+      refused instanceof AgentDatabaseAdmissionError &&
+      isAgentDatabaseCorruptionRefusal(refused.refusal)
+    ) {
+      (inspection.agentRefusals ??= []).push(refused.refusal);
+      return true;
+    }
     if (startup?.recordInspectionFailure(row, inspection, error)) {
       return true;
     }
@@ -467,6 +481,11 @@ export async function preflightOpenClawDatabaseSchemas(
     async (row, inspection, claimAgentTarget, inspectSchema) => {
       const agentPath = row.path;
       if (refusalOwner?.reuseRefusal(row, inspection, priorRefusals)) {
+        return undefined;
+      }
+      const corrupt = readAgentDatabaseCorruption(agentPath, { env: options.env });
+      if (corrupt) {
+        (inspection.agentRefusals ??= []).push(corrupt.refusal);
         return undefined;
       }
       const { presence } = row;

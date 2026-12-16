@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import path from "node:path";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/schema/frames.js";
 import {
   listAgentIds,
@@ -10,7 +11,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
-import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
+import { isSqliteCorruptionError, isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   isSqliteWorkerError,
@@ -21,6 +22,7 @@ import {
 } from "../infra/state-migrations.agent-owner-guidance.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
@@ -62,7 +64,9 @@ export function createAgentDatabaseAdmissionErrorShape(
   };
 }
 
+const log = createSubsystemLogger("state/agent-database");
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
+const corruptByState = new Map<string, Map<string, AgentDatabaseAdmissionRefusal>>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
   { key: string; paths: readonly string[]; assertCurrent: () => void }
@@ -153,6 +157,102 @@ export function createAgentDatabaseInspectionRefusal(params: {
   };
   refusalCauses.set(refusal, params.cause);
   return refusal;
+}
+
+export function readAgentDatabaseCorruption(
+  pathname: string,
+  options: AdmissionOptions = {},
+): AgentDatabaseAdmissionError | undefined {
+  const refusal = corruptByState.get(stateKey(options))?.get(path.resolve(pathname));
+  return refusal && new AgentDatabaseAdmissionError(refusal);
+}
+
+export function isAgentDatabaseCorruptionRefusal(refusal: AgentDatabaseAdmissionRefusal): boolean {
+  return admissionRefusalParts(refusal).some((part) =>
+    [...corruptByState.values()].some((paths) => [...paths.values()].includes(part)),
+  );
+}
+
+export function classifyAgentDatabaseFailure(
+  agentId: string,
+  pathname: string,
+  error: unknown,
+  options: AdmissionOptions = {},
+): unknown {
+  const known = readAgentDatabaseCorruption(pathname, options);
+  if (known || error instanceof AgentDatabaseAdmissionError || !isSqliteCorruptionError(error)) {
+    return known ?? error;
+  }
+  const key = stateKey(options);
+  const resolved = path.resolve(pathname);
+  const refusal = createAgentDatabaseInspectionRefusal({
+    agentId: normalizeAgentId(agentId),
+    paths: [resolved],
+    reason: `database ${resolved} is corrupt: ${formatErrorMessage(error)}`,
+    cause: error,
+  });
+  const paths = corruptByState.get(key) ?? new Map<string, AgentDatabaseAdmissionRefusal>();
+  paths.set(resolved, refusal);
+  corruptByState.set(key, paths);
+  const owner = refusalsByState.get(key);
+  if (owner) {
+    owner.refusals = withCorruptionRefusals(key, owner.refusals);
+  }
+  log.error(`Agent ${refusal.agentId} ${refusal.reason}. ${refusal.repairHint}`);
+  return new AgentDatabaseAdmissionError(refusal);
+}
+
+export function withAgentDatabaseCorruptionOwner<T>(
+  agentId: string,
+  pathname: string,
+  options: AdmissionOptions,
+  run: () => T,
+): T {
+  const known = readAgentDatabaseCorruption(pathname, options);
+  if (known) {
+    throw known;
+  }
+  try {
+    return run();
+  } catch (error) {
+    throw classifyAgentDatabaseFailure(agentId, pathname, error, options);
+  }
+}
+
+export async function withAgentDatabaseCorruptionOwnerAsync<T>(
+  agentId: string,
+  pathname: string,
+  options: AdmissionOptions,
+  run: () => Promise<T>,
+): Promise<T> {
+  const known = readAgentDatabaseCorruption(pathname, options);
+  if (known) {
+    throw known;
+  }
+  try {
+    return await run();
+  } catch (error) {
+    throw classifyAgentDatabaseFailure(agentId, pathname, error, options);
+  }
+}
+
+function withCorruptionRefusals(
+  key: string,
+  refusals: ReadonlyMap<string, AgentDatabaseAdmissionRefusal>,
+): Map<string, AgentDatabaseAdmissionRefusal> {
+  const merged = new Map(refusals);
+  for (const corrupt of corruptByState.get(key)?.values() ?? []) {
+    const previous = merged.get(corrupt.agentId);
+    if (!previous) {
+      merged.set(corrupt.agentId, corrupt);
+    } else if (!admissionRefusalParts(previous).includes(corrupt)) {
+      merged.set(
+        corrupt.agentId,
+        mergeAdmissionRefusals([...admissionRefusalParts(previous), corrupt])!,
+      );
+    }
+  }
+  return merged;
 }
 
 function stateKey(options: AdmissionOptions): string {
@@ -389,7 +489,7 @@ export function recordAgentDatabaseAdmissions(
       : refusal;
     byAgent.set(refusal.agentId, merged);
   }
-  refusalsByState.set(key, { source, refusals: byAgent });
+  refusalsByState.set(key, { source, refusals: withCorruptionRefusals(key, byAgent) });
 }
 
 export function hasAgentDatabaseAdmissions(options: AdmissionOptions = {}): boolean {

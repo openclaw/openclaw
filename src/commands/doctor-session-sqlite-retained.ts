@@ -150,6 +150,7 @@ export function retireDeferredPluginSessionImport(
 export async function prepareRetainedSessionImport(
   params: Parameters<typeof archiveConflictingRetainedSessionSources>[0] & {
     mode: DoctorSessionSqliteMode;
+    integrityCheck?: "quick" | "full";
   },
   report: DoctorSessionSqliteTargetReport,
 ) {
@@ -191,6 +192,7 @@ export async function prepareRetainedSessionImport(
       sqlitePath,
     }),
     allowMissingIndex: true,
+    integrityCheck: params.integrityCheck,
     onEmptySource: (sourcePath: string, reason: string) => emptySources.set(sourcePath, reason),
     onMissingSource: (sourcePath: string, reason: string) =>
       issues.push({

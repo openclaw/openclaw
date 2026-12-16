@@ -46,6 +46,7 @@ export async function rebuildDeferredPluginSessionSourceIndex(
     onSourceConflict?: (sourcePath: string, artifactPath?: string, error?: unknown) => void;
     onEmptySource?: (sourcePath: string, reason: string) => void;
     onMissingSource?: (sourcePath: string, reason: string) => void;
+    integrityCheck?: "quick" | "full";
   },
 ): Promise<boolean> {
   const receipt = readDeferredPluginSessionImportReceipt(params);
@@ -168,8 +169,12 @@ export async function rebuildDeferredPluginSessionSourceIndex(
                   "Changed transcript has no verified retained index to establish its session owner.",
                 );
               }
+              if (!params.integrityCheck) {
+                continue;
+              }
               await verifyDeferredSessionDatabase({
                 ...params,
+                integrityCheck: params.integrityCheck,
                 sources: [
                   ...(verifiedIndex && indexPath
                     ? [{ originalPath: verifiedIndex.path, path: indexPath }]

@@ -26,7 +26,6 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
-import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
@@ -66,6 +65,11 @@ import {
   type PluginMetadataStateRow,
 } from "../plugins/plugin-metadata-state.kernel.js";
 import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/database-backup.js";
+import {
+  AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
+  readAgentDatabaseCorruption,
+} from "./agent-database-admission.js";
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
 import {
   isArtifactPreservingStateRead,
@@ -135,7 +139,10 @@ export async function discoverDatabases(
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
     const pathname = path.resolve(inputPath);
-    if (targets.some((target) => target.path === pathname)) {
+    if (
+      targets.some((target) => target.path === pathname) ||
+      (agentId && readAgentDatabaseCorruption(pathname, { env }))
+    ) {
       return;
     }
     const stat = fs.statSync(pathname, { throwIfNoEntry: false });
@@ -190,13 +197,13 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
-      if (isSqliteNotADatabaseError(error)) {
-        throw new Error(
-          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
-          { cause: error },
-        );
+      const refused = agentId
+        ? classifyAgentDatabaseFailure(agentId, pathname, error, { env })
+        : error;
+      if (refused instanceof AgentDatabaseAdmissionError) {
+        return;
       }
-      throw error;
+      throw refused;
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;
