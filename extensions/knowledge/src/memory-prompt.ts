@@ -67,6 +67,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       "If the lift or other replacement is already saved, retire only the exact hold it ends with knowledge_supersede, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
     );
   }
+  // A prior verified read can supply revision and vault details even if this turn cannot fetch them.
   if (
     (tools.has("knowledge_correct") || tools.has("knowledge_supersede")) &&
     !(record && tools.has("knowledge_status") && tools.has("knowledge_ontology"))

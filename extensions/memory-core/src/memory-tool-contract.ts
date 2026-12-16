@@ -176,8 +176,7 @@ export function buildMemoryFileInstructions({
   if (canRead || canWrite || personal) {
     lines.push("## Memory files");
     if (personal) {
-      // The workspace USER.md guidance introduced in 6be948762201 is single-user only.
-      // On shared Gateways the requester can differ from the session owner.
+      // The personal tool resolves the requester, who can differ from the session owner.
       lines.push(
         "When the user asks to save or change a personal preference, use personal_instructions. Get their current instructions, preserve unrelated entries, then set with the returned hash. Confirm only after the save succeeds. Keep personal preferences out of shared workspace files.",
       );
@@ -190,7 +189,7 @@ export function buildMemoryFileInstructions({
     if (canWrite) {
       lines.push(
         "When saving a memory with file tools, read the target before editing it and write the requested update before confirming the save.",
-        "Use memory/YYYY-MM-DD.md for daily notes and MEMORY.md for durable facts and decisions. On a single-user Gateway, keep current preferences in USER.md. On a multi-user Gateway, workspace files are shared: keep individual preferences out of them. If you cannot save a preference privately, tell the user. Periodically fold stable notes into the appropriate files and remove stale entries.",
+        "Use memory/YYYY-MM-DD.md for daily notes and MEMORY.md for durable facts and decisions. On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note. On a multi-user Gateway, workspace files are shared: keep individual preferences out of them. If you cannot save a preference privately, tell the user. Periodically fold stable notes into the appropriate files and remove stale entries.",
       );
     }
     lines.push("");

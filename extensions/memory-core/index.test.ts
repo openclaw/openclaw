@@ -282,7 +282,9 @@ describe("memory-core plugin runtime registration", () => {
     expect(prompt).toContain("MEMORY.md only in direct chats");
     expect(prompt).not.toContain("memory_search");
     expect(prompt).not.toContain("personal_instructions");
-    expect(prompt).toContain("On a single-user Gateway, keep current preferences in USER.md");
+    expect(prompt).toContain(
+      "On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note.",
+    );
     expect(prompt).toContain("keep individual preferences out of them");
     for (const availableTools of [
       new Set(["personal_instructions"]),
