@@ -332,7 +332,9 @@ describe("runCliAgent before_agent_reply seam", () => {
             storePath: path.join(state.workspaceDir, "cron-test.sqlite"),
             nowMs: () => startedAt + 10,
             enqueueSessionEvent,
-            runIsolatedAgentJob: async () => { throw new Error("Unexpected scheduler retry"); },
+            runIsolatedAgentJob: async () => {
+              throw new Error("Unexpected scheduler retry");
+            },
           });
           const deferredNotifications: DeferredCronNotifications = [];
           applyJobResult(
@@ -405,7 +407,12 @@ describe("runCliAgent before_agent_reply seam", () => {
             sessionTarget: "isolated",
             payload: { kind: "agentTurn", message: runParams.prompt },
             ...(source === "conversation"
-              ? { sourceConversation: { sessionKey: "agent:main:conversation", sessionId: "conversation" } }
+              ? {
+                  sourceConversation: {
+                    sessionKey: "agent:main:conversation",
+                    sessionId: "conversation",
+                  },
+                }
               : {}),
             ...(source === "unbound declaration"
               ? { owner: { agentId: "main", sessionKey: "agent:main:conversation" } }

@@ -69,7 +69,8 @@ export async function createDreamingHookFixture(
     default: { register(api: OpenClawPluginApi): void };
   }>({ pluginId: "memory-core", artifactBasename: "index.js" });
   const lifecycle = owner.createApi(record, { config }).lifecycle;
-  const openKeyedStore: PluginRuntime["state"]["openKeyedStore"] = options => createPluginStateKeyedStoreForTests("memory-core", options);
+  const openKeyedStore: PluginRuntime["state"]["openKeyedStore"] = (options) =>
+    createPluginStateKeyedStoreForTests("memory-core", options);
   plugin.default.register(
     createTestPluginApi({
       id: "memory-core",

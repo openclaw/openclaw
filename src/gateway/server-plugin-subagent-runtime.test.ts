@@ -278,7 +278,8 @@ describe("plugin background completions", () => {
             pending,
             "diary did not reach completion boundary",
           );
-          const parentCapacityDuringWait = commandQueue.getCommandLaneSnapshot(parentLane).activeCount;
+          const parentCapacityDuringWait =
+            commandQueue.getCommandLaneSnapshot(parentLane).activeCount;
           const now = Date.now();
           vi.useFakeTimers({ toFake: ["Date"] });
           vi.setSystemTime(now + 370_000);
