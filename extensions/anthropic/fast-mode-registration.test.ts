@@ -33,6 +33,9 @@ function register(storedUnsupported: string[], options: { failWrites?: boolean }
     return {
       entries: async () => storedUnsupported.map((key) => ({ key })),
       register: async (key: string) => {
+        if (retired) {
+          throw new Error('Plugin "anthropic" runtime is no longer active.');
+        }
         if (failWrites) {
           throw new Error("state write failed");
         }
@@ -125,4 +128,17 @@ it("saves an answer whose store write failed once a live store accepts writes", 
   serving.recoverWrites();
   expect(await send(serving.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
   await vi.waitFor(() => expect(stored).toEqual(["claude-opus-5-5"]));
+});
+
+it("does not let a warmed registration that retired take over from a live one", async () => {
+  const stored: string[] = [];
+  const warmed = register(stored);
+  const live = register(stored);
+  await send(warmed.provider, "claude-opus-5-1");
+  await send(live.provider, "claude-opus-5-1");
+  warmed.retire();
+
+  expect(await send(warmed.provider, "claude-fable-5-3", true)).toHaveProperty("speed", "fast");
+  await vi.waitFor(() => expect(stored).toEqual(["claude-fable-5-3"]));
+  expect(warmed.warn).not.toHaveBeenCalled();
 });
