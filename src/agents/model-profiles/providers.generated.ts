@@ -69,6 +69,10 @@ export const ZAI_GLM_52_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"zai-glm-5-2","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/50e99b6834ee1170fdea18a986351b5a31f1b2cf/extensions/zai/provider-policy-api.ts","revision":"50e99b6834ee1170fdea18a986351b5a31f1b2cf"}]},"extends":"openclaw/base","appliesTo":{"providers":["zai"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"off"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+export const BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"baseten-deepseek-v4-1-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/46caad7fd1239950954803dac9c7d37105ea86ab/extensions/baseten/index.ts#L106-L113","revision":"46caad7fd1239950954803dac9c7d37105ea86ab"},{"uri":"https://github.com/openclaw/openclaw/blob/46caad7fd1239950954803dac9c7d37105ea86ab/docs/providers/baseten.md#L85-L86","revision":"46caad7fd1239950954803dac9c7d37105ea86ab"}]},"extends":"openclaw/base","appliesTo":{"providers":["baseten"],"runtimes":["embedded"],"tasks":["chat"],"classes":["openclaw:baseten-deepseek-v4-1-flash"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 export const DEEPINFRA_ANTHROPIC_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"deepinfra-anthropic","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/58594c6c914f5bf412bf4c74dbf3a36f1d49ee8e/extensions/deepinfra/index.ts#L82-L98","revision":"58594c6c914f5bf412bf4c74dbf3a36f1d49ee8e"}]},"extends":"openclaw/base","appliesTo":{"providers":["deepinfra"],"runtimes":["embedded"],"tasks":["chat"],"classes":["openclaw:deepinfra-anthropic"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"cache":{"retention":"short"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -99,6 +103,10 @@ export const DEEPSEEK_V4_PRO_MODEL_PROFILE = JSON.parse(
 
 export const DEEPSEEK_FLASH_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"deepseek-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/deepseek/openclaw.plugin.json","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["deepseek"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+export const PARTICLE_1_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"particle-1","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b990f207fba5a00772555f883e7068687bc462e5/extensions/particle/openclaw.plugin.json","revision":"b990f207fba5a00772555f883e7068687bc462e5"}]},"extends":"openclaw/base","appliesTo":{"providers":["particle"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 export const QWEN_38_FLASH_MODEL_PROFILE = JSON.parse(

@@ -23,8 +23,8 @@ import {
 import {
   assertNoOpenClawAgentDatabaseLeasesReadOnly,
   readActiveOpenClawAgentDatabaseLeasesReadOnly,
-  readActiveOpenClawAgentDatabaseLeasesInDatabase,
 } from "./openclaw-agent-db-lease-inspection.js";
+import { readAgentDatabaseLeases } from "./openclaw-agent-db-lease-rows.js";
 import * as agentLeases from "./openclaw-agent-db-lease.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
@@ -380,9 +380,7 @@ describe("openclaw agent database handle cache", () => {
           return terminate(pid, signal);
         }
         expect(database.db.isOpen).toBe(true);
-        expect(
-          readActiveOpenClawAgentDatabaseLeasesInDatabase(openOpenClawStateDatabase({ env }).db),
-        ).toHaveLength(1);
+        expect(readAgentDatabaseLeases(openOpenClawStateDatabase({ env }).db)).toHaveLength(1);
         expect(readSqliteDatabaseWriteRevision(database.db)).toBe(revision);
         return true;
       });
