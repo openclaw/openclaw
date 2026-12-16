@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { assertMemorySearchContract } from "openclaw/plugin-sdk/plugin-test-contracts";
 import { expect, it } from "vitest";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import type { Recall } from "./model.js";
@@ -65,6 +66,7 @@ it("filters the shared search by score before paginating complete and partial ma
   expect([answer.reference.id, botanical.reference.id]).toEqual([complete.id, plant.id]);
   expect(answer.score).toBeLessThan(botanical.score);
   const minScore = (answer.score + botanical.score) / 2;
+  await assertMemorySearchContract(provider, { query, minScore, expected: [botanical.reference] });
   const page = await provider.search({ query, minScore, maxResults: 1 });
   expect(page.hits).toHaveLength(1);
   expect(page.hits[0].reference.id).toBe(plant.id);
@@ -280,6 +282,11 @@ it("cursor preserves query/scope/snapshot and revision fences reject stale reads
   expect(page.nextCursor).toBeTruthy();
   const next = await provider.search({ query: "Orchid", maxResults: 1, cursor: page.nextCursor });
   expect(next.hits[0].reference.id).not.toBe(page.hits[0].reference.id);
+  await assertMemorySearchContract(provider, {
+    query: "Orchid",
+    minScore: 0,
+    expected: [page.hits[0].reference, next.hits[0].reference],
+  });
   await expect(provider.search({ query: "different", cursor: page.nextCursor })).rejects.toThrow(
     /cursor/,
   );

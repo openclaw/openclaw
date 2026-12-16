@@ -277,9 +277,16 @@ function mergeOnboardProviderRequest(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-function withoutCatalogFamilies(provider: ModelProviderConfig): ModelProviderConfig {
-  return provider.models?.some((model) => model.family !== undefined)
-    ? { ...provider, models: provider.models.map(({ family: _family, ...model }) => model) }
+function withoutCatalogMetadata(provider: ModelProviderConfig): ModelProviderConfig {
+  return provider.models?.some(
+    (model) => model.family !== undefined || model.parameterCount !== undefined,
+  )
+    ? {
+        ...provider,
+        models: provider.models.map(
+          ({ family: _family, parameterCount: _parameterCount, ...model }) => model,
+        ),
+      }
     : provider;
 }
 
@@ -289,7 +296,7 @@ function mergeOnboardProviderConfigs(
 ): Record<string, ModelProviderConfig> {
   const merged: Record<string, ModelProviderConfig> = { ...existingProviders };
   for (const [providerId, patchProvider] of Object.entries(patchProviders)) {
-    const providerConfig = withoutCatalogFamilies(patchProvider);
+    const providerConfig = withoutCatalogMetadata(patchProvider);
     const normalizedProviderId = normalizeProviderId(providerId);
     const patchProviderKey = Object.hasOwn(patchProviders, normalizedProviderId)
       ? normalizedProviderId

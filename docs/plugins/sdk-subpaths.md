@@ -318,6 +318,16 @@ runtime splinters have been removed; bundled-only helpers are private-local.
     | `plugin-sdk/group-activation` | Private-local after July 2026; Narrow group activation mode and command parsing helpers |
   </Accordion>
 
+For official plugins already using the JavaScript-only provider helpers,
+move `generateOAuthState` from `openclaw/plugin-sdk/provider-auth-runtime` to
+`openclaw/plugin-sdk/provider-oauth-runtime`. The state stays opaque.
+
+Replace `parseOAuthCallbackInput` with `parseOAuthAuthorizationInput(input, { state })`
+from the same OAuth module. The new parser also accepts a bare code. If your flow
+requires the full redirect URL and a returned state, keep both checks. Handle a
+thrown parse error where the old helper returned `{ error }`. The deprecated
+one-argument parser can return `{}` and does not validate the expected state.
+
 `createBoundedProviderBinaryStream` requires a request `cleanup` callback.
 Stream cancellation and `release()` start source cancellation, unlock the reader,
 and run cleanup once, then wait for both operations. Cancellation propagates

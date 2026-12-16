@@ -8,6 +8,9 @@ import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { buildZaiCatalogModels, ZAI_CODING_GLOBAL_BASE_URL } from "./model-definitions.js";
+import { ZAI_GLM_52_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-2.generated.js";
+import { ZAI_GLM_53_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-3.generated.js";
+import { ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-binary.generated.js";
 
 function expectFields(model: unknown, fields: Record<string, unknown>) {
   expect(model).toEqual(expect.objectContaining(fields));
@@ -122,6 +125,99 @@ describe("zai provider plugin", () => {
       ],
       defaultLevel: "off",
     });
+  });
+
+  it("uses a changed binary default only for an omitted direct choice on its exact IDs", async () => {
+    const levels = ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "low" : undefined));
+    try {
+      const provider = await registerSingleProviderPlugin(plugin);
+      for (const modelId of ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"]) {
+        const model = { ...createGlm47Template(), id: modelId };
+        const wrap = provider.wrapSimpleCompletionStreamFn?.({
+          provider: "zai",
+          modelId,
+          model,
+          streamFn: streamSimple,
+        });
+        assert(wrap);
+        const captured = new Error("captured binary request");
+        const onPayload = vi.fn(() => {
+          throw captured;
+        });
+        const stream = await wrap(
+          model,
+          { messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+          { apiKey: "fixture", onPayload },
+        );
+        expect((await stream.result()).errorMessage).toContain(captured.message);
+        expect(onPayload).toHaveBeenCalledWith(
+          expect.objectContaining({ thinking: { type: "enabled", clear_thinking: false } }),
+          model,
+        );
+        expect(onPayload).not.toHaveBeenCalledWith(
+          expect.objectContaining({ reasoning_effort: expect.anything() }),
+          model,
+        );
+        const direct = await createStreamCapture({ modelId }, true);
+        expect(direct(undefined, { reasoning: "off" }).thinking).toEqual({ type: "disabled" });
+        const managed = await createStreamCapture({ modelId, thinkingLevel: "off" });
+        expect(managed().thinking).toEqual({ type: "disabled" });
+      }
+      const sibling = await createStreamCapture({ modelId: "glm-4.7" }, true);
+      expect(sibling().thinking).toEqual({ type: "disabled" });
+    } finally {
+      fallback.mockRestore();
+    }
+  });
+
+  it("keeps the GLM-5.2 direct default separate from requests and family variants", async () => {
+    const levels = ZAI_GLM_52_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "max" : undefined));
+    try {
+      const modelId = "glm-5.2";
+      const direct = await createStreamCapture({ modelId }, true);
+      expect(direct().reasoning_effort).toBe("max");
+      expect(direct(undefined, { reasoning: "low" }).reasoning_effort).toBe("high");
+      expect(direct(undefined, { reasoning: "off" }).thinking).toEqual({ type: "disabled" });
+      const managed = await createStreamCapture({ modelId });
+      expect(managed()).not.toHaveProperty("reasoning_effort");
+      for (const sibling of ["glm-5.2-flash", "glm-5.2-preview", "glm-5.1"]) {
+        const capture = await createStreamCapture({ modelId: sibling }, true);
+        expect(capture().thinking).toEqual({ type: "disabled" });
+      }
+    } finally {
+      fallback.mockRestore();
+    }
+  });
+
+  it("uses a changed GLM-5.3 profile for direct omission only on its exact IDs", async () => {
+    const levels = ZAI_GLM_53_DEFAULT_THINKING_LEVELS;
+    const fallback = vi
+      .spyOn(levels, "get")
+      .mockImplementation((id) => (levels.has(id) ? "low" : undefined));
+    try {
+      for (const modelId of [
+        "glm-5.3",
+        "glm-5.3-flash",
+        "glm-5.3-flashx",
+        "glm-5.3-flashx-legal",
+      ]) {
+        const direct = await createStreamCapture({ modelId }, true);
+        expect(direct().reasoning_effort).toBe("low");
+        expect(direct(undefined, { reasoning: "high" }).reasoning_effort).toBe("high");
+        const managed = await createStreamCapture({ modelId });
+        expect(managed()).not.toHaveProperty("reasoning_effort");
+      }
+      const preview = await createStreamCapture({ modelId: "glm-5.3-flash-preview" }, true);
+      expect(preview().reasoning_effort).toBe("max");
+    } finally {
+      fallback.mockRestore();
+    }
   });
 
   it("applies Z.AI effort policy to each direct completion request", async () => {
