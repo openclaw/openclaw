@@ -117,7 +117,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
       params,
       runtimeToolsAllowPolicy: undefined,
       managedNativeTools: [],
-      nativeExecutionTools: native,
+      nativeExecutionTools: native.filter((name) => !isClaudeServerSideTool(input.backendId, name)),
     };
   }
   const senderRestricted = requesterPolicy?.inheritedToolPolicySource === "sender";

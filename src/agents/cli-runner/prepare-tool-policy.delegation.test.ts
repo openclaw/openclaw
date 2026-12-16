@@ -373,13 +373,30 @@ it("runs only the admitted native operation while retaining intersected caps", a
       projectNativeToolAuthority: () => ["web_search"],
       params: {
         executionMode: "native-tool",
+        config: { tools: { fs: { workspaceOnly: true } } },
         cliToolAvailability: { native: ["WebSearch"], openClaw: [] },
         toolExecutionAllow: ["web_search"],
       },
     },
     ordinary,
   );
-  expect((await resolveCliRuntimeToolPolicy(request)).nativeExecutionTools).toEqual(["WebSearch"]);
+  const result = await resolveCliRuntimeToolPolicy(request);
+  expect(result.params.cliToolAvailability?.native).toEqual(["WebSearch"]);
+  const backend = { ...createClaudeMcpCliBackend(), id: request.backendId, bundleMcp: true };
+  const admission = {
+    harness: cliRuntimeExecutionMetadata(backend, { nativeTools: result.nativeExecutionTools }),
+    cfg: result.params.config ?? {},
+    agentId: request.policyAgentId,
+    sessionKey: request.policySessionKey!,
+    entry: result.params.sessionEntry ?? session,
+  };
+  expect(resolveAgentHarnessSessionExecutionRestriction(admission)).toBeUndefined();
+  expect(
+    resolveAgentHarnessSessionExecutionRestriction({
+      ...admission,
+      entry: { ...admission.entry, sandbox: "required" },
+    })?.reason,
+  ).toBe("sandbox-required");
   request.params.toolExecutionAllow = attachToolAllowlistIntersection(
     ["web_search", "read"],
     [["web_search", "read"], ["read"]],
