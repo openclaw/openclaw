@@ -117,6 +117,18 @@ it("invalidates the catalog when a worker loses a profile-qualified alias", () =
   expect(reload.scope.preservePluginGenerations).not.toBe(true);
 });
 
+it("retains native inventory when a worker shadows the renamed default alias", () => {
+  const config = (alias: string): OpenClawConfig => ({
+    agents: {
+      defaults: { models: { "audit/one": { alias } } },
+      entries: { worker: { model: "quick", models: { "audit/one": { alias: "quick" } } } },
+    },
+  });
+  const reload = prepareReload(config("old"), config("new"));
+  expect(reload.scope).toEqual({ retainNativeInventory: true, preservePluginGenerations: true });
+  expect(reload.refreshContextWindows).toBe(false);
+});
+
 it("does not retain native inventory when a selected alias moves to another model", () => {
   const withAlias = (target: string): OpenClawConfig => ({
     agents: {
@@ -152,6 +164,11 @@ it.each([
     "disabled inherited alias",
     { model: "quick", models: { "provider/one": {} } },
     { model: "quick", models: { "provider/one": { alias: "" } } },
+  ],
+  [
+    "disabled inherited alias under an equivalent key",
+    { model: "quick", models: { "provider/provider/one": {} } },
+    { model: "quick", models: { "provider/provider/one": { alias: "" } } },
   ],
   ["cleared fallback chain", {}, { model: { fallbacks: [] } }],
 ] satisfies [string, AgentEntryConfig, AgentEntryConfig][])(

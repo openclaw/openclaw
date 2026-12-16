@@ -238,6 +238,24 @@ function buildEffectiveModelAliases(
   };
 }
 
+export function selectedModelAliases(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+  selectors: ReadonlySet<string>,
+) {
+  const matches = ({ alias }: ModelAliasCandidate) =>
+    selectors.has(normalizeLowercaseStringOrEmpty(alias));
+  if (!selectors.size || !listModelAliasCandidates(cfg, agentId).some(matches)) {
+    return [];
+  }
+  return buildEffectiveModelAliases({
+    cfg,
+    agentId,
+    defaultProvider: DEFAULT_PROVIDER,
+    manifestPluginContext: createModelManifestPluginContext({ cfg }),
+  }).aliases.filter(matches);
+}
+
 function modelCatalogEntryKey(entry: Pick<ModelCatalogEntry, "provider" | "id">): string {
   return JSON.stringify([entry.provider.trim(), entry.id.trim()]);
 }

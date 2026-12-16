@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { parseModelAliasSelector } from "../agents/model-ref-profile.js";
+import { selectedModelAliases } from "../agents/model-selection-shared.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
 import type { AgentEntryConfig } from "./types.agents.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -8,14 +9,22 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 function catalogInputs(config: OpenClawConfig) {
   const agents = config.agents;
   const refs = collectConfiguredModelRefs(config);
-  const selectors = new Set(
-    refs.flatMap(({ kind, value }) =>
-      kind === "selector" ? [...parseModelAliasSelector(value).aliasKeys] : [],
-    ),
-  );
-  const selectedRefs = new Set<string>();
-  const aliases: Array<{ agentId?: string; ref: string; alias: string }> = [];
-  const agentInputs = (agent: AgentDefaultsConfig | AgentEntryConfig = {}, agentId?: string) => ({
+  const shared = new Set<string>();
+  const local = new Map<string, Set<string>>();
+  for (const { kind, path, value } of refs) {
+    if (kind !== "selector") {
+      continue;
+    }
+    const agentId = /^agents\.entries\.([^.]+)\./.exec(path)?.[1];
+    const keys = agentId ? (local.get(agentId) ?? new Set<string>()) : shared;
+    for (const key of parseModelAliasSelector(value).aliasKeys) {
+      keys.add(key);
+    }
+    if (agentId) {
+      local.set(agentId, keys);
+    }
+  }
+  const agentInputs = (agent: AgentDefaultsConfig | AgentEntryConfig = {}) => ({
     workspace: agent.workspace,
     model: agent.model,
     utilityModel: agent.utilityModel,
@@ -24,15 +33,7 @@ function catalogInputs(config: OpenClawConfig) {
     modelPolicy: agent.modelPolicy,
     params: agent.params,
     models: Object.entries(agent.models ?? {}).map(
-      ([ref, { alias, streaming: _streaming, ...options }]) => {
-        if (alias !== undefined) {
-          if (selectors.has(alias.trim().toLowerCase())) {
-            selectedRefs.add(ref);
-          }
-          aliases.push({ agentId, ref, alias });
-        }
-        return [ref, options];
-      },
+      ([ref, { alias: _alias, streaming: _streaming, ...options }]) => [ref, options],
     ),
   });
   return {
@@ -46,10 +47,22 @@ function catalogInputs(config: OpenClawConfig) {
         id,
         agentDir: entry.agentDir,
         runtime: entry.runtime,
-        catalog: agentInputs(entry, id),
+        catalog: agentInputs(entry),
       })),
     selection: {
-      selectedAliases: aliases.filter(({ ref }) => selectedRefs.has(ref)),
+      defaults: selectedModelAliases(config, undefined, shared),
+      entries: Object.entries(agents?.entries ?? {}).flatMap(([id, entry]) => {
+        const selectors = local.get(id);
+        if (!selectors && !entry.models) {
+          return [];
+        }
+        const aliases = selectedModelAliases(
+          config,
+          id,
+          selectors ? new Set([...shared, ...selectors]) : shared,
+        );
+        return aliases.length ? [{ id, aliases }] : [];
+      }),
       systemAgent: agents?.defaults?.systemAgent,
       authInheritance: agents?.defaults?.authInheritance,
     },
