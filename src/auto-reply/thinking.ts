@@ -393,6 +393,25 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
   return profile;
 }
 
+export function toThinkingCatalogEntry({
+  compat,
+  ...entry
+}: ThinkingCatalogEntry | Model): ThinkingCatalogEntry {
+  return {
+    ...entry,
+    compat:
+      compat &&
+      ("thinkingFormat" in compat ||
+        "supportsReasoningEffort" in compat ||
+        "supportedReasoningEfforts" in compat ||
+        "reasoningEffortMap" in compat ||
+        "thinkingLevels" in compat ||
+        "defaultThinkingLevel" in compat)
+        ? compat
+        : undefined,
+  };
+}
+
 export function resolveProviderThinkingLevel(
   params: Omit<ThinkingProfileParams, "catalog"> & {
     catalog?: (ThinkingCatalogEntry | Model)[];
@@ -405,19 +424,7 @@ export function resolveProviderThinkingLevel(
   if (params.level !== "ultra") {
     return params.level;
   }
-  const catalog = params.catalog?.map(({ compat, ...entry }) => ({
-    ...entry,
-    compat:
-      compat &&
-      ("thinkingFormat" in compat ||
-        "supportsReasoningEffort" in compat ||
-        "supportedReasoningEfforts" in compat ||
-        "reasoningEffortMap" in compat ||
-        "thinkingLevels" in compat ||
-        "defaultThinkingLevel" in compat)
-        ? compat
-        : undefined,
-  }));
+  const catalog = params.catalog?.map(toThinkingCatalogEntry);
   const query = { ...params, catalog };
   const profile = resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
   return profile.levels

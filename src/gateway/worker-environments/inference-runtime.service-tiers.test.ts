@@ -53,10 +53,15 @@ async function complete(runtime: ReturnType<typeof setup>, input = request()) {
   await expect(runtime.executor(params(input, vi.fn()))).resolves.toMatchObject({ type: "done" });
 }
 
-function setupDirect(id = MODEL) {
+function setupDirect(id = MODEL, thinkingLevels?: string[]) {
   const applyStreamPolicy = extraParamsRuntime.applyExtraParamsToAgent;
   const endpoint = { api: "openai-responses" as const, baseUrl: "https://api.openai.com/v1" };
-  const model = { ...logicalModel, ...endpoint, id };
+  const model = {
+    ...logicalModel,
+    ...endpoint,
+    id,
+    ...(thinkingLevels ? { compat: { supportsReasoningEffort: true, thinkingLevels } } : {}),
+  };
   const openai = { ...endpoint, auth: "api-key" as const, apiKey: AUTH_MARKER, models: [] };
   const runtimeConfig: OpenClawConfig = {
     ...config,
@@ -89,8 +94,21 @@ function setupDirect(id = MODEL) {
   return { runtime, accountCatalog, model };
 }
 
+it("keeps a pinned Persistent turn on fixed effort when the prepared fallback lacks a deadline", async () => {
+  const { runtime, model } = setupDirect(MODEL, ["medium"]);
+  const input = request(model.id);
+  input.options = { reasoning: "medium" };
+  const execution = params(input, vi.fn());
+  await runtime.withPreparedInference(
+    () => runtime.executePrepared(execution),
+    execution,
+    "persistent",
+  );
+  expect(transport.requests[0]?.reasoning).toMatchObject({ effort: "medium" });
+});
+
 it("continues one Persistent worker deadline through a local tool result", async () => {
-  const { runtime, model } = setupDirect("gpt-6.3-astra");
+  const { runtime, model } = setupDirect("gpt-6.3-astra", ["medium", "persistent"]);
   const deadline = {
     type: "reasoning_deadline",
     id: "rd_1",
