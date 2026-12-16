@@ -300,7 +300,19 @@ export function createAgentDatabaseExecution(
       },
       expectedIdentity ?? fileIdentity ?? toAgentExecutionConstraints(identity).expectedIdentity,
       acceptFileIdentity,
-      acceptedWork.reportTerminal,
+      (error) => {
+        acceptedWork.reportTerminal(error);
+        // Losing a shared SQLite worker invalidates its idle peers too. Drain their
+        // leases through the usual close path, leaving revoked owners to the drainer.
+        if (
+          generation === created &&
+          lifetime.open &&
+          !nativeClosing &&
+          executionState.idle.has(owner)
+        ) {
+          void owner.closeIdle();
+        }
+      },
       fileIdentity ? undefined : (creationIdentity ?? creatingTarget),
       creationClaim?.witness,
       retainAgentDatabaseStartupWorker(agentId, { env: context.environment }, () =>
@@ -464,7 +476,12 @@ export function createAgentDatabaseExecution(
       return;
     }
     const cleanupSignal = getGatewayShutdownCleanupSignal();
-    const canRetain = () => generation && fileIdentity && !nativeClosing && !cleanupSignal.aborted;
+    const canRetain = () =>
+      generation &&
+      fileIdentity &&
+      !nativeClosing &&
+      !cleanupSignal.aborted &&
+      !generation.failure();
     for (const idle of executionState.idle) {
       if (!canRetain() || executionState.idle.size < MAX_IDLE_EXECUTORS) {
         break;
