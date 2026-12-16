@@ -428,3 +428,25 @@ it("preserves Active membership when older and newer chat history arrive", async
     });
   }
 });
+
+it("shares new history links with a loaded All list without changing Active", async () => {
+  const active = ["agent:main:active"];
+  const all = [...active, "agent:main:archived-a"];
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  let page = sessionsResult([{ ...background, childSessions: active }]);
+  const { sessions } = setup(async () => structuredClone(page));
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    await sessions.refresh({ agentId: "main", force: true });
+    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: all }]);
+    await sessions.refreshList(roster);
+    const added = [...all, "agent:main:archived-b"];
+    sessions.captureReconcile()({ ...background, snapshotAt: 300, childSessions: added });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(active);
+    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(added);
+    sessions.captureReconcile()({ ...background, snapshotAt: 250, childSessions: all });
+    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(added);
+  } finally {
+    stop();
+  }
+});

@@ -84,18 +84,20 @@ export function createSessionReconciliation(host: Host) {
       row: GatewaySessionRow,
       observation: ReturnType<Host["roster"]["captureReconciliation"]> | undefined,
       agentId: string | null,
-      publishToPrimary = false,
+      onHistory?: (row: GatewaySessionRow) => void,
     ) =>
     (accepted: GatewaySessionRow) => {
       const alreadyObserved = host.roster.observations.hasLiveObservation(row);
       observation?.observe(row, agentId);
       const inherited = host.roster.observations.inheritRow(accepted, row);
+      const admitted = observation
+        ? host.permissions.reconcileRow(inherited, observation.revision, agentId)
+        : inherited;
+      onHistory?.(admitted);
       const projected = host.roster.observations.projectFields(
-        observation
-          ? host.permissions.reconcileRow(inherited, observation.revision, agentId)
-          : inherited,
+        admitted,
         agentId,
-        publishToPrimary,
+        Boolean(onHistory),
       );
       if (observation && !alreadyObserved) {
         host.mutations.observeArchiveRead(row);
@@ -233,7 +235,12 @@ export function createSessionReconciliation(host: Host) {
     ) {
       return false;
     }
-    const projectReadRow = row && createReadRowProjection(row, observation, historyAgentId, true);
+    let history: GatewaySessionRow | undefined;
+    const projectReadRow =
+      row &&
+      createReadRowProjection(row, observation, historyAgentId, (admitted) => {
+        history = admitted;
+      });
     let observedKey: string | undefined;
     const normalized = reconcileSessionHistory(
       state.result,
@@ -272,7 +279,7 @@ export function createSessionReconciliation(host: Host) {
             { project: projectReadRow },
           ).admittedRow
         : undefined);
-    const notify = observed ? observation?.stage(observed, historyAgentId) : undefined;
+    const notify = observed ? observation?.stage(history ?? observed, historyAgentId) : undefined;
     if (observed) {
       host.githubPublication.observeRows([observed], historyAgentId);
     }
