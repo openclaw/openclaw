@@ -1768,6 +1768,10 @@ describe("systemd service install and uninstall", () => {
     ["default-active-file", false],
     ["default-runtime-env", false],
     ["default-unset-home", false],
+    ["default-manager-home", false],
+    ["default-bun", false],
+    ["default-runtime-preload", false],
+    ["default-manager-options", false],
     ["inherited-state", true],
     ["also", true],
     ["lookup-timeout", true],
@@ -1836,8 +1840,7 @@ describe("systemd service install and uninstall", () => {
       const inactive =
         kind === "foreign" ||
         kind === "manager-home" ||
-        kind === "default-runtime-env" ||
-        kind === "default-unset-home";
+        (defaultProfile && kind !== "default-xdg" && !activeFile);
       const packageRoot = path.join(env.HOME!, "package");
       const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
       if (historical) {
@@ -1860,9 +1863,20 @@ describe("systemd service install and uninstall", () => {
       if (kind === "default-runtime-env") {
         await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
       }
+      const runtimeModule = path.join(env.HOME!, "other.mjs");
+      if (kind === "default-runtime-preload" || kind === "default-manager-options") {
+        await writeUnit(runtimeModule, 'process.env.OPENCLAW_STATE_DIR = "/other/state";\n');
+      }
+      if (kind === "default-bun") {
+        await writeUnit(path.join(env.HOME!, ".env"), "OPENCLAW_STATE_DIR=/other/state\n");
+      }
       const owned = [
-        process.execPath,
-        ...(kind === "default-runtime-env" ? [`--env-file=${runtimeEnv}`] : []),
+        kind === "default-bun" ? "/usr/bin/bun" : process.execPath,
+        ...(kind === "default-runtime-env"
+          ? [`--env-file=${runtimeEnv}`]
+          : kind === "default-runtime-preload"
+            ? ["--import", runtimeModule]
+            : []),
         entry,
         "gateway",
       ];
@@ -1876,7 +1890,10 @@ describe("systemd service install and uninstall", () => {
         `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "default-unset-home"
           ? "Environment=USERPROFILE=/other/home\nUnsetEnvironment=HOME\n"
-          : "") +
+          : kind === "default-manager-home"
+            ? "UnsetEnvironment=HOME\n"
+            : "") +
+        (kind === "default-bun" ? `WorkingDirectory=${env.HOME}\n` : "") +
         (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
       await writeUnit(legacy, definition);
       await writeUnit(`${legacy}.bak`, "previous definition");
@@ -1894,7 +1911,9 @@ describe("systemd service install and uninstall", () => {
               : kind === "default-unset-home"
                 ? ["USERPROFILE=/other/home"]
                 : [],
-        unsetEnvironment: kind === "default-unset-home" ? ["HOME"] : [],
+        unsetEnvironment:
+          kind === "default-unset-home" || kind === "default-manager-home" ? ["HOME"] : [],
+        workingDirectory: kind === "default-bun" ? env.HOME : undefined,
       });
       const manager = expectDefined(execFileMock.getMockImplementation(), "manager fixture");
       execFileMock.mockImplementation(async (command, args, options) => {
@@ -1907,6 +1926,12 @@ describe("systemd service install and uninstall", () => {
           }
           if (kind === "manager-home") {
             return nativeExit("HOME=/other/home");
+          }
+          if (kind === "default-manager-home") {
+            return nativeExit("USERPROFILE=/other/home\n");
+          }
+          if (kind === "default-manager-options") {
+            return nativeExit(`NODE_OPTIONS=--import=${runtimeModule}\n`);
           }
           return nativeExit(kind === "inherited-state" ? "OPENCLAW_STATE_DIR=/other/state\n" : "");
         }

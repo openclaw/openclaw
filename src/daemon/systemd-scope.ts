@@ -35,7 +35,7 @@ import {
 } from "./constants.js";
 import { detectGatewayLauncherMarker } from "./inspect-markers.js";
 import { resolveDaemonHomeDir } from "./paths.js";
-import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
+import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 import {
   getServiceInspectionClock,
@@ -454,6 +454,7 @@ export async function resolveLegacySystemdUninstallTarget(
 
   const home = os.userInfo().homedir;
   const outsideHome = !isPathInside(home, unitPath);
+  const defaultGateway = unitName === "openclaw.service";
   const legacyUnit = resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)
     ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
     : "openclaw.service";
@@ -488,8 +489,10 @@ export async function resolveLegacySystemdUninstallTarget(
     command?.sourcePath !== unitPath ||
     command.stateIdentityUnverified ||
     hasGatewayServiceLauncherOverride(command) ||
-    (!normalizeHomeDirValue(command.environment?.HOME) &&
-      normalizeHomeDirValue(command.environment?.USERPROFILE))
+    (defaultGateway &&
+      ((!normalizeHomeDirValue(command.environment?.HOME) &&
+        normalizeHomeDirValue(command.environment?.USERPROFILE)) ||
+        command.environment?.NODE_OPTIONS?.trim()))
   ) {
     return retained;
   }
@@ -497,9 +500,12 @@ export async function resolveLegacySystemdUninstallTarget(
   const entry = resolveServiceEntrypointIndex(programArguments);
   if (
     entry === undefined ||
-    programArguments
-      .slice(0, entry)
-      .some((arg) => /^--env-file(?:-if-exists)?(?:=|$)/u.test(arg)) ||
+    (defaultGateway &&
+      (isBunRuntime(programArguments[0] ?? "") ||
+        resolveRuntimeScriptPosition(programArguments).operands.some((operand) => operand.module) ||
+        programArguments
+          .slice(0, entry)
+          .some((arg) => /^--env-file(?:-if-exists)?(?:=|$)/u.test(arg)))) ||
     !isForegroundGatewayRunArgv(["node", ...programArguments.slice(entry)])
   ) {
     return retained;
@@ -582,6 +588,10 @@ export async function resolveLegacySystemdUninstallTarget(
       .some(
         (line) =>
           selector.test(line) ||
+          (defaultGateway &&
+            (line.startsWith("NODE_OPTIONS=") ||
+              (!normalizeHomeDirValue(command.environment.HOME) &&
+                line.startsWith("USERPROFILE=")))) ||
           (!command.environment.HOME && line.startsWith("HOME=") && line !== `HOME=${home}`),
       )
   ) {
