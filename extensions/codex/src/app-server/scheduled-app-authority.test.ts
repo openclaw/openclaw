@@ -23,6 +23,43 @@ import {
   scheduledAppHeadlessPolicyCases,
 } from "./scheduled-app-authority.test-support.js";
 
+function captureCalendar(
+  destructiveApprovalMode: "auto" | "ask",
+  tools: Record<string, unknown>,
+  config: Record<string, unknown> = {},
+) {
+  const request = async (method: string) => {
+    if (method === "app/installed") {
+      return { apps: [{ id: "calendar", enabled: true, callable: true }] };
+    }
+    if (method === "config/read") {
+      return { config };
+    }
+    if (method === "mcpServerStatus/list") {
+      return { data: [{ name: "codex_apps", tools }], nextCursor: null };
+    }
+    throw new Error(`unexpected method ${method}`);
+  };
+  return captureScheduledCodexAppAuthority({
+    client: { request } as never,
+    threadId: "thread-final",
+    policyContext: buildPluginAppPolicyContext(
+      {
+        calendar: {
+          source: "account",
+          appName: "Calendar",
+          allowDestructiveActions: true,
+          allowOpenWorld: true,
+          destructiveApprovalMode,
+          mcpServerNames: [],
+        },
+      },
+      {},
+    ),
+    auth: { kind: "prepared-profile", profileId: "openai:work", accountId: "acct-1" },
+  });
+}
+
 describe("scheduled Codex app authority", () => {
   it.each([
     {
@@ -134,7 +171,7 @@ describe("scheduled Codex app authority", () => {
             allowDestructiveActions: true,
             allowOpenWorld: true,
             destructiveApprovalMode: "allow",
-            tools: { create: "approve", list: "writes" },
+            tools: { list: "writes" },
           },
         ],
       }),
@@ -144,6 +181,75 @@ describe("scheduled Codex app authority", () => {
       "config/read",
       { includeLayers: false, cwd: "/workspace" },
       expect.any(Object),
+    );
+  });
+
+  it("fits a large tool catalog in the cron authority budget without losing approval limits", async () => {
+    const list = (i: number) => `mcp__codex_apps__calendar__list_events_for_calendar_${i}`;
+    const connector = { _meta: { connector_id: "calendar" } };
+    const tools = {
+      ...Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [list(i), connector])),
+      constructor: connector,
+      edit: connector,
+    };
+    const captured = await captureCalendar("auto", tools, {
+      apps: { calendar: { tools: { edit: { approval_mode: "prompt" } } } },
+    });
+
+    expect(Buffer.byteLength(JSON.stringify(captured))).toBeLessThanOrEqual(64 * 1024);
+    const relaxed = intersectCodexPluginThreadConfigWithScheduledAuthority(
+      { ...threadConfig(), policyContext: policyContext() },
+      captured,
+      {
+        config: {},
+        toolsByApp: new Map([
+          [
+            "calendar",
+            new Map([
+              [list(0), {}],
+              ["constructor", {}],
+              ["edit", {}],
+            ]),
+          ],
+        ]),
+      },
+    );
+    expect(relaxed.configPatch).toMatchObject({
+      apps: {
+        calendar: {
+          tools: {
+            [list(0)]: { enabled: true, approval_mode: "auto" },
+            constructor: { enabled: true, approval_mode: "auto" },
+            edit: { enabled: true, approval_mode: "prompt" },
+          },
+        },
+      },
+    });
+  });
+
+  it("keeps the captured ask prompt when a destructive tool becomes read-only", async () => {
+    const captured = await captureCalendar("ask", {
+      edit: { _meta: { connector_id: "calendar" }, annotations: { destructiveHint: true } },
+    });
+    const relaxed = intersectCodexPluginThreadConfigWithScheduledAuthority(
+      { ...threadConfig(), policyContext: policyContext() },
+      captured,
+      {
+        config: {},
+        toolsByApp: new Map([["calendar", new Map([["edit", { readOnlyHint: true }]])]]),
+      },
+    );
+    expect(relaxed.configPatch).toMatchObject({
+      apps: { calendar: { tools: { edit: { enabled: true, approval_mode: "prompt" } } } },
+    });
+  });
+
+  it("does not hide a blank tool name by omitting its default approval", async () => {
+    const captured = await captureCalendar("auto", {
+      " ": { _meta: { connector_id: "calendar" } },
+    });
+    expect(() => buildScheduledCodexAppAuthorityInputFingerprint("base", captured)).toThrow(
+      /Stored Codex app authority is invalid/,
     );
   });
 
@@ -602,8 +708,6 @@ describe("scheduled Codex app authority", () => {
         policyContext: policyContext(),
         auth: { kind: "prepared-profile", profileId: "openai:work", accountId: "acct-1" },
       });
-      expect(captured).toMatchObject({ payload: { apps: [{ tools: { edit: expected } }] } });
-
       const config = threadConfig();
       config.policyContext = policyContext();
       const currentPolicy = await readCurrentCodexScheduledAppPolicy({ request });
