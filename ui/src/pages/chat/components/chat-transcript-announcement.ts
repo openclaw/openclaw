@@ -27,9 +27,7 @@ registerChatMessageMetadataEnglish();
 type AnnouncementPart = {
   key: string;
   text: string;
-  // Every attachment name the reply shows, one entry per card or image.
   attachments?: readonly string[];
-  // The names `text` actually speaks; a name the budget left out is still unannounced.
   spokenAttachments?: readonly string[];
 };
 
@@ -43,6 +41,7 @@ export type TranscriptAnnouncement = {
 
 type ChatRenderItem = SystemEventRenderItem;
 const ANNOUNCEMENT_MAX_CHARS = 500;
+const ATTACHMENT_CUE_MAX_CHARS = 100;
 
 function assistantMessageAttachmentFailureText(message: unknown): string | null {
   const rawContent = asOptionalRecord(message)?.content;
@@ -61,12 +60,10 @@ function assistantMessageAttachmentFailureText(message: unknown): string | null 
   return failureText || null;
 }
 
-// Media directives are delivery instructions, not prose: speak the attachment the chat shows instead.
 function spokenProse(text: string | null | undefined): string {
   return text ? splitMediaOutput(text, { extractAudioDirectives: false }).text.trim() : "";
 }
 
-// Name each card and image the transcript shows, from the same projection that renders them.
 function assistantMessageAttachmentLabels(message: unknown): string[] {
   const { orderedContent, supplementalImages, supplementalAttachments } = projectMessageMedia(
     message,
@@ -90,8 +87,6 @@ function assistantMessageAttachmentLabels(message: unknown): string[] {
   ];
 }
 
-// Failures go first so they stay audible past long prose; names come next and are kept whole,
-// so a name is either spoken or left for a later update.
 function boundedAnnouncement(
   lead: string | null | undefined,
   labels: readonly string[],
@@ -109,11 +104,11 @@ function boundedAnnouncement(
     add(truncateUtf16Safe(lead, ANNOUNCEMENT_MAX_CHARS));
   }
   for (const label of labels) {
-    if (label.length > room()) {
-      break;
+    const cue = truncateUtf16Safe(label, ATTACHMENT_CUE_MAX_CHARS);
+    if (cue.length <= room()) {
+      add(cue);
+      spokenAttachments.push(label);
     }
-    add(label);
-    spokenAttachments.push(label);
   }
   if (prose && room() > 0) {
     add(truncateUtf16Safe(prose, room()));
@@ -138,7 +133,6 @@ function assistantMessageFailureAnnouncement(message: unknown): MessageAnnouncem
   return text ? { text } : null;
 }
 
-// Count how many times each name appears, so two files with one name stay two occurrences.
 function countNames(names: readonly string[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const name of names) {
@@ -179,8 +173,6 @@ export function latestTranscriptAnnouncement(
     for (const part of item.kind === "agent-run-frame" ? item.parts.toReversed() : [item]) {
       if (part.kind === "stream-run") {
         if (item.kind === "agent-run-frame" && item.outcome.kind !== "completed") {
-          // A stream of only a directive speaks nothing yet, but still owns the reply, so an
-          // earlier reply is not read again; its attachment is named once delivered.
           const text = part.parts.findLast(
             (streamPart) => streamPart.kind === "stream" && streamPart.text.trim(),
           );
@@ -263,7 +255,6 @@ export class TranscriptAnnouncementState {
     const reply = announcement?.reply;
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
-      // Restored history counts as heard; a quiet refresh of the reply keeps what was spoken.
       if (!reply || reply.key !== this.replyKey) {
         this.spokenAttachments = countNames(reply?.attachments ?? []);
       }
@@ -281,8 +272,6 @@ export class TranscriptAnnouncementState {
       }
     }
     const newReply = reply && reply.key !== this.replyKey;
-    // The same reply can gain attachments later, as when delivery replaces a provisional row.
-    // Delivery of a file already named keeps its count; another file with the same name adds one.
     const attachments = reply?.attachments ?? [];
     const changed =
       reply &&

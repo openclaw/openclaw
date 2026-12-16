@@ -678,6 +678,16 @@ describe("chat transcript rendering", () => {
       expect(update).toMatch(/^Attached file: quarterly-ledger-00-final\.pdf /u);
     });
 
+    it("gives an oversized name a bounded cue and still names the file after it", async () => {
+      const longName = `${"a".repeat(501)}.pdf`;
+      const [spoken] = await announce(
+        `MEDIA:https://cdn.example/${longName}\nMEDIA:/tmp/summary.pdf`,
+      );
+      expect(spoken).toMatch(/^Attached file: a{50,}/u);
+      expect(spoken).toMatch(/ Attached file: summary\.pdf$/u);
+      expect(spoken?.length).toBeLessThanOrEqual(500);
+    });
+
     it("keeps a named failure first ahead of many attachments and long prose", async () => {
       const [spoken] = await announce([
         { type: "text", text: "Here is the requested summary. ".repeat(25) },
