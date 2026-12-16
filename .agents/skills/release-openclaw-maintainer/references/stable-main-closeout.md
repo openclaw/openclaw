@@ -68,9 +68,14 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    `docs/reference/database-schemas/state-schema-history.md` on `main` against
    published tags. For each schema version, use the `openclaw.schemaVersions`
    values in tagged `package.json` files to identify the first stable tag that
-   includes it, or the first beta tag when no stable tag does. Promote beta
-   attributions when a stable tag first includes that version, and reserve
-   `Unreleased` for versions absent from all published stable and beta tags.
+   includes it, or the first beta tag when no stable tag does. When a legacy tag
+   lacks usable schema metadata, follow the historical-constant and tag lookup
+   in [release preparation](preparation.md#changelog-and-release-notes), then
+   inspect the selected tag's constant before assigning the attribution.
+   Preserve established early attributions when tagged package metadata cannot
+   establish them. Promote beta attributions when a stable tag first includes
+   that version, and reserve `Unreleased` for versions absent from all published
+   stable and beta tags.
    Include the reconciled pages in the stable-main closeout.
 4. Do not add `YYYY.M.PATCH+1`, a beta version, or an empty future changelog
    section to `main` until the operator explicitly starts that release train.
