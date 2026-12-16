@@ -140,8 +140,6 @@ class OnboardingResourcesTests(unittest.TestCase):
             (runtime / "manifest.json").write_bytes(b'{"fixture":true}\n')
             (runtime / "bin/bun").write_bytes(b"synthetic enveloped runtime")
             home = root / "home"
-            prefix = home / ".openclaw"
-            (prefix / "bin").mkdir(parents=True)
             with patch.dict(os.environ, {"HOME": str(home)}):
                 fixture = GatewayOnboardingFixture.__new__(GatewayOnboardingFixture)
                 staged = fixture.stage_binary(binary)

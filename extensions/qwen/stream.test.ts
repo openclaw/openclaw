@@ -324,6 +324,26 @@ describe("Qwen streams", () => {
     expect(wrap(createModel("gpt-5.4", { provider: "openai" }))).toBeUndefined();
   });
 
+  it("preserves Token Plan Max budgets and pinned tools across a different wire model", () => {
+    const model = tokenPlanModel("qwen4-max");
+    const capture = (options: NonNullable<Parameters<StreamFn>[2]> = {}) =>
+      captureProviderPayload(model, "xhigh", {}, options, "qwen3.8-max");
+    expect(capture()).toStrictEqual({ enable_thinking: true, reasoning_effort: "xhigh" });
+    expect(capture({ reasoning: "medium" })).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "medium",
+    });
+    expect(capture(overridePayload({ thinking_budget: 512 }))).toStrictEqual({
+      enable_thinking: true,
+      thinking_budget: 512,
+    });
+    const tool = { type: "function", function: { name: "read" } };
+    expect(capture(overridePayload({ tool_choice: tool }))).toStrictEqual({
+      enable_thinking: false,
+      tool_choice: tool,
+    });
+  });
+
   it("strips DeepSeek V4 replay reasoning when Token Plan thinking is off", () => {
     const captured = captureProviderPayload(tokenPlanModel("deepseek-v4-pro"), "off", {
       messages: [

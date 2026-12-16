@@ -29,6 +29,7 @@ import {
   captureProfileDefaultSources,
   hasProfileDefaultOrigin,
 } from "../../plugins/provider-manifest-defaults.js";
+import * as providerThinking from "../../plugins/provider-thinking.js";
 import { createPluginRegistry } from "../../plugins/registry.js";
 import { disposePluginRegistryInstances } from "../../plugins/runtime.js";
 import type { OpenClawPluginApi } from "../../plugins/types.js";
@@ -248,6 +249,7 @@ it("sends Medium's selected effort through cold, registered and live catalogs", 
       pluginId: provider,
       provider,
       model: modelId,
+      scope: "catalog",
       defaultThinkingLevel: "off",
     },
   ]);
@@ -319,6 +321,7 @@ it("sends Medium's selected effort through cold, registered and live catalogs", 
     expect(normalized.api).toBe("openai-completions");
     expect(normalized.thinkingLevelMap).toMatchObject({ off: "none", high: "high" });
     expect(hasProfileDefaultOrigin(normalized.compat)).toBe(true);
+    expect(captureProfileDefaultSources([normalized.compat])[0]?.scope).toBe("catalog");
     expect(captureProfileDefaultSources([normalized.compat])[0]).toBe(
       captureProfileDefaultSources([medium.compat])[0],
     );
@@ -420,19 +423,70 @@ it("records the admitted Medium level and sends the mapped effort through a sess
     ...normalized,
     thinkingLevelMap: { ...normalized.thinkingLevelMap, off: null },
   };
-  expect(
+  const named = { modelProfile: "openclaw/mistral-medium-3-5" };
+  const defaults = prepareCandidateModelProfile({
+    ...identity,
+    runtime: route.agentRuntime,
+    config: { agents: { defaults: named } },
+  });
+  const masked = prepareCandidateModelProfile({
+    ...identity,
+    runtime: route.agentRuntime,
+    agentId: "main",
+    config: { agents: { defaults: named, entries: { main: { modelProfile: "auto" } } } },
+  });
+  const select = (preparedModelProfile: typeof prepared, level?: "off") =>
     resolveThinkingSelectionCore({
       ...route,
       cfg: {},
       catalog: [restricted],
-      preparedModelProfile: prepared,
-    }),
-  ).toStrictEqual({
+      preparedModelProfile,
+      level,
+    });
+  const legacy = resolveThinkingSelectionCore({
+    ...route,
+    cfg: {},
+    catalog: [{ ...restricted, compat: structuredClone(restricted.compat) }],
+  });
+  expect(legacy).toStrictEqual({ requestedLevel: "medium", level: "medium", supported: true });
+  expect(select(prepared)).toStrictEqual(legacy);
+  expect(select(masked)).toStrictEqual(legacy);
+  expect(select(defaults)).toStrictEqual({
     requestedLevel: "off",
     level: "minimal",
     supported: false,
     requestedProfileDefault: true,
   });
+  expect(select(prepared, "off")).toStrictEqual({
+    requestedLevel: "off",
+    level: "minimal",
+    supported: false,
+  });
+
+  {
+    using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
+    for (const available of [true, false]) {
+      policy.mockImplementation(({ context }) =>
+        available ? owner.resolveThinkingProfile?.(context) : undefined,
+      );
+      for (const model of [normalized, restricted]) {
+        const input = { provider, modelId, model, agentRuntime: route.agentRuntime };
+        const initial = resolveInitialThinkLevel(input);
+        expect(initial).toBe(available ? "off" : "medium");
+        for (const preparedModelProfile of [prepared, alternate, masked]) {
+          expect(resolveInitialThinkLevel({ ...input, preparedModelProfile })).toBe(initial);
+        }
+        expect(
+          resolveSupportedThinkingLevel({
+            ...route,
+            catalogResolver: () => model,
+            level: initial,
+            preparedModelProfile: prepared,
+          }),
+        ).toBe(available && model === restricted ? "minimal" : initial);
+      }
+    }
+  }
   const requests: Request[] = [];
   const host = createAiTransportHost({
     ...getAiTransportHost(),
@@ -453,10 +507,20 @@ it("records the admitted Medium level and sends the mapped effort through a sess
     [normalized, prepared, undefined, "off", "none"],
     [normalized, alternate, undefined, "high", "high"],
     [normalized, alternate, "off", "off", "none"],
-    [restricted, prepared, undefined, "minimal", "none"],
+    [restricted, prepared, undefined, "medium", "high"],
+    [restricted, defaults, undefined, "minimal", "none"],
+    [restricted, prepared, "off", "minimal", "none"],
   ] as const) {
+    const selected = resolveThinkingSelectionCore({
+      ...route,
+      cfg: {},
+      catalog: [candidate],
+      preparedModelProfile,
+      level: requested,
+    });
+    expect(selected.level).toBe(level);
     const initial = resolveInitialThinkLevel({
-      requested,
+      requested: selected.level,
       provider,
       modelId,
       model: candidate,
@@ -470,6 +534,7 @@ it("records the admitted Medium level and sends the mapped effort through a sess
       preparedModelProfile,
       level: initial,
     });
+    expect(admitted).toBe(level);
     const thinkingLevel = mapThinkingLevel(mapThinkingLevelForProvider(admitted, candidate));
     const { session, sessionManager } = await createTestSession({
       model: candidate,

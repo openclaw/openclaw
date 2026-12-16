@@ -349,6 +349,7 @@ async function expectInstalledProfileDefault({
           expect(captureProfileDefaultSources([row.compat])).toEqual([
             {
               profileId: installedProfile.id,
+              scope: "catalog",
               provider: providerId,
               pluginId,
               model: modelId,

@@ -133,19 +133,21 @@
   text-overflow: ellipsis;
 }
 
-.agent-chat__input--dictating .agent-chat__composer-lead,
-.agent-chat__input--dictating .agent-chat__composer-meta,
-.agent-chat__input--dictating .agent-chat__composer-controls,
-.agent-chat__input--dictating .chat-talk-input-picker {
-  display: none;
-}
+.agent-chat__input--dictating {
+  .agent-chat__composer-lead,
+  .agent-chat__composer-meta,
+  .agent-chat__composer-controls,
+  .chat-talk-input-picker {
+    display: none;
+  }
 
-.agent-chat__input--dictating .agent-chat__composer-footer {
-  grid-template-columns: minmax(0, 1fr);
-}
+  .agent-chat__composer-footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-.agent-chat__input--dictating .agent-chat__composer-trail {
-  grid-column: 1;
+  .agent-chat__composer-trail {
+    grid-column: 1;
+  }
 }
 
 .agent-chat__composer-controls .chat-controls__model-settings {
@@ -413,11 +415,13 @@
   display: inline-flex;
   pointer-events: none;
 }
-.agent-chat__capability-menu-toggle--switch > .oc-menu-item__check {
-  display: none;
-}
-.agent-chat__capability-menu-toggle--switch[aria-checked="false"] > .oc-menu-item__label {
-  color: var(--muted);
+.agent-chat__capability-menu-toggle--switch {
+  > .oc-menu-item__check {
+    display: none;
+  }
+  &[aria-checked="false"] > .oc-menu-item__label {
+    color: var(--muted);
+  }
 }
 
 .agent-chat__capability-menu-switch-button,
@@ -1029,24 +1033,27 @@
     gap: 0;
   }
 
-  .agent-chat__input .agent-chat__composer-controls .chat-controls__inline-select-trigger {
-    width: fit-content;
-    max-width: 100%;
-    min-width: 44px;
-  }
+  .agent-chat__input {
+    .agent-chat__composer-controls .chat-controls__inline-select-trigger {
+      width: fit-content;
+      max-width: 100%;
+      min-width: 44px;
+    }
 
-  .agent-chat__input .chat-controls__model-menu,
-  .agent-chat__input .chat-controls__effort-menu {
-    width: calc(
-      100vw - var(--safe-area-left) - var(--safe-area-right) - 2 * var(--shell-popup-inline-gutter)
-    );
-    max-height: min(440px, var(--auto-size-available-height, calc(100dvh - 116px)));
-  }
+    .chat-controls__model-menu,
+    .chat-controls__effort-menu {
+      width: calc(
+        100vw - var(--safe-area-left) - var(--safe-area-right) - 2 *
+          var(--shell-popup-inline-gutter)
+      );
+      max-height: min(440px, var(--auto-size-available-height, calc(100dvh - 116px)));
+    }
 
-  .agent-chat__input .chat-controls__permission-menu,
-  .agent-chat__input .chat-controls__inline-select > .chat-picker-overlay {
-    position-area: top span-all;
-    justify-self: center;
+    .chat-controls__permission-menu,
+    .chat-controls__inline-select > .chat-picker-overlay {
+      position-area: top span-all;
+      justify-self: center;
+    }
   }
 }
 
@@ -4382,28 +4389,28 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay {
-      --oc-overlay-show-duration: 441ms;
-      --oc-overlay-hide-duration: 240ms;
-      transition: transform 441ms cubic-bezier(0.32, 0.72, 0, 1);
-      transform: translateY(0);
-    }
+    .agent-chat__input .chat-controls__model-picker {
+      > .chat-picker-overlay {
+        --oc-overlay-show-duration: 441ms;
+        --oc-overlay-hide-duration: 240ms;
+        transition: transform 441ms cubic-bezier(0.32, 0.72, 0, 1);
+        transform: translateY(0);
+      }
 
-    .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay[data-phase="closing"] {
-      transform: translateY(100%);
-      transition: transform 240ms ease-in;
-    }
+      > .chat-picker-overlay[data-phase="closing"] {
+        transform: translateY(100%);
+        transition: transform 240ms ease-in;
+      }
 
-    .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay::backdrop {
-      transition: opacity 300ms ease-out;
-      opacity: 1;
-    }
+      > .chat-picker-overlay::backdrop {
+        transition: opacity 300ms ease-out;
+        opacity: 1;
+      }
 
-    .agent-chat__input
-      .chat-controls__model-picker
       > .chat-picker-overlay[data-phase="closing"]::backdrop {
-      transition: opacity 240ms ease-in;
-      opacity: 0;
+        transition: opacity 240ms ease-in;
+        opacity: 0;
+      }
     }
 
     @starting-style {
