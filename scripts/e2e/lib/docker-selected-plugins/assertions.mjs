@@ -94,18 +94,23 @@ for (const pluginId of ["clickclack", "slack", "whatsapp"]) {
   );
 }
 
+const onnxSelected =
+  process.env.OPENCLAW_DOCKER_SELECTED_PLUGINS?.split(/[\s,]+/u).includes("onnx");
 const declaredDependencies = {
   clickclack: ["ws"],
   slack: ["@slack/bolt", "@slack/web-api"],
   msteams: ["@microsoft/teams.apps"],
   whatsapp: ["audio-decode", "baileys"],
+  ...(onnxSelected ? { onnx: ["onnxruntime-node"] } : {}),
 };
 for (const [pluginId, dependencies] of Object.entries(declaredDependencies)) {
   const packageJson = readJson(`/app/dist/extensions/${pluginId}/package.json`);
+  const declared =
+    pluginId === "onnx" ? packageJson.optionalDependencies : packageJson.dependencies;
   const require = createRequire(`/app/dist/extensions/${pluginId}/package.json`);
   for (const dependency of dependencies) {
     assert(
-      typeof packageJson.dependencies?.[dependency] === "string",
+      typeof declared?.[dependency] === "string",
       `${pluginId} package metadata omitted ${dependency}`,
     );
     assertFile(require.resolve(dependency));
@@ -120,12 +125,8 @@ assertAbsent("/app/dist/extensions/signal");
 assertAbsent("/app/extensions/signal");
 assertAbsent("/home/node/.cache/ms-playwright");
 
-const onnxSelected =
-  process.env.OPENCLAW_DOCKER_SELECTED_PLUGINS?.split(/[\s,]+/u).includes("onnx");
 if (onnxSelected) {
   assertFile("/app/dist/extensions/onnx/openclaw.plugin.json");
-  const require = createRequire("/app/dist/extensions/onnx/package.json");
-  assertFile(require.resolve("onnxruntime-node"));
 } else {
   assertAbsent("/app/dist/extensions/onnx");
   assertAbsent("/app/extensions/onnx");
