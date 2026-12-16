@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledSettingsStorageKey,
   installMockGateway,
@@ -90,13 +91,14 @@ suite.define(() => {
 
   it("keeps a personal accent on reload and resets to the new Gateway default", async () => {
     await suite.withPage(settingsPageOptions, async ({ page }) => {
-      const defaults = (accent: string) => {
+      const defaults = (accent: string, hash: string) => {
         const prefs = { accent, themeMode: "light", locale: "en" };
-        return configSnapshot({ ui: { prefs } }, accent, true);
+        return configSnapshot({ ui: { prefs } }, hash, true);
       };
+      const updated = defaults("#52c99a", "updated");
       const gateway = await installMockGateway(page, {
         presenceUsers: [{ id: "appearance-user", name: "Appearance User", self: true }],
-        methodResponses: { "config.get": defaults("#5b9cf6") },
+        methodResponses: { "config.get": defaults("#5b9cf6", "initial") },
       });
       const expectAppearance = async (accent: string) => {
         await expect
@@ -116,14 +118,22 @@ suite.define(() => {
         expect(writes.map((request) => request.params)).toEqual(
           accent === undefined ? [] : [{ entries: { "ui.accent": accent } }],
         );
-        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
-        expect(await gateway.getRequests("themes.set")).toHaveLength(0);
+        for (const method of ["config.patch", "config.set", "config.apply", "themes.set"]) {
+          expect(await gateway.getRequests(method), method).toHaveLength(0);
+        }
       };
       const reload = async () => {
         await page.reload();
         await waitForControlUiSettingsTakeover(page);
-        await gateway.waitForRequest("config.get");
         await gateway.waitForRequest("users.prefs.get");
+        await expect
+          .poll(() =>
+            evaluateControlUiContext(
+              page,
+              (app) => app.runtimeConfig.state.configSnapshot?.appliedConfigHash,
+            ),
+          )
+          .toBe(updated.hash);
       };
 
       await page.goto(`${suite.server.baseUrl}settings/appearance`);
@@ -134,7 +144,12 @@ suite.define(() => {
       await expectAppearance("#ff8066");
       await expectWrites("#ff8066");
 
-      await gateway.setMethodResponse("config.get", defaults("#52c99a"));
+      await gateway.setMethodResponse("config.get", updated);
+      await page.addInitScript((key) => {
+        const settings: Record<string, unknown> = JSON.parse(localStorage.getItem(key) ?? "{}");
+        delete settings.accent;
+        localStorage.setItem(key, JSON.stringify(settings));
+      }, controlUiBundledSettingsStorageKey(suite.server.baseUrl));
       await reload();
       await expectAppearance("#ff8066");
       await expectWrites();
