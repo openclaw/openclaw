@@ -68,8 +68,24 @@ function missingHandoffGoal(
   const boundary =
     selected.find(({ entry }) => entry.type === "reset" || entry.type === "compaction")?.entry
       .seq ?? -1;
+  if (
+    !selected.some(({ entry }) => {
+      if (entry.seq <= boundary || entry.type !== "message" || entry.message.role !== "assistant") {
+        return false;
+      }
+      const row = payloads.get(entry);
+      return row?.type === "message" && readHandoffAnchor(row.message) !== undefined;
+    })
+  ) {
+    return undefined;
+  }
+  const answers = createReplayAnswerPredicate(
+    selected.flatMap(({ entry }) => {
+      const row = payloads.get(entry);
+      return row?.type === "message" ? [row.message] : [];
+    }),
+  );
   let route: string | undefined;
-  let answers: ReturnType<typeof createReplayAnswerPredicate> | undefined;
   for (let index = selected.length - 1; index >= 0; index--) {
     const source = selected[index]!.entry;
     if (source.seq <= boundary) {
@@ -84,16 +100,8 @@ function missingHandoffGoal(
       continue;
     }
     const message = row.message;
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
-      answers ??= createReplayAnswerPredicate(
-        selected.flatMap(({ entry }) => {
-          const payload = payloads.get(entry);
-          return payload?.type === "message" ? [payload.message] : [];
-        }),
-      );
-      if (!answers(message)) {
-        continue;
-      }
+    if (!answers(message)) {
+      continue;
     }
     const current = `${message.provider}/${message.model}`;
     if (route && current !== route) {
