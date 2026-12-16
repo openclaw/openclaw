@@ -763,15 +763,15 @@ Switching the file or session cancels a pending read.
 
 ## Include dictation audio in chat
 
-Dictation inserts editable text. In an idle chat, start with an empty draft and
-stop dictation before sending. On supported ClawRouter Responses routes, choose
-**Include original audio** to send up to 30 seconds of audio with the transcript.
-The full recording can include sounds or words missing from the transcript.
+Dictation sends text only by default. To send the original recording as well,
+turn on **Settings > Talk > Dictation > Transcript + audio**. Start with an empty draft
+in an idle, supported local chat. Send while dictating or stop and review the
+transcript first. The microphone indicator shows when audio is included.
 
-Text only is the default. Choose **Remove audio** to detach the recording.
-Editing the transcript discards the clip. OpenClaw doesn't save it with the
-chat draft or replay it on later turns. Transcription and text recovery settings
-still apply. Keyboard and operating system dictation supply text only.
+Editing the transcript discards the clip, even if you undo the edit. Recordings
+over 30 seconds and unsupported sessions use text only. The recording can include
+background sounds and words missing from the transcript. OpenClaw doesn’t save
+it with the draft or replay it on later turns. Keyboard and operating system dictation supply text only.
 
 ## Take a photo in chat
 

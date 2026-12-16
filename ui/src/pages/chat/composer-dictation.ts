@@ -359,7 +359,7 @@ export class ComposerDictationOwner extends EventTarget {
               }
             }
           },
-          captureAudio: Boolean(this.options.onRecording),
+          captureAudio: Boolean(captureStart.onRecording),
           onTranscriptChange: () => this.dispatchEvent(new Event("change")),
           onReady: () => {
             if (this.session === session && this.phase === "connecting") {

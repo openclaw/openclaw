@@ -459,6 +459,12 @@ const enSettings = {
     },
   },
   talkPage: {
+    dictation: {
+      title: "Dictation",
+      includeAudio: "Transcript + audio",
+      includeAudioHint:
+        "In supported chats, send the original recording (up to 30 seconds) with the transcript to the model that answers you. If you edit the transcript, only text is sent.",
+    },
     chimesSection: {
       title: "Status chimes",
     },

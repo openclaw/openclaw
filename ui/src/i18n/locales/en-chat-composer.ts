@@ -153,14 +153,12 @@ const catalog = {
       microphonePermissionBlocked:
         "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
       realtimeTalkCapability: "Tap to talk",
-      includeDictationAudio: "Include original audio",
-      removeDictationAudio: "Remove audio",
-      dictationTextOnly: "Text only",
-      dictationAudioAttached: "Full recording attached",
-      dictationAudioBlocked: "Audio unavailable. Wait or remove audio to send text only.",
+      dictationAudioAttached: "Audio included",
+      dictationAudioBlocked:
+        "Audio unavailable. Try again when the chat is idle or edit the transcript to send text only.",
       dictationAudioUnconfirmed:
         "Audio delivery not confirmed. Check the conversation before sending again. Nothing will be retried automatically.",
-      dictationAudioUnavailable: "Text only · Audio unavailable for this turn",
+      dictationAudioUnavailable: "Text only",
       dictationCapability: "Dictation",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
       splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",

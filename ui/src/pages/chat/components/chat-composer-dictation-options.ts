@@ -30,20 +30,21 @@ export function createComposerDictationOptions(
         }
       });
     },
-    onRecording: (transcript: string, audio?: string) => {
-      if (state.composerTextarea?.value !== transcript) {
-        return;
-      }
-      state.updatePresentation((current) => {
-        current.recording = {
-          ownerIsCurrent,
-          draftKey: composerDraftKey(props),
-          transcript,
-          audio,
-          included: false,
-        };
-      });
-    },
+    onRecording: props.dictationIncludeAudio
+      ? (transcript: string, audio?: string) => {
+          if (!props.dictationIncludeAudio || state.composerTextarea?.value !== transcript) {
+            return;
+          }
+          state.updatePresentation((current) => {
+            current.recording = {
+              ownerIsCurrent,
+              draftKey: composerDraftKey(props),
+              transcript,
+              audio,
+            };
+          });
+        }
+      : undefined,
     onCommit: async (
       transcript: string,
       late?: true,

@@ -199,6 +199,7 @@ export type UiSettings = {
   chatSendShortcut?: ChatSendShortcut;
   chatFollowUpMode?: ChatFollowUpMode;
   catalogOpenTarget?: CatalogOpenTarget;
+  dictationIncludeAudio?: boolean;
   realtimeTalkInputDeviceId?: string;
   realtimeTalkVideoDeviceId?: string;
   talkCameraAutoEnable?: boolean;

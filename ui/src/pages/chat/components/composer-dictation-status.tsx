@@ -109,38 +109,3 @@ export function DictationRecoveryNotice(props: DictationNoticeProps) {
     </div>
   );
 }
-
-export function DictationRecordingNotice(props: DictationNoticeProps) {
-  return (
-    <div class="agent-chat__composer-actions">
-      <Show
-        when={props.context().supportsRecording || props.context().currentRecording?.included}
-        fallback={<span>{t("chat.composer.dictationAudioUnavailable")}</span>}
-      >
-        <button
-          type="button"
-          class="btn btn--sm"
-          aria-pressed={props.context().currentRecording?.included ? "true" : "false"}
-          onClick={() =>
-            props.state.updatePresentation((current) => {
-              if (current.recording) {
-                current.recording.included = !current.recording.included;
-              }
-            })
-          }
-        >
-          {props.context().currentRecording?.included
-            ? t("chat.composer.removeDictationAudio")
-            : t("chat.composer.includeDictationAudio")}
-        </button>
-        <span>
-          {props.context().currentRecording?.included
-            ? props.context().supportsRecording
-              ? t("chat.composer.dictationAudioAttached")
-              : t("chat.composer.dictationAudioBlocked")
-            : t("chat.composer.dictationTextOnly")}
-        </span>
-      </Show>
-    </div>
-  );
-}

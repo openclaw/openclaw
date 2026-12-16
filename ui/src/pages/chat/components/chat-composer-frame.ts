@@ -115,7 +115,9 @@ export function createChatComposerContext(
       : (props.getDraft?.() ?? props.draft);
   const recording = state.presentation.recording;
   const currentRecording =
-    recording?.draftKey === draftKey && recording.transcript === visibleDraft
+    props.dictationIncludeAudio &&
+    recording?.draftKey === draftKey &&
+    recording.transcript === visibleDraft
       ? recording
       : undefined;
   const session = props.selectedSession;
@@ -270,7 +272,6 @@ export function createChatComposerContext(
   const recalling = () => state.pendingRecallRevision === state.editRevision;
   const canSubmitDraft = (draft: string) =>
     props.canSend &&
-    (!currentRecording?.included || (supportsRecording && draft === currentRecording.transcript)) &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
         (props.getAttachments?.() ?? props.attachments ?? []).length === 0 &&
@@ -320,12 +321,7 @@ export function createChatComposerContext(
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (
-      state.composerDraftScope !== draftScope ||
-      recalling() ||
-      !canSubmitDraft(draft) ||
-      (currentRecording?.included && currentRecording.ownerIsCurrent?.() === false)
-    ) {
+    if (state.composerDraftScope !== draftScope || recalling() || !canSubmitDraft(draft)) {
       return false;
     }
     state.composerComposing = false;
@@ -341,7 +337,11 @@ export function createChatComposerContext(
       return true;
     }
     const audio =
-      supportsRecording && currentRecording?.included && draft === currentRecording.transcript
+      supportsRecording &&
+      currentRecording &&
+      currentRecording.ownerIsCurrent?.() !== false &&
+      draft === currentRecording.transcript &&
+      state.presentation.recording === currentRecording
         ? currentRecording.audio
         : undefined;
     if (recording && !audio) {
@@ -361,7 +361,14 @@ export function createChatComposerContext(
     return true;
   };
 
-  const queuedSubmit = createQueuedSubmit(props, state, visibleDraft, canSubmitDraft, submitDraft);
+  const queuedSubmit = createQueuedSubmit(
+    props,
+    state,
+    visibleDraft,
+    canSubmitDraft,
+    submitDraft,
+    supportsRecording,
+  );
 
   const acceptPrediction = () => {
     if (state.composerComposing || !canCompose) {

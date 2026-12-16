@@ -611,6 +611,20 @@
   padding-right: calc(6px + var(--chat-composer-send-size));
 }
 
+.agent-chat__dictation-delivery {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.agent-chat__dictation-delivery svg {
+  width: 14px;
+  height: 14px;
+}
+
 .agent-chat__composer-actions {
   display: flex;
   align-items: center;

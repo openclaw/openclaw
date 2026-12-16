@@ -519,15 +519,15 @@ function scrollToExpandedTalkContent(event: MouseEvent) {
 export function Talk(props: TalkViewProps) {
   const application = useOptionalApplication();
   const theme = application?.theme ? projectTheme(application.theme) : undefined;
-  const [standalone, setChimes] = createSignal(loadSettings());
-  const chimes = () => (theme ? theme.preferences.read() : standalone());
-  const updateChime = (
-    key: "talkChimeStart" | "talkChimeEnd" | "talkChimeReply",
+  const [standalone, setStandalone] = createSignal(loadSettings());
+  const preferences = () => (theme ? theme.preferences.read() : standalone());
+  const updatePreference = (
+    key: "dictationIncludeAudio" | "talkChimeStart" | "talkChimeEnd" | "talkChimeReply",
     enabled: boolean,
   ) => {
     const patch = { [key]: enabled };
     patchSettings(patch);
-    setChimes((current) => ({ ...current, ...patch }));
+    setStandalone((current) => ({ ...current, ...patch }));
   };
   const splitMode = createMemo(() => props.selection.mode === "stt-tts");
   const speechToTextMode = createMemo(
@@ -683,27 +683,36 @@ export function Talk(props: TalkViewProps) {
             </Show>
           </SettingsDisclosure>
         </Show>
+        <SettingsSection title={t("talkPage.dictation.title")}>
+          <SettingsToggleRow
+            setting="local.dictationIncludeAudio"
+            title={t("talkPage.dictation.includeAudio")}
+            description={t("talkPage.dictation.includeAudioHint")}
+            checked={preferences().dictationIncludeAudio === true}
+            onChange={(enabled) => updatePreference("dictationIncludeAudio", enabled)}
+          />
+        </SettingsSection>
         <SettingsSection title={t("talkPage.chimesSection.title")}>
           <SettingsToggleRow
             setting="local.talkChimeStart"
             title={t("talkPage.chimeStart")}
-            checked={chimes().talkChimeStart === true}
-            onChange={(enabled) => updateChime("talkChimeStart", enabled)}
+            checked={preferences().talkChimeStart === true}
+            onChange={(enabled) => updatePreference("talkChimeStart", enabled)}
           />
           <SettingsToggleRow
             setting="local.talkChimeEnd"
             title={t("talkPage.chimeEnd")}
-            checked={chimes().talkChimeEnd === true}
-            onChange={(enabled) => updateChime("talkChimeEnd", enabled)}
+            checked={preferences().talkChimeEnd === true}
+            onChange={(enabled) => updatePreference("talkChimeEnd", enabled)}
           />
           {}
           <SettingsToggleRow
             setting="local.talkChimeReply"
             title={t("talkPage.chimeReply")}
             description={splitMode() ? undefined : t("talkPage.chimeReplyLive")}
-            checked={splitMode() && chimes().talkChimeReply === true}
+            checked={splitMode() && preferences().talkChimeReply === true}
             disabled={!splitMode()}
-            onChange={(enabled) => updateChime("talkChimeReply", enabled)}
+            onChange={(enabled) => updatePreference("talkChimeReply", enabled)}
           />
         </SettingsSection>
       </SettingsPage>

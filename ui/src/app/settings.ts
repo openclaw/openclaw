@@ -87,6 +87,7 @@ type PersistedUiSettings = Omit<
   Partial<ProfileNavigation> & {
     token?: never;
     sessionsByGateway?: Record<string, ScopedSessionSelection>;
+    dictationIncludeAudioByProfile?: Record<string, boolean>;
     navigationByProfile?: Record<string, Partial<ProfileNavigation> & Record<string, unknown>>;
     sidebarEntries?: unknown;
     sidebarPinnedRoutes?: unknown;
@@ -362,6 +363,7 @@ export function loadUiPreferences(
     chatCollapseTaskProgress: UI_APPEARANCE_DEFAULTS.chatCollapseTaskProgress,
     chatSendShortcut: UI_APPEARANCE_DEFAULTS.chatSendShortcut,
     catalogOpenTarget: UI_APPEARANCE_DEFAULTS.catalogOpenTarget,
+    dictationIncludeAudio: false,
     talkChimeStart: true,
     talkChimeEnd: true,
     talkChimeReply: true,
@@ -432,6 +434,9 @@ export function loadUiPreferences(
       chatSendShortcut: normalizeChatSendShortcut(parsed.chatSendShortcut),
       chatFollowUpMode: normalizeChatFollowUpModeOverride(parsed.chatFollowUpMode),
       catalogOpenTarget: normalizeCatalogOpenTarget(parsed.catalogOpenTarget),
+      dictationIncludeAudio: profileId
+        ? parsed.dictationIncludeAudioByProfile?.[profileId] === true
+        : parsed.dictationIncludeAudio === true,
       realtimeTalkInputDeviceId: normalizeOptionalString(parsed.realtimeTalkInputDeviceId),
       realtimeTalkVideoDeviceId: normalizeOptionalString(parsed.realtimeTalkVideoDeviceId),
       talkChimeStart: parsed.talkChimeStart !== false,
@@ -593,6 +598,15 @@ export function saveSettings(
     chatSendShortcut: next.chatSendShortcut === "modifier-enter" ? "modifier-enter" : undefined,
     chatFollowUpMode: normalizeChatFollowUpModeOverride(next.chatFollowUpMode),
     catalogOpenTarget: next.catalogOpenTarget === "terminal" ? "terminal" : undefined,
+    dictationIncludeAudio: profileId
+      ? source?.parsed.dictationIncludeAudio
+      : next.dictationIncludeAudio === true || undefined,
+    dictationIncludeAudioByProfile: profileId
+      ? {
+          ...source?.parsed.dictationIncludeAudioByProfile,
+          [profileId]: next.dictationIncludeAudio === true,
+        }
+      : source?.parsed.dictationIncludeAudioByProfile,
     realtimeTalkInputDeviceId: normalizeOptionalString(next.realtimeTalkInputDeviceId),
     realtimeTalkVideoDeviceId: normalizeOptionalString(next.realtimeTalkVideoDeviceId),
     talkChimeStart: next.talkChimeStart,

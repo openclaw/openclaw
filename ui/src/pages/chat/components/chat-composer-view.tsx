@@ -58,9 +58,6 @@ type ChatComposerViewContext = ReturnType<typeof createChatComposerContext>;
 const DictationRecoveryNotice = lazy(() => import("./composer-dictation-status.tsx"), {
   export: "DictationRecoveryNotice",
 });
-const DictationRecordingNotice = lazy(() => import("./composer-dictation-status.tsx"), {
-  export: "DictationRecordingNotice",
-});
 const McpAppCatalog = lazy(() => import("../../../components/mcp-app-catalog.tsx"), {
   export: "McpAppCatalog",
 });
@@ -532,11 +529,6 @@ export function renderChatComposerView(
               {props.sessionAdmitted === false ? undefined : (
                 <McpAppContextStrip sessionKey={props.sessionKey} agentId={props.currentAgentId} />
               )}
-              <Show when={context().currentRecording}>
-                <ChatLazyBoundary>
-                  <DictationRecordingNotice context={context} state={state} />
-                </ChatLazyBoundary>
-              </Show>
               <AttachmentPreview {...props} readRevision={context().attachmentReadRevision} />
               <AttachmentReadStatus
                 videoStatus={context().runControlsProps.videoPreparationStatus?.message}
@@ -727,7 +719,21 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions {...context().runControlsProps} />
+                  <Show when={context().currentRecording}>
+                    <span class="agent-chat__dictation-delivery" role="status">
+                      <Show
+                        when={context().supportsRecording}
+                        fallback={t("chat.composer.dictationAudioUnavailable")}
+                      >
+                        <Icon name="mic" />
+                        {t("chat.composer.dictationAudioAttached")}
+                      </Show>
+                    </span>
+                  </Show>
+                  <ChatPrimaryActions
+                    {...context().runControlsProps}
+                    onSend={(event) => context().runControlsProps.onSend(event)}
+                  />
                 </div>
               </div>
             </div>

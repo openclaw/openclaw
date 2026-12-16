@@ -672,6 +672,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onGoalAction: bindChatGoalActions(state, selectedSession?.goal, isCurrentAgent),
       goalDraftMode: state.chatGoalDraftMode ?? null,
       currentSessionId: state.currentSessionId,
+      dictationIncludeAudio: state.settings.dictationIncludeAudio === true,
       recordingOwnerIsCurrent: isCurrentAgent,
       onGoalDraftModeChange: this.chatState.setGoalDraftMode,
       onGoalSubmit: nativeConversation

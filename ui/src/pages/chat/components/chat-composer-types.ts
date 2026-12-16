@@ -247,6 +247,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   goalDraftMode?: ChatGoalDraftMode | null;
   onGoalDraftModeChange?: (mode: ChatGoalDraftMode | null) => void;
   currentSessionId?: string | null;
+  dictationIncludeAudio?: boolean;
   recordingOwnerIsCurrent?: () => boolean;
   onGatewayQuestionChange?: () => void;
   onGatewayQuestionSubmit?: (id: string, answers: Record<string, string[]>) => void | Promise<void>;
@@ -278,7 +279,6 @@ export type ChatComposerState = {
       draftKey: string;
       transcript: string;
       audio?: string;
-      included: boolean;
     };
     dictationError: string | null;
     goalExpandedId: string | null;

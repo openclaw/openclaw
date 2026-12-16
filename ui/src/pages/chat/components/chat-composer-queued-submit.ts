@@ -7,6 +7,7 @@ export function createQueuedSubmit(
   visibleDraft: string,
   canSubmitDraft: (draft: string) => boolean,
   submitDraft: (draft: string) => void,
+  supportsRecording: boolean,
 ) {
   const queued = state.presentation.queuedSubmit;
   const submitQueued = queued !== null && queued === visibleDraft;
@@ -15,7 +16,7 @@ export function createQueuedSubmit(
     queuedSubmitDue:
       queued !== null && (!submitQueued || !props.submitPending || canSubmitDraft(visibleDraft)),
     queueSubmit: (draft: string) => {
-      if (state.presentation.recording?.included) {
+      if (supportsRecording) {
         return;
       }
       commitComposerDraft(props, draft);
@@ -31,7 +32,7 @@ export function createQueuedSubmit(
         return;
       }
       queueComposerSubmit(state, null);
-      if (current === draft && !state.presentation.recording?.included) {
+      if (current === draft && !supportsRecording) {
         submitDraft(draft);
       }
     },

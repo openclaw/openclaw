@@ -512,7 +512,7 @@ it.each(["insert", "dismiss"])(
   },
 );
 
-it("requires the selected provider's dictation capability and keeps opted-in audio removable", async () => {
+it("automatically includes unchanged dictation only on eligible sessions", async () => {
   const selectedSession = {
     key: "main",
     kind: "direct" as const,
@@ -522,6 +522,7 @@ it("requires the selected provider's dictation capability and keeps opted-in aud
   };
   let connectedOwner = true;
   const view = renderComposer({
+    dictationIncludeAudio: true,
     recordingOwnerIsCurrent: () => connectedOwner,
     draft: "Transcript",
     selectedSession,
@@ -538,34 +539,37 @@ it("requires the selected provider's dictation capability and keeps opted-in aud
     ],
   });
   const state = getChatComposerState(view.props.paneId);
-  createComposerDictationOptions(view.props, state, state.microphonePicker!, vi.fn()).onRecording(
-    view.props.draft,
-    "audio",
-  );
-  const toggle = () =>
-    view.query<HTMLButtonElement>(".agent-chat__composer-actions button.btn[aria-pressed]");
-  await vi.waitFor(() =>
-    expect(toggle()?.textContent).toBe(t("chat.composer.includeDictationAudio")),
-  );
+  const record = createComposerDictationOptions(
+    view.props,
+    state,
+    state.microphonePicker!,
+    vi.fn(),
+  ).onRecording;
+  expect(record).toBeDefined();
+  record?.(view.props.draft, "audio");
+  const status = () => view.query(".agent-chat__dictation-delivery")?.textContent;
+  await waitForSolid(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
   for (const session of [
     { ...selectedSession, agentRuntime: { id: "codex", source: "session" as const } },
     { ...selectedSession, invitedAccess: "send" as const, sharingRole: "member" as const },
   ]) {
     renderComposerInto(view.container, { ...view.props, selectedSession: session });
-    expect(toggle()).toBeNull();
     expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable"));
   }
   renderComposerInto(view.container, {
     ...view.props,
     selectedSession: { ...selectedSession, sharingRole: "owner" },
   });
-  toggle()!.click();
-  await vi.waitFor(() => expect(toggle()?.getAttribute("aria-pressed")).toBe("true"));
+  expect(status()).toContain(t("chat.composer.dictationAudioAttached"));
+  view.textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+  );
+  expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(KeyboardEvent), "audio");
   renderComposerInto(view.container, {
     ...view.props,
     selectedSession: { ...selectedSession, modelProvider: "other" },
   });
-  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioBlocked"));
+  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable"));
   renderComposerInto(view.container, {
     ...view.props,
     selectedSession: {
@@ -573,15 +577,34 @@ it("requires the selected provider's dictation capability and keeps opted-in aud
       placement: createActiveSessionPlacement(),
     },
   });
-  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioBlocked"));
+  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable"));
   connectedOwner = false;
   renderComposerInto(view.container, { ...view.props, selectedSession: { ...selectedSession } });
-  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioBlocked"));
-  expect(toggle()?.textContent).toBe(t("chat.composer.removeDictationAudio"));
-  toggle()!.click();
-  await vi.waitFor(() =>
-    expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable")),
+  expect(status()).toContain(t("chat.composer.dictationAudioUnavailable"));
+});
+
+it("discards audio on edit even if the original transcript is typed back", async () => {
+  const view = renderComposer({ dictationIncludeAudio: true, draft: "Transcript" });
+  const state = getChatComposerState(view.props.paneId);
+  const options = (enabled: boolean) =>
+    createComposerDictationOptions(
+      { ...view.props, dictationIncludeAudio: enabled },
+      state,
+      state.microphonePicker!,
+      vi.fn(),
+    );
+  expect(options(false).onRecording).toBeUndefined();
+  options(true).onRecording?.("Transcript", "audio");
+  await waitForSolid(() => expect(state.presentation.recording?.audio).toBe("audio"));
+  for (const value of ["Edited", "Transcript"]) {
+    view.textarea.value = value;
+    view.textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  await waitForSolid(() => expect(state.presentation.recording).toBeUndefined());
+  view.textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
   );
+  expect(view.props.onSend).toHaveBeenCalledExactlyOnceWith(undefined, expect.any(KeyboardEvent));
 });
 
 it("keeps the dictation button stable when tapped and blocks Talk while recording", async () => {
