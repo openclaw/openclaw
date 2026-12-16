@@ -1,5 +1,6 @@
 import type { RealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS } from "./model-profiles/gpt-live-subscription.generated.js";
 
 export const OPENAI_GPT_LIVE_MODEL_PREFIX = "gpt-live";
 
@@ -69,7 +70,9 @@ export function isSupportedOpenAIGptLiveModel(model: string | undefined): boolea
 
 export function resolveOpenAIQuicksilverVoice(model: string, value: unknown): OpenAIGptLiveVoice {
   const voices = resolveOpenAIQuicksilverVoices(model);
-  const defaultVoice = isOpenAIGptLiveSubscriptionModel(model) ? "cove" : "marin";
+  const defaultVoice = isOpenAIGptLiveSubscriptionModel(model)
+    ? (OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS.voice satisfies (typeof OPENAI_GPT_LIVE_VOICES)[number])
+    : "marin";
   const normalized = normalizeOptionalLowercaseString(value);
   return voices.find((voice) => voice === normalized) ?? defaultVoice;
 }

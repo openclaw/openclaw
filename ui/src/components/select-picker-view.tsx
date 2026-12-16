@@ -524,7 +524,7 @@ export function PickerContent<Option extends PickerOption>(props: {
     class: "picker-select__trigger",
     type: "button",
     "aria-label": selected()
-      ? `${props.params.label}: ${[selected()?.label, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
+      ? `${props.params.label}: ${[selected()?.label, selected()?.badgeText, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
       : props.params.label,
     "aria-haspopup": "listbox",
     "aria-expanded": opened() ? "true" : "false",

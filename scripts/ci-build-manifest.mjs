@@ -1814,6 +1814,34 @@ if (
   }
 }
 const nodeTestNonDistShards = nodeTestShards.filter((shard) => !shard.requires_dist);
+const nodeTestNonDistMatrix = createMatrix(nodeTestNonDistShards);
+const workerSeedRunner = "blacksmith-8vcpu-ubuntu-2404";
+const workerSeedRows =
+  workflowEventName === "workflow_dispatch" &&
+  ciQualification &&
+  isCanonicalRepository &&
+  process.env.GITHUB_RUN_ATTEMPT === "1" &&
+  /^[0-9a-f]{40}$/u.test(checkoutRevision) &&
+  checkoutRevision === workflowRevision &&
+  !frozenTarget &&
+  !compatibilityTarget
+    ? nodeTestNonDistMatrix.include.filter(
+        (row) =>
+          (row.runner_label ?? row.runner) === workerSeedRunner &&
+          (row.worker_cache_preset ?? "full") === "full" &&
+          row.pretest_build_mode == null &&
+          (row.node_version == null || row.node_version === "24.x") &&
+          !["checks-node-compact-large-9", "checks-node-compact-large-5"].includes(
+            row.base_check_name ?? row.check_name,
+          ),
+      )
+    : [];
+const runNodeWorkerSeed = workerSeedRows.length >= 12;
+if (runNodeWorkerSeed) {
+  workerSeedRows.forEach((row) => {
+    row.shared_worker_seed = true;
+  });
+}
 if (compactPlanMode && nodeTestNonDistShards.length > nodeMatrixLimit) {
   throw new Error(
     `Canonical ${eventName} Node matrix has ${nodeTestNonDistShards.length} jobs, exceeding limit ${nodeMatrixLimit}`,
@@ -1982,6 +2010,21 @@ const manifest = {
   docs_only: docsOnly,
   docs_changed: docsChanged,
   run_node: runNode,
+  run_node_worker_seed: runNodeWorkerSeed,
+  node_shared_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => row.shared_worker_seed),
+  },
+  node_worker_seed_matrix: {
+    include: runNodeWorkerSeed
+      ? [
+          {
+            check_name: "prepare-shared-full-workers",
+            runner: workerSeedRunner,
+            runner_label: workerSeedRunner,
+          },
+        ]
+      : [],
+  },
   run_docker_seed_e2e: dockerSeedLanes.length > 0,
   docker_seed_lanes: dockerSeedLanes.join(" "),
   run_published_driver_update: publishedDriverUpdate,
@@ -2030,8 +2073,12 @@ const manifest = {
   channel_contracts_matrix: createContractMatrix(channelContractShards, "contracts-channels"),
   run_checks: runNodeFull,
   source_channel_test_env_json: JSON.stringify(sourceChannelTestEnv),
-  run_checks_node_core_nondist: nodeTestNonDistShards.length > 0,
-  checks_node_core_nondist_matrix: createMatrix(nodeTestNonDistShards),
+  run_checks_node_core_nondist: nodeTestNonDistMatrix.include.some(
+    (row) => !row.shared_worker_seed,
+  ),
+  checks_node_core_nondist_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => !row.shared_worker_seed),
+  },
   node_test_group_pools_json: JSON.stringify(nodeTestGroupPools),
   run_checks_node_core_dist: runNodeCoreDist,
   run_check: runCheck,

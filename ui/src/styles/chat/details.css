@@ -563,7 +563,9 @@ button.chat-details__process:is(:hover, :focus-visible) {
   border-radius: var(--radius-md);
   background: var(--card);
 }
-.chat-details .chat-pr__actions {
+.chat-details .chat-pr__actions,
+.chat-details__badge,
+.chat-details__row > openclaw-tooltip {
   flex: none;
   margin-inline-start: auto;
 }
@@ -593,11 +595,6 @@ button.chat-details__process:is(:hover, :focus-visible) {
 }
 .chat-details .chat-pr--compact .chat-pr__link:hover {
   text-decoration: underline;
-}
-.chat-details__badge,
-.chat-details__row > openclaw-tooltip {
-  flex: none;
-  margin-inline-start: auto;
 }
 .chat-details__badge {
   color: var(--muted);
