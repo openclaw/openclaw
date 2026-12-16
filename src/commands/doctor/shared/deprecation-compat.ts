@@ -277,7 +277,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "gateway.bind host aliases such as 0.0.0.0 and localhost",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.gateway.ts",
-    replacement: "gateway.bind.mode values such as lan, loopback, custom, tailnet, and auto",
+    replacement: "Set gateway.bind to loopback for localhost or lan for 0.0.0.0",
     docsPath: "/gateway/configuration",
   }),
   compatRecord("doctor-audio-transcription-command", "removal-pending", {
