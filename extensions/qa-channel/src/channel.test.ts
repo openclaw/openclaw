@@ -73,7 +73,7 @@ async function busFixture(options: { mediaMaxMb?: number; namedAccount?: boolean
         baseUrl: bus.baseUrl,
         mediaMaxMb: options.mediaMaxMb,
         accounts: options.namedAccount
-          ? { other: { baseUrl: bus.baseUrl, enabled: false } }
+          ? { other: { baseUrl: bus.baseUrl, enabled: true } }
           : undefined,
       },
     },
@@ -386,6 +386,36 @@ describe("message action bus", () => {
     });
     expect(actions.describeMessageTool?.({ cfg })?.schema).toHaveProperty("properties.title");
   });
+  it.each([{enabled:false}, {actions:{threads:false}}])("blocks disabled thread actions at discovery and dispatch (%o)", async (overrides) => {
+    const disabled = {channels:{"qa-channel":{...cfg.channels["qa-channel"], ...overrides}}};
+    const before = state.getSnapshot();
+    for (const action of ["thread-create","thread-reply"] as const) {
+      expect(actions.describeMessageTool?.({cfg:disabled})?.actions).not.toContain(action);
+      await expect(actions.handleAction!({
+        channel: "qa-channel", action, cfg:disabled, accountId: "default",
+        params: {target:"channel:room", threadName:"QA", message:"hello"},
+      })).rejects.toThrow("disabled for this account");
+    }
+    expect(state.getSnapshot()).toEqual(before);
+  });
+
+  it("resolves CLI and tool addresses to the same QA bus thread and rejects nested creation", async () => {
+    const {threadId} = await act("thread-create", {target:"channel:room", threadName:"QA"}) as ThreadResult;
+    const target = `thread:room/${threadId}`;
+    const resolve = qaChannelPlugin.threading?.operations?.reply?.resolveTarget;
+    const routed = resolve?.({target});
+    expect(routed).toEqual({target:"channel:room", threadId});
+    expect(routed).toEqual(resolve?.({target:"room",threadId}));
+    await expectMessage("thread-reply", {...routed, message:"cli"}, {threadId, text:"cli"});
+    expect(await act("thread-reply", {target, message:"embedded"})).toMatchObject({
+      message:{threadId,text:"embedded"}, receipt:{threadId},
+    });
+    const before = state.getSnapshot();
+    await expect(act("thread-create", {target, threadName:"Nested"})).rejects.toThrow("parent channel");
+    await expect(act("thread-reply", {target, threadId:"other", message:"conflict"})).rejects.toThrow("conflicts");
+    expect(state.getSnapshot()).toEqual(before);
+  });
+
   it.each([false, true])("preserves thread/edit fields (legacy=%s)", async (legacy) => {
     const { thread, target, threadId } = (await act("thread-create", {
       ...(legacy ? { channelId: "a/b" } : { target: "channel:a/b", to: "old", channelId: "old" }),

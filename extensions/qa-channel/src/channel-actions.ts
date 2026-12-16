@@ -24,11 +24,7 @@ import { QA_CHANNEL_ID } from "./channel-base.js";
 import { collectQaMediaUrls, sendQaChannelMediaBatch } from "./outbound.js";
 import type { CoreConfig } from "./types.js";
 
-function listQaChannelActions(
-  cfg: CoreConfig,
-  accountId?: string | null,
-): ChannelMessageActionName[] {
-  const account = resolveQaChannelAccount({ cfg, accountId });
+function listQaChannelActions(account: ReturnType<typeof resolveQaChannelAccount>): ChannelMessageActionName[] {
   if (!account.enabled || !account.configured) {
     return [];
   }
@@ -83,16 +79,35 @@ function readQaMessageTarget(params: Record<string, unknown>, action: ChannelMes
   if (!rawTarget) {
     throw new Error(`qa-channel ${action} requires a target`);
   }
-  const parsed = parseQaTarget(rawTarget);
-  const explicitThreadId = readStringParam(params, "threadId");
-  if (parsed.threadId && explicitThreadId && parsed.threadId !== explicitThreadId) {
-    throw new Error(`qa-channel ${action} received conflicting thread targets`);
-  }
+  const {target, threadId} = resolveQaActionTarget(rawTarget, params);
   return {
-    conversationId: parsed.conversationId,
-    conversationKind: parsed.chatType,
-    threadId: explicitThreadId ?? parsed.threadId ?? null,
+    conversationId: target.conversationId,
+    conversationKind: target.chatType,
+    threadId: threadId ?? null,
   };
+}
+
+function resolveQaActionTarget(target: string, params: Record<string, unknown>) {
+  return resolveQaTargetThread({target, threadId: readStringParam(params, "threadId")});
+}
+
+function readQaThreadReply(params: Record<string, unknown>) {
+  const rawTarget = readQaSendTarget(params);
+  if (!rawTarget) {
+    return null;
+  }
+  const {target, threadId} = resolveQaActionTarget(rawTarget, params);
+  return target.chatType === "channel" && threadId
+    ? {to: buildQaTarget({chatType:target.chatType, conversationId:target.conversationId}), threadId}
+    : null;
+}
+
+export function resolveQaThreadReplyTarget(params: {target: string; threadId?: string}) {
+  const reply = readQaThreadReply(params);
+  if (!reply) {
+    throw new Error("Use thread:room/id or a channel target with --thread-id.");
+  }
+  return {target: reply.to, threadId: reply.threadId};
 }
 
 function assertQaMessageMatchesTarget(message: QaBusMessage, target: QaMessageTarget): void {
@@ -107,7 +122,7 @@ function assertQaMessageMatchesTarget(message: QaBusMessage, target: QaMessageTa
 
 export const qaChannelMessageActions: ChannelMessageActionAdapter = {
   describeMessageTool: (context) => ({
-    actions: listQaChannelActions(context.cfg as CoreConfig, context.accountId),
+    actions: listQaChannelActions(resolveQaChannelAccount({cfg:context.cfg as CoreConfig, accountId:context.accountId})),
     capabilities: [],
     schema: {
       properties: {
@@ -137,14 +152,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
       return extractToolSend(args, "sendMessage") ?? null;
     }
     if (action === "thread-reply") {
-      const channelId = typeof args.channelId === "string" ? args.channelId.trim() : "";
-      const threadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
-      return channelId && threadId
-        ? {
-            to: buildQaTarget({ chatType: "channel", conversationId: channelId }),
-            threadId,
-          }
-        : null;
+      return readQaThreadReply(args);
     }
     return null;
   },
@@ -152,6 +160,9 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
     const { action, cfg, accountId, params } = context;
     const coreCfg = cfg as CoreConfig;
     const account = resolveQaChannelAccount({ cfg: coreCfg, accountId });
+    if ((action === "thread-create" || action === "thread-reply") && !listQaChannelActions(account).includes(action)) {
+      throw new Error(`qa-channel ${action} is disabled for this account`);
+    }
     const baseUrl = account.baseUrl;
     const readBoundMessage = async () => {
       const target = readQaMessageTarget(params, action);
@@ -174,10 +185,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         if (!to || text === undefined) {
           throw new Error("qa-channel send requires to/target and message/text");
         }
-        const resolved = resolveQaTargetThread({
-          target: to,
-          threadId: readStringParam(params, "threadId"),
-        });
+        const resolved = resolveQaActionTarget(to, params);
         const parsed = resolved.target;
         const replyToId =
           readStringParam(params, "replyTo") ?? readStringParam(params, "replyToId");
@@ -219,8 +227,8 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         const target = readQaMessageTarget(params, action);
         const title =
           readStringParam(params, "threadName") ?? readStringParam(params, "title") ?? "QA thread";
-        if (target.conversationKind !== "channel") {
-          throw new Error("qa-channel thread-create requires a channel target");
+        if (target.conversationKind !== "channel" || target.threadId) {
+          throw new Error("qa-channel thread-create requires a parent channel target");
         }
         const { thread } = await createQaBusThread({
           baseUrl,
@@ -239,9 +247,9 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         });
       }
       case "thread-reply": {
-        const target = readQaMessageTarget(params, action);
+        const target = readQaThreadReply(params);
         const text = readStringParam(params, "message") ?? readStringParam(params, "text");
-        if (target.conversationKind !== "channel" || !target.threadId || !text) {
+        if (!target || !text) {
           throw new Error(
             "qa-channel thread-reply requires a channel thread target and message/text",
           );
@@ -249,10 +257,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         const { message } = await sendQaBusMessage({
           baseUrl,
           accountId: account.accountId,
-          to: buildQaTarget({
-            chatType: target.conversationKind,
-            conversationId: target.conversationId,
-          }),
+          to: target.to,
           text,
           senderId: account.botUserId,
           senderName: account.botDisplayName,

@@ -202,13 +202,27 @@ describe("qa-channel thread delivery contracts", () => {
     });
   });
 
-  it("extracts thread replies with structured thread identity", () => {
+  it.each([
+    {target:"channel:room"},
+    {target:"dm:room",threadId:"one"},
+    {target:"thread:/v1/group/room/one"},
+    {target:"thread:room/one",threadId:"two"},
+  ])("rejects incomplete, non-channel or ambiguous reply addresses (%o)", (input) => {
+    const reply = qaChannelPlugin.threading?.operations?.reply;
+    expect(reply?.action).toBe("thread-reply");
+    expect(() => reply?.resolveTarget(input)).toThrow(/thread:room|conflicts/u);
+  });
+  it.each([
+    { channelId: "qa-room", threadId: "thread-1" },
+    { target: "channel:qa-room", threadId: "thread-1" },
+    { target: "thread:qa-room/thread-1", channelId:"other" },
+    { to: "thread:qa-room/thread-1" },
+  ])("extracts thread replies with structured thread identity (%o)", (address) => {
     expect(
       qaChannelPlugin.actions?.extractToolSend?.({
         args: {
           action: "thread-reply",
-          channelId: "qa-room",
-          threadId: "thread-1",
+          ...address,
           message: "hello thread",
         },
       }),
