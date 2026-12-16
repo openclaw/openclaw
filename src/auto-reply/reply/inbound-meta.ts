@@ -641,13 +641,14 @@ export function buildInboundUserContext(
         ].join(", ");
       const formatLine = (body: string, captionInQuote?: boolean) => {
         const remainingParts = captionInQuote
-          ? pending?.parts?.(entry)?.filter((part) => part.id !== replyToId)
+          ? pending
+              ?.parts?.(entry)
+              ?.filter((part) => part.id !== replyToId || Boolean(part.structuredContext?.length))
           : undefined;
         const lastRemaining = remainingParts?.at(-1);
         const historyMessageId = remainingParts?.length ? lastRemaining?.id : entry.messageId;
-        const historyTimestamp = remainingParts?.length
-          ? lastRemaining?.timestamp
-          : entry.timestamp;
+        const historyTimestamp =
+          historyMessageId === entry.messageId ? entry.timestamp : lastRemaining?.timestamp;
         const line = formatChatWindowMessage(
           {
             message_id: historyMessageId,
@@ -656,7 +657,9 @@ export function buildInboundUserContext(
             body,
             media_type: historyMessageId === entry.messageId ? mediaType() || undefined : undefined,
             is_reply_target:
-              captionInQuote && !remainingParts?.length && historyMessageId === replyToId,
+              captionInQuote &&
+              !remainingParts?.some((part) => part.id !== replyToId) &&
+              historyMessageId === replyToId,
           },
           envelope,
           Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),

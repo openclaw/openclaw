@@ -47,9 +47,11 @@ it.each([
   "first-part",
   "last-part",
   "contact-without-preview",
+  "contact-last-without-preview",
   "newer-native-preview",
 ] as const)("keeps queued WhatsApp quote context current (%s)", async (kind) => {
-  const isContact = kind === "contact-without-preview";
+  const isLastContact = kind === "contact-last-without-preview";
+  const isContact = kind === "contact-without-preview" || isLastContact;
   const nativePreviewIsNewer = kind === "newer-native-preview";
   const batched = kind === "first-part" || kind === "last-part" || isContact;
   const contact: WhatsAppStructuredContactContext = {
@@ -136,7 +138,7 @@ it.each([
           },
           { id: "dock", body: "Dock 7" },
         ];
-        if (kind === "last-part") {
+        if (kind === "last-part" || isLastContact) {
           parts.reverse();
         }
         note.event.id = parts.at(-1)!.id;
@@ -183,7 +185,11 @@ it.each([
         expect(prompt).not.toContain("Thursday");
         expect(prompt.match(/Friday/g)).toHaveLength(1);
       }
-      if (batched) {
+      if (isLastContact) {
+        expect(prompt).toMatch(/#note[^\n]*Dock 7[^\n]*Dispatch Desk/);
+        expect(prompt).not.toMatch(/#dock[^\n]*Dispatch Desk/);
+        expect(prompt).not.toMatch(/#note[^\n]*\[reply target\]/);
+      } else if (batched) {
         expect(prompt).toMatch(/#dock[^\n]*: Dock 7/);
         expect(prompt).not.toMatch(/#note[^\n]*Dock 7/);
         expect(prompt).not.toMatch(/#dock[^\n]*\[reply target\]/);
