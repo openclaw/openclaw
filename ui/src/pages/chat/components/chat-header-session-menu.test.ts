@@ -118,8 +118,10 @@ async function mountMenu(
 
 async function mountBranchMenu(state: ReturnType<typeof makeChatHost>, compact = false) {
   const menu = await mountMenu({ compact }, false);
-  const onOpen = () => {
-    void loadChatBranches(state).then(publish);
+  const onOpenChange = (open: boolean) => {
+    if (open) {
+      void loadChatBranches(state).then(publish);
+    }
   };
   const onRetry = () => {
     void loadChatBranches(state, { retry: true }).then(publish);
@@ -130,7 +132,7 @@ async function mountBranchMenu(state: ReturnType<typeof makeChatHost>, compact =
       branches: displayedChatSessionBranches(state),
       query: branchQuery.status === "idle" ? { status: "loading" } : branchQuery,
       disabledReason: null,
-      onOpen,
+      onOpenChange,
       onRetry,
       onSelect: vi.fn(),
     };
@@ -688,26 +690,31 @@ it.each([false, true])(
 );
 
 it("keeps the first empty Versions result visible, then hides its known-empty trigger", async () => {
-  const onOpen = vi.fn();
+  const onDemand = vi.fn();
   const menu = await mountMenu(
     {
       versions: {
         branches: [],
         query: { status: "loading" },
         disabledReason: "Offline",
-        onOpen,
+        onOpenChange: (open) => {
+          if (open) {
+            onDemand();
+          }
+        },
         onSelect: vi.fn(),
       },
     },
     false,
   );
   await openMenu(menu);
-  expect(onOpen).not.toHaveBeenCalled();
+  expect(onDemand).not.toHaveBeenCalled();
   const trigger = item(menu, "Versions");
   expect(trigger.disabled).toBe(false);
   expect(trigger.title).toBe("Offline");
   trigger.click();
   await menu.updateComplete;
+  expect(onDemand).toHaveBeenCalledOnce();
   menu.versions = { ...menu.versions!, hidden: true, query: { status: "ready" } };
   await waitForSolid(() =>
     expect(submenu(trigger).textContent).toContain("No earlier versions yet."),

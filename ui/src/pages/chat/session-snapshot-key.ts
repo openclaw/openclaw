@@ -26,8 +26,20 @@ type ChatSnapshotKeyTarget = {
   agentId?: string | null;
 };
 
-const unownedKeys = new WeakMap<object, number>();
-let nextUnownedKey = 0;
+const sourceIds = new WeakMap<object, number>();
+let nextSourceId = 0;
+
+// Scalar identity distinguishes replacement clients without retaining them.
+// Account-backed snapshot keys still use their durable scope below.
+export function resolveChatSnapshotSourceId(host: ChatSnapshotKeyHost): number {
+  const source = host.client ?? host;
+  let id = sourceIds.get(source);
+  if (id === undefined) {
+    id = ++nextSourceId;
+    sourceIds.set(source, id);
+  }
+  return id;
+}
 
 export function resolveChatSnapshotSessionKey(
   host: ChatSnapshotKeyHost,
@@ -66,11 +78,5 @@ export function resolveChatSnapshotKey(
   if (gateway && account) {
     return `scope:${JSON.stringify([gatewayCredentialScope(gateway), account])}\u0000${sessionKey}`;
   }
-  const source = host.client ?? host;
-  let key = unownedKeys.get(source);
-  if (key === undefined) {
-    key = ++nextUnownedKey;
-    unownedKeys.set(source, key);
-  }
-  return `scope:unowned:${key}\u0000${sessionKey}`;
+  return `scope:unowned:${resolveChatSnapshotSourceId(host)}\u0000${sessionKey}`;
 }

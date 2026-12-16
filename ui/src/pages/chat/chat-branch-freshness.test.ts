@@ -13,6 +13,7 @@ import {
   refreshChatBranches,
   retireChatBranchRequests,
 } from "./chat-history-branches.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -108,8 +109,8 @@ describe("chat branch freshness", () => {
     first.resolve({ branches: [] });
     await Promise.all([initial, joined]);
     expect(state.chatBranches).toEqual([current]);
-    expect(state.chatBranchesConnectionEpoch).toBe(1);
-    expect(state.chatBranchesSessionKey).toBe("agent:main:main");
+    expect(displayedChatSessionBranches(state)).toEqual([current]);
+    expect(getChatBranchesQueryState(state).status).toBe("ready");
   });
 
   function createSessionEventState(branches?: SessionBranch[]) {
@@ -127,8 +128,6 @@ describe("chat branch freshness", () => {
     vi.spyOn(host.sessions, "listBranches").mockResolvedValue([]);
     const state = Object.assign(host, {
       chatBranches: branches ?? [],
-      chatBranchesSessionKey: branches ? host.sessionKey : null,
-      chatBranchesConnectionEpoch: branches ? host.connectionEpoch : null,
       currentSessionId: "selected-session",
       chatMessagesBySession: new Map(),
     }) as unknown as ChatPageHost;
@@ -138,11 +137,8 @@ describe("chat branch freshness", () => {
   function observeBranchMenu(state: ChatPageHost) {
     const published: SessionBranch[][] = [];
     const dispose = createRoot((stop) => {
-      projectChatFields(state, [
-        "chatBranches",
-        "chatBranchesSessionKey",
-        "chatBranchesConnectionEpoch",
-      ]);
+      projectChatFields(state, ["chatBranches", "client"]);
+      projectChatFields(chatHistoryRequests(state), ["branchDataScope"]);
       const branches = createMemo(() => displayedChatSessionBranches(state));
       createEffect(branches, (rows) => {
         published.push(rows);
@@ -169,7 +165,7 @@ describe("chat branch freshness", () => {
     await loadChatBranches(state, { retry: true });
     flush();
     expect(state.chatBranches).toEqual([original]);
-    expect(state.chatBranchesConnectionEpoch).toBeNull();
+    expect(getChatBranchesQueryState(state).status).toBe("error");
     expect(published).toEqual([[original]]);
 
     const recovered = { ...original, headline: "Recovered reply", messageCount: 3 };
@@ -177,8 +173,26 @@ describe("chat branch freshness", () => {
     await loadChatBranches(state, { retry: true });
     flush();
     expect(state.chatBranches).toEqual([recovered]);
-    expect(state.chatBranchesConnectionEpoch).toBe(1);
+    expect(getChatBranchesQueryState(state).status).toBe("ready");
     expect(published).toEqual([[original], [recovered]]);
+  });
+
+  it("publishes accepted client ownership even when branch rows do not change", async () => {
+    const original = branch("unchanged", true);
+    const { state } = createSessionEventState([original]);
+    vi.mocked(state.sessions.listBranches).mockResolvedValue([original]);
+    await loadChatBranches(state);
+    const retainedRows = state.chatBranches;
+    const published = observeBranchMenu(state);
+    expect(published).toEqual([[original]]);
+
+    state.client = createTestGatewayClient(vi.fn());
+    flush();
+    expect(published).toEqual([[original], []]);
+    await loadChatBranches(state);
+    flush();
+    expect(state.chatBranches).toBe(retainedRows);
+    expect(published).toEqual([[original], [], [original]]);
   });
 
   it.each([
@@ -241,7 +255,7 @@ describe("chat branch freshness", () => {
     await loadChatHistory(state, { deferBranches: true });
     expect(listBranches).toHaveBeenCalledOnce();
     expect(state.chatBranches).toEqual([original]);
-    expect(state.chatBranchesConnectionEpoch).toBeNull();
+    expect(getChatBranchesQueryState(state).status).toBe("idle");
     await loadChatBranches(state);
     expect(state.chatBranches).toEqual([replacement, original]);
     expect(listBranches).toHaveBeenCalledTimes(2);
@@ -312,6 +326,26 @@ describe("chat branch freshness", () => {
       expect(displayedChatSessionBranches(state)).toEqual([]);
       expect(getChatBranchesQueryState(state).status).toBe("idle");
       await refreshChatBranches(state);
+      expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["main", "lobby"])(
+    "keeps settled branch rows when %s resolves to its canonical default-agent key",
+    async (alias) => {
+      const { state } = createSessionEventState();
+      state.agentsList = { defaultId: "first", mainKey: "lobby", scope: "per-sender", agents: [] };
+      state.sessionKey = alias;
+      const rows = [branch("current", true)];
+      vi.mocked(state.sessions.listBranches).mockResolvedValue(rows);
+      await loadChatBranches(state);
+      const scope = chatBranchesScopeKey(state);
+
+      state.sessionKey = "agent:first:main";
+      expect(chatBranchesScopeKey(state)).toBe(scope);
+      expect(getChatBranchesQueryState(state).status).toBe("ready");
+      expect(displayedChatSessionBranches(state)).toEqual(rows);
+      await loadChatBranches(state);
       expect(state.sessions.listBranches).toHaveBeenCalledOnce();
     },
   );

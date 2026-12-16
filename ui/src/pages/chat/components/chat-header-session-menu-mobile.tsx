@@ -103,7 +103,6 @@ export function createHeaderMenuPresentation(
                 onSelect: h.onBranchSelect,
                 hidden: h.hasVersions === false,
                 query: h.mobileVersions?.query,
-                onOpen: h.onVersionsOpen,
                 onOpenChange: h.onVersionsOpenChange,
                 onRetry: h.mobileVersions?.onRetry,
               },

@@ -93,11 +93,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
   private readonly onHeaderDetails = (source: HTMLElement) => {
     this.headerDetailsRef.value?.open(source);
   };
-  protected readonly onHeaderVersionsOpen = () => {
-    if (this.state) {
-      void loadChatBranches(this.state);
-    }
-  };
   protected readonly onHeaderVersionsRetry = () => {
     if (this.state) {
       void loadChatBranches(this.state, { retry: true });
@@ -682,7 +677,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           pathname: pathForAgentPanel(agentId, null, this.context.basePath),
         }),
       onBranchSelect,
-      onVersionsOpen: this.onHeaderVersionsOpen,
       onVersionsOpenChange: this.onHeaderVersionsOpenChange,
       onOpenSplitView,
       onSplitDown: this.onSplitDown,

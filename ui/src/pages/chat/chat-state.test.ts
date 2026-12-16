@@ -27,7 +27,7 @@ import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
@@ -741,8 +741,6 @@ describe("canonical session message recovery", () => {
       ];
       const { state } = createSessionEventState({
         chatBranches: oldBranches,
-        chatBranchesConnectionEpoch: 1,
-        chatBranchesSessionKey: "agent:main:main",
       });
       const listBranches = vi.mocked(state.sessions.listBranches);
       if (observed) {
@@ -756,7 +754,7 @@ describe("canonical session message recovery", () => {
       emitGatewayEvent(state, "sessions.changed", payload);
       if (retire) {
         expect(state.chatBranches).toEqual([]);
-        expect(state.chatBranchesSessionKey).toBeNull();
+        expect(getChatBranchesQueryState(state).status).toBe(observed ? "loading" : "idle");
         if (observed) {
           expect(listBranches).toHaveBeenCalled();
         } else {
@@ -764,7 +762,7 @@ describe("canonical session message recovery", () => {
         }
       } else {
         expect(state.chatBranches).toBe(oldBranches);
-        expect(state.chatBranchesSessionKey).toBe("agent:main:main");
+        expect(getChatBranchesQueryState(state).status).toBe("idle");
       }
     },
   );

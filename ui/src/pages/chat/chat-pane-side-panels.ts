@@ -46,8 +46,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   sidebarRegionElement: HTMLElement | null = null;
   sidebarRegionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null = null;
   protected reviewReturn?: { content: SidebarContent; source: HTMLButtonElement };
-  private headerVersionsPresentation: string | undefined;
-  private closeHeaderVersions: (() => void) | undefined;
+  private headerVersionsPresentation:
+    | { scope: string | undefined; close: (() => void) | undefined }
+    | undefined;
 
   private sessionPresentationKey(): string | undefined {
     const state = this.state;
@@ -57,26 +58,26 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   protected readonly onHeaderVersionsOpenChange = (open: boolean, close?: () => void): void => {
-    this.headerVersionsPresentation = open ? this.sessionPresentationKey() : undefined;
-    this.closeHeaderVersions = open ? close : undefined;
+    this.headerVersionsPresentation = open
+      ? { scope: this.sessionPresentationKey(), close }
+      : undefined;
     if (open) {
       this.renewPresentedChatBranches();
     }
   };
 
   private retireHeaderVersionsPresentation(): void {
-    const close = this.closeHeaderVersions;
+    const close = this.headerVersionsPresentation?.close;
     // Closing the native menu publishes another visibility event; retire its
     // owner first so a scope change cannot leave an orphaned loading surface.
     this.headerVersionsPresentation = undefined;
-    this.closeHeaderVersions = undefined;
     close?.();
   }
 
   protected renewPresentedChatBranches(): void {
     const state = this.state;
     const presentation = this.sessionPresentationKey();
-    if (this.headerVersionsPresentation !== presentation) {
+    if (this.headerVersionsPresentation?.scope !== presentation) {
       this.retireHeaderVersionsPresentation();
     }
     if (!state || !this.isConnected || !this.presented) {

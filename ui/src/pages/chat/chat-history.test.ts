@@ -306,10 +306,8 @@ it("keeps a reconnect branch error visible until explicit Retry", async () => {
         ]),
     },
   );
-  state.chatBranchesSessionKey = state.sessionKey;
-  state.chatBranchesConnectionEpoch = state.connectionEpoch - 1;
   await loadChatBranches(state);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch - 1);
+  expect(getChatBranchesQueryState(state).status).toBe("error");
   await loadChatHistory(state);
   expect(state.sessions.listBranches).toHaveBeenCalledOnce();
   expect(getChatBranchesQueryState(state)).toEqual({
@@ -318,8 +316,7 @@ it("keeps a reconnect branch error visible until explicit Retry", async () => {
   });
   await loadChatBranches(state, { retry: true });
   expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
-  expect(state.chatBranchesSessionKey).toBe(state.sessionKey);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch);
+  expect(getChatBranchesQueryState(state).status).toBe("ready");
   expect(state.chatBranches).toHaveLength(1);
 });
 

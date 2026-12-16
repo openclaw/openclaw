@@ -3329,7 +3329,6 @@ describe("handleSendChat", () => {
       chatBranches: [
         { leafEntryId: "leaf-before-queue", headline: "Current", messageCount: 2, active: true },
       ],
-      chatBranchesSessionKey: "agent:main",
       chatMessage: "second message",
       chatQueue: [
         queuedMessage("earlier-row", "first message", {
@@ -3381,7 +3380,6 @@ describe("handleSendChat", () => {
         chatBranches: [
           { leafEntryId: "leaf-stale", headline: "Stale", messageCount: 2, active: true },
         ],
-        chatBranchesSessionKey: "agent:main",
         chatMessage: "stale branch prompt",
       });
 

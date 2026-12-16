@@ -251,8 +251,6 @@ function handleSessionsChangedEvent(
   if (changesBranchTopology) {
     invalidateChatBranches(state);
     state.chatBranches = [];
-    state.chatBranchesSessionKey = null;
-    state.chatBranchesConnectionEpoch = null;
     retireSessionWorkspaceCheckout(state);
     if (presented) {
       void refreshChatBranches(state);

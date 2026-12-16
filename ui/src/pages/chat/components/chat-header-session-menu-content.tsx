@@ -481,7 +481,6 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const item = group("versions", t("chat.sessionHeader.branches"), "history");
     return {
       ...item,
-      onBeforeShow: () => props.versions?.onOpen?.(),
       onOpenChange: presentVersions,
       attributes: versions.disabledReason ? { title: versions.disabledReason } : undefined,
     };
@@ -645,8 +644,6 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         view.prepareView(managementView);
       } else if (nextView === "sharing" && !props.sharing?.openDisabledReason) {
         props.sharing?.onOpen();
-      } else if (nextView === "versions") {
-        props.versions?.onOpen?.();
       }
       onSettled(() => actions.focusCurrentView());
       return;

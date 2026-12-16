@@ -49,7 +49,6 @@ export type HeaderMenuVersions = {
   onSelect: (leafEntryId: string) => void;
   hidden?: boolean;
   query?: ChatSessionVersionsMobileProps["query"];
-  onOpen?: () => void;
   onOpenChange?: (open: boolean, close?: () => void) => void;
   onRetry?: () => void;
 };
