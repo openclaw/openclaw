@@ -244,6 +244,8 @@ export type ChatItem =
       modelChange?: { from: string; to: string };
       /** The turn after the change got a bounded history; what it was sent. */
       handoffDetail?: string;
+      /** Inline size of that history against the prompt before the change ("sent 24.1k of 182.4k tokens"). */
+      handoffMetric?: string;
       /** Visible detail under the line, such as a fallback's reason. */
       description?: string;
       sentenceCase?: true;

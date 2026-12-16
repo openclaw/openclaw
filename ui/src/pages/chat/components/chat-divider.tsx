@@ -245,7 +245,14 @@ function OrdinaryNotice(props: ChatNoticeProps) {
         <SystemLine
           icon={props.item.modelChange && !props.item.handoffDetail ? undefined : props.item.icon}
           label={props.item.label!}
-          metric={props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined}
+          metric={
+            [
+              props.item.handoffMetric,
+              props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined,
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
           title={props.item.handoffDetail}
         >
           <Show when={props.item.modelChange} fallback={props.item.label}>
