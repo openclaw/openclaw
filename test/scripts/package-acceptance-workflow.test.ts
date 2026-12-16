@@ -9563,7 +9563,7 @@ test "$package_manager" = "pnpm@12.1.0"
       "release_execution_plan",
     ];
     expect(decision.uses).toBe(
-      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58",
+      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b",
     );
     expect(drain.uses).toBe(decision.uses);
     expect(decision.with?.mode).toBe("decision");
