@@ -494,6 +494,12 @@ at the boundary they require rather than leaving them only in a legacy dispatche
 
 ## Durable sends
 
+Omit `mirror` from `sendDurableMessageBatch` and
+`withDurableMessageSendContext`. Both helpers ignore it and share one warning
+per plugin per process. Confirmed sends record the delivered content in the
+destination conversation automatically. See [destination history](/plugins/sdk-migration#durable-send-destination-history)
+for how to identify the producing conversation and when the option can be removed.
+
 Runtime send helpers also live on `channel-outbound`:
 
 - `sendDurableMessageBatch(...)`
