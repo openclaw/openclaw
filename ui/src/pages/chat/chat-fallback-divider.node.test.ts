@@ -246,9 +246,27 @@ describe("model fallback transcript dividers", () => {
       ]);
     });
 
+    it("shows the prompt shrinking across a handoff on hover", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        switchTo("b", "a", 2000),
+        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }), 24_100),
+        userTurn(4000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff done · 182.4k → 24.1k tokens",
+        }),
+      ]);
+    });
+
     it("labels the change into the model whose request was served a recorded view", () => {
-      const detail = (omitted: number) =>
-        `Earlier messages omitted: ${omitted} · Full history still saved`;
+      const detail = (_omitted: number) => "Context handoff done";
       const handoff = (from: string, to: string, omitted: number, extra = {}) =>
         expect.objectContaining({
           ...extra,

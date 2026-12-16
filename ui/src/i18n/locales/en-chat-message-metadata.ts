@@ -92,7 +92,8 @@ const enChatMessageMetadata = {
     systemNotice: {
       modelChanged: "Model changed from {from} to {to}.",
       contextHandoff: "Context handoff {from} → {to}",
-      contextHandoffDetail: "Earlier messages omitted: {omitted} · Full history still saved",
+      contextHandoffDone: "Context handoff done",
+      contextHandoffDoneTokens: "Context handoff done · {before} → {after} tokens",
       contextHandoffRestored: "Returned to selected model",
       idleCompacted: "Idle compacted",
       idleCompactedTokens: "Idle compacted · {before} → {after} tokens",

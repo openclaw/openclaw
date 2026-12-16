@@ -214,7 +214,8 @@ export function buildChatItems(
     selected?: true;
   };
   let transitions: Transition[] = [];
-  const handoffs = new Map<string, ContextHandoffFact>();
+  // Each handoff carries its hover detail, read when its reply was built.
+  const handoffs = new Map<string, ContextHandoffFact & { detail?: string }>();
   const settleHandoff = () => {
     const target = transitions.findLast((entry) => handoffs.has(entry.to));
     if (target) {
@@ -228,9 +229,7 @@ export function buildChatItems(
         icon: "arrowLeftRight",
         label: t("chat.systemNotice.contextHandoff", { from, to }),
         modelChange: { from, to },
-        handoffDetail: t("chat.systemNotice.contextHandoffDetail", {
-          omitted: String(handoff.omitted),
-        }),
+        handoffDetail: handoff.detail,
         ...(description ? { description } : {}),
         text: "",
       };
@@ -238,8 +237,21 @@ export function buildChatItems(
     transitions = [];
     handoffs.clear();
   };
-  // Prompt size of the latest reply, which an idle return's first reply is compared against.
+  // Prompt size of the latest reply, which a handoff's first reply is compared against.
   let lastPrompt: number | undefined;
+  const handoffLabel = (idle: boolean, reply: Record<string, unknown>) => {
+    const after = promptTokens(reply);
+    if (lastPrompt === undefined || after === undefined || after >= lastPrompt) {
+      return t(idle ? "chat.systemNotice.idleCompacted" : "chat.systemNotice.contextHandoffDone");
+    }
+    const sizes = {
+      before: formatCompactTokenCount(lastPrompt),
+      after: formatCompactTokenCount(after),
+    };
+    return idle
+      ? t("chat.systemNotice.idleCompactedTokens", sizes)
+      : t("chat.systemNotice.contextHandoffDoneTokens", sizes);
+  };
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -254,23 +266,19 @@ export function buildChatItems(
       // A cold return of the same model has no change to relabel; its turn gets its own line.
       if (handoff?.idle && !handoffs.has("idle")) {
         handoffs.set("idle", handoff);
-        const after = record ? promptTokens(record) : undefined;
         items.push({
           kind: "notice",
           key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label:
-            lastPrompt !== undefined && after !== undefined && after < lastPrompt
-              ? t("chat.systemNotice.idleCompactedTokens", {
-                  before: formatCompactTokenCount(lastPrompt),
-                  after: formatCompactTokenCount(after),
-                })
-              : t("chat.systemNotice.idleCompacted"),
+          label: handoffLabel(true, record!),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
-        handoffs.set(handoff.route, handoff);
+        handoffs.set(handoff.route, {
+          ...handoff,
+          detail: handoffLabel(false, record!),
+        });
         const to = handoff.route;
         if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
           const change = { from: handoff.previousModel, to };
