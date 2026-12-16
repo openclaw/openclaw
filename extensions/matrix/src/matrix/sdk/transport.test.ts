@@ -1,3 +1,5 @@
+import { calculateRetryBackoff } from "matrix-js-sdk/lib/http-api/index.js";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
@@ -105,6 +107,38 @@ describe("performMatrixRequest", () => {
       } finally {
         await client.stopWithoutPersist();
       }
+    });
+  });
+
+  it("ends SDK requests as AbortError once the client generation stops, so the SDK never retries them", async () => {
+    const { MatrixClient } = await import("../sdk.js");
+    let requestReceived!: () => void;
+    const received = new Promise<void>((resolve) => {
+      requestReceived = resolve;
+    });
+    // A homeserver that never answers, like a slow one during account startup.
+    await withServer(requestReceived, async (url) => {
+      const client = new MatrixClient(url, "fixture-token", {
+        encryption: false,
+        ssrfPolicy: { allowPrivateNetwork: true },
+      });
+      const inFlight = client
+        .getUserProfile("@fixture:example.org")
+        .catch((error: unknown) => error);
+      await received;
+      client.abortPendingRequests();
+      const afterStop = await client
+        .getUserProfile("@fixture:example.org")
+        .catch((error: unknown) => error);
+
+      // matrix-js-sdk retries connection errors for about 30 s, but not AbortError.
+      for (const error of [await inFlight, afterStop]) {
+        expect(error).toMatchObject({ name: "AbortError" });
+        expect(calculateRetryBackoff(error, 1, true)).toBe(-1);
+      }
+      // A request rejected before dispatch keeps its proven-unsent custody.
+      expect(afterStop).toBeInstanceOf(PlatformMessageNotDispatchedError);
+      await client.stopWithoutPersist();
     });
   });
 

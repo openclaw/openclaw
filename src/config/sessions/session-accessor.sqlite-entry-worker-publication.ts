@@ -48,12 +48,19 @@ import { retainSessionTranscriptWorkerPublication } from "./session-transcript-a
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
 import type { SessionEntry } from "./types.js";
 
+function removedSessionFacts(transcriptInventoryUnchanged?: boolean): SessionRowFacts {
+  return transcriptInventoryUnchanged
+    ? { kind: "removed", transcriptInventoryUnchanged: true }
+    : { kind: "removed" };
+}
+
 export function publishSessionEntryWorkerInvalidations(
   params: {
     agentId: string;
     storePath: string;
     databaseIdentity: string;
     removedSessionKeys?: ReadonlySet<string>;
+    transcriptInventoryUnchanged?: boolean;
   },
   changedKeys: readonly string[],
   beforePublicNotifications?: () => void,
@@ -73,7 +80,9 @@ export function publishSessionEntryWorkerInvalidations(
       agentId: params.agentId,
       storePath: params.storePath,
       sessionKey,
-      ...(removed ? { facts: { kind: "removed" as const } } : { factsInvalidated: true }),
+      ...(removed
+        ? { facts: removedSessionFacts(params.transcriptInventoryUnchanged) }
+        : { factsInvalidated: true }),
     };
     bindPreparedSessionEntryPublication(change, {
       kind: "marker",
@@ -473,7 +482,6 @@ export function retainSessionEntryWorkerPublication(params: {
         const entry = replacement?.current.get(sessionKey);
         const sharingProjection =
           prepared && readCurrentSessionEntryProjection(owner, replacement, sessionKey);
-        const sharingEntry = entry ? projectSessionSharingEntry(entry) : undefined;
         const placeholder =
           initialization?.sessionKey === sessionKey ? initialization.placeholder : undefined;
         const creationSource = creation?.source;
@@ -483,7 +491,10 @@ export function retainSessionEntryWorkerPublication(params: {
           creationSource.databaseIdentity === params.databaseIdentity &&
           creationSource.agentId === params.agentId &&
           creation.sessionKey === sessionKey;
-        for (const read of preparedSharingReads.get(`${identityKey}\0${sessionKey}`) ?? []) {
+        const reads = preparedSharingReads.get(`${identityKey}\0${sessionKey}`);
+        const sharingEntry =
+          entry && (reads?.size || ownsCreation) ? projectSessionSharingEntry(entry) : undefined;
+        for (const read of reads ?? []) {
           if (placeholder) {
             revokePreparedSessionEntryPredicate(read);
           } else if (current(sessionKey)) {
@@ -529,12 +540,7 @@ export function retainSessionEntryWorkerPublication(params: {
             return undefined;
           }
           if (replacement?.previous.has(sessionKey) && !replacement.current.has(sessionKey)) {
-            return {
-              kind: "removed",
-              ...(replacement.transcriptInventoryUnchanged
-                ? { transcriptInventoryUnchanged: true }
-                : {}),
-            };
+            return removedSessionFacts(replacement.transcriptInventoryUnchanged);
           }
           const currentEntry = readCurrent(sessionKey);
           return currentEntry?.projection

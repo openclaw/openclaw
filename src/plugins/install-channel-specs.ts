@@ -8,9 +8,12 @@ import {
   type ParsedRegistryNpmSpec,
 } from "../infra/npm-registry-spec.js";
 import { selectNpmChannelVersion, type UpdateChannel } from "../infra/update-channels.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { CLAWHUB_INSTALL_ERROR_CODE, isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
 import { isUnavailableNpmTarget, PLUGIN_INSTALL_ERROR_CODE } from "./install-types.js";
 import type { PluginPackageInstall } from "./package-manifest.types.js";
+
+const log = createSubsystemLogger("plugins");
 
 export type PluginInstallSource = {
   source: "npm" | "clawhub";
@@ -85,7 +88,6 @@ type ClawHubChannelInstallSpecs = {
   installSpec: string;
   recordSpec: string;
   fallbackSpec?: string;
-  fallbackLabel?: string;
   minimumStableVersion?: string;
 };
 
@@ -329,7 +331,7 @@ export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
       ...(npmSpec &&
       params.updateChannel === "stable" &&
       (params.preferCoreVersion || params.followStableChannel)
-        ? { fallbackSpec: params.spec, fallbackLabel: installSpec }
+        ? { fallbackSpec: params.spec }
         : {}),
     };
   }
@@ -362,7 +364,6 @@ export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
     installSpec: betaSpec,
     recordSpec: params.spec,
     fallbackSpec: params.spec,
-    fallbackLabel: betaSpec,
   };
 }
 
@@ -371,15 +372,12 @@ export async function installWithChannelFallback<T>(params: {
   fallbackSpec?: string;
   install: (spec: string) => Promise<T>;
   isRetryable: (result: T) => boolean;
-  onFallback: (message: string) => void | Promise<void>;
 }): Promise<T> {
   const result = await params.install(params.installSpec);
   const { fallbackSpec } = params;
   if (!fallbackSpec || fallbackSpec === params.installSpec || !params.isRetryable(result)) {
     return result;
   }
-  await params.onFallback(
-    `No ${params.installSpec} release is published; installing ${fallbackSpec} instead.`,
-  );
+  log.debug(`No ${params.installSpec} release is published; trying ${fallbackSpec} instead.`);
   return await params.install(fallbackSpec);
 }

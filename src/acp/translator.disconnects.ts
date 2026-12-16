@@ -1,8 +1,10 @@
 import type { GatewayClient } from "../gateway/client.js";
-import type {
-  AcpAgentWaitResult,
-  AcpDisconnectContext,
-  AcpPendingPrompt,
+import {
+  activeReplyRunId,
+  isTerminalAgentWaitResult,
+  type AcpAgentWaitResult,
+  type AcpDisconnectContext,
+  type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
 
 const ACP_GATEWAY_DISCONNECT_GRACE_MS = 5_000;
@@ -37,6 +39,7 @@ export class AcpTranslatorDisconnects {
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
     private readonly restoreSubscription: (pending: AcpPendingPrompt) => Promise<void> | undefined,
+    private readonly followSteerTarget: (pending: AcpPendingPrompt, runId: string) => void,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -179,17 +182,18 @@ export class AcpTranslatorDisconnects {
         }
       }
       let result: AcpAgentWaitResult | undefined;
+      const waitRunId = activeReplyRunId(pending);
       try {
         result = await this.gateway.request(
           "agent.wait",
           {
-            runId: pending.idempotencyKey,
+            runId: waitRunId,
             timeoutMs: 0,
           },
           { timeoutMs: null },
         );
       } catch (err) {
-        this.log(`agent.wait reconcile failed for ${pending.idempotencyKey}: ${String(err)}`);
+        this.log(`agent.wait reconcile failed for ${waitRunId}: ${String(err)}`);
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);
@@ -199,18 +203,15 @@ export class AcpTranslatorDisconnects {
       if (result?.status === "pending") {
         void currentPending.confirmAcceptance?.();
       }
-      const disposition = result?.terminalReply?.disposition;
-      if (
-        result?.status === "ok" ||
-        result?.status === "error" ||
-        (result?.status === "timeout" &&
-          (disposition === "visible" ||
-            (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
-      ) {
+      if (isTerminalAgentWaitResult(result, deadlineExpired)) {
         await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
       }
       if (this.disconnectGeneration !== observedDisconnectGeneration) {
+        continue;
+      }
+      if (result && currentPending.replyRunId) {
+        this.followSteerTarget(currentPending, currentPending.replyRunId);
         continue;
       }
       if (subscriptionError) {

@@ -16,16 +16,21 @@ const RECOVERY_LABELS = {
 };
 
 export type ChatRunFailureAction = (
-  | { id: keyof typeof RECOVERY_LABELS }
+  | { id: keyof typeof RECOVERY_LABELS; title?: never }
   | { id: "schedule_retry"; label: string; title: string }
 ) & {
   run: () => void;
 };
 
+function recoveryLabel(action: ChatRunFailureAction) {
+  return action.id === "schedule_retry" ? action.label : t(RECOVERY_LABELS[action.id]);
+}
+
 export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
+  details?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
@@ -60,6 +65,11 @@ export function ChatRunFailureNotice(props: {
               {props.description}
             </p>
           </Show>
+          <Show when={props.details}>
+            <p class="chat-run-failure__details" dir="auto">
+              {props.details}
+            </p>
+          </Show>
           <Show when={props.description && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">
               <Show
@@ -80,20 +90,21 @@ export function ChatRunFailureNotice(props: {
                   </button>
                 }
               >
-                <For each={props.actions}>
-                  {(action, index) => (
+                <For each={props.actions} keyed={(action) => action.id}>
+                  {(current, index) => (
                     <button
                       type="button"
-                      title={action.id === "schedule_retry" ? action.title : undefined}
+                      title={current().title}
                       class={[
                         "btn btn--sm chat-run-failure__action",
                         {
                           "chat-run-failure__retry":
-                            action.id === "retry" || action.id === "continue",
+                            current().id === "retry" || current().id === "continue",
                           primary: index() === props.actions.length - 1,
                         },
                       ]}
                       onClick={(event) => {
+                        const action = current();
                         if (
                           (action.id === "retry" ||
                             action.id === "continue" ||
@@ -105,9 +116,7 @@ export function ChatRunFailureNotice(props: {
                         action.run();
                       }}
                     >
-                      {action.id === "schedule_retry"
-                        ? action.label
-                        : t(RECOVERY_LABELS[action.id])}
+                      {recoveryLabel(current())}
                     </button>
                   )}
                 </For>

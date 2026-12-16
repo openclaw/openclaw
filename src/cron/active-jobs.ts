@@ -82,6 +82,11 @@ export function bindCronSelfRemovalCommitGuard(
   return selfRemovalGuard;
 }
 
+export type WatcherMatch = {
+  completion: "blocked" | "current" | "transfer";
+  retryReplacement: boolean;
+};
+
 export type CronActiveJobMarker = {
   jobId: string;
   agentId?: string;
@@ -94,7 +99,10 @@ export type CronActiveJobMarker = {
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
   deferredNoticeIds?: Set<string>;
+  unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
   onceIntervalChangeId?: string;
+  onceNonTimingEdit?: WatcherMatch;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
@@ -230,8 +238,32 @@ export function noteActiveCronJobScheduleMutation(
 ): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
-    marker.onceIntervalChangeId = marker.scheduleMutated ? undefined : onceIntervalChangeId;
+    marker.onceIntervalChangeId =
+      (marker.scheduleMutated && marker.onceIntervalChangeId === undefined) ||
+      (marker.onceNonTimingEdit?.completion ?? "transfer") !== "transfer"
+        ? undefined
+        : onceIntervalChangeId;
     marker.scheduleMutated = true;
+  }
+}
+
+export function noteActiveCronJobNonTimingEdit(jobId: string, match: WatcherMatch): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    const previous = marker.onceNonTimingEdit;
+    const completion =
+      previous?.completion === "blocked" || match.completion === "blocked"
+        ? "blocked"
+        : previous?.completion === "current" || match.completion === "current"
+          ? "current"
+          : "transfer";
+    marker.onceNonTimingEdit = {
+      completion,
+      retryReplacement: previous?.retryReplacement === true || match.retryReplacement,
+    };
+    if (completion !== "transfer") {
+      marker.onceIntervalChangeId = undefined;
+    }
   }
 }
 

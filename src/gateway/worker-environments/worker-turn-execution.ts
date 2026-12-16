@@ -21,6 +21,7 @@ import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { logWarn } from "../../logger.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -251,6 +252,7 @@ export async function executeWorkerTurn(
     });
     const { browser, computer, preparedComputer } = desktop;
     const {
+      modelProfile,
       capabilityProfile,
       policy: toolPolicy,
       exec,
@@ -526,7 +528,7 @@ export async function executeWorkerTurn(
           : undefined;
       const assertInputAdmitted = bindWorkerTurnCapabilities(params.placements, params.turnClaim, {
         observeModel,
-        execApproval: prepareWorkerExecApproval({ exec, turn, manager, signal, placement }),
+        execApproval: prepareWorkerExecApproval({ exec, turn, signal, placement }),
         toolSurface: toolRuntime,
         prepareReplyMedia,
         inference: inference ? (...args) => runPrepared(() => inference(...args)) : undefined,
@@ -555,6 +557,7 @@ export async function executeWorkerTurn(
         workspaceDir: placement.remoteWorkspaceDir,
         preparedModelRuntime: preparedRuntime.snapshot,
         model,
+        modelProfile,
         surface,
         toolRuntime,
         identity: connectionIdentity,
@@ -728,6 +731,11 @@ export async function executeWorkerTurn(
       }
       if (!isAuthorized()) {
         throw new Error("Worker turn ended while preparing its launch. Start a new turn.");
+      }
+      const beforePrompt = scheduledNoticePrompt(turn.runId);
+      if (beforePrompt) {
+        await beforePrompt();
+        assertActive();
       }
       if (!workerAdmission) {
         recorder?.markSentToProvider?.();

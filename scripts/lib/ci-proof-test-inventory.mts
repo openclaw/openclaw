@@ -1,6 +1,6 @@
 import { isOwnerSelectedUiE2eTest } from "./ci-test-tier-policy.mts";
 
-export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
+const prProtectedRuntimeTestFiles: readonly string[] = [
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt",
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidScreenshotFixtureRuntimeTest.kt",
   "apps/android/app/src/test/java/ai/openclaw/app/ConversationNotificationsTest.kt",
@@ -814,8 +814,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/agents/bash-tools.process.delivery.test.ts",
   "src/agents/bash-tools.process.liveness.test.ts",
   "src/agents/bash-tools.test.ts",
-  "src/agents/btw.images.test.ts",
-  "src/agents/btw.test.ts",
   "src/agents/cli-runner.before-agent-reply-cron.test.ts",
   "src/agents/cli-runner.context-engine.test.ts",
   "src/agents/cli-runner.execution-owner-attribution.test.ts",
@@ -2659,7 +2657,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/gateway/server.worker-desktop-advertisement.test.ts",
   "src/gateway/server.worker-placement-startup-context.test.ts",
   "src/gateway/server.xai-fallback.test.ts",
-  "src/gateway/server/__tests__/server.sessions.reclamation-admission.test.ts",
   "src/gateway/server/connection.test.ts",
   "src/gateway/server/health-state.test.ts",
   "src/gateway/server/hooks.agent-trust.test.ts",
@@ -3280,7 +3277,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/status/status-text.test.ts",
   "src/system-agent/agent-turn.terminal.test.ts",
   "src/system-agent/agent-turn.test.ts",
-  "src/system-agent/approval-intent.resources.test.ts",
   "src/system-agent/chat-turn-router.approval.test.ts",
   "src/system-agent/config-write-validation.test.ts",
   "src/system-agent/inference-route-runtime.test.ts",
@@ -3549,8 +3545,10 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "test/scripts/pr-worktree-interruption.test.ts",
   "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/pr-worktree-state.test.ts",
+  "test/scripts/pr-wrapper-anchor.test.ts",
+  "test/scripts/pr-wrapper-dependencies.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
-  "test/scripts/pr-wrappers.test.ts",
+  "test/scripts/pr-wrapper-workflow.test.ts",
   "test/scripts/preflight-frozen-target-contracts.test.ts",
   "test/scripts/prepare-extension-package-boundary-artifacts.native.test.ts",
   "test/scripts/prepublish-plugin-registry-shell.test.ts",
@@ -3882,4 +3880,8 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/styles/cursor-policy.node.test.ts",
   "ui/src/styles/shimmer.browser.test.ts",
   "ui/src/test-helpers/control-ui-e2e-suite.test.ts",
-].filter((file) => !isOwnerSelectedUiE2eTest(file));
+];
+
+export function getPrProtectedRuntimeTestFiles(cwd?: string): readonly string[] {
+  return prProtectedRuntimeTestFiles.filter((file) => !isOwnerSelectedUiE2eTest(file, cwd));
+}

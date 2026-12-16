@@ -99,6 +99,56 @@ describe("release preparation", () => {
 
   registerGitBuildContextTests();
 
+  it.each([
+    { nodeEngine: ">=24.16.0", compatible: true },
+    { nodeEngine: ">=999.0.0", compatible: false },
+  ])(
+    "selects Node for Git builds under Bun with engines.node $nodeEngine",
+    async ({ nodeEngine, compatible }) => {
+      const target = await repository(false, nodeEngine);
+      const staging = path.join(root, "staging");
+      const bunBin = path.join(root, "bun-bin");
+      await fs.mkdir(bunBin);
+      await fs.writeFile(
+        path.join(bunBin, "node"),
+        `#!${node}\nconsole.error("unsupported build Node"); process.exit(1);\n`,
+        { mode: 0o755 },
+      );
+      const bun = path.join(bunBin, "bun");
+      vi.stubGlobal("process", {
+        ...process,
+        execPath: bun,
+        versions: { ...process.versions, bun: "1.4.5" },
+      });
+      try {
+        const result = await prepareGit({
+          ...target,
+          staging,
+          node: bun,
+          nodeEngine,
+          timeoutMs: 30_000,
+        });
+        if (compatible) {
+          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
+            ok: true,
+            buildId: "fixture-build",
+          });
+        } else {
+          expect(result).toMatchObject({
+            ok: false,
+            reason: "preflight-node-runtime-incompatible",
+            stderrTail: expect.stringContaining(nodeEngine),
+          });
+          await expect(fs.access(path.join(staging, "openclaw"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("keeps newer pins connected and older pins shallow", async () => {
     const { source } = await repository();
     const git = async (cwd: string, ...args: string[]) =>
@@ -433,7 +483,8 @@ process.exit(result.status ?? 1);
         path.join(packedRoot, "production.mjs"),
         `import fs from 'node:fs'; import runtime from 'fixture-runtime';
          if (process.env.OPENCLAW_UPDATE_IN_PROGRESS) process.exit(7);
-         if (${runtime === "node"} && (!process.noDeprecation || process.env.npm_config_registry !== 'https://fixture.invalid/')) throw Error('Operator settings lost');
+         if (${runtime === "node"} && !process.noDeprecation) throw Error('Node setting lost');
+         if (${runtime === "node"} && process.env.npm_config_registry !== 'https://fixture.invalid/') throw Error('Fixture registry lost');
          fs.writeFileSync(${JSON.stringify(installed)}, runtime);`,
       );
       const archive = path.join(root, "openclaw.tgz");
@@ -495,6 +546,21 @@ if (args[0] === 'pack') {
       });
       expect(path.dirname(selected.archivePath)).toBe(staging);
       await fs.rm(archive);
+      const archiveOpens = path.join(root, "archive-opens");
+      await fs.writeFile(archiveOpens, "");
+      const countOpens = path.join(root, "count-opens.cjs");
+      await fs.writeFile(
+        countOpens,
+        `const fs = require('node:fs'); const open = fs.open;
+         fs.open = (file, ...rest) => {
+           if (String(file).endsWith('.tgz')) fs.appendFileSync(${JSON.stringify(archiveOpens)}, 'x');
+           return open(file, ...rest);
+         };`,
+      );
+      await fs.writeFile(
+        path.join(root, "package.json"),
+        '{"workspaces":["staging/*"],"scripts":{"postinstall":"echo x > outer-hook"}}',
+      );
       const result = await preparePackage({
         spec: selected.spec,
         archivePath: selected.archivePath,
@@ -505,14 +571,20 @@ if (args[0] === 'pack') {
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
           OPENCLAW_UPDATE_IN_PROGRESS: "1",
-          NODE_OPTIONS: "--no-deprecation",
-          PREFIX: root,
+          NODE_OPTIONS: `--no-deprecation --require=${JSON.stringify(countOpens)}`,
+          NPM_CONFIG_ALLOW_SCRIPTS: "unrelated",
+          npm_config_global: "true",
+          npm_config_location: "global",
+          npm_config_package_lock: "false",
+          npm_config_prefix: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
         },
         node: runner,
         timeoutMs: 10_000,
       });
+      const outerChange = /^(?:node_modules|outer-hook|package-lock\.json)$/u;
+      expect((await fs.readdir(root)).filter((name) => outerChange.test(name))).toEqual([]);
       if (engine === ">=999" && runtime === "node") {
         expect(result).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
         await expect(fs.stat(installed)).rejects.toMatchObject({
@@ -524,6 +596,9 @@ if (args[0] === 'pack') {
         throw new Error(result.stderrTail);
       }
       expect(await fs.readFile(installed, "utf8")).toBe("patched");
+      if (runtime === "node") {
+        expect(await fs.readFile(archiveOpens, "utf8")).toBe("x");
+      }
       expect(result.releaseRoot).toBe(path.join(staging, "openclaw"));
       await expect(fs.stat(selected.archivePath)).rejects.toMatchObject({
         code: "ENOENT",
@@ -563,13 +638,6 @@ describe("Windows staging rename resilience", () => {
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const result = await runCommand(argv, options);
       if (result.code === 0 && argv.includes("install")) {
-        if (process.platform !== "win32") {
-          // Unix npm nests global installs under lib/node_modules; Windows npm already uses node_modules.
-          await realRename(
-            path.join(prefix, "lib", "node_modules"),
-            path.join(prefix, "node_modules"),
-          );
-        }
         vi.stubGlobal("process", { ...process, platform: "win32" });
       }
       return result;
@@ -614,6 +682,98 @@ describe("Windows staging rename resilience", () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+describe("interrupted npm downloads", () => {
+  it.each([
+    {
+      stderr:
+        "\u001b[1mnpm\u001b[22m \u001b[31merror\u001b[39m \u001b[94mcode\u001b[39m ECONNRESET",
+      failures: 1,
+      steps: ["pack", "pack", "install", "install"],
+    },
+    {
+      stderr: "npm error code EIDLETIMEOUT",
+      failures: 1,
+      steps: ["pack", "pack", "install", "install"],
+    },
+    {
+      stderr: "npm error code ETIMEDOUT\nnpm error syscall read\nnpm error errno -110",
+      failures: 1,
+      steps: ["pack", "pack", "install", "install"],
+    },
+    {
+      stderr: "npm error code ETIMEDOUT\nnpm error syscall connect\nnpm error errno -110",
+      failures: 1,
+      steps: ["pack"],
+    },
+    { stderr: "npm ERR! code ECONNRESET", failures: 2, steps: ["pack", "pack"] },
+    { stderr: "npm error code E404", failures: 1, steps: ["pack"] },
+    { stderr: "npm error code EINTEGRITY", failures: 1, steps: ["pack"] },
+    {
+      stderr: "npm error code 1\nnpm error npm error code ECONNRESET",
+      failures: 1,
+      steps: ["pack"],
+    },
+  ])(
+    "runs $steps when npm fails $failures time(s) with $stderr",
+    async ({ stderr, failures, steps }) => {
+      const packed = path.join(root, "packed", "package");
+      const manifest = JSON.stringify({ name: "openclaw", version: "2026.11.21" });
+      await fs.mkdir(packed, { recursive: true });
+      await fs.writeFile(path.join(packed, "package.json"), manifest);
+      const archive = path.join(root, "openclaw.tgz");
+      await exec("tar", ["-czf", archive, "-C", path.dirname(packed), "package"]);
+      const staging = path.join(root, "staging");
+      await fs.mkdir(staging);
+      const started: string[] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+        const step = argv[1]!;
+        const versionProbe = step === "--version";
+        if (!versionProbe) {
+          expect(argv).toContain("--heading=npm");
+          started.push(step);
+        }
+        const interrupted =
+          !versionProbe && started.filter((name) => name === step).length <= failures;
+        const cwd = (options as processExec.CommandOptions).cwd!;
+        if (step === "install") {
+          const installed = path.join(cwd, "node_modules", "openclaw");
+          await fs.mkdir(installed, { recursive: true });
+          await fs.writeFile(
+            path.join(installed, interrupted ? "partial" : "package.json"),
+            manifest,
+          );
+        } else if (step === "pack" && !interrupted) {
+          await fs.copyFile(archive, path.join(cwd, "openclaw.tgz"));
+        }
+        return {
+          stdout: versionProbe ? "11.21.3\n" : "",
+          stderr: interrupted ? stderr : "",
+          code: interrupted ? 1 : 0,
+          signal: null,
+          killed: false,
+          termination: "exit",
+        };
+      });
+
+      const result = await preparePackage({
+        spec: "openclaw@2026.11.21",
+        staging,
+        npm: ["npm"],
+        node,
+        timeoutMs: 10_000,
+      });
+
+      expect(started).toEqual(steps);
+      if (steps.includes("install")) {
+        expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
+        expect(await fs.readdir(path.join(staging, "openclaw"))).toEqual(["package.json"]);
+      } else {
+        expect(result).toMatchObject({ ok: false, stderrTail: stderr });
+      }
+    },
+  );
 });
 
 describe("package release conversion", () => {

@@ -87,7 +87,11 @@ the tool from the list:
   current turn allows.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
-  capability refuses the call and names it. `ask_user` is listed on every turn
+  capability refuses the call and names it. Their definitions do not depend on
+  the requesting client: `show_widget` keeps the same guidance and `screen` keeps
+  `github_identity_settings` when a turn comes from a client without inline
+  widgets or GitHub settings, such as the TUI, and that turn's call is refused.
+  `ask_user` is listed on every turn
   too; a turn whose channel or client cannot take a question refuses the call and
   asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
@@ -95,10 +99,15 @@ the tool from the list:
   disconnects, or changes its tools later reaches the model as an appended
   prompt update.
 
-A shared session lists one set per requester class, not one set per session: an
-invited participant's turn lists only the tools its participation allows, because
-that list is the boundary between two people, so each switch between the owner and
-a participant starts the prompt cache again while every owner turn shares one list.
+An invited participant's turn lists the same tools as the session owner's turn,
+so switching between the owner and a participant keeps the prompt cache. The
+participant's tool limit applies when a tool is called: a call outside it does
+not run and returns a refusal that says whether the session creator can grant
+that tool. Tool search and `tool_describe` show the session's whole catalog, and
+calling a catalog tool outside the limit is refused the same way. The
+participant's turn message says which tools they can call. Code Mode stays off
+for participant turns, so a session that uses Code Mode still lists different
+tools for the owner and a participant.
 
 An isolated cron run and a Side chat question each start their own request series.
 They list only the tools allowed for that run. A memory flush reuses matching
@@ -481,8 +490,10 @@ Right after the summary, while the cache is still warm, the session runs its
 the same cached prefix, so durable notes are saved before history is
 compacted. A message that arrives meanwhile takes priority over the flush.
 
-The Gateway keeps the summary in memory and sends no more prewarms. When the
-session's next request starts:
+The Gateway holds the summary and sends no more prewarms. It also stores the
+summary on the session row, so a Gateway restart or update keeps it; the stored
+copy is cleared when the summary is applied or discarded. When the session's
+next request starts:
 
 - **The cache has expired** (after the last confirmed cache touch plus its lifetime): OpenClaw commits the summary as an automatic compaction, then sends
   the request on the compacted history. The returning message and anything
@@ -502,9 +513,27 @@ model that took over the conversation reads it, read-only, as the prefix of its
 [switch view](/concepts/model-failover#history-after-a-switch), even after its
 own replies. Only the model that the summary was written for can commit it,
 under the checks above, so a reply or model change after the summary still
-means it is never committed. A Gateway restart loses it as usual, and
-turning off `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm`
+means it is never committed. Turning off `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm`
 discards it for every model.
+
+When no summary can be applied (for example, the session went idle before
+keep-warm could write one, or keep-warm is off), a cold return of a large
+session still does not resend its whole history. If the model that answered
+last finished its turn with a prompt of at least 150,000 tokens, and its cache
+expired (after the later of the session's recorded cache expiry and its last
+reply plus the cache lifetime), the request gets the same bounded
+[context handoff view](/concepts/model-failover#history-after-a-switch) a cold
+model switch gets: no model call, and nothing is compacted or rewritten. The
+Gateway logs `idle return view for`. The request's replies record the view as
+an idle handoff, and the session's later turns rebuild the same prefix from
+that record, so they read the cache again. The Control UI marks that turn
+`Idle compacted`, with the prompt size before and after (for example
+`182.4k → 24.1k tokens`) when both replies report usage; the full transcript
+stays saved. A warm return, a smaller prompt, a turn that
+ended waiting on tools or subagents, an operator fork, and sessions keep-warm
+never pings (such as cron runs) keep the full history. `compaction.idle: false`
+or `compaction.enabled: false` stop new idle views; a view already open stays,
+like a switch view, until the next compaction or model switch.
 
 A session whose next request on its current model carries a bounded switch view
 (after a switch or a fallback) gets keep-warm pings but no idle summary: the
@@ -532,15 +561,19 @@ still apply, so a later assistant reply can make the summary unusable.
 
 Edges to know:
 
-- A Gateway restart loses the held summary. If the cache is still warm at the
-  next slot, a new summary is generated from the stored prewarm count;
-  otherwise the next request runs on the full history.
+- A Gateway restart keeps the held summary on the session row. The next
+  keep-warm pass or request holds it again and checks it against the transcript
+  as before; one that no longer matches is discarded. With no summary to apply,
+  a cold return of a large session gets the bounded view described above
+  instead of the full history.
 - On a warm return the summary is discarded, and the memory flush runs again
   before the session's next threshold compaction.
 - A provider that evicts the cache early makes the warm-cache case cost a full
   uncached request, the same as without idle summaries.
 
-Turning `agents.defaults.compaction.idle` off discards a summary already held.
+Turning `agents.defaults.compaction.idle` off discards a summary already held
+at the session's next request. Turning it back on before then keeps the summary,
+which still applies only if it matches the transcript.
 Idle summaries also follow the same off switches as compaction before
 requests: `agents.defaults.promptCacheKeepWarm: false`,
 `agents.defaults.compaction.enabled: false`, or a selected
@@ -998,6 +1031,10 @@ diagnostics:
 | `OPENCLAW_CACHE_TRACE_MESSAGES=0\|1` | Toggles full message payload capture |
 | `OPENCLAW_CACHE_TRACE_PROMPT=0\|1`   | Toggles prompt text capture          |
 | `OPENCLAW_CACHE_TRACE_SYSTEM=0\|1`   | Toggles system prompt capture        |
+
+Stream options omit internal tool-repeat state because its comparison keys contain
+tool arguments. These switches suppress the named payload fields; other diagnostic
+metadata can still contain content, so inspect traces before sharing them.
 
 ### What to inspect
 

@@ -22,6 +22,7 @@ import { LruCache } from "../infra/lru-cache.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
+  buildWorkspaceMemoryPromptSection,
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
@@ -70,6 +71,7 @@ import {
   buildProcessInputLine,
   buildRuntimeContextSection,
   buildToolCallStyleSection,
+  COMMUNICATION_GUIDANCE,
   normalizeProviderPromptBlock,
 } from "./system-prompt-policy-sections.js";
 import { blindRuntime, blindWorkspace, buildRuntimeLine } from "./system-prompt-runtime.js";
@@ -367,20 +369,20 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
   });
   params.onRenderedSkillsPrompt?.(renderedSkillsPrompt);
-  const memorySection =
-    isMinimal || params.includeMemorySection === false
-      ? []
-      : buildMemoryPromptSection(
-          {
-            availableTools,
-            citationsMode: params.memoryCitationsMode,
-            agentId: runtimeInfo?.agentId,
-            agentSessionKey: runtimeInfo?.sessionKey,
-            sandboxed: sandboxedRuntime,
-            projectKey: params.projectKey,
-          },
-          params.preparedMemoryPrompt,
-        );
+  const memoryParams = {
+    availableTools,
+    citationsMode: params.memoryCitationsMode,
+    agentId: runtimeInfo?.agentId,
+    agentSessionKey: runtimeInfo?.sessionKey,
+    sandboxed: sandboxedRuntime,
+    projectKey: params.projectKey,
+  };
+  const memorySection = [
+    ...(!isMinimal && params.includeMemorySection !== false
+      ? buildMemoryPromptSection(memoryParams, params.preparedMemoryPrompt)
+      : []),
+    ...buildWorkspaceMemoryPromptSection(memoryParams),
+  ];
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
@@ -429,6 +431,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   );
   const sectionRenderers: Record<SystemPromptSectionId, () => PromptLine> = {
     identity: () => "You are a personal assistant running inside OpenClaw.",
+    communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
     interaction_style: () => providerSectionOverrides.interaction_style,
     execution_bias: () =>
       providerSectionOverrides.execution_bias || (!isMinimal && buildExecutionBiasSection()),

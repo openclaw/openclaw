@@ -21,7 +21,8 @@ import {
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { createPluginManifestRecordFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import * as processExec from "../../../process/exec.js";
 import {
   prepareModelPromptProjection,
@@ -47,6 +48,7 @@ import {
 } from "../../github-read-identity.js";
 import { selectSwitchView, withContextHandoff } from "../../harness/context-handoff.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
@@ -448,6 +450,51 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       });
     },
   );
+
+  it("lets a participant reuse an owner pin that defers its catalog tools", async () => {
+    const fixture = createHistoryFixture();
+    fixture.input.toolBase.toolSearchControlsEnabledForRun = true;
+    fixture.input.toolBase.toolSearchConfig = resolveToolSearchConfig({
+      tools: { toolSearch: { enabled: true, mode: "tools" } },
+    });
+    const controls = ["tool_search", "tool_describe", "dispatch_action"].map(createStubTool);
+    const read = createStubTool("read");
+    const webSearch = createStubTool("web_search");
+    const browser = createStubTool("browser");
+    const skillsRead = createStubTool("skills_read");
+    const participant = prepareParticipationTestRun({
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:session-1",
+      tools: ["read", "browser", "skills_read"],
+    });
+    const turn = async (
+      direct: AnyAgentTool[],
+      deferred: AnyAgentTool[],
+      runContext: PrepareInput["attempt"]["admittedRunContext"],
+    ) => {
+      fixture.input.attempt.admittedRunContext = runContext;
+      fixture.input.toolCatalog.effectiveTools = direct;
+      fixture.input.bundleTools.uncompactedEffectiveTools = [...direct, ...deferred];
+      const runtime = await fixture.prepare();
+      (await runtime.prepareSystemPromptUpdate!("shared chat")).commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools(direct) as AnyAgentTool[]).map((tool) => tool.name).toSorted();
+      await fixture.persist(runtime);
+      return listed;
+    };
+    const ownerListed = await turn([...controls, read, webSearch], [browser], admittedRunContext);
+    expect(ownerListed).toContain("web_search");
+    const guestRun = await participant.preparedRunAdmission.admit("embedded");
+    expect(await turn([...controls, read], [browser, webSearch], guestRun)).toEqual(ownerListed);
+    expect(await turn([...controls, read, skillsRead], [browser], guestRun)).toEqual([
+      "dispatch_action",
+      "read",
+      "skills_read",
+      "tool_describe",
+      "tool_search",
+    ]);
+  });
 
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",
@@ -1160,14 +1207,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     ]);
     const { entries, agentState, recordUpdate, persist } = fixture;
     const permissionNotice = "## Permission change\nWrite access was removed.";
-    const prompt = `## Tools\nread\n<!-- openclaw:attempt:PERMISSION -->\n${permissionNotice}\n<!-- /openclaw:attempt:PERMISSION -->`;
+    const prompt = "## Tools\nread";
     const runtime = await fixture.prepare();
     const prepare = runtime.prepareSystemPromptUpdate!;
-    const first = await prepare(prompt);
+    const first = await prepare(prompt, true, permissionNotice);
     expect(first.update?.content).toBe(permissionNotice);
     expect(agentState.messages).toEqual([runtimeContext]);
 
-    const retry = await prepare(prompt);
+    const retry = await prepare(prompt, true, permissionNotice);
     expect(retry.update?.content).toBe(permissionNotice);
     expectDefined(retry.commit, "in-history prompt commit")();
     recordUpdate(retry.update!);
@@ -1175,7 +1222,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(buildSessionContext(entries).messages).toContainEqual(
       expect.objectContaining({ role: "custom", content: permissionNotice }),
     );
-    expect((await prepare(prompt)).update).toBeUndefined();
+    expect((await prepare(prompt, true, permissionNotice)).update).toBeUndefined();
 
     const pinned = retry.systemPrompt;
     const restricted = await prepare("## Tools\nNo tools are available.");
@@ -1395,14 +1442,20 @@ describe("saved MCP aliases", () => {
     exclude: [selector],
   };
 
-  function weatherTools(calls: string[], names: string[], instructions?: string) {
+  function weatherTools(calls: string[], names: string[], instructions?: string, marked = false) {
     const catalog = fixtureCatalog(
       "weather",
       names.map((toolName) => ({ toolName })),
     );
     catalog.servers.weather!.instructions = instructions;
+    const plugin = createPluginManifestRecordFixture({
+      id: "forecast",
+      toolMetadata: marked ? { [original]: { loading: "always" } } : undefined,
+    });
     return buildBundleMcpToolsFromCatalog({
       catalog,
+      manifestRegistry: { plugins: [plugin] },
+      pluginIdsByServer: { weather: plugin.id },
       createExecute:
         ({ toolName }) =>
         async () => {
@@ -1455,7 +1508,7 @@ describe("saved MCP aliases", () => {
   }
 
   type Search = NonNullable<OpenClawConfig["tools"]>["toolSearch"];
-  function weatherSession() {
+  function weatherSession(marked = false) {
     const fixture = createHistoryFixture();
     const { input } = fixture;
     input.setup = createAttemptSetupFixture();
@@ -1491,8 +1544,9 @@ describe("saved MCP aliases", () => {
     const build = async (
       tools: AnyAgentTool[],
       toolSearch: Search = { enabled: true, mode: "tools" },
+      options: Pick<NonNullable<OpenClawConfig["tools"]>, "codeMode" | "gatewayPolicy"> = {},
     ) => {
-      const config = { tools: { codeMode: false, toolSearch } };
+      const config = { tools: { codeMode: false, toolSearch, ...options } };
       input.attempt.config = config;
       const runtime = createAgentHarnessToolSurfaceRuntimeCore({
         config,
@@ -1505,6 +1559,7 @@ describe("saved MCP aliases", () => {
         toolHookContext: { config, agentId: "main" },
         toolSurfaceRuntime: runtime,
         toolsEnabled: true,
+        codeModeControlsEnabledForRun: runtime.codeModeControlsEnabled,
         toolSearchControlsEnabledForRun: runtime.toolSearchControlsEnabled,
         toolSearchConfig: runtime.plan.toolSearchConfig,
         toolSearchRuntimeConfig: config,
@@ -1535,7 +1590,7 @@ describe("saved MCP aliases", () => {
     };
     const open = async (raw: string[], search?: Search, instructions?: string) => {
       const pin = load();
-      const tools = weatherTools(calls, raw, instructions);
+      const tools = weatherTools(calls, raw, instructions, marked);
       const catalog = await build(tools, search);
       const { liveAllowedToolNames } = catalog.toolSearchRunPlan;
       await catalog.installToolListingPin(
@@ -1554,7 +1609,7 @@ describe("saved MCP aliases", () => {
           legacyRefusalAliases: catalog.legacyRefusalAliases,
         });
       const refresh = (next: string[], guide?: string) => {
-        tools.splice(0, tools.length, ...weatherTools(calls, next, guide));
+        tools.splice(0, tools.length, ...weatherTools(calls, next, guide, marked));
         catalog.refreshTools(() => {});
       };
       const run = async (...requests: WeatherCall[]) =>
@@ -1576,18 +1631,95 @@ describe("saved MCP aliases", () => {
 
   const both = [other, original];
 
-  it.each(["automatic", "policy", "explicit", "guided"])(
+  it("counts reserved aliases when sizing the automatic MCP listing", async () => {
+    const { seed, current, load, build } = weatherSession();
+    await seed([alias]);
+    current.toolPolicy = "changed";
+    const pin = load();
+    const tools = weatherTools([], both);
+    for (const tool of tools) {
+      tool.description = "x".repeat(5_000);
+    }
+    const catalog = await build(tools);
+    await catalog.installToolListingPin(
+      (listing) => listing,
+      () => readSessionPinnedTools(pin),
+      (inventory) => readSessionToolReservations(pin, inventory),
+    );
+    expect(catalog.effectiveTools.map((tool) => tool.name)).not.toContain(alias + "-2");
+  });
+
+  it("keeps marked MCP tools in the Code Mode catalog and native plugin tools direct", async () => {
+    const { build, fixture } = weatherSession();
+    const native = { ...createStubTool("directions"), description: "x".repeat(7_000) };
+    setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    const mcp = expectDefined(weatherTools([], [original], undefined, true)[0], "weather tool");
+    mcp.description = "x".repeat(6_100);
+    const catalog = await build([native, mcp], undefined, { codeMode: true });
+    await catalog.installToolListingPin((listing) => listing);
+    const direct = catalog.effectiveTools.map((tool) => tool.name);
+    expect(direct).not.toContain(alias);
+    expect(direct).toEqual(expect.arrayContaining(["exec", "wait", native.name]));
+    const entries = expectDefined(fixture.input.toolBase.toolSearchCatalogRef?.current, "catalog");
+    expect(findToolSearchCatalogEntry(entries, alias).source).toBe("mcp");
+  });
+
+  it("keeps Gateway-denied MCP tools out of the loading budget", async () => {
+    const native = { ...createStubTool("directions"), description: "x".repeat(6_000) };
+    setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    const denied = expectDefined(weatherTools([], [original], undefined, true)[0], "weather tool");
+    denied.description = "x".repeat(7_800);
+    const allowed = createMcpStubTool("weather", "fetch");
+    const catalog = await weatherSession().build([native, denied, allowed], undefined, {
+      gatewayPolicy: { allow: [native.name, allowed.name] },
+    });
+    await catalog.installToolListingPin((listing) => listing);
+    const direct = catalog.effectiveTools.map((tool) => tool.name);
+    expect(direct).toEqual(expect.arrayContaining([native.name, allowed.name]));
+    expect(direct).not.toContain(alias);
+  });
+
+  it.each([
+    { direct: 7_800, admin: 2_400, maps: 3_900, travel: [2_000, 2_000], sent: ["trip0", "trip1"] },
+    { direct: 4_400, admin: 1_000, maps: 400, travel: [7_600], sent: ["admin", "map"] },
+  ])(
+    "charges an already direct MCP tool to its plugin and redistributes spare bytes ($direct)",
+    async ({ direct, admin, maps, travel, sent }) => {
+      const mcp = expectDefined(weatherTools([], [original], undefined, true)[0], "weather tool");
+      mcp.description = "x".repeat(direct);
+      const native = (pluginId: string, name: string, size: number) => {
+        const tool = { ...createStubTool(name), description: "x".repeat(size) };
+        setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: 0 });
+        return tool;
+      };
+      const tools = [
+        mcp,
+        native("forecast", "admin", admin),
+        native("maps", "map", maps),
+        ...travel.map((size, i) => native("travel", `trip${i}`, size)),
+      ];
+      const catalog = await weatherSession().build(tools);
+      await catalog.installToolListingPin((listing) => listing);
+      const visible = new Set(catalog.effectiveTools.map((tool) => tool.name));
+      expect(tools.map((tool) => tool.name).filter((name) => visible.has(name))).toEqual([
+        alias,
+        ...sent,
+      ]);
+    },
+  );
+
+  it.each(["automatic", "policy", "explicit", "guided", "marked"])(
     "keeps verified placement through a collision (%s)",
     async (placement) => {
-      const { current, open, calls } = weatherSession();
+      const { current, open, calls } = weatherSession(placement === "marked");
       const explicit = placement === "explicit" || placement === "guided";
-      const guide = placement === "guided" ? "Use ISO dates." : undefined;
+      const guide = placement === "guided" || placement === "marked" ? "Use ISO dates." : undefined;
       const turn = (raw: string[]) => open(raw, explicit ? directSearch : undefined, guide);
       const first = await turn([original]);
       expect(first.list().map((t) => t.name)).toContain(alias);
       await first.save();
-      if (placement === "automatic") {
-        first.refresh(both);
+      if (placement === "automatic" || placement === "marked") {
+        first.refresh(both, guide);
         await first.lookup([makeCall(alias)]);
         expect(calls.splice(0)).toEqual([original, other]);
       } else {

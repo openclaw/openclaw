@@ -392,18 +392,11 @@ suite.define(() => {
       .poll(async () => (await gateway.getRequests("sessions.list")).length)
       .toBeGreaterThan(sessionsListCount);
     await effortSelect.click();
-    await expect
-      .poll(() => thinkingSlider.getAttribute("data-chat-thinking-values"))
-      .toContain("ultra");
+    const ultra = main.locator('[data-chat-thinking-option="ultra"]');
+    await expect.poll(() => ultra.isEnabled()).toBe(true);
     await expect.poll(() => thinkingSlider.isEnabled()).toBe(true);
 
-    await thinkingSlider.evaluate((input) => {
-      const slider = input as HTMLInputElement;
-      const values = (slider.dataset.chatThinkingValues ?? "").split(",");
-      slider.value = String(values.indexOf("ultra"));
-      slider.dispatchEvent(new Event("input", { bubbles: true }));
-      slider.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await ultra.click();
     await expectPatch(gateway, { key: sessionKey, thinkingLevel: "ultra" }, 1);
     await expect.poll(() => page.getByText(/not supported for/u).count()).toBe(0);
   });

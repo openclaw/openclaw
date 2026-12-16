@@ -69,8 +69,14 @@ export const operations = {
   createClaims: (
     s: Storage,
     a: Access,
-    input: { values: In<Storage["createClaims"]>; actor: string },
-  ) => s.createClaims(input.values, a, input.actor),
+    input: {
+      values: In<Storage["createClaims"]>;
+      actor: string;
+      memoryImportRows?: Parameters<Storage["createClaims"]>[3];
+    },
+  ) => s.createClaims(input.values, a, input.actor, input.memoryImportRows),
+  memoryImportPending: (s: Storage, a: Access) => s.memoryImportPending(a),
+  resumeMemoryImport: (s: Storage, a: Access) => s.resumeMemoryImport(a),
   createRelationship: (
     s: Storage,
     a: Access,
@@ -131,7 +137,11 @@ export const operations = {
     await s.initialize(a);
     return s.history(a, input);
   },
-  search: (s: Storage, a: Access, input: In<Storage["search"]>) => s.search(input, a),
+  search: (
+    s: Storage,
+    a: Access,
+    { minScore, ...input }: In<Storage["search"]> & { minScore?: number },
+  ) => s.search(input, a, minScore),
   lookup: (s: Storage, a: Access, input: In<Storage["lookup"]>) => s.lookup(input, a),
   evidenceRead: (
     s: Storage,

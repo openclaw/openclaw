@@ -37,7 +37,6 @@ export type AgentDatabaseRequestExecutionSource = {
     attachment: {
       kind: "agent-execution";
       startupJournal: boolean;
-      startupIntegrityRequired: boolean;
       readCustody?: readonly SessionStoreReadCustody[];
       workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
     };

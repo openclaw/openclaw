@@ -263,7 +263,7 @@ it.each([
       ).resolves.toEqual({
         installSpec,
         recordSpec: spec,
-        ...(fallback ? { fallbackSpec: spec, fallbackLabel: installSpec } : {}),
+        ...(fallback ? { fallbackSpec: spec } : {}),
       });
     }
   },
@@ -284,7 +284,6 @@ it.each([
             installSpec: clawSpec + "@beta",
             recordSpec: spec,
             fallbackSpec: spec,
-            fallbackLabel: clawSpec + "@beta",
           }
         : { installSpec: spec, recordSpec: spec },
     );

@@ -23,7 +23,7 @@ import {
 export async function prepareDoctorMigrationBackups(params: {
   schemas: DoctorDatabasePreflight;
   env: NodeJS.ProcessEnv;
-  check: "quick" | "full";
+  check: "quick" | "full" | undefined;
   verifiedSnapshots: readonly BackupSqliteSnapshotFact[];
   automaticRepair: boolean;
   runtime: Pick<RuntimeEnv, "log">;

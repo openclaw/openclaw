@@ -350,12 +350,12 @@ const assistantTexts = (messages: History["messages"]) =>
 
 const scenarios: Scenario[] = [
   {
-    name: "typed Stop cancels real child and pending input",
+    name: "typed Stop keeps the interactive child but cancels pending parent input",
     directAgent: true,
     stopControl: "typed",
   },
   {
-    name: "session Stop cancels real child and pending input",
+    name: "session Stop keeps the interactive child but cancels pending parent input",
     directAgent: true,
     stopControl: "session",
   },
@@ -456,8 +456,8 @@ describe("sessions_spawn model fallback through the Gateway", () => {
           const described = await client.request<{
             session: { status: string; hasActiveRun: boolean };
           }>("sessions.describe", { key: spawn.childSessionKey, agentId: "main" });
-          expect(described.session).toMatchObject({ status: "killed", hasActiveRun: false });
-          for (const runId of [accepted.runId, spawn.runId, pendingRunId]) {
+          expect(described.session.hasActiveRun).toBe(true);
+          for (const runId of [accepted.runId, pendingRunId]) {
             const stopped = await wait(runId);
             expect(stopped.status).not.toBe("ok");
           }
@@ -466,9 +466,9 @@ describe("sessions_spawn model fallback through the Gateway", () => {
             agentId: "main",
           });
           expect(active.sessions.map((session) => session.key)).not.toContain(parentKey);
-          expect(active.sessions.map((session) => session.key)).not.toContain(
-            spawn.childSessionKey,
-          );
+          expect(active.sessions.map((session) => session.key)).toContain(spawn.childSessionKey);
+          provider.releaseHeldResponses();
+          expect(await wait(spawn.runId)).toMatchObject({ status: "ok" });
           expect(provider.requests.some((request) => request.waitingInput)).toBe(false);
           expect(provider.errors).toEqual([]);
           return;

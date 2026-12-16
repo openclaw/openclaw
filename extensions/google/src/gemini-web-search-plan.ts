@@ -14,7 +14,6 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
 import { parseGoogleOauthApiKey } from "../oauth-token-shared.js";
 import { formatGooglePlanError, readGooglePlanAuthError } from "../plan-errors.js";
-import { requestGooglePlanReconsent } from "../plan-oauth.js";
 import { finalResearchOutput } from "../research-output.js";
 
 export async function executeGeminiPlanSearch(params: {
@@ -85,9 +84,6 @@ export async function executeGeminiPlanSearch(params: {
             ? "google_plan_scope_missing"
             : "google_plan_client_disabled"
           : readGooglePlanErrorCode(errorText, response.status, params.model);
-        if (authError === "scope-missing") {
-          await requestGooglePlanReconsent();
-        }
         const errorMessage = formatProviderHttpErrorMessage({
           label: "Google Interactions API error",
           status: response.status,
