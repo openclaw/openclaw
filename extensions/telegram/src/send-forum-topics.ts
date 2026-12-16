@@ -1,6 +1,15 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import {
+  recordSessionMetaFromInbound,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
+import {
+  inspectTelegramConversationRouteAsync,
+  resolveTelegramTargetSession,
+} from "./conversation-route.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
 import { withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
@@ -40,6 +49,45 @@ type TelegramEditForumTopicOpts = TelegramMessageActionOpts & {
   name?: string;
   iconCustomEmojiId?: string;
 };
+
+async function recordPrivateTopicRename(
+  { cfg, account }: TelegramApiContext,
+  chatId: string,
+  id: number,
+  name: string,
+) {
+  const { topicConfig } = resolveTelegramScopedGroupConfig(account.config, chatId, id);
+  const peer = { cfg, chatId, isGroup: false, senderId: chatId };
+  const { route, bindingMode } = await inspectTelegramConversationRouteAsync({
+    ...peer,
+    accountId: account.accountId,
+    threadSpec: { scope: "dm", id },
+    topicAgentId: topicConfig?.agentId,
+  });
+  if (bindingMode.kind !== "none") {
+    return;
+  }
+  const sessionKey = resolveTelegramTargetSession({
+    ...peer,
+    route,
+    bindingMode,
+    dmThreadId: id,
+    botHasTopicsEnabled: true,
+  });
+  await recordSessionMetaFromInbound({
+    sessionKey,
+    storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
+    createIfMissing: false,
+    keepDeliveryRoute: true,
+    ctx: {
+      Provider: "telegram",
+      ChatType: "direct",
+      MessageThreadId: id,
+      ThreadLabel: name,
+      ThreadLabelSource: "explicit",
+    },
+  });
+}
 
 export async function editForumTopicTelegram(
   chatIdInput: string | number,
@@ -119,6 +167,13 @@ export async function editForumTopicTelegram(
     ).catch((err: unknown) => {
       logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
     });
+    if (trimmedName && resolveTelegramTargetChatType(chatId) === "direct") {
+      await recordPrivateTopicRename(context, chatId, messageThreadId, trimmedName).catch(
+        (err: unknown) => {
+          logVerbose(`telegram: topic session title persistence failed after edit: ${String(err)}`);
+        },
+      );
+    }
     return { ok: true as const, chatId, messageThreadId, ...changes };
   });
 }
