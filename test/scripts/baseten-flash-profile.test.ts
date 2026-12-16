@@ -174,7 +174,12 @@ it.each(["zai-org/GLM-5.2", "zai-org/GLM-5.2-Fast"])(
       off,
     );
     expect(resolveThinkingSelection({ ...carried, model })).toStrictEqual(off);
-    const alternate = prepareThinkingProfileFixture({ ...candidate, level: "high" });
+    const alternate = prepareThinkingProfileFixture({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      level: "high",
+    });
     const changed = { ...params, preparedModelProfile: alternate };
     expect(resolveThinkingSelection(changed)).toStrictEqual({
       ...high,
