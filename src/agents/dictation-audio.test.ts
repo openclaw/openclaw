@@ -206,6 +206,13 @@ it("uses current endpoint input for both preflight and dispatch on an unchanged 
       );
     expect(await supportsDictationAudio(params)).toBe(false);
     await expect(dispatch()).rejects.toThrow(/again as text/);
+    prepare.mockResolvedValueOnce(undefined);
+    expect(await supportsDictationAudio(params)).toBe(false);
+    await expect(
+      withDictationAudio(turn, () =>
+        prepareDictationRoute(run, "main", "openai-completions", undefined),
+      ),
+    ).rejects.toThrow(/again as text/);
     row.input = ["text"];
     endpointCapabilities.input = ["text", "audio"];
     expect(await supportsDictationAudio(params)).toBe(true);

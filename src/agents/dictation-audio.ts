@@ -54,11 +54,31 @@ export async function withDictationAudio<T>(
   }
 }
 
-function supportedRoute(
+async function supportedRoute(
+  cfg: OpenClawConfig,
+  agentId: string,
   model: Model & { endpointCapabilities?: Pick<ModelCatalogEntry, "api" | "baseUrl" | "input"> },
   entry: ModelCatalogEntry | undefined,
   transport: unknown,
 ) {
+  if (!model.endpointCapabilities) {
+    const { shouldCompareProviderRuntimeResolvedModel } =
+      await import("./embedded-agent-runner/model.registry-resolution.js");
+    const { resolveRuntimeHooks } = await import("./embedded-agent-runner/model.provider-hooks.js");
+    const { resolveAgentDir, resolveAgentWorkspaceDir } = await import("./agent-scope.js");
+    if (
+      shouldCompareProviderRuntimeResolvedModel({
+        cfg,
+        provider: model.provider,
+        modelId: model.id,
+        agentDir: resolveAgentDir(cfg, agentId),
+        workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+        runtimeHooks: resolveRuntimeHooks({ skipAgentDiscovery: true }),
+      })
+    ) {
+      return false;
+    }
+  }
   const capabilities = model.endpointCapabilities ?? entry;
   return (
     entry &&
@@ -109,7 +129,9 @@ export async function supportsDictationAudio(
     cfg: OpenClawConfig;
     agentId: string;
     thinking?: string;
-    sessionEntry?: Parameters<typeof resolveEffectiveAgentRuntime>[0]["sessionEntry"];
+    sessionEntry?: Parameters<typeof resolveEffectiveAgentRuntime>[0]["sessionEntry"] & {
+      sessionId?: string;
+    };
   },
 ): Promise<boolean> {
   try {
@@ -172,7 +194,8 @@ export async function supportsDictationAudio(
       const { SettingsManager } = await import("./sessions/settings-manager.js");
       const { resolveExplicitSettingsTransport, resolvePreparedExtraParams } =
         await import("./embedded-agent-runner/extra-params.js");
-      const { settings } = readAgentSettingsSnapshot({
+      const settings = readAgentSettingsSnapshot({
+        sessionId: sessionEntry?.sessionId,
         cfg,
         agentDir,
         cwd: resolveAgentRunCwd(cfg, agentId) ?? workspaceDir,
@@ -193,7 +216,7 @@ export async function supportsDictationAudio(
           model,
         }).transport;
     }
-    if (!supportedRoute(model, entry, transport)) {
+    if (!(await supportedRoute(cfg, agentId, model, entry, transport))) {
       return false;
     }
     const { registerProviderStreamForModel } = await import("./provider-stream.js");
@@ -237,7 +260,7 @@ export async function prepareDictationRoute(
     turn.started ||
     run.thinkLevel === "persistent" ||
     audioInputApi !== run.model.api ||
-    !supportedRoute(run.model, entry, transport)
+    !(await supportedRoute(run.config ?? {}, agentId, run.model, entry, transport))
   ) {
     unavailable();
   }

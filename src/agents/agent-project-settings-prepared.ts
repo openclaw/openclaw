@@ -49,7 +49,7 @@ export function clearPreparedEmbeddedAgentSettings(sessionIds: Iterable<string |
   }
 }
 
-export function readAgentSettingsSnapshot(params: Omit<PreparedSettingsParams, "sessionId">) {
+function readSettingsLayers(params: Omit<PreparedSettingsParams, "sessionId">) {
   const globalSettings = readSettingsScope(join(params.agentDir, "settings.json"));
   const projectSettings = readSettingsScope(join(params.cwd, CONFIG_DIR_NAME, "settings.json"));
   const metadata =
@@ -68,17 +68,42 @@ export function readAgentSettingsSnapshot(params: Omit<PreparedSettingsParams, "
   return { globalSettings, projectSettings, metadata, pluginSettings, settings };
 }
 
+type SettingsSelection = Omit<PreparedSettingsParams, "sessionId"> & { sessionId?: string };
+
+function currentSettings(params: SettingsSelection, configKey: string | undefined) {
+  const prepared = params.sessionId ? preparedSessionSettings.get(params.sessionId) : undefined;
+  return prepared &&
+    prepared.cwd === params.cwd &&
+    prepared.agentDir === params.agentDir &&
+    prepared.configKey === configKey
+    ? prepared
+    : undefined;
+}
+
+export function readAgentSettingsSnapshot(params: SettingsSelection) {
+  const prepared = currentSettings(
+    params,
+    params.cfg ? resolveRuntimeConfigCacheKey(params.cfg) : undefined,
+  );
+  if (!prepared) {
+    return readSettingsLayers(params).settings;
+  }
+  return (
+    prepared.embeddedSnapshot ??
+    buildEmbeddedAgentSettingsSnapshot({
+      globalSettings: prepared.globalSettings,
+      projectSettings: prepared.projectSettings,
+      pluginSettings: prepared.pluginSettings,
+      policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
+    })
+  );
+}
+
 export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): PreparedSettings {
   const configKey = params.cfg ? resolveRuntimeConfigCacheKey(params.cfg) : undefined;
-  let prepared = preparedSessionSettings.get(params.sessionId);
-  if (
-    !prepared ||
-    prepared.cwd !== params.cwd ||
-    prepared.agentDir !== params.agentDir ||
-    prepared.configKey !== configKey ||
-    prepared.pluginMetadataSnapshot !== params.pluginMetadataSnapshot
-  ) {
-    const { settings, ...layers } = readAgentSettingsSnapshot(params);
+  let prepared = currentSettings(params, configKey);
+  if (!prepared || prepared.pluginMetadataSnapshot !== params.pluginMetadataSnapshot) {
+    const { settings, ...layers } = readSettingsLayers(params);
     prepared = {
       ...layers,
       cwd: params.cwd,
