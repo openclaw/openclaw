@@ -55,7 +55,7 @@ function compatRecord(
 }
 
 const DIRECT_UPGRADE_REMOVAL_BLOCKER =
-  "Removal blocker: direct upgrades from 2026.6.33–6.35 and 2026.7.33–7.35 are supported (docs/install/updating.md:2230), and those releases accept this input without running this migration. Removable once the update contract routes those releases through a bridge release.";
+  "Removal blocker: releases in the 2026.6.33–6.35 and 2026.7.33–7.35 lines accept this input without running this migration. Under /gateway/doctor/config-migrations#retention-policy, keep the migration while a supported release can write or preserve the input on a direct upgrade.";
 
 function julyDeprecatedCompatRecord(
   code: string,

@@ -23,6 +23,7 @@ import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.
 import { ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE } from "./anthropic-opus-sonnet-5.generated.js";
 import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
+import { BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE } from "./baseten-deepseek-v4-1-flash.generated.js";
 import { DEEPINFRA_ANTHROPIC_MODEL_PROFILE } from "./deepinfra-anthropic.generated.js";
 import { DEEPSEEK_FLASH_MODEL_PROFILE } from "./deepseek-flash.generated.js";
 import { DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE } from "./deepseek-v4-flash-vision-exp.generated.js";
@@ -89,6 +90,7 @@ const hostBindings: readonly HostBinding[] = [
   [MINIMAX_M3_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3" }],
   [KIMI_K3_MODEL_PROFILE, { canonicalModelId: "k3" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
+  [BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE, { classId: "openclaw:baseten-deepseek-v4-1-flash" }],
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
   [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
