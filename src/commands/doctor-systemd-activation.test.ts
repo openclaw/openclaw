@@ -196,6 +196,8 @@ test("backs up and migrates a managed activation, preserving data and skipping r
   });
 });
 
+// The whole update Doctor pass is the contract: any owner on it could reintroduce a live scan.
+// It runs for about a minute and longer under load, so it gets its own budget.
 test("an update's Doctor pass migrates live stores without scanning them", async () => {
   await fixture(async (pathname, home) => {
     const scans = await recordIntegrityScans(home);
@@ -216,7 +218,7 @@ test("an update's Doctor pass migrates live stores without scanning them", async
       user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
   });
-});
+}, 300_000);
 
 test("keeps an unrelated orphan session window through an automatic version migration without scanning", async () => {
   const version = OPENCLAW_AGENT_SCHEMA_VERSION - 2;
