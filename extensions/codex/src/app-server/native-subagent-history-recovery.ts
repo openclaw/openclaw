@@ -18,6 +18,7 @@ import type {
 } from "./native-subagent-monitor-types.js";
 import type { JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
+import { listCodexUpstreamTurns } from "./upstream-fork-boundary.js";
 
 type NativeSubagentCurrentAssignmentState = {
   runId: string | undefined;
@@ -33,24 +34,44 @@ type NativeSubagentHistoryQueries = {
 
 const THREAD_READ_TIMEOUT_MS = 30_000;
 
+// A *single* child turn can contain more tool output than the shared socket
+// accepts. A full read disconnects the parent as well, before a catch/retry
+// can help. Both assignment recovery and follow-up admission need lineage,
+// ordered turn states and final answers, never the commands or tool results.
+export async function readNativeSubagentThread(
+  client: Pick<NativeSubagentMonitorClient, "request">,
+  threadId: string,
+) {
+  const options = { timeoutMs: THREAD_READ_TIMEOUT_MS };
+  const { thread } = await client.request(
+    "thread/read",
+    { threadId, includeTurns: false },
+    options,
+  );
+  if (!isJsonObject(thread) || thread.id !== threadId) {
+    return undefined;
+  }
+  const turns = await listCodexUpstreamTurns(
+    {
+      listTurnPage: (request) =>
+        client.request("thread/turns/list", { ...request, limit: 16 }, options),
+    },
+    threadId,
+    "summary",
+  ).catch(() => []);
+  // A fresh thread may expose lineage before its running turn materializes.
+  // Keep the lineage for the next poll, not a stale terminal snapshot.
+  if (thread.status?.type === "active" && turns.at(-1)?.status !== "inProgress") {
+    return { ...thread, turns: [] };
+  }
+  return { ...thread, turns };
+}
+
 export class CodexNativeSubagentHistoryRecovery {
   constructor(
     private readonly client: Pick<NativeSubagentMonitorClient, "request">,
     private readonly queries: NativeSubagentHistoryQueries,
   ) {}
-
-  private requestThreadRead(childThreadId: string, includeTurns: boolean) {
-    return this.client.request(
-      "thread/read",
-      {
-        threadId: childThreadId,
-        includeTurns,
-      },
-      {
-        timeoutMs: THREAD_READ_TIMEOUT_MS,
-      },
-    );
-  }
 
   private requestLatestThreadTurn(childThreadId: string) {
     return this.client.request(
@@ -59,7 +80,7 @@ export class CodexNativeSubagentHistoryRecovery {
         threadId: childThreadId,
         limit: 1,
         sortDirection: "desc",
-        itemsView: "full",
+        itemsView: "summary",
       },
       { timeoutMs: THREAD_READ_TIMEOUT_MS },
     );
@@ -76,16 +97,11 @@ export class CodexNativeSubagentHistoryRecovery {
   ): Promise<ThreadRecovery> {
     const { childThreadId } = assignment;
     const { recordedCompletion } = options;
-    // Fresh threads can expose lineage before includeTurns history is materialized.
-    // Register that lineage now so the normal child backoff owns later full reads.
-    const response = await this.requestThreadRead(childThreadId, true).catch(() =>
-      this.requestThreadRead(childThreadId, false),
-    );
-    const thread = isJsonObject(response.thread) ? response.thread : undefined;
-    if (!thread || readString(thread, "id")?.trim() !== childThreadId) {
+    const thread = await readNativeSubagentThread(this.client, childThreadId);
+    if (!thread) {
       return { resumable: false, threadState: "unavailable", observedPendingTurns: [] };
     }
-    const rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
+    const rawTurns = thread.turns;
     if (options.predecessorNativeTurnId) {
       const turns = rawTurns.filter(isJsonObject);
       const predecessor = turns.findIndex(
@@ -175,7 +191,7 @@ export class CodexNativeSubagentHistoryRecovery {
         nativeTurnState = "active";
       }
     } else if (threadStatus !== "systemerror") {
-      const turnRecovery = readThreadTurnRecovery(thread, childThreadId);
+      const turnRecovery = readThreadTurnRecovery(rawTurns, childThreadId);
       nativeTurnId = turnRecovery.nativeTurnId;
       nativeTurnState = turnRecovery.nativeTurnState;
       completion = turnRecovery.completion;
@@ -203,7 +219,7 @@ export class CodexNativeSubagentHistoryRecovery {
       const matchesAssignment = !turnId || readString(latestTurn, "id") === turnId;
       if (latestTurn && matchesAssignment) {
         if (turnId) {
-          const turnRecovery = readThreadTurnRecovery({ turns: [latestTurn] }, childThreadId);
+          const turnRecovery = readThreadTurnRecovery([latestTurn], childThreadId);
           nativeTurnId = turnRecovery.nativeTurnId;
           nativeTurnState = turnRecovery.nativeTurnState;
           completion = turnRecovery.completion;
@@ -264,10 +280,9 @@ export class CodexNativeSubagentHistoryRecovery {
 }
 
 function readThreadTurnRecovery(
-  thread: JsonObject,
+  turns: readonly unknown[],
   childThreadId: string,
 ): Pick<ThreadRecovery, "completion" | "resumable" | "nativeTurnId" | "nativeTurnState"> {
-  const turns = Array.isArray(thread.turns) ? thread.turns : [];
   const turn = turns.findLast(isJsonObject);
   return turn
     ? {

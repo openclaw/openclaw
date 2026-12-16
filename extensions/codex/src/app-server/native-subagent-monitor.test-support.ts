@@ -110,6 +110,7 @@ export function createClient() {
     | ((params: ThreadReadParams) => CodexThreadReadResponse | Promise<CodexThreadReadResponse>)
   >();
   const threadTurns = new Map<string, JsonValue | Error>();
+  const snapshots = new Map<string, CodexThreadReadResponse["thread"]["turns"]>();
   let loadedThreads: readonly string[] | undefined;
   const fixture = createFakeCodexAppServerClient(async (method: string, params?: unknown) => {
     if (method === "thread/unsubscribe") {
@@ -123,7 +124,9 @@ export function createClient() {
     }
     if (method === "thread/turns/list") {
       const childThreadId = ((params as ThreadTurnsParams | undefined) ?? {}).threadId ?? "";
-      const response = threadTurns.get(childThreadId);
+      const snapshot = snapshots.get(childThreadId);
+      const response =
+        threadTurns.get(childThreadId) ?? (snapshot && { data: snapshot, nextCursor: null });
       if (response instanceof Error) {
         throw response;
       }
@@ -144,7 +147,9 @@ export function createClient() {
     if (response === undefined) {
       throw new Error(`thread not loaded: ${childThreadId}`);
     }
-    return typeof response === "function" ? await response(readParams) : response;
+    const read = typeof response === "function" ? await response(readParams) : response;
+    snapshots.set(childThreadId, read.thread.turns);
+    return readParams.includeTurns ? read : { thread: { ...read.thread, turns: [] } };
   });
   onTestFinished(async () => {
     fixture.close();

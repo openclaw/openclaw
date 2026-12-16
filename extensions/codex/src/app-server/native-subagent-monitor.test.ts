@@ -374,7 +374,12 @@ describe("CodexNativeSubagentMonitor", () => {
 
     expect(client.request).toHaveBeenCalledWith(
       "thread/read",
-      expect.objectContaining({ threadId: "child-thread", includeTurns: true }),
+      expect.objectContaining({ threadId: "child-thread", includeTurns: false }),
+      expect.any(Object),
+    );
+    expect(client.request).toHaveBeenCalledWith(
+      "thread/turns/list",
+      expect.objectContaining({ threadId: "child-thread", itemsView: "summary" }),
       expect.any(Object),
     );
     expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
@@ -557,6 +562,7 @@ describe("CodexNativeSubagentMonitor", () => {
           error: "possibly stale failure",
         }),
       );
+      client.setThreadTurns("child-thread", new Error("live history unavailable"));
       const runtime = createRuntime();
       const releaseClient = vi.fn();
       const monitor = new CodexNativeSubagentMonitor(client as never, runtime, {
@@ -582,7 +588,7 @@ describe("CodexNativeSubagentMonitor", () => {
 
       expect(client.request).toHaveBeenCalledWith(
         "thread/turns/list",
-        expect.anything(),
+        expect.objectContaining({ limit: 1, sortDirection: "desc", itemsView: "summary" }),
         expect.anything(),
       );
       expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(

@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { CodexNativeSubagentHistoryRecovery } from "./native-subagent-history-recovery.js";
 import {
   CodexNativeSubagentMonitor,
   createClient,
@@ -34,14 +35,7 @@ function createHistoryGapFixture() {
   });
   const metadata = threadRead({ threadStatus: "idle" });
   metadata.thread.turns = [];
-  client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
-    if (includeTurns) {
-      throw new Error(
-        "thread child-thread is not materialized yet; includeTurns is unavailable before first user message",
-      );
-    }
-    return metadata;
-  });
+  client.setThreadRead("child-thread", metadata);
   return {
     client,
     runtime,
@@ -56,6 +50,39 @@ function createHistoryGapFixture() {
     },
   };
 }
+
+it("recovers the assigned turn across pages without requesting the child's tool output", async () => {
+  const client = createClient();
+  const metadata = threadRead();
+  metadata.thread.turns = [];
+  // Even limit: 1 with full items can disconnect every turn on the shared
+  // transport. A retry after that request is already too late for the parent.
+  client.request
+    .mockResolvedValueOnce(metadata)
+    .mockResolvedValueOnce({
+      ...pagedTurn("old result", "previous"),
+      nextCursor: "next",
+    })
+    .mockResolvedValueOnce({
+      data: [...pagedTurn("assigned answer").data, ...pagedTurn("later answer", "later").data],
+      nextCursor: null,
+    });
+  const history = new CodexNativeSubagentHistoryRecovery(client.client, {
+    getPendingTurnIds: () => ["previous"],
+    getCurrentAssignmentState: () => undefined,
+  });
+  const recovered = await history.read(
+    { childThreadId: "child-thread", nativeTurnId: "child-turn", runId: "run" },
+    { resumeInterrupted: true, predecessorNativeTurnId: "previous" },
+  );
+  expect(recovered.completion?.result).toBe("assigned answer");
+  expect(recovered.observedPendingTurns).toEqual([{ turnId: "previous", state: "completed" }]);
+  expect(client.request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ["thread/read", { threadId: "child-thread", includeTurns: false }],
+    ["thread/turns/list", expect.objectContaining({ itemsView: "summary", sortDirection: "asc" })],
+    ["thread/turns/list", expect.objectContaining({ itemsView: "summary", cursor: "next" })],
+  ]);
+});
 
 it.each(["persisted final", "NO_REPLY"])(
   "recovers an idle child's matching paged completion %s and releases its client once",

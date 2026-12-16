@@ -172,7 +172,7 @@ function resolveCodexUpstreamForkBoundaryFromTurns(params: {
 export async function listCodexUpstreamTurns(
   control: Pick<CodexSessionCatalogControl, "listTurnPage">,
   threadId: string,
-  itemsView: "full" | "notLoaded" = "full",
+  itemsView: "full" | "notLoaded" | "summary" = "full",
 ): Promise<CodexTurn[]> {
   const turns: CodexTurn[] = [];
   const seenCursors = new Set<string>();
