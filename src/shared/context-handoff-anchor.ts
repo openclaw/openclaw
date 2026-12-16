@@ -27,3 +27,7 @@ export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
 export function isLateMedia(message: object): boolean {
   return asOptionalRecord(Reflect.get(message, "__openclaw"))?.lateMedia === true;
 }
+
+export function startsHandoffGroup(message: { role: string }): boolean {
+  return message.role === "assistant" || (message.role === "user" && !isLateMedia(message));
+}

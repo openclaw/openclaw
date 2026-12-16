@@ -13,6 +13,7 @@ import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import {
   isLateMedia,
+  startsHandoffGroup,
   readHandoffAnchor,
   type HandoffAnchor,
 } from "../../shared/context-handoff-anchor.js";
@@ -964,12 +965,7 @@ export function selectSwitchView(params: {
       const elidedResult = stubHandoffToolResult(message, id, historyTool);
       elided ||= elidedResult !== message;
       const stubbed = withoutContextUsage(elidedResult);
-      if (
-        group &&
-        ((message.role !== "user" && message.role !== "assistant") ||
-          insidePair(index) ||
-          (message.role === "user" && isLateMedia(message)))
-      ) {
+      if (group && (!startsHandoffGroup(message) || insidePair(index))) {
         group.value.push(stubbed);
         group.bytes += measure(stubbed);
         group.count = (group.count ?? 1) + 1;

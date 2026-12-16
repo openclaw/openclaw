@@ -12,6 +12,7 @@ import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata
 import {
   handoffRecord,
   isLateMedia,
+  startsHandoffGroup,
   readHandoffAnchor,
 } from "../../shared/context-handoff-anchor.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
@@ -151,13 +152,18 @@ function reserveHandoffGoal(
 ) {
   const pinned = new Set(group.map(({ entry }) => entry));
   const selected = window.filter(({ entry }) => !pinned.has(entry));
+  const completeSuffix = (rows: ModelContextRequest[]) => {
+    const first = rows.find(({ entry }) => entry.type !== "compaction" && entry.type !== "reset");
+    const row = first && payloads.get(first.entry);
+    return row?.type === "message" && startsHandoffGroup(row.message) ? rows : undefined;
+  };
   const sizes = readSizes([...selected, ...group]);
   const bytes = (rows: ModelContextRequest[]) =>
     rows.reduce((sum, { entry }) => sum + sizes.get(entry)!, 0);
   const maxBytes = limits.maxBytes - bytes(group);
   const maxEvents = limits.maxEvents - group.length;
   if (selected.length <= maxEvents && bytes(selected) <= maxBytes) {
-    return selected;
+    return completeSuffix(selected);
   }
   const marked = payloads.get(marker.entry);
   if (marked?.type !== "message" || marked.message.role !== "assistant") {
@@ -204,7 +210,7 @@ function reserveHandoffGoal(
   try {
     const retained = selectBoundedModelRequests(selected, readSizes, { maxBytes, maxEvents });
     const keep = new Set(retained);
-    return required.every((request) => keep.has(request)) ? retained : undefined;
+    return required.every((request) => keep.has(request)) ? completeSuffix(retained) : undefined;
   } catch (error) {
     if (!(error instanceof RangeError)) {
       throw error;

@@ -207,6 +207,60 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
   expect(reload(rewind.slice(2))).not.toContainEqual(goal);
 });
 
+it.each(["late media", "runtime context"])(
+  "does not attach another request's %s to a recovered goal",
+  (kind) => {
+    const goal = userTurn("old goal");
+    const caption = userTurn("caption");
+    const attachment: AgentMessage =
+      kind === "late media"
+        ? Object.assign(userTurn("attached"), { __openclaw: { lateMedia: true } })
+        : {
+            role: "custom",
+            customType: "openclaw.runtime-context",
+            content: "attached",
+            display: false,
+            timestamp: clock++,
+          };
+    const history = [
+      goal,
+      reply(A, "x".repeat(25000)),
+      caption,
+      attachment,
+      reply(A, "y".repeat(25000)),
+      ...exchange(A, 1),
+    ];
+    const handoff = viewOf(history, B)!;
+    const branch = [
+      ...history,
+      userTurn("switch"),
+      withContextHandoff(reply(B, "answer"), handoff.record!),
+    ];
+    const entries: ContextEntry[] = branch.map((message, seq) => ({
+      type: "message",
+      message,
+      seq,
+      id: `id-${Reflect.get(message, "timestamp")}`,
+      parentId: seq ? `id-${Reflect.get(branch[seq - 1]!, "timestamp")}` : null,
+      timestamp: new Date(clock).toISOString(),
+    }));
+    const context = projectSessionModelContext(
+      {
+        header: { type: "session", id: "cutoff", version: 4 },
+        entries,
+        version: { generation: null, rawSeq: entries.length - 1, updatedAt: clock },
+        readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
+        readModelEntrySizes: (requests) => new Map(requests.map(({ entry }) => [entry, 100])),
+      },
+      { maxBytes: 6400, maxEvents: 7 },
+    );
+    const messages = context.events
+      .filter(isIndexedSessionEntry)
+      .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
+    expect(viewOf(messages, B)?.messages.slice(1, 3)).toEqual([caption, attachment]);
+  },
+);
+
 it("keeps private context IDs in the goal anchor but out of lookup guidance", () => {
   const context = (): AgentMessage => ({
     role: "custom",
