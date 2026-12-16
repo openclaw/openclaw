@@ -583,6 +583,13 @@ export async function migrateLegacyMediaPersistence(
         }
         continue;
       }
+      if (!params.integrityCheck && readAgentDatabaseCorruption(pathname, { env })) {
+        refusedAgentDatabasePaths.push(pathname);
+        refusedArchiveDirectories.add(
+          resolveSqliteTranscriptArchiveDirectory({ agentId: entry.agentId, path: pathname }),
+        );
+        continue;
+      }
       if (seenPaths.has(entry.realPath)) {
         continue;
       }

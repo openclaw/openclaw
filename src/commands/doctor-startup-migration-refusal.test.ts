@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { SharedAuthStoreSourceInspectionError } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import { resolveGatewayStartupMaintenanceReason } from "../cli/gateway-cli/startup-maintenance.js";
 import { SqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "../state/openclaw-state-db-schema-migration-required.js";
@@ -24,6 +25,18 @@ describe("startup refusal handoff", () => {
       ),
     );
     expect(damage.message).toBe(message);
+  });
+
+  it("does not blame the shared store for a corrupt agent auth source", () => {
+    const source = "/synthetic/agents/main/agent/openclaw-agent.sqlite";
+    const failure = new SharedAuthStoreSourceInspectionError(
+      source,
+      "read",
+      Object.assign(new Error("database disk image is malformed"), { errcode: 11 }),
+    );
+    using output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(() => rethrowStartupConfigFailure(failure)).toThrow();
+    expect(output.mock.calls.flat().join("\n")).not.toContain("shared state database");
   });
 
   it("preserves maintenance classification after the preflight exit", () => {

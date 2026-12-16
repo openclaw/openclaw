@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   begin: vi.fn(),
   preflight: vi.fn(),
   fullRepair: vi.fn(),
+  migrate: vi.fn(async () => ({ changes: [], warnings: [] })),
 }));
 
 vi.mock("node:timers/promises", () => ({
@@ -32,7 +33,11 @@ vi.mock("../../commands/doctor-maintenance.js", () => ({
 }));
 // mock-isolation: activation owns the outcome; Doctor and state are exercised natively.
 vi.mock("../../commands/doctor-schema-migrations.js", () => ({
-  prepareDoctorDatabaseMigrations: async () => ({ changes: [], warnings: [] }),
+  prepareDoctorDatabaseMigrations: mocks.migrate,
+}));
+// mock-isolation: activation owns the outcome; Doctor and state are exercised natively.
+vi.mock("../../infra/state-migrations.media-persistence.js", () => ({
+  migrateLegacyMediaPersistence: async () => ({ changes: [], warnings: [] }),
 }));
 // mock-isolation: activation owns the outcome; Doctor and state are exercised natively.
 vi.mock("../../state/openclaw-state-db.js", () => ({
@@ -85,16 +90,27 @@ describe("prepareSystemdGatewayActivation", () => {
       paths: ["/synthetic/gamma/openclaw-agent.sqlite"],
       reason: "gamma inspection timed out",
     });
-    const acquired = owner();
+    const acquired = owner(vi.fn(async (run: () => Promise<void>) => await run()));
     mocks.begin.mockResolvedValue(acquired);
+    mocks.fullRepair.mockResolvedValue({ changes: [], warnings: [] });
+    const healthy = { agentId: "main", path: "/synthetic/main/openclaw-agent.sqlite" };
+    const damaged = { agentId: "beta", path: "/synthetic/beta/openclaw-agent.sqlite" };
     mocks.preflight.mockResolvedValue({
       indeterminate: [],
       agentRefusals: [corrupt.refusal],
-      pendingMigrations: [{ path: "/synthetic/main/openclaw-agent.sqlite" }],
+      pendingMigrations: [{ path: healthy.path }, { path: damaged.path }],
+      agentDatabaseMigrationDiscovery: { discovery: { schemaTargets: [healthy, damaged] } },
     });
 
     await activate();
     expect(acquired.run).toHaveBeenCalledOnce();
+    expect(mocks.migrate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        databasePaths: [healthy.path],
+        agentDatabaseTargets: [healthy],
+        pendingDatabasePaths: [healthy.path],
+      }),
+    );
 
     mocks.preflight.mockResolvedValue({
       indeterminate: [],

@@ -56,6 +56,7 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import {
@@ -600,7 +601,10 @@ export async function detectSharedAuthStoreMigration(params: {
       ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
       : inspect()
   ).catch((error: unknown) => {
-    if (error instanceof AgentDatabaseAdmissionError) {
+    if (
+      error instanceof AgentDatabaseAdmissionError ||
+      (error instanceof SharedAuthStoreSourceInspectionError && isSqliteCorruptionError(error))
+    ) {
       return { ...main, hasLegacy: false };
     }
     throw error;
