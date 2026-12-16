@@ -43,11 +43,20 @@ export async function refreshPublishedModelRuntimeCatalog(
   ) {
     return undefined;
   }
-  const catalog = await snapshot.loadFullModelCatalog({ ...options, refresh });
-  if (owner.catalogStale && !catalog.pendingProviders?.length) {
-    owner.catalogStale = false;
+  const background = refresh && !options.wait && owner.provenance === "configured";
+  const refreshed = snapshot
+    .loadFullModelCatalog({ ...options, refresh, ...(background ? { wait: true } : {}) })
+    .then((catalog) => {
+      if (owner.catalogStale && !catalog.pendingProviders?.length) {
+        owner.catalogStale = false;
+      }
+      return catalog;
+    });
+  if (background) {
+    void refreshed.catch(() => {});
+    return snapshot.readFullModelCatalog?.() ?? currentCatalog;
   }
-  return catalog;
+  return await refreshed;
 }
 
 export function retainPublishedModelRuntimeOwner(

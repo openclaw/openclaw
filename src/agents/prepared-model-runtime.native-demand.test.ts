@@ -890,10 +890,12 @@ describe("native selection authority", () => {
   });
 });
 
-it("returns refreshed native rows before their observation finishes", async ({ signal }) => {
+it("keeps refresh responses passive while native discovery completes", async ({ signal }) => {
   const config = nativeConfig("custom/saved-model", {});
   const initial = nativeModel("acp-vibe", "native-model", "acp-vibe", "Initial model");
   const refreshed = { ...initial, name: "Refreshed model" };
+  const started = createDeferredCore();
+  const publish = createDeferredCore();
   const published = createDeferredCore();
   const release = createDeferredCore();
   const loadNative = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async () => [initial]);
@@ -908,7 +910,9 @@ it("returns refreshed native rows before their observation finishes", async ({ s
   const pick = createPicker(config, { provider: initial.provider });
   await pick();
   loadNative.mockImplementationOnce(async ({ onSnapshot }) => {
-    await onSnapshot!([refreshed]);
+    started.resolve();
+    await publish.promise;
+    await onSnapshot?.([refreshed]);
     published.resolve();
     await release.promise;
     return [refreshed];
@@ -921,27 +925,30 @@ it("returns refreshed native rows before their observation finishes", async ({ s
   });
   const calls: Promise<unknown>[] = [response];
   try {
-    await withinTest(published.promise, signal);
+    await withinTest(started.promise, signal);
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
-    expect(responseFinished, "published native rows did not finish the refresh response").toBe(
-      true,
+    expect(responseFinished, "refresh blocked the already-published inventory").toBe(true);
+    expectModels(
+      await withinTest(response, signal),
+      [{ provider: initial.provider, id: initial.id, name: initial.name }],
+      { pendingProviders: expect.arrayContaining([initial.provider]) },
     );
-    const expected = { provider: refreshed.provider, id: refreshed.id, name: refreshed.name };
-    const foreground = await withinTest(response, signal);
-    expectModels(foreground, [expected], {
-      pendingProviders: expect.arrayContaining([initial.provider]),
-    });
+    publish.resolve();
+    await withinTest(published.promise, signal);
     const coalesced = pick(true);
     calls.push(coalesced);
-    expectModels(await withinTest(coalesced, signal), [expected], {
-      pendingProviders: expect.arrayContaining([initial.provider]),
-    });
-    const completed = owner.loadFullModelCatalog!({
-      refresh: true,
-      wait: true,
-      providerIds: [initial.provider],
+    expectModels(
+      await withinTest(coalesced, signal),
+      [{ provider: refreshed.provider, id: refreshed.id, name: refreshed.name }],
+      { pendingProviders: expect.arrayContaining([initial.provider]) },
+    );
+    const completed = loadCatalog({
+      agentId: "pro",
+      config,
+      refreshFullCatalog: "wait",
+      providerDiscoveryProviderIds: [initial.provider],
     });
     calls.push(completed);
     const settled = vi.fn();
@@ -957,6 +964,7 @@ it("returns refreshed native rows before their observation finishes", async ({ s
       expect.objectContaining(refreshed),
     );
   } finally {
+    publish.resolve();
     release.resolve();
     vi.useRealTimers();
     await Promise.allSettled(calls);

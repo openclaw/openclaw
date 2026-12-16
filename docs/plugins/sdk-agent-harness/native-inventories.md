@@ -33,8 +33,9 @@ mutate handed-off values. Retained callbacks reject after the load settles or it
 observation retires. Optional `params.signal` carries existing-owner cancellation,
 not new authority. Exact-model acquisition can use observed rows immediately;
 absence remains unknown until that runtime's observation settles.
-Foreground refreshes can also return a published snapshot while the observation
-remains pending. Explicitly awaited refreshes still join full settlement.
+Foreground refreshes return the current published inventory while acquisition
+remains pending. Updates arrive through normal publication events; explicitly
+awaited refreshes still join full settlement.
 
 Return `{ entries, outcomes }` to report secret-free discovery outcomes alongside
 the rows. Outcomes use the provider catalog statuses `ready`, `auth-rejected`,

@@ -151,7 +151,7 @@ export function createPersistentModelCatalogAccess(
     configuredRuntimeModels: params.catalogFacts.configuredRuntimeModels,
     nativeCatalogAcquired: !hasNativeCatalog,
   };
-  let pending: (PendingCatalogAcquisition & { firstNativePublication?: Promise<void> }) | undefined;
+  let pending: PendingCatalogAcquisition | undefined;
   const nativePending = new Map<string, Promise<void>>();
   const pendingNativeProviders = new Set<Set<string>>();
   let fullNativePending: Promise<ModelCatalogSnapshot> | undefined;
@@ -399,7 +399,6 @@ export function createPersistentModelCatalogAccess(
     selection?: PreparedNativeModelSelection,
     refresh = false,
     requireProviderOwnership?: boolean,
-    onSnapshot?: () => void,
   ): Promise<ModelCatalogSnapshot> => {
     const captured = selection
       ? getPreparedModelRuntimeBorrowedSnapshot(params.pluginGeneration)
@@ -581,9 +580,6 @@ export function createPersistentModelCatalogAccess(
           if (!params.isCurrent()) {
             checkPrivateSelection?.(catalog);
           }
-          if (!failures.length) {
-            onSnapshot?.();
-          }
         },
         includesProvider: providerIds
           ? (provider) => providerIds.includes(normalizeProvider(provider))
@@ -757,25 +753,12 @@ export function createPersistentModelCatalogAccess(
     if (!providers.length && !includeNative && !fullRefresh) {
       return published.catalog ?? staticCatalog;
     }
-    const foreground = (acquisition: NonNullable<typeof pending>) =>
-      options.refresh &&
-      !options.wait &&
-      params.inventoryOwner.provenance !== "standalone" &&
-      acquisition.firstNativePublication
-        ? Promise.race([
-            acquisition.promise,
-            acquisition.firstNativePublication.then(() => {
-              assertCurrent();
-              return published.catalog ?? staticCatalog;
-            }),
-          ])
-        : acquisition.promise;
     if (pending) {
       if (
         coversCatalogAcquisition(pending, demand) &&
         (options.includeNative !== false || pending.nativeProviders?.length === 0)
       ) {
-        return foreground(pending);
+        return pending.promise;
       }
       await pending.promise.catch(() => undefined);
       return acquireCatalog(options, trigger);
@@ -807,8 +790,6 @@ export function createPersistentModelCatalogAccess(
       }
       attempt.failed(error, scope, "provider");
     };
-    const firstNativePublication =
-      includeNative && refreshResponses ? createDeferredCore() : undefined;
     const promise = runWithPreparedPluginGeneration(params, async () => {
       if (fullRefresh || providers.length) {
         const candidate = await acquireProviderCatalog(
@@ -830,7 +811,6 @@ export function createPersistentModelCatalogAccess(
             undefined,
             options.refresh,
             requireNativeProviderOwnership,
-            firstNativePublication?.resolve,
           )
         : (published.catalog ?? staticCatalog);
       if (pending) {
@@ -844,8 +824,8 @@ export function createPersistentModelCatalogAccess(
       }
       retryFailedDiscovery();
     });
-    pending = { ...demand, promise, firstNativePublication: firstNativePublication?.promise };
-    return foreground(pending);
+    pending = { ...demand, promise };
+    return promise;
   };
   const retryFailedDiscovery = retry.createFailedDiscoveryRetry(
     params.retirementSignal,
