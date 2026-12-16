@@ -149,7 +149,7 @@ export function createTelegramApi(options: {
   return {
     calls,
     updates,
-    async handle(req: IncomingMessage, res: ServerResponse) {
+    async handle(this: void, req: IncomingMessage, res: ServerResponse) {
       const [, token = "", method = ""] =
         new URL(req.url ?? "/", "http://127.0.0.1").pathname.match(/^\/bot([^/]+)\/([^/]+)$/) ?? [];
       const raw = await readTelegramRequest(req);

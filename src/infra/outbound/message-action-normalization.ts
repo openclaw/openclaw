@@ -59,9 +59,16 @@ export function normalizeMessageActionInput(params: {
       ["target", "to", "channelId", "channel_id"],
       ["threadId", "thread_id"],
     ]) {
-      const values = keys.flatMap((key) =>
-        normalizedArgs[key] == null ? [] : [String(normalizedArgs[key]).trim()],
-      );
+      const values = keys.flatMap((key) => {
+        const value = normalizedArgs[key];
+        if (value == null) {
+          return [];
+        }
+        if (typeof value !== "string" && typeof value !== "number") {
+          throw new Error(`Action ${params.action} requires a string or number for ${key}.`);
+        }
+        return [String(value).trim()];
+      });
       if (new Set(values).size > 1) {
         throw new Error(`Action ${params.action} received conflicting thread destinations.`);
       }

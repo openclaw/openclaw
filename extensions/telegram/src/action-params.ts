@@ -58,7 +58,7 @@ export function readTelegramThreadControlTarget(
 ) {
   const targets = ["target", "to", "chatId", "chat_id", "channelId", "channel_id"]
     .map((key) => readStringOrNumberParam(params, key))
-    .flatMap((value) => (value === undefined ? [] : [parseTelegramTarget(String(value))]));
+    .flatMap((value) => (value === undefined ? [] : [parseTelegramTarget(value)]));
   const chatId = targets[0]?.chatId;
   const ids = [
     ...targets.map((target) => target.messageThreadId),
