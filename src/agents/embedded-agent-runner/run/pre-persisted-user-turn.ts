@@ -30,6 +30,7 @@ import {
 import {
   isSessionWorkStartInvalidatedError,
   SessionReplayAdmissionConflictError,
+  SessionWorkStartChangedError,
 } from "../../../config/sessions/work-start-error.js";
 import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-environments/workspace-conflicts.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
@@ -67,10 +68,108 @@ export type InitialUserTurnReplayPreparation = (
 type CurrentTurnReplayWitness = CurrentTurnReplaySelection & { anchor: TranscriptEntryAnchor };
 type InitialPersistedUserTurn = { anchor: TranscriptEntryAnchor | undefined };
 
+/**
+ * Reports written by another run into this transcript. They are history for the
+ * next model call, but they never advance or close this session's foreground turn.
+ * Keep these in sync with the writers in
+ * `src/agents/subagents/completion/subagent-completion-admission.store.ts` and
+ * `src/agents/tools/sessions-send-tool.delivery.ts`.
+ */
+const OUT_OF_TURN_TRANSCRIPT_REPORT_CUSTOM_TYPES = new Set([
+  "subagent-completion",
+  "subagent-completion-notice",
+  "sessions-send-child-message",
+]);
+
+function isOutOfTurnTranscriptReport(entry: SessionEntry): boolean {
+  return (
+    entry.type === "custom_message" &&
+    OUT_OF_TURN_TRANSCRIPT_REPORT_CUSTOM_TYPES.has(entry.customType)
+  );
+}
+
+/** Bounded, log-safe facts only: client-provided text never reaches the error verbatim. */
+const ADMISSION_IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
+
+function formatAdmissionIdentifier(value: unknown): string | undefined {
+  return typeof value === "string" && ADMISSION_IDENTIFIER_PATTERN.test(value) ? value : undefined;
+}
+
+/**
+ * Describe the observed entry by type, role, and server-side run id.
+ * The client-derived idempotency key is deliberately omitted: it is untrusted
+ * free-form text and this message feeds lifecycle presentation and logging.
+ */
+function describeAdmissionEntry(entry: SessionEntry | undefined): string {
+  if (!entry) {
+    return "no-current-entry";
+  }
+  if (entry.type === "custom_message") {
+    const details = asOptionalRecord(entry.details);
+    const customType = formatAdmissionIdentifier(entry.customType) ?? "custom";
+    const runId = formatAdmissionIdentifier(details?.runId);
+    return `custom_message:${customType}${runId ? ` runId=${runId}` : ""}`;
+  }
+  if (entry.type === "message") {
+    const message = entry.message;
+    const openclaw = asOptionalRecord(Reflect.get(message, "__openclaw"));
+    const runId = formatAdmissionIdentifier(openclaw?.runId);
+    const role = formatAdmissionIdentifier(message.role) ?? "unknown";
+    return `message:${role}${runId ? ` runId=${runId}` : ""}`;
+  }
+  return entry.type;
+}
+
+/**
+ * The selected user turn is no longer current; another retry cannot admit it.
+ * It stays a `SessionReplayAdmissionConflictError` so terminal handling still
+ * delivers the definitive conflict notice, while the subclass only stops the
+ * admission retry loop from repeating a decision that cannot change.
+ */
+class PersistedUserTurnSupersededError extends SessionReplayAdmissionConflictError {
+  constructor(message: string) {
+    super();
+    this.message = message;
+  }
+}
+
+/** A bounded replay failure names the selected turn, the observed entry, and the leaf. */
+function replayAdmissionChangedError(params: {
+  sessionManager: SessionManager;
+  expected?: { entryId: string; generation: string | null };
+  observed?: CurrentTurnReplayWitness | undefined;
+  superseded?: boolean;
+}): SessionWorkStartChangedError {
+  const expected = params.expected
+    ? ` expected=${params.expected.entryId}/${params.expected.generation}`
+    : "";
+  const observed = params.observed
+    ? ` observed=${params.observed.anchor.entryId}/${params.observed.anchor.generation}`
+    : "";
+  const observedEntry = params.observed
+    ? params.sessionManager.getEntry(params.observed.anchor.entryId)
+    : undefined;
+  const observedDescription = observedEntry
+    ? ` observedEntry=${describeAdmissionEntry(observedEntry)}`
+    : "";
+  const leaf = params.sessionManager.getLeafEntry();
+  const leafDescription = leaf ? ` leaf=${describeAdmissionEntry(leaf)}` : "";
+  const message = `Persisted user turn changed before replay admission. Retry the turn.${expected}${observed}${observedDescription}${leafDescription}`;
+  if (params.superseded) {
+    return new PersistedUserTurnSupersededError(message);
+  }
+  // Keep the shared replay-conflict identity so terminal handling reports the conflict notice,
+  // while retaining the admission diagnostics that name the selected turn and the leaf.
+  const error = new SessionReplayAdmissionConflictError();
+  error.message = message;
+  return error;
+}
+
 function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (entry.type === "custom_message") {
     return (
       entry.customType === "openclaw:turn-aborted" ||
+      isOutOfTurnTranscriptReport(entry) ||
       (entry.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE &&
         entry.excludeFromContext === true)
     );
@@ -323,7 +422,13 @@ export async function preparePersistedCurrentUserTurn(params: {
           throw new SessionTranscriptWriterClaimReboundError();
         }
         if (prepared && !facts.contextValidated) {
-          throw new SessionReplayAdmissionConflictError();
+          throw replayAdmissionChangedError({
+            sessionManager,
+            expected: {
+              entryId: prepared.entryId,
+              generation: prepared.version.generation,
+            },
+          });
         }
         const anchor = facts.anchors[0];
         consume(prepared && anchor ? { ...prepared, anchor } : undefined);
@@ -332,7 +437,12 @@ export async function preparePersistedCurrentUserTurn(params: {
     );
     assertCurrent();
     if (!accepted) {
-      throw new SessionReplayAdmissionConflictError();
+      throw replayAdmissionChangedError({
+        sessionManager,
+        expected: prepared
+          ? { entryId: prepared.entryId, generation: prepared.version.generation }
+          : undefined,
+      });
     }
   };
   const readCurrentTurn = async (
@@ -363,7 +473,12 @@ export async function preparePersistedCurrentUserTurn(params: {
               current.anchor.generation !== selection.generation ||
               (initial && !sameTranscriptEntryAnchor(initial, current.anchor)))
           ) {
-            throw new SessionReplayAdmissionConflictError();
+            throw replayAdmissionChangedError({
+              sessionManager,
+              expected: selection,
+              observed: current,
+              superseded: true,
+            });
           }
           witness = current;
           consumed = true;
@@ -424,6 +539,7 @@ export async function preparePersistedCurrentUserTurn(params: {
     } catch (error) {
       if (
         consumed ||
+        error instanceof PersistedUserTurnSupersededError ||
         (!isSessionWorkStartInvalidatedError(error) &&
           !(error instanceof SessionTranscriptReadFenceError))
       ) {
