@@ -435,8 +435,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
     const result = parseClaudeCliJsonlResult({ backend, providerId, parsed, sessionId, usage });
     if (result) {
-      pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
+      const nativeAbort =
+        result.terminalFailure?.reason === "turn_stopped" &&
+        (result.terminalFailure.terminalReason === "aborted_tools" ||
+          result.terminalFailure.terminalReason === "aborted_streaming");
+      if (!nativeAbort) {
+        pendingNativeText &&= "";
+      }
       if (result.errorText && !stoppedTurn) {
         output = result;
         return;
@@ -504,11 +510,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (!stoppedTurn || nextText) {
         settled.text = text;
         if (stoppedTurn) {
-          if (
-            result.terminalFailure?.reason === "turn_stopped" &&
-            (result.terminalFailure.terminalReason === "aborted_tools" ||
-              result.terminalFailure.terminalReason === "aborted_streaming")
-          ) {
+          if (nativeAbort) {
             settled.terminalInterruption = { reason: "aborted" };
           }
           delete settled.errorText;

@@ -458,6 +458,26 @@ it.each(["aborted_tools", "aborted_streaming"])(
         ),
       );
     }
+    const tail = terminalReason === "aborted_streaming" ? "The answer starts here." : undefined;
+    if (tail) {
+      parser.push(
+        joinJsonlFrames(
+          {
+            type: "stream_event",
+            event: { type: "message_start", message: { id: "partial-answer" } },
+          },
+          {
+            type: "stream_event",
+            event: {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: tail },
+            },
+          },
+          "",
+        ),
+      );
+    }
     parser.push(
       joinJsonlFrames(
         { type: "result", subtype: "success", result: "", terminal_reason: terminalReason },
@@ -473,7 +493,9 @@ it.each(["aborted_tools", "aborted_streaming"])(
     });
     await runPreparedCliAgent(context);
     const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
-    expect(history).toMatchObject(notes.map((text) => ({ content: [{ type: "text", text }] })));
+    expect(history).toMatchObject(
+      [...notes, ...(tail ? [tail] : [])].map((text) => ({ content: [{ type: "text", text }] })),
+    );
     for (const message of history) {
       expect(message).not.toHaveProperty("openclawStreamFallback");
     }
