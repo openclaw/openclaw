@@ -42,18 +42,24 @@ function expectActions(
 
 describe("telegram actions contract", () => {
   it("keeps topic deletion out of model discovery and binds the CLI confirmation to the account", () => {
-    const cfg = telegramConfig({ botToken: "tok-manager", actions: {deleteForumTopic: true} });
-    expect(pluginActions?.describeOperatorThreadActions?.({cfg,accountId:"default"})).toEqual(["thread-delete"]);
+    const cfg = telegramConfig({ botToken: "tok-manager", actions: { deleteForumTopic: true } });
+    expect(pluginActions?.describeOperatorThreadActions?.({ cfg, accountId: "default" })).toEqual([
+      "thread-delete",
+    ]);
     expect(describeActions(cfg)?.actions).not.toContain("thread-delete");
-    const args = { target:"-1001:topic:77", account:"default" };
-    const resolve = (extra: Record<string,unknown>) => pluginActions?.resolveCliActionRequest?.({
-      action:"thread-delete",args:{...args,...extra},
-    });
-    expect(() => resolve({account:undefined})).toThrow(/account/);
+    const args = { target: "-1001:topic:77", account: "default" };
+    const resolve = (extra: Record<string, unknown>) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "thread-delete",
+        args: { ...args, ...extra },
+      });
+    expect(() => resolve({ account: undefined })).toThrow(/account/);
     expect(() => resolve({})).toThrow(/every message.*--confirm-delete default:-1001:topic:77/);
-    expect(() => resolve({confirmDelete:"other:-1001:topic:77"})).toThrow(/confirm-delete/);
-    expect(resolve({dryRun:true})).toMatchObject({action:"thread-delete"});
-    expect(resolve({confirmDelete:"default:-1001:topic:77"})).toMatchObject({action:"thread-delete"});
+    expect(() => resolve({ confirmDelete: "other:-1001:topic:77" })).toThrow(/confirm-delete/);
+    expect(resolve({ dryRun: true })).toMatchObject({ action: "thread-delete" });
+    expect(resolve({ confirmDelete: "default:-1001:topic:77" })).toMatchObject({
+      action: "thread-delete",
+    });
   });
 
   it("enables topic controls only for accounts that opt in, independently of sending", () => {

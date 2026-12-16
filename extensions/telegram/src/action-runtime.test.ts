@@ -15,15 +15,18 @@ import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { telegramPlugin } from "./channel.js";
-import {listTelegramDirectoryGroupsLive, listTelegramDirectoryPeersFromConfig} from "./directory-config.js";
+import {
+  listTelegramDirectoryGroupsLive,
+  listTelegramDirectoryPeersFromConfig,
+} from "./directory-config.js";
 import {
   isTelegramMessageCacheSourceMessage,
   resolveTelegramMessageCacheScope,
 } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
-import {getTelegramRuntime} from "./runtime.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { getTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramMessageCacheForTest,
@@ -33,10 +36,14 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
-import {loadBindingsFromStore, persistBindingMutation} from "./thread-bindings-persistence.js";
+import { loadBindingsFromStore, persistBindingMutation } from "./thread-bindings-persistence.js";
 import { createTelegramThreadBindingManager } from "./thread-bindings.js";
 import { prepareTelegramThreadListing } from "./thread-directory.js";
-import {readDeletedTelegramTopics} from "./topic-discovery-state.js";
+import {
+  openTelegramTopicProgress,
+  readDeletedTelegramTopics,
+  telegramTopicDeletionKey,
+} from "./topic-discovery-state.js";
 import {
   getTopicMetadata,
   resolveTelegramDirectTopicNameCacheScope,
@@ -261,112 +268,211 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
-  const admin = {accountId: "default", gatewayClientScopes: ["operator.admin"]};
-  const deletion = {to:"-1001:topic:77", confirmDelete:"default:-1001:topic:77"};
+  const admin = { accountId: "default", gatewayClientScopes: ["operator.admin"] };
+  const deletion = { to: "-1001:topic:77", confirmDelete: "default:-1001:topic:77" };
   it("requires its own switch and direct administrator confirmation of exactly one eligible topic", async () => {
     cfg.channels!.telegram!.actions = { manageForumTopics: true, deleteMessage: true };
-    await expect(invoke("thread-delete",deletion,admin)).rejects.toThrow(/deleteForumTopic/);
-    cfg.channels!.telegram!.actions = { deleteForumTopic:true };
-    for (const context of [{...admin,...trusted}, {...admin,gatewayClientScopes:["operator.write"]}]) {
-      await expect(invoke("thread-delete",deletion,context)).rejects.toThrow(/administrator/);
+    await expect(invoke("thread-delete", deletion, admin)).rejects.toThrow(/deleteForumTopic/);
+    cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+    for (const context of [
+      { ...admin, ...trusted },
+      { ...admin, gatewayClientScopes: ["operator.write"] },
+    ]) {
+      await expect(invoke("thread-delete", deletion, context)).rejects.toThrow(/administrator/);
     }
     for (const change of [
-      {to:"-1001:topic:1", confirmDelete:"default:-1001:topic:1"},
-      {to:"-1001:direct-topic:77"}, {to:"-1001"}, {chatId:"-1002"},
-      {message_thread_id:78}, {thread_id:78}, {confirmDelete:"other:-1001:topic:77"},
-      {to:"-1001:topic:78"}, {confirmDelete:undefined},
+      { to: "-1001:topic:1", confirmDelete: "default:-1001:topic:1" },
+      { to: "-1001:direct-topic:77" },
+      { to: "-1001" },
+      { chatId: "-1002" },
+      { message_thread_id: 78 },
+      { thread_id: 78 },
+      { confirmDelete: "other:-1001:topic:77" },
+      { to: "-1001:topic:78" },
+      { confirmDelete: undefined },
     ]) {
-      await expect(invoke("thread-delete",{...deletion,...change},admin)).rejects.toThrow();
+      await expect(invoke("thread-delete", { ...deletion, ...change }, admin)).rejects.toThrow();
     }
     expect(requests).toEqual([]);
   });
 
+  it("does not replay topic creation after the server receives it but drops the response", async () => {
+    cfg.channels!.telegram!.actions = { createForumTopic: true };
+    fixture.handleRequest = (method, _fields, res) => {
+      if (method !== "createForumTopic") {
+        return false;
+      }
+      res.destroy();
+      return true;
+    };
+    await expect(invoke("topic-create", { chatId: "-1001", name: "Planning" })).rejects.toThrow(
+      /did not confirm topic creation/,
+    );
+    expect(requests.map(({ method }) => method)).toEqual(["createForumTopic"]);
+  });
+
+  it("reads every deletion page for the requested forum only", async () => {
+    const store = openTelegramTopicProgress();
+    const ids = Array.from({ length: 257 }, (_, index) => index + 2);
+    for (const id of ids) {
+      await store.register(telegramTopicDeletionKey("default", "-1001", id), true);
+    }
+    await store.register(telegramTopicDeletionKey("default", "-1002", 800), true);
+    expect(await readDeletedTelegramTopics("default", "-1001")).toEqual(new Set(ids));
+  });
+
   it("checks Telegram deletion rights, preserves an uncertain outcome and records a confirmed deletion once", async () => {
-    cfg.channels!.telegram!.actions = {deleteForumTopic:true,deleteMessage:false};
+    cfg.channels!.telegram!.actions = { deleteForumTopic: true, deleteMessage: false };
     let allowed = false;
     let loseResponse = false;
     fixture.responseFor = (method) => {
       if (method === "getChat") {
-        return {id:-1001,type:"supergroup",is_forum:true};
+        return { id: -1001, type: "supergroup", is_forum: true };
       }
       if (method === "getChatMember") {
-        return {status:"administrator",can_delete_messages:allowed};
+        return { status: "administrator", can_delete_messages: allowed };
       }
       return method === "deleteForumTopic" ? true : undefined;
     };
-    fixture.handleRequest = (method,_fields,res) => {
+    fixture.handleRequest = (method, _fields, res) => {
       if (method === "deleteForumTopic" && loseResponse) {
         res.destroy();
         return true;
       }
       return false;
     };
-    const remove = () => invoke("thread-delete",deletion,admin);
+    const remove = () => invoke("thread-delete", deletion, admin);
     await expect(remove()).rejects.toThrow(/delete messages/);
-    expect(requests.map((r)=>r.method)).toEqual(["getChat","getChatMember"]);
+    expect(requests.map((r) => r.method)).toEqual(["getChat", "getChatMember"]);
     allowed = true;
-    await expect(invoke("thread-delete",deletion,{...admin,assertDirectAdapterHandoff() { throw new Error("operator permission revoked"); }})).rejects.toThrow(/permission revoked/);
-    expect(requests.some(r=>r.method==="deleteForumTopic")).toBe(false);
+    await expect(
+      invoke("thread-delete", deletion, {
+        ...admin,
+        assertDirectAdapterHandoff() {
+          throw new Error("operator permission revoked");
+        },
+      }),
+    ).rejects.toThrow(/permission revoked/);
+    expect(requests.some((r) => r.method === "deleteForumTopic")).toBe(false);
     loseResponse = true;
     await expect(remove()).rejects.toThrow(/did not confirm/);
-    expect(requests.filter(r=>r.method==="deleteForumTopic")).toHaveLength(1);
-    expect(await readDeletedTelegramTopics("default","-1001")).toEqual(new Set());
+    expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(1);
+    expect(await readDeletedTelegramTopics("default", "-1001")).toEqual(new Set());
     loseResponse = false;
-    expect((await remove()).details).toMatchObject({deleted:true, chatId:"-1001",threadId:77});
-    expect(requests.at(-1)).toEqual({method:"deleteForumTopic",fields:{chat_id:"-1001",message_thread_id:77}});
-    expect((await remove()).details).toMatchObject({alreadyDeleted:true});
-    expect(requests.filter(r=>r.method==="deleteForumTopic")).toHaveLength(2);
-    expect(await readDeletedTelegramTopics("default","-1001")).toEqual(new Set([77]));
-    expect(await readDeletedTelegramTopics("other","-1001")).toEqual(new Set());
+    expect((await remove()).details).toMatchObject({
+      deleted: true,
+      chatId: "-1001",
+      threadId: 77,
+    });
+    expect(requests.at(-1)).toEqual({
+      method: "deleteForumTopic",
+      fields: { chat_id: "-1001", message_thread_id: 77 },
+    });
+    expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
+    expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(2);
+    expect(await readDeletedTelegramTopics("default", "-1001")).toEqual(new Set([77]));
+    expect(await readDeletedTelegramTopics("other", "-1001")).toEqual(new Set());
   });
 
-  it.each([true,false])("removes only a confirmed topic binding and filters its configured address (manager active=%s)", async (running) => {
-    cfg.channels!.telegram!.actions={deleteForumTopic:true};
-    cfg.channels!.telegram!.groups={"-1001":{topics:{"77":{}, "78":{}}}};
-    fixture.responseFor = (method) => method === "getChat"
-      ? {id:-1001,type:"supergroup",is_forum:true}
-      : method === "getChatMember" ? {status:"administrator",can_delete_messages:true} : true;
-    const runtime = getTelegramRuntime();
-    const accountId = "default";
-    const sibling = "-1001:topic:78";
-    for (const conversationId of [deletion.to,sibling]) {
-      await persistBindingMutation({runtime,accountId,persist:true,reason:"bind",throwOnError:true,
-        binding:{accountId,conversationId,targetKind:"subagent",targetSessionKey:"agent:main:subagent:task",boundAt:Date.now(),lastActivityAt:Date.now()}});
-    }
-    const manager = running ? await createTelegramThreadBindingManager({cfg,accountId,enableSweeper:false}) : undefined;
-    try {
-      if(manager) {
-        expect(manager.listBindings()).toHaveLength(2);
-        const failOnce = vi.spyOn(manager,"unbindConversation").mockRejectedValueOnce(new Error("binding store unavailable"));
-        const result = await invoke("thread-delete",deletion,admin);
-        expect(result.details).toMatchObject({deleted:true,warning:expect.stringMatching(/binding/)});
-        failOnce.mockRestore();
+  it.each([true, false])(
+    "removes only a confirmed topic binding and filters its configured address (manager active=%s)",
+    async (running) => {
+      cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+      cfg.channels!.telegram!.groups = { "-1001": { topics: { "77": {}, "78": {} } } };
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -1001, type: "supergroup", is_forum: true }
+          : method === "getChatMember"
+            ? { status: "administrator", can_delete_messages: true }
+            : true;
+      const runtime = getTelegramRuntime();
+      const accountId = "default";
+      const sibling = "-1001:topic:78";
+      for (const conversationId of [deletion.to, sibling]) {
+        await persistBindingMutation({
+          runtime,
+          accountId,
+          persist: true,
+          reason: "bind",
+          throwOnError: true,
+          binding: {
+            accountId,
+            conversationId,
+            targetKind: "subagent",
+            targetSessionKey: "agent:main:subagent:task",
+            boundAt: Date.now(),
+            lastActivityAt: Date.now(),
+          },
+        });
       }
-      const settled = await invoke("thread-delete",deletion,admin);
-      expect(settled.details).toMatchObject(running ? {alreadyDeleted:true} : {deleted:true});
-      expect(settled.details).not.toHaveProperty("warning");
-      expect(requests.filter(r=>r.method==="deleteForumTopic")).toHaveLength(1);
-      if(manager) {
-        expect(manager.listBindings().map(b=>b.conversationId)).toEqual([sibling]);
+      const manager = running
+        ? await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false })
+        : undefined;
+      try {
+        if (manager) {
+          expect(manager.listBindings()).toHaveLength(2);
+          const failOnce = vi
+            .spyOn(manager, "unbindConversation")
+            .mockRejectedValueOnce(new Error("binding store unavailable"));
+          const result = await invoke("thread-delete", deletion, admin);
+          expect(result.details).toMatchObject({
+            deleted: true,
+            warning: expect.stringMatching(/binding/),
+          });
+          failOnce.mockRestore();
+        }
+        const settled = await invoke("thread-delete", deletion, admin);
+        expect(settled.details).toMatchObject(
+          running ? { alreadyDeleted: true } : { deleted: true },
+        );
+        expect(settled.details).not.toHaveProperty("warning");
+        expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(1);
+        if (manager) {
+          expect(manager.listBindings().map((b) => b.conversationId)).toEqual([sibling]);
+        }
+        expect(
+          (await loadBindingsFromStore(runtime, accountId)).map((b) => b.conversationId),
+        ).toEqual([sibling]);
+        expect(
+          await listTelegramDirectoryGroupsLive({
+            cfg,
+            accountId,
+            query: "topics:-1001",
+            limit: 1,
+          }),
+        ).toEqual([{ kind: "group", id: sibling }]);
+        const listing = await prepareTelegramThreadListing({
+          cfg,
+          accountId,
+          agentId: "main",
+          parent: "-1001",
+        });
+        expect(listing.resolve({ target: deletion.to })).toBeUndefined();
+        expect(listing.entries.map((row) => row.id)).toEqual([sibling]);
+      } finally {
+        await manager?.stop();
       }
-      expect((await loadBindingsFromStore(runtime,accountId)).map(b=>b.conversationId)).toEqual([sibling]);
-      expect(await listTelegramDirectoryGroupsLive({cfg,accountId,query:"topics:-1001",limit:1})).toEqual([{kind:"group",id:sibling}]);
-      const listing = await prepareTelegramThreadListing({cfg,accountId,agentId:"main", parent:"-1001"});
-      expect(listing.resolve({target:deletion.to})).toBeUndefined();
-      expect(listing.entries.map(row=>row.id)).toEqual([sibling]);
-    } finally {
-      await manager?.stop();
-    }
-  });
+    },
+  );
 
   it("deletes a private topic without requesting group-only rights", async () => {
-    cfg.channels!.telegram!.actions = {deleteForumTopic:true};
-    cfg.channels!.telegram!.direct={"456":{topics:{"77":{}}}};
-    fixture.responseFor = (method) => method === "getChat" ? {id:456,type:"private"} : true;
-    const result = await invoke("thread-delete",{to:"456:topic:77",confirmDelete:"default:456:topic:77"},admin);
-    expect(result.details).toMatchObject({deleted:true,chatId:"456",threadId:77});
-    expect(requests.map(r=>r.method)).toEqual(["getChat","deleteForumTopic"]);
-    expect(await listTelegramDirectoryPeersFromConfig({cfg,accountId:"default",query:"topics:456"})).toEqual([]);
+    cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+    cfg.channels!.telegram!.direct = { "456": { topics: { "77": {} } } };
+    fixture.responseFor = (method) => (method === "getChat" ? { id: 456, type: "private" } : true);
+    const result = await invoke(
+      "thread-delete",
+      { to: "456:topic:77", confirmDelete: "default:456:topic:77" },
+      admin,
+    );
+    expect(result.details).toMatchObject({ deleted: true, chatId: "456", threadId: 77 });
+    expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
+    expect(
+      await listTelegramDirectoryPeersFromConfig({
+        cfg,
+        accountId: "default",
+        query: "topics:456",
+      }),
+    ).toEqual([]);
   });
 
   it("requires enabled topic controls and an unambiguous, authorized forum target", async () => {
@@ -437,6 +543,28 @@ describe("Telegram registered action authority and input contracts", () => {
       ),
     ).rejects.toThrow(/Owner changed/);
     expect(requests).toEqual([]);
+  });
+
+  it("reports confirmed changes once and gives a recovery step on a local state failure", async () => {
+    cfg.channels!.telegram!.actions = { manageForumTopics: true };
+    resetTelegramTopicNameCacheForTest();
+    const storage = vi
+      .spyOn(getTelegramRuntime().state, "openKeyedStoreV2")
+      .mockImplementationOnce(() => {
+        throw new Error("state unavailable");
+      });
+    try {
+      const result = await invoke("thread-close", { to: "-1001:topic:77" }, trusted);
+      expect(result.details).toMatchObject({
+        ok: true,
+        closed: true,
+        threadId: 77,
+        warning: expect.stringContaining("Check the topic in Telegram before retrying"),
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["closeForumTopic"]);
+    } finally {
+      storage.mockRestore();
+    }
   });
 
   it("calls dedicated General methods and persists only confirmed states after reopening the store", async () => {
@@ -637,11 +765,19 @@ describe("Telegram registered action authority and input contracts", () => {
     const first = await prepareTelegramThreadListing(input);
     expect(first.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
     const view = { operatorId: "operator-a", acknowledge: false, assertCurrent: () => {} };
-    expect(await first.notice?.(view)).toContain("known Telegram topics");
+    const competing = await prepareTelegramThreadListing(input);
+    const displayed = await Promise.all([first.notice?.(view), competing.notice?.(view)]);
+    expect(displayed.filter(Boolean)).toEqual([expect.stringContaining("known Telegram topics")]);
     await first.onRegistered?.(view.assertCurrent);
     const next = await prepareTelegramThreadListing(input);
     expect(next.entries).toEqual([]);
-    expect(await next.notice?.(view)).toContain("known Telegram topics");
+    expect(await next.notice?.(view)).toBeUndefined();
+    const interruptedDisplay = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    try {
+      expect(await next.notice?.(view)).toContain("known Telegram topics");
+    } finally {
+      interruptedDisplay.mockRestore();
+    }
     await next.notice?.({ ...view, acknowledge: true });
     resetTelegramTopicNameCacheForTest();
     const reopened = await prepareTelegramThreadListing(input);
