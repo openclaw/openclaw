@@ -189,6 +189,41 @@ describe("native child history", () => {
     },
   );
 
+  it.each(["completed", "failed"] as const)(
+    "keeps a saved answer when a %s turn has no final message",
+    async (status) => {
+      const data: ReturnType<typeof message>[] = [];
+      const { owner } = recovery(async (method) => {
+        if (method === "thread/read") {
+          return { thread: { ...thread, historyMode: "paginated" } };
+        }
+        if (method === "thread/turns/list") {
+          return { data: [{ ...second, status }, first] };
+        }
+        return { data };
+      });
+      const recordedCompletion = {
+        childThreadId,
+        status: status === "completed" ? ("succeeded" as const) : ("failed" as const),
+        statusLabel: "recorded_task_result",
+        result: "saved",
+        completedAt: 1_779_000_000_000,
+      };
+      const read = () =>
+        owner.read(assignment, { ...options, restoreParentThreadId: "parent", recordedCompletion });
+      for (const note of [undefined, message("note", "partial", "commentary")]) {
+        if (note) {
+          data.push(note);
+        }
+        const result = await read();
+        expect(result.completion).toEqual(recordedCompletion);
+        expect(result.fallbackCompletion).toBeUndefined();
+      }
+      data.unshift(message("final", "authoritative"));
+      expect((await read()).completion?.result).toBe("authoritative");
+    },
+  );
+
   it.each(["verified", "missing", "other parent", "unreadable"])(
     "checks succession before using saved results when history is %s",
     async (scenario) => {

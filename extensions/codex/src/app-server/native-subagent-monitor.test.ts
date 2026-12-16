@@ -333,6 +333,66 @@ describe("CodexNativeSubagentMonitor", () => {
     }
   });
 
+  it("keeps polling the queued successor after recovering an interrupted turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createClient();
+      const runtime = createRuntime();
+      const releaseClient = vi.fn();
+      const releaseParent = vi.fn();
+      const monitor = new CodexNativeSubagentMonitor(client.client, runtime, {
+        retainClient: () => releaseClient,
+        retainParentThread: () => releaseParent,
+      });
+      const { thread } = threadRead();
+      client.setThreadRead("child-thread", {
+        thread: { ...thread, historyMode: "paginated", turns: [] },
+      });
+      await registerDetachedChild(client, monitor);
+      await client.startTurn("old");
+      const reached = createDeferred<void>();
+      const resume = createDeferred<void>();
+      const request = client.request.getMockImplementation();
+      if (!request) {
+        throw new Error("missing fixture request");
+      }
+      let firstPage = true;
+      client.request.mockImplementation(async (method, params, options) => {
+        if (method === "thread/turns/list" && firstPage) {
+          firstPage = false;
+          reached.resolve();
+          await resume.promise;
+          return { data: [{ id: "old", status: "interrupted", items: [] }] };
+        }
+        if (method === "thread/items/list") {
+          return { data: [{ turnId: "new", item: agentMessage("b", "fresh", "final_answer") }] };
+        }
+        return request(method, params, options);
+      });
+      client.setThreadTurns("child-thread", {
+        data: [{ id: "new", status: "completed", items: [] }],
+      });
+      const pending = monitor.reconcileChildThread("child-thread");
+      await reached.promise;
+      try {
+        await client.startTurn("new");
+      } finally {
+        resume.resolve();
+      }
+      await expect(pending).resolves.toBe(false);
+      expect(releaseClient).not.toHaveBeenCalled();
+      expect(releaseParent).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "fresh" }),
+      );
+      expect(releaseClient).toHaveBeenCalledOnce();
+      expect(releaseParent).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["thread/read", "thread/turns/list", "thread/items/list"])(
     "discards the old turn when a live turn starts during %s",
     async (blocked) => {
@@ -381,6 +441,7 @@ describe("CodexNativeSubagentMonitor", () => {
   it.each([
     { status: "completed", outcome: "recovered" },
     { status: "completed", outcome: "unavailable" },
+    { status: "completed", outcome: "stale error" },
     { status: "failed", outcome: "recovered" },
     { status: "failed", outcome: "unavailable" },
   ] as const)(
@@ -428,7 +489,20 @@ describe("CodexNativeSubagentMonitor", () => {
           };
         });
         await registerDetachedChild(client, monitor);
-        if (status === "failed") {
+        if (outcome === "stale error") {
+          await client.startTurn("turn-1");
+          client.setThreadRead("child-thread", {
+            thread: {
+              ...thread,
+              historyMode: "paginated",
+              status: { type: "systemError" },
+              turns: [],
+            },
+          });
+          client.setThreadTurns("child-thread", new Error("turns unavailable"));
+          await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
+          client.setThreadTurns("child-thread", { data: [{ id: "turn-1", status, items: [] }] });
+        } else if (status === "failed") {
           await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
         } else {
           await client.notify(nativeCompletionNotification({ result: null }));
@@ -442,6 +516,12 @@ describe("CodexNativeSubagentMonitor", () => {
         expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
         ready = outcome === "recovered";
         await vi.advanceTimersByTimeAsync(5_000);
+        if (outcome === "stale error") {
+          expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+          expect(releaseClient).not.toHaveBeenCalled();
+          ready = true;
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
         expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
         expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
           expect.objectContaining(

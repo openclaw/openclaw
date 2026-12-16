@@ -241,8 +241,6 @@ export class CodexNativeSubagentHistoryRecovery {
         fallbackCompletion = systemErrorFallbackCompletion(childThreadId);
       }
     }
-    // Turn identity and succession are known before we load messages. A failed
-    // read must not turn a partial page into a result or erase a verified failure.
     let missingItems = false;
     if (
       thread.historyMode === "paginated" &&
@@ -254,8 +252,9 @@ export class CodexNativeSubagentHistoryRecovery {
         selected = await history.withItems(thread, selected);
       } catch (error) {
         const saved = recordedCompletion && selected.id === assignment.nativeTurnId;
+        const observing = !options.restoreParentThreadId && !predecessorNativeTurnId && turnId;
         if (
-          (!saved && selected.status !== "failed") ||
+          (!observing && !saved && selected.status !== "failed") ||
           (options.restoreParentThreadId &&
             options.restoreParentThreadId !== readThreadParentThreadId(thread))
         ) {
@@ -266,26 +265,28 @@ export class CodexNativeSubagentHistoryRecovery {
         missingItems = true;
       }
     }
-    const recovery = readTurnRecovery(selected, childThreadId);
+    const nativeTurnState = readNativeTurnState(selected);
+    let completion = isJsonObject(selected)
+      ? readTurnCompletion(selected, childThreadId, "history", recordedCompletion)
+      : undefined;
     if (missingItems) {
-      fallbackCompletion = recovery.completion;
-      recovery.completion = undefined;
+      fallbackCompletion = nativeTurnState === "failed" ? completion : undefined;
+      completion = undefined;
     }
-    if (recordedCompletion && recovery.completion?.status !== recordedCompletion.status) {
-      recovery.completion = recordedCompletion;
+    if (recordedCompletion && completion?.status !== recordedCompletion.status) {
+      completion = recordedCompletion;
       fallbackCompletion = undefined;
-      recovery.resumable = false;
       threadState = "other";
     }
     return {
       parentThreadId: readThreadParentThreadId(thread),
       agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
-      nativeTurnId: recovery.nativeTurnId,
-      nativeTurnState: recovery.nativeTurnState,
+      nativeTurnId: readString(selected, "id"),
+      nativeTurnState,
       observedPendingTurns,
-      completion: recovery.completion,
+      completion,
       fallbackCompletion,
-      resumable: recovery.resumable,
+      resumable: !completion && nativeTurnState === "interrupted",
       threadState,
     };
   }
@@ -300,20 +301,6 @@ function withoutTurn(thread: CodexThread, completion?: RecoveredCompletion): Thr
     threadState: completion ? "other" : "unavailable",
     observedPendingTurns: [],
   };
-}
-
-function readTurnRecovery(
-  turn: CodexTurn | JsonObject | undefined,
-  childThreadId: string,
-): Pick<ThreadRecovery, "completion" | "resumable" | "nativeTurnId" | "nativeTurnState"> {
-  return turn
-    ? {
-        nativeTurnId: readString(turn, "id"),
-        nativeTurnState: readNativeTurnState(turn),
-        completion: isJsonObject(turn) ? readTurnCompletion(turn, childThreadId) : undefined,
-        resumable: normalizeIdentifier(readString(turn, "status")) === "interrupted",
-      }
-    : { resumable: false };
 }
 
 export function readNativeTurnEnd(
@@ -356,6 +343,7 @@ export function readTurnCompletion(
   turn: JsonObject,
   childThreadId: string,
   source: "history" | "notification" = "history",
+  recordedCompletion?: RecoveredCompletion,
 ): RecoveredCompletion | undefined {
   const status = normalizeIdentifier(readString(turn, "status"));
   if (status === "inprogress" || !status) {
@@ -371,6 +359,9 @@ export function readTurnCompletion(
       : {};
   if (status === "completed") {
     const result = readLastAgentMessage(turn);
+    if (!result && recordedCompletion) {
+      return recordedCompletion;
+    }
     return {
       childThreadId,
       status: "succeeded",
@@ -384,14 +375,17 @@ export function readTurnCompletion(
     };
   }
   if (status === "failed") {
+    const result =
+      readTurnErrorMessage(turn.error) ??
+      (source === "history" ? readLastAgentMessage(turn) : undefined);
+    if (!result && recordedCompletion) {
+      return recordedCompletion;
+    }
     return {
       childThreadId,
       status: "failed",
       statusLabel: source === "history" ? "task_failed" : "turn_failed",
-      result:
-        readTurnErrorMessage(turn.error) ??
-        (source === "history" ? readLastAgentMessage(turn) : undefined) ??
-        "Subagent failed.",
+      result: result ?? "Subagent failed.",
       ...timestamp,
     };
   }

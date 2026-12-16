@@ -370,7 +370,7 @@ class Monitor {
           : undefined;
         this.recordRecoveredChildTurn(state, child, recovery);
         if (recovery.resumable) {
-          this.settleResumableChild(child);
+          this.settleResumableChild(child, recovery.nativeTurnId);
         } else if (recovery.threadState === "active") {
           this.observeActiveChild(child);
         } else {
@@ -1173,8 +1173,11 @@ class Monitor {
     this.retainParentThreadForChild(childState.parentThreadId);
   }
 
-  private settleResumableChild(childState: ChildState): void {
-    if (childState.terminal) {
+  private settleResumableChild(
+    childState: ChildState,
+    interruptedTurnId: string | undefined,
+  ): void {
+    if (childState.terminal || childState.nativeTurnId !== interruptedTurnId) {
       return;
     }
     childState.settledWithoutCompletion = true;
@@ -1245,7 +1248,7 @@ class Monitor {
       if (childState.cancellationRequested) {
         await this.cancelInterruptedChild(state, childState);
       } else {
-        this.settleResumableChild(childState);
+        this.settleResumableChild(childState, turnId);
       }
       return;
     }
@@ -1349,7 +1352,6 @@ class Monitor {
     if (!state) {
       return false;
     }
-    // A live start can bind a new turn to this same child during any page read.
     const { runId, childThreadId, nativeTurnId } = childState;
     const recovery = await this.historyRecovery.read(
       { runId, childThreadId, nativeTurnId },
@@ -1388,7 +1390,7 @@ class Monitor {
       this.recovery.clearSystemErrorFallback(childState);
     }
     if (recovery.resumable) {
-      this.settleResumableChild(childState);
+      this.settleResumableChild(childState, recovery.nativeTurnId);
       return false;
     }
     const completion = this.processRecoveredCompletion(state, childState, recovery);
