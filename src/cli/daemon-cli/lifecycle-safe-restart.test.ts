@@ -5,6 +5,7 @@ const refreshLegacySystemdServiceMetadata = vi.hoisted(() =>
   vi.fn<(_env: NodeJS.ProcessEnv, timeoutMs?: number) => Promise<boolean>>(async () => false),
 );
 const resolveGatewayServiceMutationError = vi.hoisted(() => vi.fn<() => Error | null>(() => null));
+const runtimeLog = vi.hoisted(() => vi.fn());
 const runtimeError = vi.hoisted(() => vi.fn());
 const runtimeWriteJson = vi.hoisted(() => vi.fn());
 
@@ -19,7 +20,7 @@ vi.mock("../../infra/gateway-supervision.js", () => ({ resolveGatewayServiceMuta
 
 // mock-isolation: Capture restart diagnostics and JSON output instead of emitting CLI output.
 vi.mock("../../runtime.js", () => ({
-  defaultRuntime: { error: runtimeError, log: vi.fn(), writeJson: runtimeWriteJson },
+  defaultRuntime: { error: runtimeError, log: runtimeLog, writeJson: runtimeWriteJson },
   writeRuntimeJson: (_runtime: unknown, payload: unknown) => runtimeWriteJson(payload),
 }));
 
@@ -40,6 +41,7 @@ it("keeps skip-deferral RPC behavior when bounded metadata cleanup fails", async
   callGatewayCli.mockResolvedValueOnce({
     status: "scheduled",
     preflight: {
+      safe: false,
       blockers: [{ kind: "pending-replies", count: 2, message: "2 pending reply(ies)" }],
       summary: "restart deferred: 2 pending reply(ies)",
     },
@@ -67,6 +69,24 @@ it("keeps skip-deferral RPC behavior when bounded metadata cleanup fails", async
   );
 });
 
+it.each([true, false])("reports a write-only deferral with json=%s", async (json) => {
+  const { runSafeGatewayRestart } = await import("./lifecycle-safe-restart.js");
+  const summary = "restart deferred: 1 active backup write(s)";
+  callGatewayCli.mockResolvedValueOnce({
+    status: "deferred",
+    preflight: { safe: false, blockers: [], summary },
+    restart: { pid: 123 },
+  });
+
+  await runSafeGatewayRestart({ json, safe: true });
+
+  if (json) {
+    expect(runtimeWriteJson).toHaveBeenCalledWith(expect.objectContaining({ warnings: [summary] }));
+  } else {
+    expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining(summary));
+  }
+});
+
 it("keeps the RPC restart while skipping ineligible service mutation", async () => {
   resolveGatewayServiceMutationError.mockReturnValueOnce(
     new Error("gateway lifecycle is managed by an external supervisor"),
@@ -74,7 +94,7 @@ it("keeps the RPC restart while skipping ineligible service mutation", async () 
   const { runSafeGatewayRestart } = await import("./lifecycle-safe-restart.js");
   callGatewayCli.mockResolvedValueOnce({
     status: "scheduled",
-    preflight: { blockers: [], summary: "safe to restart now" },
+    preflight: { safe: true, blockers: [], summary: "safe to restart now" },
     restart: { pid: 123 },
   });
 

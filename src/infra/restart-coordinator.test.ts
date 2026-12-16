@@ -13,6 +13,7 @@ import {
 } from "../sessions/session-controller.lifecycle.js";
 import * as sessionRuns from "../sessions/session-controller.queries.js";
 import * as agentRuns from "./agent-run-registry.js";
+import { beginLifecycleWriteCustody } from "./lifecycle-write-custody.js";
 import {
   createSafeGatewayRestartPreflight,
   scheduleSafeGatewayRestart,
@@ -84,6 +85,29 @@ it("counts an admitted spawn handoff while excluding the preflight request", asy
     request?.release();
     handoff?.release();
   }
+});
+
+it.each(["backup", "migration"] as const)("defers for a %s write until release", (phase) => {
+  const release = beginLifecycleWriteCustody(phase);
+  try {
+    expect(scheduleSafeGatewayRestart()).toMatchObject({
+      status: "deferred",
+      preflight: {
+        safe: false,
+        counts: { lifecycleWrites: 1, totalActive: 1 },
+        blockers: [],
+        summary: `restart deferred: 1 active ${phase} write(s)`,
+      },
+    });
+    vi.mocked(queue.getTotalQueueSize).mockReturnValue(1);
+    const mixed = createSafeGatewayRestartPreflight();
+    expect(mixed.counts.totalActive).toBe(2);
+    expect(mixed.summary).toContain(`1 queued or active operation(s); 1 active ${phase} write(s)`);
+  } finally {
+    release();
+  }
+  vi.mocked(queue.getTotalQueueSize).mockReturnValue(0);
+  expect(createSafeGatewayRestartPreflight().safe).toBe(true);
 });
 
 it.each(["admission", "mutation"] as const)(

@@ -123,20 +123,21 @@ export async function runSafeGatewayRestart(
           ? "safe restart requested; gateway bypassing active-work deferral; " +
             "shutdown may still wait for pending replies to drain"
           : "safe restart requested; gateway will restart momentarily";
+  const warning = result.preflight.safe ? undefined : result.preflight.summary;
   const payload = {
     ok: true,
     result: result.status,
     message,
     preflight: result.preflight,
     restart: result.restart,
-    warnings: result.preflight.blockers.length === 0 ? undefined : [result.preflight.summary],
+    warnings: warning ? [warning] : undefined,
   };
   if (opts.json) {
     writeRuntimeJson(defaultRuntime, payload);
   } else {
     defaultRuntime.log(message);
-    if (result.preflight.blockers.length > 0) {
-      defaultRuntime.log(theme.warn(result.preflight.summary));
+    if (warning) {
+      defaultRuntime.log(theme.warn(warning));
     }
   }
   return true;
