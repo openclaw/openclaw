@@ -774,6 +774,7 @@ describe("Telegram durable ingress coalescing", () => {
                 agentId: "routed",
                 match: { channel: "telegram", peer: { kind: "group" as const, id: "-111" } },
               },
+              { agentId: "main", match: { channel: "telegram", accountId: "default" } },
             ],
             messages: { groupChat: { visibleReplies: "automatic" as const } },
           }
