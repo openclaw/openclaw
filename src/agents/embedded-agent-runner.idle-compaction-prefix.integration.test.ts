@@ -233,7 +233,10 @@ it.for(["valid", "malformed"] as const)(
             expect(body).not.toHaveProperty("context_management");
             const prefix = snapshotProviderPrefix(api, body);
             assertStableProviderPrefix(original, prefix, { label: `idle fork ${index}` });
-            expect(prefix.history.join("")).toContain(recentAnswer);
+            const history = prefix.history.join("");
+            expect(history).toContain("Archive record.");
+            expect(history).toContain("Acknowledged.");
+            expect(history).toContain(recentAnswer);
             const instruction = prefix.history.at(-1);
             expect(instruction).toContain(CHECKPOINT_INSTRUCTION_MARKER);
             expect(prefix.breakpoints.at(-1)?.index).toBeLessThan(prefix.history.length - 1);
@@ -252,6 +255,8 @@ it.for(["valid", "malformed"] as const)(
           }
           const idle = expectDefined(held, "prepared idle checkpoint");
           expect(idle.result.summary).toContain(summary);
+          expect(idle.result.summary).toContain("## Recent messages (verbatim)");
+          expect(idle.result.summary).toContain("Archive record.");
           expect(idle.expiresAt).toBe(idle.endedAt + 5 * minute);
           expect(stored).toMatchObject({ result: { summary: idle.result.summary } });
           clock.mockReturnValue(idle.expiresAt + 1);
@@ -261,7 +266,10 @@ it.for(["valid", "malformed"] as const)(
           expect(resumed).toContain(summary);
           expect(resumed).toContain(recentAnswer);
           expect(resumed).toContain("Continue the inventory.");
-          expect(resumed).not.toContain("Archive record.");
+          const checkpoint = JSON.stringify(idle.result.summary).slice(1, -1);
+          expect(resumed).toContain(checkpoint);
+          expect(resumed.replace(checkpoint, "")).not.toContain("Archive record.");
+          expect(resumed).not.toContain("Acknowledged.");
           expect(resumed).not.toContain(CHECKPOINT_INSTRUCTION_MARKER);
           const after = await SessionManager.openAsync(target);
           expect(after.getEntries().filter((entry) => entry.type === "compaction")).toMatchObject([
