@@ -76,10 +76,15 @@ export function resolveProviderRequestContext(params: {
     }
   }
   const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
+  const modelRequest = sanitizeConfiguredProviderRequest(params.entry.request);
   const request = mergeModelProviderRequestOverrides(
     sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-    sanitizeConfiguredProviderRequest(params.config?.request),
-    sanitizeConfiguredProviderRequest(params.entry.request),
+    sanitizeConfiguredProviderRequest({
+      ...params.config?.request,
+      headers: mergeProviderRequestHeaders(params.config?.request?.headers, modelRequest?.headers),
+      auth: modelRequest?.auth ?? params.config?.request?.auth,
+    }),
+    modelRequest,
   );
   return { baseUrl, headers, request };
 }
