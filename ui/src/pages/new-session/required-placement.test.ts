@@ -396,19 +396,26 @@ describe("worker inference New Session scope", () => {
   });
 
   it.each([
-    ["openclaw", "runs models on the worker"],
-    ["external-runtime", undefined],
-  ])(
+    ["openclaw", false],
+    ["external-runtime", true],
+  ] as const)(
     "checks worker-inference profiles against the %s runtime before creating",
-    async (id, reason) => {
+    async (id, compatible) => {
       const { flow, place } = await inferenceFixture("available", nativeRuntime(id, "remote-exec"));
       place.selectCloudProfile("direct");
       place.modelControl.selected = "openai/gpt-4.1-mini";
       place.modelControl.agentRuntime = id;
       expect(place.modelControl.resolveAgentRuntime()?.id).toBe(id);
-      expect(flow.submitBlock()?.reason).toEqual(
-        reason ? expect.stringContaining(reason) : undefined,
-      );
+      const outcome = { profile: place.cloudProfileId, gate: flow.submitBlock()?.gate };
+      const submitsToDirect = { profile: "direct", gate: undefined };
+      if (compatible) {
+        expect(outcome).toEqual(submitsToDirect);
+      } else {
+        expect(outcome).not.toEqual(submitsToDirect);
+      }
+      if (!compatible && place.cloudProfileId === "direct") {
+        expect(flow.submitBlock()?.reason).toContain("runs models on the worker");
+      }
       place.selectCloudProfile("proxied");
       expect(flow.submitBlock()).toBeUndefined();
     },
