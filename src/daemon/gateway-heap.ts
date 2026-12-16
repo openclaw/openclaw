@@ -1,6 +1,7 @@
 import os from "node:os";
 import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
+import { readProcessMemory } from "../infra/host-memory.js";
 import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import {
   hasGatewayServiceEnvironmentOverride,
@@ -28,11 +29,10 @@ export type GatewayHeapLimitReport = GatewayHeapLimit & {
   execArgv: string[];
 };
 
-function readAvailableMemory(): {
+function readMemoryCapacity(constrainedMemoryBytes: number): {
   bytes: number | null;
   source: GatewayHeapMemorySource;
 } {
-  const constrainedMemoryBytes = process.constrainedMemory();
   const physicalMemoryBytes = os.totalmem();
   const validPhysical = Number.isSafeInteger(physicalMemoryBytes) && physicalMemoryBytes > 0;
   if (
@@ -48,14 +48,17 @@ function readAvailableMemory(): {
   };
 }
 
-function resolveGatewayHeapLimit(): GatewayHeapLimit {
-  const memory = readAvailableMemory();
+function resolveGatewayHeapLimit(runtime: GatewayDaemonRuntime = "node"): GatewayHeapLimit {
+  const memory = readMemoryCapacity(
+    runtime === "bun" ? process.constrainedMemory() : readProcessMemory().limitBytes,
+  );
+  const floorMiB = runtime === "bun" ? GATEWAY_HEAP_FLOOR_MIB : 0;
   if (memory.bytes === null || memory.bytes < 2 * MEBIBYTE_BYTES) {
     return {
       maxOldSpaceSizeMiB: null,
       availableMemoryMiB: null,
       memorySource: "unknown",
-      floorMiB: GATEWAY_HEAP_FLOOR_MIB,
+      floorMiB,
       capMiB: GATEWAY_HEAP_CAP_MIB,
       headroomCapMiB: null,
     };
@@ -65,14 +68,10 @@ function resolveGatewayHeapLimit(): GatewayHeapLimit {
   const capMiB = Math.max(GATEWAY_HEAP_CAP_MIB, Math.floor(availableMemoryMiB / 4));
   const headroomCapMiB = Math.floor(availableMemoryMiB * 0.75);
   return {
-    maxOldSpaceSizeMiB: Math.min(
-      capMiB,
-      Math.max(GATEWAY_HEAP_FLOOR_MIB, halfMemoryMiB),
-      headroomCapMiB,
-    ),
+    maxOldSpaceSizeMiB: Math.min(capMiB, Math.max(1, floorMiB, halfMemoryMiB), headroomCapMiB),
     availableMemoryMiB,
     memorySource: memory.source,
-    floorMiB: GATEWAY_HEAP_FLOOR_MIB,
+    floorMiB,
     capMiB,
     headroomCapMiB,
   };
@@ -113,7 +112,7 @@ export function resolveGatewayHeapNodeOptions(
   if (controls || runtime !== "bun") {
     return controls;
   }
-  const limit = resolveGatewayHeapLimit().maxOldSpaceSizeMiB;
+  const limit = resolveGatewayHeapLimit(runtime).maxOldSpaceSizeMiB;
   return limit === null ? "" : `--max-old-space-size=${Math.min(GATEWAY_HEAP_CAP_MIB, limit)}`;
 }
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as windowsEncoding from "../infra/windows-encoding.js";
 
 const fsMocks = vi.hoisted(() => ({
@@ -37,6 +38,10 @@ const missingSelectedBunError =
 beforeEach(() => {
   vi.spyOn(os, "totalmem").mockReturnValue(64 * 1024 ** 3);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+    limitBytes: 0,
+    availableBytes: 64 * 1024 ** 3,
+  });
 });
 
 afterEach(() => {
@@ -102,7 +107,11 @@ describe("resolveGatewayProgramArguments", () => {
 
   it.skipIf(
     resolveNodeRuntimeExecutable({ requiredFlag: "--max-old-space-size" }) !== originalExecPath,
-  )("sizes only the Gateway in an ordinary Node spawn tree", async () => {
+  )("sizes only the small-host Gateway in an ordinary Node spawn tree", async () => {
+    vi.mocked(hostMemory.readProcessMemory).mockReturnValue({
+      limitBytes: 1024 ** 3,
+      availableBytes: 256 * 1024 ** 2,
+    });
     const entryPath = path.resolve("/opt/openclaw/dist/index.js");
     mockEntrypoint(entryPath, originalExecPath);
     const { programArguments } = await gatewayArgs({ runtimePath: originalExecPath });
@@ -126,7 +135,9 @@ describe("resolveGatewayProgramArguments", () => {
     expect(nativeDefault.status, nativeDefault.stderr).toBe(0);
     expect(parent.status, parent.stderr).toBe(0);
     const result = JSON.parse(parent.stdout);
-    expect(result.heap).toBeGreaterThanOrEqual(16384 * 1024 ** 2);
+    expect(programArguments[1]).toBe("--max-old-space-size=512");
+    expect(result.heap).toBeGreaterThanOrEqual(512 * 1024 ** 2);
+    expect(result.heap).toBeLessThan(1024 * 1024 ** 2);
     expect(result.used).toBeLessThan(64 * 1024 ** 2);
     expect(result.child).toBe(Number(nativeDefault.stdout));
     expect(result.options).toBe("");
