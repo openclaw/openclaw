@@ -60,6 +60,7 @@ export async function requestChatSend(
   params: ChatSendRouting & {
     message: string;
     dictationAudio?: DictationAudio;
+    onAudioSend?: () => void;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -72,7 +73,7 @@ export async function requestChatSend(
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
-  if (params.attachments?.length || params.dictationAudio) {
+  if (params.attachments?.length) {
     assertUploadsEnabled(state.uploadConfig);
   }
   const sessionKey = params.sessionKey ?? state.sessionKey;
@@ -112,6 +113,16 @@ export async function requestChatSend(
         request.signal.throwIfAborted();
       }
     }
+    const recording =
+      params.dictationAudio &&
+      !params.dictationAudio.consent.aborted &&
+      params.dictationAudio.consent === dictationAudioConsent()
+        ? params.dictationAudio
+        : undefined;
+    if (recording) {
+      assertUploadsEnabled(state.uploadConfig);
+      params.onAudioSend?.();
+    }
     payload = await client.request(
       "chat.send",
       {
@@ -122,11 +133,7 @@ export async function requestChatSend(
         ...(sessionId ? { sessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
-        ...(params.dictationAudio &&
-        !params.dictationAudio.consent.aborted &&
-        params.dictationAudio.consent === dictationAudioConsent()
-          ? { dictationAudio: { wavBase64: params.dictationAudio.wavBase64 } }
-          : {}),
+        ...(recording ? { dictationAudio: { wavBase64: recording.wavBase64 } } : {}),
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),

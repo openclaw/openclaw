@@ -294,12 +294,22 @@ export async function sendPreparedChatQueueItem(
             );
           }
         }
-        if (options?.dictationAudio) {
-          settleDictation = trackDictationTurn(host, runId, sessionKey, prepared.agentId, message);
-        }
+        const recording = options?.dictationAudio;
         const ack = await requestChatSend(host, {
           message,
-          dictationAudio: options?.dictationAudio,
+          dictationAudio: recording?.clip,
+          onAudioSend: () => {
+            if (recording) {
+              recording.sent = true;
+              settleDictation = trackDictationTurn(
+                host,
+                runId,
+                sessionKey,
+                prepared.agentId,
+                message,
+              );
+            }
+          },
           workContext: prepared.workContext,
           appContext: prepared.appContext,
           mentions: submitted.mentions,
@@ -462,8 +472,8 @@ export async function sendPreparedChatQueueItem(
         }
         return "sent";
       } catch (err) {
-        if (options?.dictationAudio) {
-          settleDictation?.();
+        if (settleDictation) {
+          settleDictation();
           return "failed";
         }
         if (!requestConnectionIsCurrent()) {

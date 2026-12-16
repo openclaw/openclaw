@@ -43,7 +43,7 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
-  dictationAudio?: DictationAudio;
+  dictationAudio?: { clip: DictationAudio; sent: boolean };
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
   expectedLeafEntryId?: string | null;

@@ -457,6 +457,7 @@ suite.define(() => {
   it.each([
     "unchanged",
     "revoked-after-support",
+    "revoked-rejected",
     "direct",
     "identical",
     "undo",
@@ -531,7 +532,7 @@ suite.define(() => {
           }
         }
         await textarea.blur();
-        if (mode === "revoked-after-support") {
+        if (mode === "revoked-after-support" || mode === "revoked-rejected") {
           const other = await page.context().newPage();
           await installMockGateway(other);
           const toggle = await openAudioSettings(other);
@@ -567,6 +568,19 @@ suite.define(() => {
         await textarea.fill(words);
       } else {
         expect(sent).not.toHaveProperty("dictationAudio");
+      }
+      if (mode === "revoked-rejected") {
+        await gateway.rejectDeferred("chat.send", {
+          code: "INVALID_REQUEST",
+          message: "Text request declined",
+        });
+        await page
+          .getByText("Text request declined", { exact: false })
+          .first()
+          .waitFor({ timeout: 5000 });
+        expect(await page.getByText(/Audio delivery wasn’t confirmed/).count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        return;
       }
       await gateway.resolveDeferred("chat.send");
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);

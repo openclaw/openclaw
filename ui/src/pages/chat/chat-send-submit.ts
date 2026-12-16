@@ -36,6 +36,7 @@ import {
 } from "./chat-goals.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage, readQueuedMessageById } from "./chat-queue.ts";
@@ -680,7 +681,7 @@ export async function handleSendChat(
       const canSendRecording = () =>
         canSendVolatileQueueItem(host, queued) &&
         !resolveChatSendRouting(host, queued).controlUiReconnectResume;
-      let dictationAudio: ChatSendSubmitOptions["dictationAudio"];
+      let dictationAudio: QueuedChatSendOptions["dictationAudio"];
       if (checkRecording && canSendRecording()) {
         const supported = await supportsDictationAudio(host, submittedSessionKey, submittedAgentId);
         const current = readQueuedMessageById(host, queued.id);
@@ -703,8 +704,8 @@ export async function handleSendChat(
         ) {
           return rejectRecording();
         }
-        if (supported && canSendRecording() && !hasDirectSessionRun(host)) {
-          dictationAudio = opts.dictationAudio;
+        if (supported && opts.dictationAudio && canSendRecording() && !hasDirectSessionRun(host)) {
+          dictationAudio = { clip: opts.dictationAudio, sent: false };
         }
       }
       const admissionResult = dictationAudio
@@ -771,7 +772,7 @@ export async function handleSendChat(
             storageMode: admittedDurably ? "durable" : "memory",
           }),
       );
-      if (dictationAudio && sendResult !== "sent") {
+      if (dictationAudio?.sent && sendResult !== "sent") {
         return rejectRecording();
       }
       return sendResult !== "failed";
