@@ -118,7 +118,7 @@ docs/gateway/local-models.md	44
 docs/gateway/logging.md	53
 docs/gateway/openshell.md	39
 docs/gateway/opentelemetry/model-calls-and-metrics.md	33
-docs/gateway/operator-scopes.md	130
+docs/gateway/operator-scopes.md	132
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
 docs/gateway/postgresql.md	125
@@ -240,9 +240,8 @@ docs/reference/database-schemas/integrity-and-recovery.md	173
 docs/reference/database-schemas/layout.md	94
 docs/reference/database-schemas/state-schema-history.md	73
 docs/reference/database-schemas/versioning.md	101
-docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
-docs/reference/prompt-caching.md	135
+docs/reference/prompt-caching.md	137
 docs/reference/scripts/merge-recovery.md	38
 docs/reference/scripts/pr-preparation.md	45
 docs/reference/scripts/pr-tooling.md	83
