@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
-import type { PublicXRequest } from "../config/sessions/types.js";
 import type { AgentConfig } from "../config/types.agents.js";
 import { escapeHtml } from "../shared/html-escape.js";
 
@@ -9,7 +8,6 @@ export type PublicSessionCard = {
   title: string;
   quote?: string;
   publicCard?: AgentConfig["publicCard"];
-  xRequest?: PublicXRequest;
   agentName?: string;
   messageCount: number;
   status?: "Done" | "Running" | "Failed";
@@ -359,16 +357,31 @@ function cardForeground(background: string): string {
   return luminance > 0.179 ? "#000000" : "#ffffff";
 }
 
+function visibleArtwork(artwork: string | undefined): string {
+  if (!artwork) {
+    return "";
+  }
+  const image = `<image width="568" height="508" preserveAspectRatio="xMaxYMax meet" xlink:href="${escapeHtml(artwork)}"/>`;
+  const sample = new Resvg(
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="56" viewBox="0 0 568 508">${image}</svg>`,
+    { font: { loadSystemFonts: false } },
+  ).render();
+  return sample.pixels.some((byte) => byte !== 0)
+    ? `<g transform="translate(632 122)">${image}</g>`
+    : "";
+}
+
 function customHeadline(
   card: PublicSessionCard,
   style: NonNullable<AgentConfig["publicCard"]>,
 ): string {
-  const { regular, bold, mono } = cardFonts();
-  const { backgroundColor, artwork } = style;
-  const color = cardForeground(backgroundColor);
+  const { regular, bold, serif } = cardFonts();
+  const color = cardForeground(style.backgroundColor);
   const strong = { bold: true, color };
+  const artwork = visibleArtwork(style.artwork);
   const width = artwork ? 550 : 1072;
-  const title = cappedText(card.title, 200);
+  const title = cappedText(card.title, 280);
+  const quote = cappedText(card.quote ?? "", 500);
   let size = 86;
   let rows = lines(title, bold, size, width, 3);
   while (size > 50 && (rows.length > 2 || rows.join(" ") !== title)) {
@@ -379,36 +392,30 @@ function customHeadline(
   if (last?.endsWith("…") && last.includes(" ") && rows.join(" ") !== title) {
     rows[rows.length - 1] = last.slice(0, last.lastIndexOf(" ")) + "…";
   }
-  const firstBaseline = 293 - (rows.length - 1) * size * 0.55;
-  const name = cappedText(card.agentName ?? "", 80) || "OpenClaw";
-  const request = card.xRequest;
-  const reference = request ? `#${request.postId.slice(-6)}` : "Public session";
-  const byline = request
-    ? `Requested by @${request.authorHandle}`
-    : `${integer(card.messageCount)} ${card.messageCount === 1 ? "message" : "messages"}`;
-  const bylineSize = Math.min(32, Math.floor((width * 32) / regular.measure(byline, 32)));
-  const pr = card.worktree?.prState;
-  const status =
-    pr === "Merged"
-      ? "Merged"
-      : card.status === "Failed"
-        ? "Failed"
-        : pr
-          ? `PR ${pr.toLowerCase()}`
-          : card.status;
+  const firstBaseline = (quote ? 257 : 325) - (rows.length - 1) * size * 0.55;
+  const name = cappedText(card.agentName ?? "", 100) || "OpenClaw";
+  const footer = [
+    cappedText(card.repoSlug ?? "", 120),
+    `${integer(card.messageCount)} ${card.messageCount === 1 ? "message" : "messages"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const status = card.status;
+  const background = escapeHtml(style.backgroundColor);
   const badge = status
-    ? `<rect x="64" y="506" width="${bold.measure(status, 29) + 76}" height="62" rx="31" fill="${color}"/>
-    <circle cx="94" cy="537" r="7" fill="${escapeHtml(backgroundColor)}"/>
-    ${textLine(status, 116, 547, bold, 29, { bold: true, color: escapeHtml(backgroundColor) })}`
+    ? `<rect x="${1136 - bold.measure(status, 25) - 59}" y="44" width="${bold.measure(status, 25) + 59}" height="51" rx="26" fill="${color}"/>
+    <circle cx="${1136 - bold.measure(status, 25) - 36}" cy="69" r="6" fill="${background}"/>
+    ${textLine(status, 1115, 78, bold, 25, { bold: true, color: background, anchor: "end" })}`
     : "";
-  return `<rect width="1200" height="630" fill="${escapeHtml(backgroundColor)}"/>
-    ${artwork ? `<image x="632" y="122" width="568" height="508" preserveAspectRatio="xMaxYMax meet" xlink:href="${escapeHtml(artwork)}"/>` : ""}
+  return `<rect width="1200" height="630" fill="${background}"/>
+    ${artwork}
     ${textBlock(name, 64, 84, bold, 38, 790, 1, 40, strong)}
-    ${textLine(reference, 1136, 82, mono, 26, { anchor: "end", color })}
+    ${badge}
     <path d="M64 120H1136" stroke="${color}" stroke-opacity=".32" stroke-width="2"/>
     ${rows.map((line, index) => textLine(line, 62, firstBaseline + index * size * 1.1, bold, size, strong)).join(" ")}
-    ${textLine(byline, 65, 437, regular, bylineSize, { color })}
-    ${badge}`;
+    ${textBlock(quote, 65, 395, serif, 31, width, 3, 36, { color })}
+    ${textBlock(footer, 65, 546, regular, 24, width, 1, 28, { color })}
+    ${textBlock(cappedText(card.host, 120), 65, 581, regular, 21, width, 1, 24, { color })}`;
 }
 
 function renderPublicSessionCardSvg(card: PublicSessionCard): string {

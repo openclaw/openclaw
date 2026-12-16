@@ -377,15 +377,16 @@ generic preview links, or the work receipt shown for recorded code changes.
 }
 ```
 
-The card shows `identity.name` (or OpenClaw), the title, message count and
-recorded status instead of quoting conversation text. New public work sessions
-from X can show [verified requester credit](/channels/x#public-request-attribution)
-in place of the count. The text switches between black and white for contrast.
-Use a six-digit `#RRGGBB` color. Remove `publicCard` for the standard layout.
+The card uses the existing public title, opening request, agent name
+(`identity.name` or OpenClaw), status, repository, message count and host.
+It adds no requester tracking or stored conversation data. The text switches
+between black and white for contrast. Use a six-digit `#RRGGBB` color. Remove
+`publicCard` for the standard layout.
 
 To add artwork, set `publicCard.artwork` to a PNG data URI. This field is
 **public**. Choose an image intended for everyone, up to 256 KiB and 2048 pixels
-per side. The renderer fits it in the lower right without cropping. It does not
+per side. The renderer fits it in the lower right without cropping. If the image
+cannot be displayed, text uses the full width. The renderer does not
 read `identity.avatar`, local paths or external URLs. For example, copy the output
 of this command into the `artwork` string in your configuration.
 

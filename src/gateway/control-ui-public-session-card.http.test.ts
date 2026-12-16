@@ -51,32 +51,9 @@ const FALLBACK = Buffer.from(
   "base64",
 );
 
-const slug = "x-2119233044204929269-boat-support";
-const cases = [
-  { branded: false, label: slug, expectedTitle: slug },
-  { branded: true, label: "Release notes", expectedTitle: "Release notes", manual: true },
-  { branded: true, label: slug, expectedTitle: "Boat support" },
-  { branded: true, label: "Work session", expectedTitle: "Please add support for Boat" },
-  { branded: true, label: undefined, expectedTitle: "Please add support for Boat" },
-];
-it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx) => {
-  const { branded, label, expectedTitle } = scenario;
-  const { signal } = ctx;
+it.for([false, true])("serves and revokes cards (custom: %s)", async (custom, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const xRequest =
-      branded && !scenario.manual
-        ? {
-            postId: "2119233044204929269",
-            authorHandle: "requester",
-            requestTitle: "Please add support for Boat",
-          }
-        : undefined;
-    const publicCard = branded
-      ? {
-          backgroundColor: "#134256",
-          artwork: `data:image/png;base64,${FALLBACK.toString("base64")}`,
-        }
-      : undefined;
+    const publicCard = custom ? { backgroundColor: "#134256" } : undefined;
     const cfg: OpenClawConfig = {
       agents: {
         entries: { main: { identity: { name: "Scout", avatar: "private.png" }, publicCard } },
@@ -97,18 +74,11 @@ it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx
         await upsertSessionEntryCore(locator, {
           sessionId: locator.sessionId,
           updatedAt: 1,
-          label,
+          label: "Synthetic public card",
           ...(name === "private" ? { incognito: true } : {}),
           ...(name === "unpublished"
             ? {}
-            : {
-                publicShare: {
-                  id: shareId,
-                  sessionId: locator.sessionId,
-                  createdAt: 1,
-                  xRequest,
-                },
-              }),
+            : { publicShare: { id: shareId, sessionId: locator.sessionId, createdAt: 1 } }),
         });
         await replaceTranscriptEvents(locator, [
           { type: "session", version: 3, id: locator.sessionId },
@@ -182,7 +152,6 @@ it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx
       expect(document.status).toBe(200);
       const html = await document.text();
       expect(html).toContain("The published response is visible.");
-      expect(html).toContain(`<meta property="og:title" content="${expectedTitle}">`);
       expect(html).toContain("/control/share/session/card.png?token=");
       const etag = document.headers.get("etag");
       if (!etag) {
@@ -199,22 +168,17 @@ it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx
       expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
       expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
       expect(png).not.toEqual(FALLBACK);
-      if (publicCard) {
-        const { renderPublicSessionCardPng } =
-          await import("./control-ui-public-session-card-render.js");
-        expect(
-          png.equals(
-            renderPublicSessionCardPng({
-              title: expectedTitle,
-              agentName: "Scout",
-              publicCard,
-              xRequest,
-              messageCount: 2,
-              host: "example.test",
-            }),
-          ),
-        ).toBe(true);
-      }
+      const { renderPublicSessionCardPng } =
+        await import("./control-ui-public-session-card-render.js");
+      const expected = renderPublicSessionCardPng({
+        title: "Synthetic public card",
+        agentName: "Scout",
+        publicCard,
+        quote: "Show the synthetic public card.",
+        messageCount: 2,
+        host: new URL(origin).host,
+      });
+      expect(png.equals(expected)).toBe(true);
       const cached = await request(published.cardPath);
       expect(Buffer.from(await cached.arrayBuffer())).toEqual(png);
       expect(renderer.calls).toBe(1);

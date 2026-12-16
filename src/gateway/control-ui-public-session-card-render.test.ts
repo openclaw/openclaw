@@ -101,36 +101,43 @@ describe("public session preview card", () => {
     expect(gap).toBeLessThan(80);
   });
 
-  it("uses the public card without relying on a channel or embedding the session quote", () => {
-    const card = { ...CARD, agentName: "Scout & Co", publicCard: { backgroundColor: "#fafafa" } };
+  it("styles the existing public facts without mixing PR state into the session status", () => {
+    const card = {
+      ...CARD,
+      agentName: "Scout & Co",
+      publicCard: { backgroundColor: "#fafafa" },
+      status: "Failed" as const,
+      worktree: { branch: "feature", files: 0, prState: "Merged" as const },
+    };
     const { text, document } = render(card);
-    expect(text).toContain("Scout & Co");
-    expect(text).toContain("18 messages");
-    expect(text).not.toContain(CARD.quote);
-    expect(text).not.toContain("Requested by");
+    for (const value of [
+      "Scout & Co",
+      CARD.title,
+      CARD.quote,
+      "18 messages",
+      CARD.host,
+      "Failed",
+    ]) {
+      expect(text).toContain(value);
+    }
+    expect(text).not.toContain("Merged");
     expect(document.querySelector("text")?.getAttribute("fill")).toBe("#000000");
-    expect(document.querySelector("image")).toBeNull();
-    const worktree = { branch: "feature", files: 3, prState: "Merged" as const };
+    const worktree = { ...card.worktree, files: 3 };
     expect(render({ ...card, worktree }).svg).toBe(
       render({ ...card, worktree, publicCard: undefined }).svg,
     );
   });
 
-  it("fits public X attribution and long titles without turning completion into a merge", () => {
-    const { text, document } = render({
-      ...CARD,
-      title: "Boat support <preview> " + "long title ".repeat(25),
-      publicCard: { backgroundColor: "#103051", artwork: "data:image/png;base64,AAAA" },
-      xRequest: { postId: "123456789", authorHandle: "requester" },
-    });
-    expect(text).toContain("Boat support <preview>");
-    expect(text).toContain("…");
-    expect(text).toContain("@requester");
-    expect(text).toContain("#456789");
-    expect(text).toContain("Done");
-    expect(text).not.toContain("Merged");
-    expect(document.querySelector("preview")).toBeNull();
-    expect(document.querySelector("text")?.getAttribute("fill")).toBe("#ffffff");
+  it("keeps a full-width headline if supplied artwork cannot be decoded", async () => {
+    const worker = createPublicSessionCardRenderer();
+    onTestFinished(() => worker.dispose());
+    const publicCard = { backgroundColor: "#153255" };
+    const normal = await worker.render({ ...CARD, publicCard });
+    const artwork =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8";
+    expect(
+      (await worker.render({ ...CARD, publicCard: { ...publicCard, artwork } })).equals(normal),
+    ).toBe(true);
   });
 
   it("renders bundled fonts into a 1200 by 630 PNG through the worker", async () => {

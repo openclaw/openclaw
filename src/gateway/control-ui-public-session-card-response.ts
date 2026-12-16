@@ -52,18 +52,14 @@ export async function servePublicSessionCardRepresentation(params: {
       if (!session) {
         return null;
       }
-      const quote = session.publicCard
-        ? undefined
-        : session.messages
-            .map((message) => {
-              const entry = publicSessionMessageEntry(message);
-              return entry?.role === "user" ? publicSessionMessageText(entry) : undefined;
-            })
-            .find((text) => text);
+      const quote = session.messages
+        .map((message) => {
+          const entry = publicSessionMessageEntry(message);
+          return entry?.role === "user" ? publicSessionMessageText(entry) : undefined;
+        })
+        .find((text) => text);
       return card.render({
         ...session.cardFacts,
-        publicCard: session.publicCard,
-        xRequest: session.xRequest,
         title: publicSessionTitle(session.title),
         quote,
         messageCount: session.totalMessages,

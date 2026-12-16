@@ -1,13 +1,9 @@
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { listAgentIds, resolveAgentEntry } from "../agents/agent-scope-config.js";
-import {
-  resolveSessionPublicShare,
-  type SessionPublicShareGrant,
-} from "../config/sessions/session-public-share.js";
+import { listAgentIds } from "../agents/agent-scope-config.js";
+import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
-import type { AgentConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
@@ -44,8 +40,6 @@ type PublicSessionShareReadResult = {
   truncated: boolean;
   olderOffset?: number;
   cardFacts?: PublicSessionCardFacts;
-  publicCard?: AgentConfig["publicCard"];
-  xRequest?: SessionPublicShareGrant["xRequest"];
 };
 
 const PUBLIC_SESSION_MAX_MESSAGES = 100;
@@ -232,26 +226,6 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
   return { messages, totalMessages, truncated, olderOffset };
 }
 
-function publicWorkTitle(
-  title: string,
-  order: NonNullable<SessionPublicShareGrant["xRequest"]>,
-): string {
-  const prefix = `x-${order.postId}-`;
-  const slug = title.startsWith(prefix)
-    ? title.slice(prefix.length).replaceAll("-", " ").trim()
-    : "";
-  const name = slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : title;
-  if (
-    !name ||
-    name === `x-${order.postId}` ||
-    name === prefix ||
-    /^(?:(?:work|shared|new) session|untitled(?: session)?)$/i.test(name)
-  ) {
-    return order.requestTitle ?? `Request from @${order.authorHandle}`;
-  }
-  return name;
-}
-
 function readAuthorizedTarget(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -297,7 +271,7 @@ function readAuthorizedTarget(
     `file:${source.databaseIdentity}`,
     source.databaseBirthtime,
   );
-  return { target, source, xRequest: share.xRequest };
+  return { target, source };
 }
 
 export function isPublicSessionShareActive(
@@ -360,13 +334,9 @@ export async function readPublicSessionShare(
       current.target.entry.displayName ||
       "Shared session"
     ).trim();
-    const publicCard = resolveAgentEntry(cfg, locator.agentId)?.publicCard;
-    const xRequest = publicCard ? current.xRequest : undefined;
     const record = options.card ? read.describe(queries()[0]!) : undefined;
     return {
-      title: xRequest ? publicWorkTitle(title, xRequest) : title || "Shared session",
-      ...(options.card && publicCard ? { publicCard } : {}),
-      ...(options.card && xRequest ? { xRequest } : {}),
+      title: title || "Shared session",
       messages: history.messages,
       totalMessages: history.totalMessages,
       truncated: "truncated" in history ? history.truncated : history.omittedOversized === true,

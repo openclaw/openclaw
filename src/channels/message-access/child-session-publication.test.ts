@@ -74,34 +74,6 @@ async function fixture(kind = "public") {
   return { context, publication: readChildSessionPublication(run), close: host.retire };
 }
 
-it.each([
-  ["x", "501", "requester", true],
-  ["x", "502", "requester", false],
-  ["x", "501", "@private", false],
-  ["test", "501", "requester", false],
-] as const)(
-  "binds only the public X post to its public request: %s %s %s",
-  async (channel, postId, authorHandle, expected) => {
-    const host = createHostIngressFixture(channel);
-    const message = ingressMessage(channel, `agent:main:${channel}:direct:123`, "123", {
-      messageId: "501",
-    });
-    const xRequest = { postId, authorHandle, requestTitle: "Add Boat support" };
-    const channelIngress = await host.ingress.resolveStable(
-      ingressInput(message, {
-        childSessionPublication: { audience: "public", assertCurrent: () => {}, xRequest },
-      }),
-    );
-    const ctx = host.buildContext({ ...message, channelIngress });
-    const run = { runId: "public-request", instanceId: "post" };
-    admitChildSessionPublication(ctx, run, () => {});
-    const grant = readChildSessionPublication(run);
-    expect(grant).toBeDefined();
-    expect(grant?.xRequest).toEqual(expected ? xRequest : undefined);
-    host.retire();
-  },
-);
-
 it.each(["source revocation", "run closure"])("publication expires on %s", async (phase) => {
   let current = true;
   const context = {};

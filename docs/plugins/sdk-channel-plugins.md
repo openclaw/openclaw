@@ -101,13 +101,6 @@ publication. For public publication,
 owner; never derive this field from message text, stored permalinks, or model
 arguments. The ordinary decision-only resolver does not grant authority.
 
-The X plugin may supply `childSessionPublication.xRequest` for
-[public request attribution](/channels/x#public-request-attribution). The host
-accepts it only from X for the bound `postId`. `authorHandle` and the optional
-`requestTitle` (up to 100 characters) come from the verified public mention.
-Only a new public share for an agent with a custom public card retains this
-metadata. It grants no access. Other channels should omit `xRequest`.
-
 For mutable source policy, the intent may also supply
 `prepare: async () => assertCurrent`. The host invokes it once at run admission
 and retains the returned synchronous guard for child publication. The channel

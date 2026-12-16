@@ -8,7 +8,6 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
-import { resolveAgentEntry } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
@@ -934,13 +933,7 @@ async function createGatewaySessionInScope(
             isNew: createdNewEntry,
             fork: params.fork,
           });
-          const xRequest = resolveAgentEntry(params.cfg, target.agentId)?.publicCard
-            ? params.childSessionPublication.xRequest
-            : undefined;
-          entry.publicShare = {
-            ...prepareSessionPublicShareGrant(entry, target.canonicalKey),
-            ...(xRequest ? { xRequest } : {}),
-          };
+          entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
           const prepared = withInitialSessionTranscript(patched, entry, params, {

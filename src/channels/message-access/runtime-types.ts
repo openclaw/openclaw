@@ -1,4 +1,3 @@
-import type { PublicXRequest } from "../../config/sessions/types.js";
 import type { AccessGroupConfig } from "../../config/types.access-groups.js";
 import type { InboundEventKind } from "../inbound-event/kind.js";
 import type { IdentifierAuthentication } from "./identifier-authentication.js";
@@ -139,7 +138,6 @@ export type ResolveChannelMessageIngressParams = {
   contextBinding?: ChannelIngressContextBinding;
   childSessionPublication?: {
     audience?: "public";
-    xRequest?: PublicXRequest;
     assertCurrent: () => void;
     prepare?: () => Promise<(() => void) | null>;
   };

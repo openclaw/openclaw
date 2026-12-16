@@ -1,30 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { InternalSessionEntry, PublicXRequest } from "./types.js";
+import type { InternalSessionEntry } from "./types.js";
 
 export type SessionPublicShareGrant = NonNullable<InternalSessionEntry["publicShare"]>;
-
-export function resolvePublicXRequest(value: unknown): PublicXRequest | undefined {
-  if (
-    !isRecord(value) ||
-    typeof value.postId !== "string" ||
-    !/^[1-9][0-9]{0,19}$/.test(value.postId) ||
-    typeof value.authorHandle !== "string" ||
-    !/^[A-Za-z0-9_]{1,15}$/.test(value.authorHandle)
-  ) {
-    return undefined;
-  }
-  const requestTitle =
-    typeof value.requestTitle === "string" &&
-    value.requestTitle.length <= 200 &&
-    Array.from(value.requestTitle).length <= 100
-      ? value.requestTitle.trim()
-      : undefined;
-  return {
-    postId: value.postId,
-    authorHandle: value.authorHandle,
-    ...(requestTitle ? { requestTitle } : {}),
-  };
-}
 
 export function clearSessionPublicShare(entry: InternalSessionEntry): InternalSessionEntry {
   return { ...entry, publicShare: undefined };
@@ -46,11 +23,5 @@ export function resolveSessionPublicShare(
   ) {
     return undefined;
   }
-  const xRequest = resolvePublicXRequest(share.xRequest);
-  return {
-    id: share.id,
-    sessionId: share.sessionId,
-    createdAt: share.createdAt,
-    ...(xRequest ? { xRequest } : {}),
-  };
+  return { id: share.id, sessionId: share.sessionId, createdAt: share.createdAt };
 }

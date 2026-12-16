@@ -77,23 +77,6 @@ describe("X work-session publication admission", () => {
     },
   );
 
-  it("uses only the verified public author and a bounded excerpt of the triggering post", async () => {
-    const cfg = structuredClone(config);
-    cfg.channels!.x!.autoPublishWorkSessions = true;
-    const test = completedMonitor({
-      cfg,
-      posts: [post("501", "10", `@another @helper Add Boat support\n${"🦞".repeat(105)}`)],
-    });
-    await test.run(async () => {
-      const admission = test.resolveStable.mock.calls.find(([input]) => input.contextBinding)?.[0];
-      expect(admission?.childSessionPublication?.xRequest).toEqual({
-        postId: "501",
-        authorHandle: "author",
-        requestTitle: `Add Boat support ${"🦞".repeat(82)}…`,
-      });
-    });
-  });
-
   it.each(["allowlist", "configuration"])(
     "retires the captured publication intent after %s changes, not unrelated account writes",
     async (change) => {

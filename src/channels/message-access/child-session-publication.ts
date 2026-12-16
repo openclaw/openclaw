@@ -1,5 +1,5 @@
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import type { PublicXRequest, SessionEntry } from "../../config/sessions/types.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { ChannelRunAuthorizationError } from "./run-authorization-error.js";
 
@@ -15,7 +15,6 @@ export class ChildSessionPublication {
     private assertSourceCurrent: () => void,
     private readonly prepareSource?: () => Promise<(() => void) | null>,
     private readonly publicAudience = true,
-    readonly xRequest?: PublicXRequest,
   ) {}
 
   prepare(): Promise<void> {
@@ -102,7 +101,6 @@ export function bindChildSessionPublication(
   assertCurrent: () => void,
   prepare?: () => Promise<(() => void) | null>,
   publicAudience = true,
-  xRequest?: PublicXRequest,
 ): void {
   Object.assign(context, {
     [PUBLICATION]: new ChildSessionPublication(
@@ -110,7 +108,6 @@ export function bindChildSessionPublication(
       assertCurrent,
       prepare,
       publicAudience,
-      xRequest,
     ),
   });
 }

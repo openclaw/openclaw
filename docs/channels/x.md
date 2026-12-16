@@ -129,20 +129,6 @@ it does not downgrade to a transport that loses the invocation's authority.
 Manual publication remains governed by the existing creator/administrator
 sharing controls. No X identity is promoted to a Team profile or administrator.
 
-### Public request attribution
-
-If the agent that owns a new automatically published work session has a
-[custom public card](/web/urls#custom-public-session-cards), the share also saves
-the verified public author handle, post ID and up to 100 characters of the
-triggering mention. Leading mentions are removed from the excerpt. The public
-page uses it when the session has a generic or missing title. A matching
-`x-<postId>-` label prefix is hidden on the public page, not renamed internally.
-
-The card shows the requester and the last six digits of the post ID as a short
-reference, not a unique ticket number. Removing the card setting hides this
-attribution. Revoking the share removes it from that share. Existing shares
-are not backfilled. A card setting does not enable automatic publication.
-
 ## Work sessions and replies
 
 Visible work sessions started by verified X mentions retain the triggering post's

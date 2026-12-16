@@ -465,19 +465,23 @@ const AgentToolsSchema = z
   )
   .optional();
 
+const PUBLIC_CARD_IMAGE_PREFIX = "data:image/png;base64,";
+const PUBLIC_CARD_IMAGE_BYTES = 256 * 1024;
+const PUBLIC_CARD_IMAGE_CHARS =
+  PUBLIC_CARD_IMAGE_PREFIX.length + Math.ceil(PUBLIC_CARD_IMAGE_BYTES / 3) * 4;
 const PublicCardArtworkSchema = z
   .string()
-  .max(349550)
+  .max(PUBLIC_CARD_IMAGE_CHARS)
   .refine((value) => {
-    const prefix = "data:image/png;base64,";
-    if (!value.startsWith(prefix) || value.length > 349550) {
+    if (!value.startsWith(PUBLIC_CARD_IMAGE_PREFIX) || value.length > PUBLIC_CARD_IMAGE_CHARS) {
       return false;
     }
-    const encoded = value.slice(prefix.length);
+    const encoded = value.slice(PUBLIC_CARD_IMAGE_PREFIX.length);
     const image = Buffer.from(encoded, "base64");
     if (
       image.length < 45 ||
-      image.length > 256 * 1024 ||
+      image.length > PUBLIC_CARD_IMAGE_BYTES ||
+      image.toString("hex", image.length - 12) !== "0000000049454e44ae426082" ||
       image.toString("base64") !== encoded ||
       image.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452"
     ) {

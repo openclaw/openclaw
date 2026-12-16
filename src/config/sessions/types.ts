@@ -483,12 +483,6 @@ export type SessionScheduledMemoryParent = {
   senderIsOwner: boolean;
 };
 
-export type PublicXRequest = Readonly<{
-  postId: string;
-  authorHandle: string;
-  requestTitle?: string;
-}>;
-
 export type InternalSessionEntryCore = SessionEntryCore & {
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;
@@ -514,7 +508,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   };
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
-  publicShare?: { id: string; sessionId: string; createdAt: number; xRequest?: PublicXRequest };
+  publicShare?: { id: string; sessionId: string; createdAt: number };
   lifecycleRunId?: string;
   lifecycleRestartScope?: string;
   lastRunId?: string;

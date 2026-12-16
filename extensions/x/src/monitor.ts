@@ -25,7 +25,7 @@ import { openXGuestUsage, XGuestUsageUnavailableError } from "./guest-usage.js";
 import { getXGuestStatus, resolveXGuestContainmentError } from "./guests.js";
 import { createXPublicationPreparation, resolveXIngress, xMentionFacts } from "./ingress.js";
 import { readXReplyOutcome, type XReplyOutcome } from "./outcome.js";
-import { publicXRequestTitle, verifyPublicXThread } from "./public-thread.js";
+import { verifyPublicXThread } from "./public-thread.js";
 import { resolveXRecipient } from "./recipient.js";
 import { getXRuntime } from "./runtime.js";
 import type { XVisibleWorkSession } from "./send.js";
@@ -277,40 +277,21 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         initialAuthorization.tier,
         post.id,
       );
-      const publicationConfig = resolveXAccount(cfg, account.accountId).config;
       const publicationSnapshot =
         initialAuthorization.tier === "maintainer" &&
-        publicationConfig.autoPublishWorkSessions === true
+        resolveXAccount(cfg, account.accountId).config.autoPublishWorkSessions === true
           ? await openXAllowlist(core).readSnapshot(
               account.accountId,
-              publicationConfig.verifiedFromGitHub,
+              resolveXAccount(cfg, account.accountId).config.verifiedFromGitHub,
             )
           : undefined;
-      let publicHandle: string | undefined;
       const publicThread =
         publicationSnapshot &&
-        (await verifyPublicXThread(
-          api,
-          thread.posts,
-          lifecycle.abortSignal,
-          post.conversation_id,
-          (authors) => {
-            publicHandle = authors.get(post.author_id)?.username;
-          },
-        ));
+        (await verifyPublicXThread(api, thread.posts, lifecycle.abortSignal, post.conversation_id));
       const publication =
         publicationSnapshot && publicThread
           ? {
               audience: "public" as const,
-              ...(publicHandle
-                ? {
-                    xRequest: {
-                      postId: post.id,
-                      authorHandle: publicHandle,
-                      requestTitle: publicXRequestTitle(post.text),
-                    },
-                  }
-                : {}),
               prepare: createXPublicationPreparation({
                 accountId: account.accountId,
                 post,

@@ -46,6 +46,7 @@ it("accepts an explicit public PNG and rejects paths, remote URLs and invalid co
     "https://example.test/art.png",
     "data:image/svg+xml;base64,AAAA",
     "data:image/png;base64,AAAA",
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8",
   ]) {
     expect(validate("#234567", artwork)).toBe(false);
   }
