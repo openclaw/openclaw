@@ -9,7 +9,6 @@ import { getPluginContractRegistryShardRefs } from "./registry-plugin.js";
 import {
   getDirectoryContractRegistryShardRefs,
   getSurfaceContractRegistryShardIds,
-  getThreadingContractRegistryShardRefs,
 } from "./surface-contract-registry.js";
 import {
   expectChannelDirectoryBaseContract,
@@ -68,7 +67,7 @@ export const installDirectoryContractRegistryShard = (params: ContractShardParam
 
 export const installThreadingContractRegistryShard = (params: ContractShardParams) =>
   installRegistryShard(
-    getThreadingContractRegistryShardRefs(params),
+    getSurfaceContractRegistryShardIds(params).map((id) => ({ id })),
     "threading contract",
     getBundledChannelPluginAsync,
     expectChannelThreadingReturnValuesNormalized,
