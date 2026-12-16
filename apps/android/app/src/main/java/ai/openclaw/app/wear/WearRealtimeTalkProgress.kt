@@ -62,12 +62,9 @@ internal data class WearRealtimeTalkProgress(
 
   fun responseStarted(turnId: String): WearRealtimeTalkProgress = copy(pendingReply = WearRealtimeReply.Admitted(turnId))
 
-  fun replyEnded(
-    turnId: String? = null,
-    cancelled: Boolean = false,
-  ): WearRealtimeTalkProgress =
+  fun replyEnded(turnId: String? = null): WearRealtimeTalkProgress =
     when {
-      cancelled && pendingReply == WearRealtimeReply.Transcript -> this
+      pendingReply == WearRealtimeReply.Transcript -> this
       pendingReply is WearRealtimeReply.Admitted && turnId != null && pendingReply.turnId != null && pendingReply.turnId != turnId -> this
       else -> copy(pendingReply = null)
     }
@@ -77,7 +74,10 @@ internal data class WearRealtimeTalkProgress(
     turnId: String? = null,
   ): WearRealtimeTalkProgress =
     (if (turnCancelled) withoutConsults(openConsults) else this)
-      .copy(outputState = if (outputState == WearRealtimeOutputState.Playing) WearRealtimeOutputState.Clearing else outputState)
+      .copy(
+        outputState = if (outputState == WearRealtimeOutputState.Playing) WearRealtimeOutputState.Clearing else outputState,
+        pendingReply = if (pendingReply == WearRealtimeReply.Transcript) null else pendingReply,
+      )
       .replyEnded(turnId)
 
   fun providerReady(): WearRealtimeTalkProgress = copy(openConsults = emptySet(), answeringConsults = emptySet(), pendingReply = null)

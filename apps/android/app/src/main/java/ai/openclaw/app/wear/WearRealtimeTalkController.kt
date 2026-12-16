@@ -386,8 +386,7 @@ internal class WearRealtimeTalkController(
       }
 
       "audioDone" -> {
-        val cancelled = talkEvent?.get("type").asStringOrNull() == "turn.cancelled"
-        updateProgressIfCurrent(owner, currentSessionId) { it.replyEnded(turnId, cancelled) }
+        updateProgressIfCurrent(owner, currentSessionId) { it.replyEnded(turnId) }
       }
 
       "clear" -> {

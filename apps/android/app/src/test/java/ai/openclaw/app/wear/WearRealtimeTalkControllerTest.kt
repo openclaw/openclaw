@@ -1488,7 +1488,7 @@ class WearRealtimeTalkControllerTest {
         relay(consultToolCall("call-1"), thinking)
         relay("""{"relaySessionId":"relay-1","type":"ready"}""", listening)
       }
-      row("successive direct replies and silent endings") {
+      row("successive direct replies keep feedback until output or clear") {
         relay(USER_TURN, thinking)
         advanceTimeBy(2_000L)
         runCurrent()
@@ -1496,7 +1496,9 @@ class WearRealtimeTalkControllerTest {
         relay(relayAudio(), speaking)
         playbackEnds(listening)
         relay(USER_TURN, thinking)
-        relay(turnEnded, listening)
+        relay(turnEnded, thinking)
+        relay(relayAudio(), speaking)
+        playbackEnds(listening)
         relay(USER_TURN, thinking)
         relay(bargeIn, listening)
         relay(USER_TURN, thinking)
