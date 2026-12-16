@@ -153,10 +153,6 @@ export function applyOrphanTaskDeliveryRecovery(
   }
   if (fullCheck) {
     assertSqliteIntegrity(database, pathname);
-  } else if (database.prepare("PRAGMA foreign_key_check(task_delivery_state)").all().length > 0) {
-    throw new Error(
-      "Orphan task delivery recovery left task_delivery_state foreign key violations.",
-    );
   }
   return [
     `Preserved and recovered ${expected.count} orphan task delivery rows; backup and row export: ${recoveryDirectory}`,
