@@ -28,6 +28,7 @@ import { loadAuthProfileStoreForRuntimeAsync } from "../../../agents/auth-profil
 import { resolveLegacyInheritedAuthAgentId } from "../../../agents/legacy-inherited-auth-dir.js";
 import { resolveProviderIdForAuth } from "../../../agents/provider-auth-aliases.js";
 import { signInNeedsApiKeyForVoice } from "../../../agents/voice-sign-in-policy.js";
+import { collectConfigRuntimeEnvVars } from "../../../config/config-env-values.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapshot.js";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
 import type { OpenClawConfig } from "../../../config/types.js";
@@ -289,13 +290,35 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
     pluginIds.add(active);
   }
   const relevantPlugin = (id: string) => pluginIds.has(id);
+  const envNames = new Set<string>();
+  for (const prepared of [entry.snapshotMetadata, metadata]) {
+    if (!prepared) {
+      continue;
+    }
+    const relevant = dictationProviders(snapshot, config, prepared);
+    for (const id of pluginIds) {
+      for (const provider of prepared.byPluginId.get(id)?.setup?.providers ?? []) {
+        if (relevant(provider.id)) {
+          for (const name of provider.envVars ?? []) {
+            envNames.add(name);
+          }
+        }
+      }
+    }
+  }
   const settings = (cfg: OpenClawConfig) => {
     const prepared = cfg === previous ? entry.snapshotMetadata : metadata;
     const relevant = dictationProviders(snapshot, cfg, prepared);
     const media = dictationProviders(snapshot, cfg, prepared, "media");
     const allow = cfg.plugins?.allow;
     return [
-      cfg.env,
+      Object.entries(collectConfigRuntimeEnvVars(cfg)).filter(([key]) => {
+        if (envNames.has(key)) {
+          return true;
+        }
+        const provider = /^(.+?)(?:_REALTIME_BASE_URL|_BASE_URL|_API_KEY)$/.exec(key)?.[1];
+        return provider && relevant(provider.toLowerCase().replaceAll("_", "-"));
+      }),
       cfg.plugins?.enabled,
       allow?.length ? allow.filter(relevantPlugin).toSorted() : undefined,
       (cfg.plugins?.deny ?? []).filter(relevantPlugin).toSorted(),
