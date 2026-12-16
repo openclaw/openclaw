@@ -5,8 +5,10 @@ import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  appendAssistantMirrorMessageByIdentity,
   createBot,
   createContext,
+  deliverReplies,
   describeTelegramDispatch,
   dispatchWithContext,
   dispatchReplyWithBufferedBlockDispatcher,
@@ -255,6 +257,35 @@ describeTelegramDispatch("DM topic label recovery", () => {
       }
     },
   );
+
+  it("preserves a local label set during automatic naming after a mirrored reply", async () => {
+    mockDefaultSessionEntry();
+    replyWith("Done");
+    deliverReplies.mockImplementationOnce(async ({ transcriptMirror }) => {
+      await transcriptMirror({ text: "Done" });
+      return { delivered: true };
+    });
+    generateTopicLabel.mockImplementationOnce(async () => {
+      mockDefaultSessionEntry({ sessionId: "s1", label: "My invoices" });
+      return "Invoice review";
+    });
+    const logged = vi.spyOn(runtimeEnv, "logVerbose");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    await dispatchWithContext({
+      context: topicContext("Review an invoice", "New Thread"),
+      bot,
+      streamMode: "off",
+    });
+    expect(appendAssistantMirrorMessageByIdentity).toHaveBeenCalledOnce();
+    expect(generateTopicLabel).toHaveBeenCalledOnce();
+    await vi.waitFor(() =>
+      expect(edit.mock.calls.length > 0 || logged.mock.calls.some(([message]) =>
+        message === "auto-topic-label: topic name changed, skipping rename",
+      )).toBe(true),
+    );
+    expect(edit).not.toHaveBeenCalled();
+  });
 
   it("ignores a delayed automatic creation after a manual edit survives eviction", async () => {
     replyWith("Done");

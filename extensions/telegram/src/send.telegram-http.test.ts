@@ -1,6 +1,11 @@
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
+import {
+  registerSessionBindingAdapter,
+  unregisterSessionBindingAdapter,
+  type SessionBindingAdapter,
+} from "openclaw/plugin-sdk/conversation-runtime";
 import * as cronStore from "openclaw/plugin-sdk/cron-store-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -17,7 +22,7 @@ import {
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { apiThrottler } from "./bot.runtime.js";
 import { telegramPlugin } from "./channel.js";
@@ -755,9 +760,9 @@ describe("Telegram physical send acceptance over HTTP", () => {
     });
   });
 
-  it.each([false, true])(
-    "persists a manual rename after a failed automatic title (already applied %s)",
-    async (alreadyApplied) => {
+  it.each(["accepted", "already applied", "plugin binding", "session binding"])(
+    "records a private rename only in a dedicated topic session (%s)",
+    async (mode) => {
       await withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async () => {
         const storePath = resolveStorePath(undefined, { agentId: "main" });
         const scope = (accountId: string, id: number) => ({
@@ -783,11 +788,39 @@ describe("Telegram physical send acceptance over HTTP", () => {
           },
         });
         expect(before?.topicNameSource).toBe("automatic");
-        if (alreadyApplied) {
+        if (mode === "already applied") {
           rejections.push("Bad Request: TOPIC_NOT_MODIFIED");
+        }
+        if (mode === "plugin binding" || mode === "session binding") {
+          const adapter: SessionBindingAdapter = {
+            channel: "telegram",
+            accountId: "alerts",
+            listBySession: () => [],
+            resolveByConversation: (conversation) => conversation.conversationId === "123:topic:77" ? {
+              bindingId: "invoices",
+              targetKind: "session",
+              targetSessionKey: scope("alerts", 77).sessionKey,
+              conversation,
+              status: "active",
+              boundAt: 1,
+              metadata: mode === "plugin binding" ? {
+                pluginBindingOwner: "plugin",
+                pluginId: "billing",
+                pluginRoot: "/synthetic/billing",
+              } : undefined,
+            } : null,
+          };
+          registerSessionBindingAdapter(adapter);
+          onTestFinished(() => {
+            unregisterSessionBindingAdapter({ channel: "telegram", accountId: "alerts", adapter });
+          });
         }
         await editForumTopicTelegram("123", 77, { ...opts, name: "Invoices" });
         const saved = await getSessionEntryAsync(scope("alerts", 77));
+        if (mode === "session binding") {
+          expect(saved).toEqual(before);
+          return;
+        }
         expect(saved).toMatchObject({
           topicName: "Invoices",
           topicNameSource: "explicit",
