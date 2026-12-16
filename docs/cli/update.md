@@ -334,6 +334,15 @@ Control UI, open **Settings → Updates**; unverified identity shows
 | `host-owned-plugin-link`                                                                                                      | See [Runtime retention failures](#runtime-retention-failures).                                                                                               |
 | `package-publication-recovery`, `interrupted-update-recovery`, `interrupted-update-finalization`, `package-backup-retention`  | Warnings for work settled after a killed update. See [Replacing the package directory](/cli/update/how-updates-run#replacing-the-package-directory).         |
 | `managed-service`                                                                                                             | Warning: service inspection unavailable. Restart the Gateway manually.                                                                                       |
+| `service-definition-changed`                                                                                                  | Managed-service refusal: the service definition changed. Shared reports keep the code and recovery guidance without private paths or process IDs.            |
+| `package-recovery-permissions-unsafe`, `managed-handoff-lease-identity-changed`                                               | Package swap: recovery artifact permissions or link count are unsafe, or a recorded lease database path, file, or parent directory changed.                  |
+| `state-schema-verification`                                                                                                   | Warning: a store was unreadable before any new-version process opened state. Not data at risk.                                                               |
+
+Every attempt also records a closed-set `cause`, printed as `Cause:` in reports
+and shown as `lastRun.origin.cause` in `openclaw update status --json`: `none`,
+`node-unsupported`, `git-unsupported`, `disk-full`, `permission-denied`,
+`network`, `config-invalid`, `install-failed`, `state-migration-failed`,
+`plugin-failed`, `service-failed`, `interrupted`, `refused`, or `unknown`.
 
 npm install failures record a code. For `EACCES` or `EPERM`, check `npm prefix -g`
 and run as the installing account. For `ENOSPC`, free space on the prefix and
@@ -548,7 +557,9 @@ Check that `openclaw` resolves to the intended installation in that SSH
 environment. Add `--profile <name>` before `update` for a named profile. Without
 `--yes`, piped updates still run, but a confirmation such as a downgrade fails
 promptly. An agent updating its own Gateway should use the `gateway` tool's
-`update.run` action. Interactive updates show phases and elapsed time; piped
+`update.run` action, `/update`, or
+`openclaw gateway call update.run --params '{}'` for a managed handoff. Linux
+transient user handoffs require `systemd-run`. Interactive updates show phases and elapsed time; piped
 output reports elapsed time every 30 seconds.
 
 ## Older installed updaters

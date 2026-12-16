@@ -128,7 +128,21 @@ names the failed step and its recovery command, for example
 `openclaw plugins update <id>` or `openclaw doctor --fix`. A plugin that cannot
 load stays off for that boot; `openclaw status` shows it under
 **Plugins not loaded**. Local copies selected through `plugins.load.paths` stay
-operator-managed and record a `plugin-operator-managed` warning.
+operator-managed and record a `plugin-operator-managed` warning. Explicit
+`config unset plugins.entries.<id>` removes a plugin entry with the normal
+config backup, but does not settle its pending data migration. Official runtime
+versions known to be incompatible, such as Codex before 2026.9.7, are reported
+as unavailable; run `openclaw update repair` or `openclaw plugins update codex`,
+then restart the Gateway.
+
+Before its checks, the new release compares its bundled dependencies with
+`dist/bundled-content-inventory.json` and restores changed files from
+`dist/bundled-content-repair.json.gz` in the staged package. If restoration
+fails, the update is refused and the current version keeps running. When the
+target Doctor has the node-launcher repair, it replaces a legacy
+`dist/index.js node run` service command for a stopped node of the same
+installation; running nodes, external supervisors, and wrappers such as
+`/usr/bin/env` keep their definition with repair guidance.
 
 ### Installs that update elsewhere
 
