@@ -14,7 +14,7 @@ const item = (menu: Element, action: string) =>
 const expectOpen = (view: ReturnType<typeof mountSolid>) =>
   waitForSolid(() => expect(view.container.querySelector('[data-value="viewer"]')).not.toBeNull());
 
-async function mountMenu(props: Partial<HTMLElementTagNameMap[typeof popupSelector]> = {}) {
+async function mountMenu(props: Partial<HTMLElementTagNameMap[typeof popupSelector]>) {
   const menu = document.createElement(popupSelector);
   Object.assign(menu, props);
   document.body.append(menu);

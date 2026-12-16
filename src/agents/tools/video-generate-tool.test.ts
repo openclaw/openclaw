@@ -44,6 +44,7 @@ import * as videoGenerateBackground from "./media-generate-background.js";
 import {
   defineMediaGenerationCancellationTests,
   defineMediaGenerationDuplicateTests,
+  defineMediaGenerationReferenceIdentityTests,
   withHeldMediaGenerationResult,
 } from "./media-generation-lifecycle.test-support.js";
 import { createVideoGenerateStatusActionResult } from "./video-generate-tool.actions.js";
@@ -730,6 +731,28 @@ describe("createVideoGenerateTool", () => {
     ],
   });
 
+  defineMediaGenerationReferenceIdentityTests({
+    kind: "video",
+    primary: "video-plugin/vid-v1",
+    references: ["image", "video", "audio"],
+    tasks: taskExecutorMocks,
+    createTool: createTaskTool,
+    requesterOrigin: { channel: "discord", to: "channel:1" },
+    setupProviders: () => {
+      mockVideoPluginProvider({
+        imageToVideo: { enabled: true, maxInputImages: 1 },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+        maxInputAudios: 1,
+      });
+      wakeCompletion();
+      return mockGeneratedVideo({
+        provider: "video-plugin",
+        model: "vid-v1",
+        videos: [{ url: "https://example.test/proof.mp4", mimeType: "video/mp4" }],
+      });
+    },
+  });
+
   const duration = { requested: 5, applied: 6, supportedValues: [4, 6, 8] };
   const aspectRatio = { applied: "16:9", derivedFrom: "size" };
   const geometryMetadata = { requestedSize: "1280x720", normalizedAspectRatio: "16:9" };
@@ -760,6 +783,18 @@ describe("createVideoGenerateTool", () => {
       },
       absent: [],
       message: "Duration normalized: requested 5s; used 6s.",
+    },
+    {
+      name: "provider duration adjustment",
+      output: { metadata: { requestedDurationSeconds: 12, normalizedDurationSeconds: 10 } },
+      args: { durationSeconds: 12 },
+      details: {
+        durationSeconds: 10,
+        requestedDurationSeconds: 12,
+        attachments: [expect.objectContaining({ durationMs: 10000 })],
+      },
+      absent: ["supportedDurationSeconds"],
+      message: "Duration normalized: requested 12s; used 10s.",
     },
     {
       name: "changed aspect ratio",

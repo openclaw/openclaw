@@ -561,6 +561,8 @@ export async function applyPluginNodeInvokePolicy(params: {
     }
     throw error;
   }
+  const policyDenied =
+    !result.ok && !result.unavailable && !nodeCommandDispatched && !nodeGateDecisionRecorded;
   if (!nodeCommandDispatched && !nodeGateDecisionRecorded) {
     recordNodeDecision({
       pluginId: entry.pluginId,
@@ -585,6 +587,6 @@ export async function applyPluginNodeInvokePolicy(params: {
     ? result
     : {
         ...result,
-        details: { ...result.details, nodeCommandDispatched },
+        details: { ...result.details, nodeCommandDispatched, policyDenied },
       };
 }

@@ -75,6 +75,12 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional agent purpose shown on the Control UI chat welcome screen.",
   "agents.entries.*.recommendedPrompts":
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
+  "agents.entries.*.publicCard":
+    "Set an optional background color or public illustration for this agent’s session previews. This does not publish a session.",
+  "agents.entries.*.publicCard.backgroundColor":
+    "Optional solid background in #RRGGBB format instead of the default dark gradient. Text switches between light and dark for contrast.",
+  "agents.entries.*.publicCard.artwork":
+    "Public artwork for the right side of the card. Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side, not a path or URL.",
   "agents.entries.*.identity.avatar":
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
   "agents.entries.*.nativeRuntimeConsent":
@@ -85,9 +91,9 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",
   "agents.defaults.embeddedAgent.cyberFailover":
-    "Automatic same-model Daybreak escalation for replay-safe OpenAI cyber-policy refusals in the embedded runtime, subject to existing access and policy checks.",
+    "Automatic recovery from replay-safe provider safety refusals in the embedded runtime: the next configured fallback model for safety-classifier refusals (bio and cyber included), then same-model Daybreak escalation for an OpenAI cyber-policy refusal no fallback answered.",
   "agents.defaults.embeddedAgent.cyberFailover.mode":
-    'Enable automatic escalation ("auto", default) or keep provider refusals terminal ("off").',
+    'Enable automatic refusal recovery ("auto", default) or keep provider refusals terminal ("off").',
   "agents.defaults.embeddedAgent.cyberFailover.cooloffMs":
     "How long unavailable Daybreak access for the active model is skipped for the current session.",
   "agents.defaults.utilityModel":

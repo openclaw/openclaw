@@ -1,8 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { pluginFixtureConfig } from "../plugins/loader-fixture-builders.test-support.js";
+import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
+import { writePlugin } from "../plugins/loader.test-fixtures.js";
 import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import { fakeSessionOwner } from "../plugins/memory-audience.test-support.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
+import { readLanceDbImportPage } from "./knowledge-memory-import.js";
 import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
@@ -44,6 +54,24 @@ it("forwards one host-minted memory audience and its currency assertion", async 
     onTestFinished(resolution.release);
   }
   expect(memoryAudience).toBeDefined();
+  const bindings = (sources: string[], sandboxed = false) =>
+    resolve({
+      sandboxed,
+      agentSessionKey: sessionKey,
+      memoryAudience,
+      config: {
+        plugins: { entries: { "memory-lancedb": { config: { dbPath: "/private/fixture" } } } },
+      },
+      toolBindings: { knowledge_scribe: { kind: "memory", sources } },
+    }).toolBindings;
+  expect(bindings(["memory-md"])?.knowledge_memory_import_lancedb).toBeUndefined();
+  expect(bindings(["memory-md", "lancedb"])).toMatchObject({
+    knowledge_memory_import_expects_lancedb: true,
+    knowledge_memory_import_lancedb: { read: expect.any(Function) },
+  });
+  expect(bindings(["daily-notes"])?.knowledge_memory_import_lancedb).toBeUndefined();
+  expect(bindings(["memory-md", "lancedb"], true)?.knowledge_memory_import_lancedb).toBeUndefined();
+
   const result = resolve({ memoryAudience, agentSessionKey: sessionKey });
 
   expect(result.memoryAudience).toBe(memoryAudience);
@@ -57,6 +85,61 @@ it("forwards one host-minted memory audience and its currency assertion", async 
     "memory audience is no longer current",
   );
 });
+
+it.each(["active", "slot-disabled"] as const)(
+  "reads the installed LanceDB API from its %s plugin instance",
+  async (mode) => {
+    await withTempDir("scribe-inactive-lancedb-", async (root) => {
+      const id = "memory-lancedb";
+      const registered = path.join(root, "registered");
+      const plugin = writePlugin({
+        dir: path.join(root, "plugin"),
+        id,
+        filename: "index.cjs",
+        configSchema: { type: "object", additionalProperties: true },
+        body: `module.exports = { id:"memory-lancedb", kind:"memory", register() {
+          require("node:fs").writeFileSync(${JSON.stringify(registered)}, "");
+        } };`,
+      });
+      await writeFile(
+        path.join(plugin.dir, "api.cjs"),
+        'exports.readMemoryImportPage = ({resolvePath}) => resolvePath("data/lancedb");',
+      );
+      const config = pluginFixtureConfig(plugin, {
+        enabled: true,
+        config: { dbPath: path.join(root, "db") },
+      });
+      config.plugins.slots.memory = mode === "active" ? id : "knowledge";
+      await withEnvAsync(
+        { OPENCLAW_STATE_DIR: path.join(root, "state"), OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+        async () => {
+          const registry = await loadOpenClawPluginsAsync({
+            config,
+            onlyPluginIds: [id],
+            cache: false,
+            activate: false,
+          });
+          try {
+            const record = registry.plugins.find((candidate) => candidate.id === id);
+            expect(record?.status).toBe(mode === "active" ? "loaded" : "disabled");
+            if (mode === "active") {
+              await rm(path.join(plugin.dir, "api.cjs"));
+            }
+            await expect(
+              withPluginRuntimeGatewayRequestScope(
+                { pluginRegistry: registry, isWebchatConnect: () => false },
+                () => readLanceDbImportPage(config, "main"),
+              ),
+            ).resolves.toBe(path.join(plugin.dir, "data", "lancedb"));
+            expect(existsSync(registered)).toBe(mode === "active");
+          } finally {
+            await disposePluginRegistryInstances(registry);
+          }
+        },
+      );
+    });
+  },
+);
 
 it.each([
   [" local ", " model ", "local", "model", "local/model"],

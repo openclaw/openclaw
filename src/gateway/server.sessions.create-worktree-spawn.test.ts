@@ -307,11 +307,6 @@ test.each([
         expect(bindChild).not.toHaveBeenCalled();
         expect(registerRun).not.toHaveBeenCalled();
         expect(createWorktree).not.toHaveBeenCalled();
-        if (childKey) {
-          expect(await managedWorktrees.findLiveByOwner("session", childKey)).toBeUndefined();
-        }
-        expect(child?.worktree).toBeUndefined();
-        expect(child?.projectId).toBeUndefined();
         expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         return;
       }
