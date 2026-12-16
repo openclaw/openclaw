@@ -66,7 +66,7 @@ export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
 }
 
 export function agentActivityKeys(item: SessionAgentActivity) {
-  return [item.recent.key, item.main?.key, item.reply?.key, ...(item.activeKeys ?? [])];
+  return [item.reply?.key, ...(item.activeKeys ?? [])];
 }
 
 export function canApplySessionListSnapshot(
@@ -301,9 +301,10 @@ export function canApplySessionListSnapshot(
     if (
       !existing ||
       !next ||
-      (activity &&
-        (rosterReply(next)?.timestamp ?? -Infinity) <
-          (rosterReply(existing)?.timestamp ?? -Infinity)) ||
+      activity?.some(
+        ({ reply }) =>
+          reply?.key === info.key && (rosterReply(next)?.timestamp ?? -Infinity) < reply.timestamp,
+      ) ||
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
       hasUnconfirmedChildLinks(existing, next.childSessions, options.archivedFilter, change) ||
       existing.sessionId !== next.sessionId ||

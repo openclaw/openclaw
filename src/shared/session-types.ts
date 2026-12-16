@@ -54,8 +54,6 @@ export type SessionActivityPulse = {
 
 export type SessionAgentActivity = {
   agentId: string;
-  recent: { key: string; updatedAt: number; lastMessagePreview?: string };
-  main?: { key: string; lastMessagePreview?: string };
   reply?: { key: string; text: string; timestamp: number };
   activeKeys?: string[];
 };

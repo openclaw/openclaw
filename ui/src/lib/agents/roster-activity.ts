@@ -68,18 +68,12 @@ export function agentRosterCards(
       item.reply = message;
     }
   }
-  const offPage = <T extends { key: string }>(item?: T) =>
-    item && !loaded.has(item.key) ? item : undefined;
   return agents.map((agent) => {
     const summary = summaries.get(agent.id);
-    const offPageRecent = offPage(summary?.recent);
-    const reply = offPage(summary?.reply);
-    const home = offPage(summary?.main);
+    const reply = summary?.reply;
     const identity = identityFor(agent.id);
     const name = normalizeAgentLabel(agent, identity);
     const { mainKey, main, recent, reply: lastAssistantMessage, working } = facts.get(agent.id)!;
-    const newest =
-      offPageRecent && offPageRecent.updatedAt > (recent?.updatedAt ?? -1) ? offPageRecent : recent;
     return {
       id: agent.id,
       name,
@@ -89,10 +83,12 @@ export function agentRosterCards(
       textAvatar: resolveAgentTextAvatar(agent, identity),
       mainKey,
       activeNow: working || Boolean(summary?.activeKeys?.some((key) => !loaded.has(key))),
-      lastActiveAt: newest?.updatedAt ?? 0,
-      preview: (main ?? home ?? newest)?.lastMessagePreview,
+      lastActiveAt: recent?.updatedAt ?? 0,
+      preview: (main ?? recent)?.lastMessagePreview,
       assistantPreview:
-        reply && (!lastAssistantMessage || reply.timestamp > lastAssistantMessage.timestamp)
+        reply &&
+        !loaded.has(reply.key) &&
+        (!lastAssistantMessage || reply.timestamp > lastAssistantMessage.timestamp)
           ? reply.text
           : lastAssistantMessage?.text,
     };

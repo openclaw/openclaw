@@ -42,7 +42,7 @@ function selectionRefs(value: SessionEntrySelection | SessionListFilteredEntries
     selectionEntryRefs(value) +
     value.ownerFacet.length +
     (value.unreadAgentIds?.length ?? 0) +
-    (value.agentActivity?.length ?? 0) * 3 +
+    (value.agentActivity?.length ?? 0) +
     (value.ownerSessionCounts?.length ?? 0) +
     (value.ownerSessionProfiles?.size ?? 0) +
     (value.people?.length ?? 0) +

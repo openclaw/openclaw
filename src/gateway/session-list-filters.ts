@@ -104,7 +104,7 @@ export type SessionListFilterParams = {
   personalPinRank?: SessionPinRank;
   personalPins?: ReadonlyMap<string, number>;
   getTarget: SessionListTargetLookup;
-  agentActivityFor?: (key: string) => SessionAgentActivity;
+  agentReplyFor?: (key: string) => SessionAgentActivity["reply"];
   getModelFacts?: SessionListModelFactsLookup;
   modelSearchMayMatch?: (search: string) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
@@ -229,22 +229,23 @@ function createActivityPulse(opts: SessionsListParams): SessionActivityPulse | u
   };
 }
 
-export function mergeAgentActivity(
-  byAgent: Map<string, SessionAgentActivity>,
-  next: SessionAgentActivity,
+export function addAgentActivity(
+  activity: Map<string, SessionAgentActivity>,
+  agentId: string,
+  reply?: SessionAgentActivity["reply"],
+  workingKey?: string,
 ) {
-  const current = byAgent.get(next.agentId);
-  if (!current) {
-    byAgent.set(next.agentId, { ...next });
+  if (!reply && !workingKey) {
     return;
   }
-  current.main ??= next.main;
-  if (next.recent.updatedAt > current.recent.updatedAt) {
-    current.recent = next.recent;
+  const item = activity.get(agentId) ?? { agentId };
+  if (reply && (!item.reply || reply.timestamp > item.reply.timestamp)) {
+    item.reply = reply;
   }
-  if (next.reply && (!current.reply || next.reply.timestamp > current.reply.timestamp)) {
-    current.reply = next.reply;
+  if (workingKey) {
+    (item.activeKeys ??= []).push(workingKey);
   }
+  activity.set(agentId, item);
 }
 
 export function filterSessionEntries(
@@ -750,11 +751,13 @@ export function filterSessionEntries(
       ownerSessionProfiles!.set(key, profileId);
       ownerSessionCounts.set(profileId, counts);
     }
-    if (agentActivity && params.agentActivityFor && entry.archivedAt === undefined) {
-      mergeAgentActivity(agentActivity, params.agentActivityFor(key));
-      if (opts.activeOnly) {
-        (agentActivity.get(target.agentId)!.activeKeys ??= []).push(storeKey);
-      }
+    if (agentActivity && entry.archivedAt === undefined) {
+      addAgentActivity(
+        agentActivity,
+        target.agentId,
+        selection.isSystem || selection.isSubagent ? undefined : params.agentReplyFor?.(key),
+        opts.activeOnly ? storeKey : undefined,
+      );
     }
     if (activityPulse) {
       const agentId = target.agentId;

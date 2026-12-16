@@ -182,7 +182,8 @@ describe("roster activity lifecycle", () => {
     const fallback = { key: "agent:main:older", text: "Earlier", timestamp: 10 };
     rows[0] = { ...current, lastAssistantMessage: winner };
     const key = "agent:ember:old";
-    const recent = { key, updatedAt: 1, lastMessagePreview: "Question" };
+    const runnerUp = rosterRow({ key: rows[1]!.key, sessionId: "second", updatedAt: 299 });
+    rows[1] = { ...runnerUp, lastAssistantMessage: { text: "Other", timestamp: 11 } };
     const reply = { key, timestamp: 4, text: "Ready" };
     let running = true;
     let hidden = false;
@@ -190,10 +191,9 @@ describe("roster activity lifecycle", () => {
       const activeKeys = running ? [key] : undefined;
       const main = {
         agentId: "main",
-        recent: { key: current.key, updatedAt: 300 },
         reply: rows[0]?.lastAssistantMessage ? winner : fallback,
       };
-      const ember = { agentId: "ember", recent, reply, activeKeys };
+      const ember = { agentId: "ember", reply, activeKeys };
       return {
         ...result("", true, rows.slice(offset, offset + 100)),
         totalCount: 400,
@@ -223,8 +223,8 @@ describe("roster activity lifecycle", () => {
     expect(load).toHaveBeenCalledTimes(3);
     expect(store.snapshot.cards[1]).toMatchObject({
       activeNow: true,
-      lastActiveAt: 1,
-      preview: "Question",
+      lastActiveAt: 0,
+      preview: undefined,
       assistantPreview: "Ready",
     });
     const update = (id: string, hide: boolean) => {
@@ -251,10 +251,17 @@ describe("roster activity lifecycle", () => {
     store.setInvolvingMe(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(store.snapshot.cards[0]?.assistantPreview).toBe("Latest");
+    const clearReply = async (row: GatewaySessionRow) => {
+      const session = { ...row, lastAssistantMessage: null };
+      emit({ reason: "transcript", sessionKey: row.key, session, ancestorSessions: [] });
+      await vi.advanceTimersByTimeAsync(5000);
+    };
+    const reads = load.mock.calls.length;
+    rows[1] = { ...runnerUp, updatedAt: 300 };
+    await clearReply(rows[1]);
+    expect(load).toHaveBeenCalledTimes(reads);
     rows[0] = { ...current, updatedAt: 301 };
-    const session = { ...rows[0], lastAssistantMessage: null };
-    emit({ reason: "transcript", sessionKey: current.key, session, ancestorSessions: [] });
-    await vi.advanceTimersByTimeAsync(5000);
+    await clearReply(rows[0]);
     expect(store.snapshot.cards[0]?.assistantPreview).toBe("Earlier");
   });
 
@@ -275,7 +282,7 @@ describe("roster activity lifecycle", () => {
       const write = createDeferred();
       const dispatched = createDeferred();
       const outside = action === "hide outside the window" || action === "confirm hide";
-      const agentActivity = [{ agentId: "ember", recent, reply, activeKeys: [key] }];
+      const agentActivity = [{ agentId: "ember", reply, activeKeys: [key] }];
       const { store, sessions } = createStore(
         async (params) =>
           Reflect.get(params as object, "agentId") === "ember"

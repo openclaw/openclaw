@@ -809,7 +809,8 @@ it("summarizes caller-visible unread, working and reply facts before pagination"
       const page = await read(options);
       expect(page.sessions.map((row) => row.key)).toEqual(["agent:main:new"]);
       expect(page.agentActivity?.find((item) => item.agentId === "main")?.reply).toBeUndefined();
-      expect(await work()).toMatchObject({
+      expect(await work()).toEqual({
+        agentId: "work",
         activeKeys: [second.sessionKey],
         reply: { key: second.sessionKey, text: "First", timestamp: 10 },
       });
