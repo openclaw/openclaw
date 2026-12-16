@@ -519,6 +519,7 @@ describe("Telegram durable ingress coalescing", () => {
     "command",
     "other bot",
     "inline directive",
+    "multiline directive",
     "routed model alias",
     "group prefix",
     "unauthorized sender",
@@ -578,11 +579,13 @@ describe("Telegram durable ingress coalescing", () => {
                 ? "/start@OtherBot"
                 : kind === "inline directive"
                   ? "/etc/openclaw /think high"
-                  : kind === "group prefix"
-                    ? "RoboClaw /think high"
-                    : kind === "routed model alias"
-                      ? `${mention} /route-model`
-                      : "Monday",
+                  : kind === "multiline directive"
+                    ? "/debug show\n/think high"
+                    : kind === "group prefix"
+                      ? "RoboClaw /think high"
+                      : kind === "routed model alias"
+                        ? `${mention} /route-model`
+                        : "Monday",
           ...(kind === "command"
             ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
             : kind === "other bot"

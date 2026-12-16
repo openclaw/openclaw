@@ -50,7 +50,7 @@ export async function hasExecutableCommand(
         options.agentId,
       )
     : raw;
-  const body = normalizeCommandBody(prepared, options);
+  const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
   if (
     isAbortRequestText(body, options) ||
     isBangCommandInput(body) ||
