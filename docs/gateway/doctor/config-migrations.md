@@ -32,7 +32,10 @@ Startup keeps an unconfigured implicit primary model for a config stamped
 `2026.11.6` or earlier. For an unstamped config, it uses the shared database's
 `schema_meta.app_version` as evidence. Without that evidence the model stays unset.
 The notice names the preserved model and how to change it. A read-only config gets
-a warning instead.
+a warning instead. Doctor saves that primary explicitly before it records
+`meta.migrations.utilityModelSeparation: true`; existing primaries, fallbacks, and
+credential bindings stay authoritative. Ordinary config writes neither choose a
+primary nor set the marker.
 
 Plugin config repairs run in order. If a repair fails, Doctor keeps the config from
 before that repair, reports the failure, and continues. Repair the plugin, then run
@@ -262,6 +265,10 @@ and a missing route does not skip the run. A converted definition can need a
 one-time approval again. When existing scratch differs from `HEARTBEAT.md`, Doctor
 keeps both and prints a notice.
 
+If an interrupted cutover left an older pending job without its enablement facts,
+Doctor keeps the job and prints its exact disable command. Disable it, rerun
+`openclaw doctor --fix`, then re-enable it if intended.
+
 If the state directory was moved before its default cron partition was recorded,
 interactive `openclaw doctor --fix` asks which partition to use. Cron stays paused
 until you choose. Noninteractive runs and `--yes` do not guess; they report: run
@@ -325,7 +332,8 @@ the exact replacement to use after you confirm the ID.
 A delivery object must name its mode: `none`, `announce`, or `webhook`. Doctor
 changes a missing or null mode and `deliver` to `announce`, and lowercases known
 modes. Unknown modes stay unchanged. The scheduler keeps unrepaired jobs visible,
-reports `openclaw doctor --fix`, and does not run them. Gateway `cron.add` and
+reports `openclaw doctor --fix`, and does not run them. For an unknown mode, review
+the intended route and set the delivery mode explicitly. Gateway `cron.add` and
 `cron.update` still accept `delivery.mode: "deliver"` and store `announce`.
 
 ### Cron ownership before roster migration
@@ -375,6 +383,8 @@ blocked while other accounts run. Add the binding and restart the Gateway.
 Doctor changes unprefixed `toolsBySender` keys to `id:` entries. A leading `@` is
 removed, matching ignores case, and the first policy wins when keys collide; Doctor
 reports shadowed entries. Runtime config requires typed sender keys or `"*"`.
+After a direct binary replacement, run `openclaw doctor --fix` before you start the
+Gateway. Explicit `id:@user:server` policies stay supported.
 
 ### Agent roster migration
 
@@ -382,7 +392,8 @@ Ordinary reads require keyed `agents.entries`. Doctor converts `agents.list` and
 retires `default` markers, keeping roster order, the historical owner, and the legacy
 workspace. For multi-agent rosters with no owner, Doctor sets
 `agents.defaults.systemAgent.agentId` from the unique `default: true` agent, or
-`main`. Keep the original markers until Doctor finishes both config and state repairs.
+`main` when present. If no default can be identified, configure the system-agent
+owner explicitly. Keep the original markers until Doctor finishes both config and state repairs.
 
 If the system agent has no `workspace`, `openclaw doctor --fix` copies its customized
 `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, `memory/`, and
@@ -423,7 +434,10 @@ sets one. For existing enabled webhook accounts, Doctor pins the old endpoint on
 Explicit objects and `legacyWebhook: false` stay authoritative. Doctor records
 `meta.migrations.webhookListeners`; keep the marker when you remove a pin. To close
 the old port, move the external callback or proxy upstream to the Gateway port and
-webhook path, verify delivery, then remove the pin. Accounts that shared a path and
+webhook path, verify delivery, then remove the pin. Use account-level
+`legacyWebhook: false` to disable an inherited endpoint. Update a retained older
+standalone channel plugin before you remove its pin; older plugin versions can still
+open the historical default port. Accounts that shared a path and
 secret on different ports need distinct secrets or paths first. Separately installed
 channel plugins need OpenClaw 2026.9.9 or newer. With environment-only Teams
 credentials, `gateway run --ambient-channels` still controls whether Teams runs.
@@ -475,7 +489,8 @@ upgrades.
 ### Context engine plugin-ID selectors
 
 When `plugins.slots.contextEngine` holds a plugin ID and that plugin declares one
-different `contextEngineIds` entry, Doctor replaces the selector. Values that are
+different `contextEngineIds` entry, the selector never resolves and turns fall back
+to `legacy`. Doctor replaces the selector. Values that are
 already engine IDs, `legacy`, or `none` stay. With several engines or a disabled,
 denied, or conflicting owner, Doctor reports the engine ID to set. See
 [Plugin and engine IDs](/concepts/context-engine#plugin-and-engine-ids).
@@ -494,7 +509,9 @@ references. Stored Tasks and TaskFlows stay. If Webhooks was the only allowed pl
 Doctor lists other enabled plugins in `plugins.allow`; if none remain, it sets
 `plugins.enabled: false`. Use [Gateway HTTP hooks](/automation/cron-jobs/webhooks)
 and `openclaw webhooks gmail` instead; TaskFlow record actions have no HTTP
-equivalent.
+equivalent. If an active plugin's legacy ID aliases to a different owner, Doctor
+leaves the stale settings and warns; choose noncolliding allowed plugin IDs, then
+rerun `openclaw doctor --fix`.
 
 ### Auth credential fields
 
@@ -539,7 +556,7 @@ writes or preserves the format.
 
 | Retired input                                                                                      | Upgrade through | Current form or action                                                          |
 | -------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------- |
-| `<workspace>/.openclaw/workspace-state.json`                                                       | `2026.9.7`      | `<workspace>/openclaw-workspace-state.json`                                     |
+| `<workspace>/.openclaw/workspace-state.json` (last written by `2026.6.8`)                          | `2026.9.7`      | `<workspace>/openclaw-workspace-state.json`                                     |
 | `openclaw.extension.json` npm stubs                                                                | `2026.9.7`      | `openclaw plugins install npm:<package>`; update `plugins.load.paths`           |
 | Discord `voice.tts.<provider>`, guild-channel `allow` and `agentId`                                | `2026.9.7`      | `voice.tts.providers.<provider>`, guild-channel `enabled`, top-level `bindings` |
 | Matrix and Mattermost flat `allowPrivateNetwork`                                                   | `2026.9.7`      | `network.dangerouslyAllowPrivateNetwork`                                        |
@@ -588,6 +605,10 @@ Doctor still imports these older files: cron `jobs.json` and `jobs-state.json`
 conversation bindings, `credentials/oauth.json`, and referenced OAuth sidecars under
 `credentials/auth-profiles/`. It archives delivery queues, plugin install indexes, ACP
 replay ledgers, restart sentinels, and notification caches without replaying them.
+Old delivery payloads may already have been sent: inspect the archive and resend a
+still-needed message yourself. Reinstall a missing plugin from its archived package
+spec. Until Doctor runs, `openclaw gateway run` and a local `openclaw message send`
+skip these files with a warning and keep working.
 If an OAuth key is unavailable, sign in again with
 `openclaw models auth login --provider openai`. If a sidecar is missing, fix
 `OPENCLAW_OAUTH_DIR` or restore the file, then rerun `openclaw doctor --fix`.
@@ -630,13 +651,16 @@ The Codex plugin's `codex-native-task-assignments` migration imports recoverable
 native child work from legacy `task_runs` rows (`runtime = 'subagent'`,
 `task_kind = 'codex-native'`) whose owner stamp matches the current requester session,
 lifecycle, and Codex connection. Unstamped rows, including 2026.9.2-era rows, and
-ambiguous or mismatched work stay in place with a recoverable warning. Inspect the
+ambiguous or mismatched work stay in place with a recoverable warning. Terminal
+deliveries already marked `failed` stay historical and are not restarted. Inspect the
 child in its original Codex account, or restore the pre-update backup with its
 matching OpenClaw version.
 
 Doctor marks a pending delivery `failed` with `Undeliverable historical delivery` when
 its task finished and its requester binding no longer matches.
-`codex-native-assignment-repair` removes duplicate or obsolete assignments. After a
+`codex-native-assignment-repair` removes duplicate or obsolete assignments; ordinary
+Gateway startup does not run it. Resolve its recoverable warnings, then rerun
+`openclaw doctor --fix`. After a
 direct binary replacement, run `openclaw doctor --fix` before you start the Gateway.
 
 ## Checks 0-2
