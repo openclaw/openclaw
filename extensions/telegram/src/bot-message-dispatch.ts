@@ -37,7 +37,11 @@ import type {
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
-import { getTelegramTextParts, resolveTelegramReplyId } from "./bot/helpers.js";
+import {
+  getTelegramTextParts,
+  resolveTelegramReplyId,
+  telegramPrivateTopicRoute,
+} from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
   buildTelegramNativeQuoteCandidate,
@@ -145,7 +149,14 @@ export const dispatchTelegramMessage = async (
   } = dispatchParams;
   const dispatchStartedAt = Date.now();
   const dispatchContext = await resolveDispatchTelegramContext({ context });
-  const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({ cfg });
+  const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({
+    cfg,
+    threadTitleFor: telegramPrivateTopicRoute(
+      dispatchContext.route.accountId,
+      dispatchContext.chatId,
+      dispatchContext.threadSpec,
+    ),
+  });
   const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
   const statusReactionController = isRoomEvent ? null : dispatchContext.statusReactionController;
   const finalizeStatus = async (outcome: "done" | "error" | "cancelled") => {
