@@ -11,7 +11,7 @@ import {
 import * as manager from "./systemd-command-query.js";
 import { createSystemdExecFixture, nativeExit } from "./systemd-exec.test-support.js";
 import { findSystemdGatewayScope } from "./systemd-scope.js";
-import { readSystemdServiceExecStart } from "./systemd-service-files.js";
+import * as serviceFiles from "./systemd-service-files.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
@@ -31,6 +31,7 @@ vi.mock("./systemd-service-files.js", async (importOriginal) => {
         : original.readSystemdServiceExecStart(...args),
   };
 });
+const { readSystemdServiceExecStart } = serviceFiles;
 const HOME = "/tmp/openclaw-test-home";
 const systemPath = (name: string) => `/etc/systemd/system/${name}.service`;
 const userPath = (name: string) => `${HOME}/.config/systemd/user/${name}.service`;
@@ -56,6 +57,9 @@ function marker(name: string) {
 }
 
 beforeEach(() => {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
   vi.spyOn(native, "execFileUtf8").mockImplementation(
     createSystemdExecFixture(
       async () => {
@@ -191,6 +195,7 @@ it.each(selectionCases)(
 it.each(["browser", "gateway", "different basename", "template"])(
   "checks the manager-selected file for a marker-discovered %s",
   async (scenario) => {
+    vi.mocked(serviceFiles.readSystemdServiceCommandLocation).mockRestore();
     const templated = scenario === "template";
     const name = templated ? "openclaw@" : "openclaw";
     vi.spyOn(os, "userInfo").mockReturnValue({
@@ -202,9 +207,44 @@ it.each(["browser", "gateway", "different basename", "template"])(
     });
     marker(name);
     const fragment = `/run/systemd/system/${scenario === "different basename" ? "unrelated" : name}.service`;
-    vi.mocked(native.execFileUtf8).mockResolvedValue(
-      nativeExit(`FragmentPath=${fragment}\nLoadState=loaded\n`),
-    );
+    const argv =
+      scenario === "browser"
+        ? ["/snap/bin/chromium", "--headless"]
+        : ["/usr/bin/openclaw", "gateway"];
+    const property = (type: string, data: unknown) => ({ type, data });
+    vi.mocked(native.execFileUtf8).mockImplementation(async (_command, args) => {
+      if (args.includes("GetNameOwner")) {
+        return nativeExit(JSON.stringify(property("s", [":1.42"])));
+      }
+      if (args.includes("GetConnectionUnixUser")) {
+        return nativeExit(JSON.stringify(property("u", [0])));
+      }
+      if (args.includes("LoadUnit")) {
+        return nativeExit(JSON.stringify(property("o", ["/org/freedesktop/systemd1/unit/legacy"])));
+      }
+      const properties: Record<string, unknown> = {
+        FragmentPath: property("s", fragment),
+        DropInPaths: property("as", []),
+        NeedDaemonReload: property("b", false),
+        LoadState: property("s", "loaded"),
+        UnitFileState: property("s", "disabled"),
+        ActiveState: property("s", "inactive"),
+        CanStart: property("b", true),
+        RefuseManualStart: property("b", false),
+        ExecStart: property("a(sasbttttuii)", [[argv[0], argv, false, 0, 0, 0, 0, 0, 0, 0]]),
+        WorkingDirectory: property("s", ""),
+      };
+      const index = args.findIndex((arg) => /\.(Unit|Service)$/.test(arg));
+      if (index < 0) {
+        throw new Error("Unexpected native metadata query");
+      }
+      return nativeExit(
+        args
+          .slice(index + 1)
+          .map((key) => JSON.stringify(properties[key]))
+          .join("\n"),
+      );
+    });
     vi.spyOn(fs, "readFile").mockImplementation(async (file) => {
       if (file === fragment) {
         return scenario === "browser"

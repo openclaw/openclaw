@@ -77,10 +77,10 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
   });
   exec.mockImplementation(async (command, args) => {
     if (command === "systemctl") {
-      if (args.at(-1) === "--property=FragmentPath,LoadState") {
-        return success(`FragmentPath=${unitPath}\nLoadState=loaded\n`);
-      }
       return success(args.includes("is-enabled") ? "enabled\n" : "");
+    }
+    if (command === "busctl" && args.includes("LoadUnit")) {
+      return nativeExit("", `Call failed: Unit ${args.at(-1)} not found.`, 1);
     }
     return await systemdManagerVersionProbe(command, args);
   });

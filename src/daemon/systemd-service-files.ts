@@ -466,6 +466,7 @@ export async function readSystemdServiceCommandLocation(
   env: GatewayServiceEnv,
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"],
   inspectionTimeoutMs = 5000,
+  requireLoaded = true,
 ): Promise<
   | { kind: "not-loaded" }
   | {
@@ -483,7 +484,7 @@ export async function readSystemdServiceCommandLocation(
       (await (
         await import("./systemd-scope.js")
       ).findInstalledSystemdGatewayScope(env, {
-        requireLoaded: true,
+        requireLoaded,
         timeoutMs: inspectionTimeoutMs,
       })) ??
       undefined;
@@ -496,7 +497,7 @@ export async function readSystemdServiceCommandLocation(
         env,
         {
           requireEffective: true,
-          requireLoaded: true,
+          requireLoaded,
           systemdReadTarget: target,
           systemdReadBinding,
           timeoutMs,
@@ -505,7 +506,7 @@ export async function readSystemdServiceCommandLocation(
       );
     };
     let command: Awaited<ReturnType<typeof read>>;
-    if (target?.scope === "system") {
+    if (target?.scope === "system" || !requireLoaded) {
       command = await read();
     } else {
       const [{ withSystemdServiceReadBinding }, { admitSystemdServiceReadBinding }] =

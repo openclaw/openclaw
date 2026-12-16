@@ -18,7 +18,7 @@ import {
   execSystemctlUser,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { uninstallSystemdService } from "./systemd-install.js";
+import { stageSystemdService, uninstallSystemdService } from "./systemd-install.js";
 import {
   restartSystemdService,
   stopSystemdService,
@@ -92,6 +92,11 @@ describe.skipIf(process.platform === "win32")("systemd process availability", ()
     await commandFixture(
       "busctl",
       `#!/bin/sh
+case "$*" in
+*" LoadUnit "*)
+  for unit in "$@"; do :; done
+  printf 'Call failed: Unit %s not found.\\n' "$unit" >&2; exit 1 ;;
+esac
 [ "$*" = "--user --auto-start=no get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Version" ] || exit 91
 printf 's "252.39"\\n'
 `,
@@ -283,7 +288,52 @@ esac`,
     });
   });
 
-  async function fragmentCommand(unitName: string, fragment: string, inspection?: string) {
+  async function fragmentCommand(
+    unitName: string,
+    fragment: string,
+    inspection?: string,
+    programArguments = ["/usr/bin/openclaw", "gateway"],
+    dropInPaths: string[] = [],
+  ) {
+    const property = (type: string, data: unknown) => JSON.stringify({ type, data });
+    const unitProperties = [
+      property("s", fragment),
+      property("as", dropInPaths),
+      property("b", false),
+      property("s", "loaded"),
+      property("s", "disabled"),
+      property("s", "inactive"),
+      property("b", true),
+      property("b", false),
+    ].join("\n");
+    const serviceProperties = [
+      property("a(sasbttttuii)", [
+        [programArguments[0], programArguments, false, 0, 0, 0, 0, 0, 0, 0],
+      ]),
+      property("s", ""),
+    ].join("\n");
+    const missing =
+      inspection &&
+      !inspection.includes("kill") &&
+      (inspection.includes("LoadState=not-found") || inspection.includes("could not be found"));
+    const load = missing
+      ? `printf 'Call failed: Unit ${unitName} not found.\\n' >&2; exit 1`
+      : (inspection ??
+        `printf '%s\\n' '${property("o", ["/org/freedesktop/systemd1/unit/legacy"])}'`);
+    await fs.writeFile(
+      path.join(dir, "busctl.sh"),
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/busctl.calls"
+case "$*" in
+*" org.freedesktop.systemd1.Manager Version") printf 's "252.39"\\n' ;;
+*" LoadUnit s ${unitName}") ${load} ;;
+*" GetUnit s ${unitName}") printf 'Call failed: Unit ${unitName} not loaded.\\n' >&2; exit 1 ;;
+*" org.freedesktop.systemd1.Unit "*) printf '%s\\n' '${unitProperties}' ;;
+*" org.freedesktop.systemd1.Service "*) printf '%s\\n' '${serviceProperties}' ;;
+*) exit 91 ;;
+esac
+`,
+    );
     await commandFixture(
       "systemctl",
       `#!/bin/sh
@@ -316,7 +366,7 @@ esac
       await fs.writeFile(`${local}.bak`, gateway);
       await fs.writeFile(fragment, browser);
       await fs.writeFile(`${fragment}.bak`, browser);
-      await fragmentCommand(unitName, fragment);
+      await fragmentCommand(unitName, fragment, undefined, ["/snap/bin/chromium", "--headless"]);
       const args = { env, stdout: captureOutput().stdout };
       await withEnvAsync({ PATH: dir, HOME: dir }, async () => {
         if (action === "uninstall") {
@@ -361,6 +411,62 @@ esac
     await expect(fs.readFile(`${local}.bak`, "utf8")).resolves.toBe(browser);
   });
 
+  it.each(["chromium", "wrapper", "client", "broken-runtime"])(
+    "respects the effective %s override on a marked legacy Gateway",
+    async (kind) => {
+      env = { ...env, OPENCLAW_PROFILE: "browser" };
+      const unitName = "openclaw-browser.service";
+      const definition =
+        "[Service]\nExecStart=/usr/bin/openclaw gateway\nEnvironment=OPENCLAW_SERVICE_MARKER=openclaw OPENCLAW_SERVICE_KIND=gateway\n";
+      const unitPath = await writeUnit(unitName, definition);
+      await fs.writeFile(`${unitPath}.bak`, definition);
+      const dropIn = path.join(`${unitPath}.d`, "override.conf");
+      await fs.mkdir(path.dirname(dropIn));
+      const argv =
+        kind === "chromium"
+          ? ["/snap/bin/chromium", "--headless", "--remote-debugging-port=18800"]
+          : kind === "client"
+            ? ["/opt/company/secrets-shim", "gateway", "status"]
+            : kind === "broken-runtime"
+              ? ["/missing/node", "/missing/openclaw/dist/index.js", "gateway"]
+              : ["/opt/company/secrets-shim", "gateway", "run", "--port", "18800"];
+      const override = `[Service]\nExecStart=\nExecStart=${argv.join(" ")}\n`;
+      await fs.writeFile(dropIn, override);
+      await fragmentCommand(unitName, unitPath, undefined, argv, [dropIn]);
+
+      const removable = kind === "wrapper" || kind === "broken-runtime";
+      const removal = uninstallSystemdService({ env, stdout: captureOutput().stdout });
+      if (removable) {
+        await removal;
+      } else {
+        await expect(removal).rejects.toThrow("The service was left unchanged");
+        await expect(
+          stageSystemdService({
+            env,
+            stdout: captureOutput().stdout,
+            programArguments: ["/usr/bin/openclaw", "gateway"],
+          }),
+        ).rejects.toThrow("The service was left unchanged");
+        await absent(path.join(path.dirname(unitPath), "openclaw-gateway-browser.service"));
+      }
+
+      if (!removable) {
+        expect(await calls()).not.toContain(`--user disable --now ${unitName}`);
+        await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(definition);
+        await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(definition);
+      } else {
+        expect(await calls()).toContain(`--user disable --now ${unitName}`);
+        await absent(unitPath);
+        await absent(`${unitPath}.bak`);
+      }
+      await expect(fs.readFile(dropIn, "utf8")).resolves.toBe(override);
+      const queries = await fs.readFile(path.join(dir, "busctl.calls"), "utf8");
+      for (const property of ["Environment", "EnvironmentFiles", "User"]) {
+        expect(queries.split(/\s+/)).not.toContain(property);
+      }
+    },
+  );
+
   it.each(["not-found", "missing detail", "missing command"])(
     "discovers the local legacy Gateway after %s",
     async (missing) => {
@@ -368,9 +474,11 @@ esac
       const unitName = "openclaw-lisa.service";
       const unitPath = await writeUnit(
         unitName,
-        "[Service]\nExecStart=/usr/bin/openclaw gateway\n",
+        "[Service]\n  ExecStart = /usr/bin/openclaw gateway  \n",
       );
-      if (missing !== "missing command") {
+      if (missing === "missing command") {
+        await fs.unlink(path.join(dir, "busctl"));
+      } else {
         await fragmentCommand(
           unitName,
           "",
@@ -388,7 +496,7 @@ esac
     },
   );
 
-  it.each(["empty", "failed", "signal", "unreadable"])(
+  it.each(["empty", "failed", "signal", "unreadable", "permission"])(
     "refuses legacy removal after %s manager inspection",
     async (scenario) => {
       env = { ...env, OPENCLAW_PROFILE: "lisa" };
@@ -405,6 +513,14 @@ esac
               ? "printf 'LoadState=not-found\\n'; kill -TERM $$"
               : undefined;
       await fragmentCommand(unitName, path.join(dir, "missing", unitName), inspection);
+      if (scenario === "permission") {
+        await fs.writeFile(path.join(dir, "systemctl.calls"), "");
+        await fs.unlink(path.join(dir, "busctl"));
+        await fs.writeFile(path.join(dir, "busctl"), "#!/bin/sh\nexit 0\n", { mode: 0o600 });
+        await expect(findSystemdGatewayScope(env, "user")).rejects.toMatchObject({
+          reason: "service-manager-access-denied",
+        });
+      }
 
       await expect(
         uninstallSystemdService({ env, stdout: captureOutput().stdout }),

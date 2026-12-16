@@ -19,6 +19,7 @@ import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 const native = vi.hoisted(() => ({
   checkSystemUnit: vi.fn<typeof import("./systemd-system.js").assertNoSystemSystemdOwnership>(),
   exec: vi.fn<typeof import("./systemd-exec.js").execSystemctlUser>(),
+  location: vi.fn<typeof import("./systemd-service-files.js").readSystemdServiceCommandLocation>(),
   active: vi.fn<typeof import("./systemd-exec.js").isSystemdUnitActive>(),
   available: vi.fn<typeof import("./systemd-exec.js").assertSystemdAvailable>(),
   read: vi.fn<typeof import("./systemd-service-files.js").readSystemdServiceExecStart>(),
@@ -26,10 +27,7 @@ const native = vi.hoisted(() => ({
 vi.mock("./systemd-exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-exec.js")>()),
   assertSystemdAvailable: native.available,
-  execSystemctlUser: (...args: Parameters<typeof native.exec>) =>
-    args[1].at(-1) === "--property=FragmentPath,LoadState"
-      ? Promise.resolve(nativeExit("LoadState=not-found\n"))
-      : native.exec(...args),
+  execSystemctlUser: native.exec,
   reloadSystemdUserManager: async () => {},
   isSystemdUnitActive: native.active,
 }));
@@ -40,6 +38,7 @@ vi.mock("./systemd-system.js", async (importOriginal) => ({
 vi.mock("./systemd-service-files.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-service-files.js")>()),
   readSystemdServiceExecStart: native.read,
+  readSystemdServiceCommandLocation: native.location,
 }));
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -47,6 +46,7 @@ afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
   native.checkSystemUnit.mockReset().mockResolvedValue(undefined);
   native.exec.mockReset();
+  native.location.mockReset().mockResolvedValue({ kind: "not-loaded" });
   native.active.mockReset();
   native.available.mockReset().mockResolvedValue(undefined);
   native.read.mockReset().mockResolvedValue(null);
@@ -178,24 +178,37 @@ it("leaves a legacy profile client command untouched", async () => {
   expect(await fs.readFile(legacy)).toEqual(before);
 });
 
-it("does not replace a legacy profile unit based on a different file", async () => {
-  const { legacy, profile, name, programArguments, installArgs } = await legacyProfile();
-  const sourcePath = path.join(profile.HOME, name);
-  await fs.writeFile(sourcePath, `[Service]\nExecStart=${programArguments.join(" ")}\n`);
-  native.read.mockResolvedValue({
-    programArguments,
-    environment: profile,
-    sourcePath,
-    definitionPaths: [sourcePath],
-  });
-  const before = await fs.readFile(legacy);
-  await expect(
-    stageSystemdService({ ...installArgs, env: profile, programArguments }),
-  ).rejects.toThrow(
-    "A different service file is in use. OpenClaw left this file unchanged. Run openclaw --profile work gateway status to see the active file.",
-  );
-  expect(await fs.readFile(legacy)).toEqual(before);
-});
+it.each(["not-found", "manager fragment"])(
+  "does not replace a legacy profile unit based on a different file: %s",
+  async (mode) => {
+    const { legacy, profile, name, programArguments, installArgs } = await legacyProfile();
+    const sourcePath = path.join(profile.HOME, name);
+    await fs.writeFile(sourcePath, `[Service]\nExecStart=${programArguments.join(" ")}\n`);
+    if (mode === "manager fragment") {
+      await fs.writeFile(
+        legacy,
+        "[Service]\nExecStart=/snap/bin/chromium --headless --remote-debugging-port=18800\n",
+      );
+      native.location.mockResolvedValue({
+        kind: "command",
+        command: { programArguments, sourcePath },
+      });
+    }
+    native.read.mockResolvedValue({
+      programArguments,
+      environment: profile,
+      sourcePath,
+      definitionPaths: [sourcePath],
+    });
+    const before = await fs.readFile(legacy);
+    await expect(
+      stageSystemdService({ ...installArgs, env: profile, programArguments }),
+    ).rejects.toThrow(
+      "A different service file is in use. OpenClaw left this file unchanged. Run openclaw --profile work gateway status to see the active file.",
+    );
+    expect(await fs.readFile(legacy)).toEqual(before);
+  },
+);
 
 it("refuses an unknown legacy launcher without suggesting a service override", async () => {
   const { stage, programArguments, profile } = await legacyProfile();
