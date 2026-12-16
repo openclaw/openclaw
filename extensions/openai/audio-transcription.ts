@@ -31,8 +31,9 @@ import { OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL } from "./default-models.js";
 
 const RESPONSES_AUDIO_MODEL = "gpt-6.3-astra";
 
-function usesResponsesAudio(model?: string) {
-  return model?.trim().replace(/^(?:openai\/)+/iu, "") === RESPONSES_AUDIO_MODEL;
+function resolveAudioModel(model?: string) {
+  const id = model?.trim() || OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL;
+  return id.replace(/^(?:openai\/)+/iu, "") === RESPONSES_AUDIO_MODEL ? RESPONSES_AUDIO_MODEL : id;
 }
 
 function unsupportedAudioEndpoint(endpoint: ReturnType<typeof classifyOpenAIBaseUrl>) {
@@ -142,13 +143,13 @@ async function transcribeWithResponses(params: AudioTranscriptionRequest, model:
 }
 
 export async function transcribeOpenAiAudio(params: AudioTranscriptionRequest) {
-  const model = params.model?.trim() || OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL;
-  if (usesResponsesAudio(model)) {
+  const model = resolveAudioModel(params.model);
+  if (model === RESPONSES_AUDIO_MODEL) {
     const error = unsupportedAudioEndpoint(classifyOpenAIBaseUrl(params.baseUrl));
     if (error) {
       throw error;
     }
-    return transcribeWithResponses(params, RESPONSES_AUDIO_MODEL);
+    return transcribeWithResponses(params, model);
   }
   return await transcribeOpenAiCompatibleAudio({
     ...params,
@@ -170,7 +171,8 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
   const endpointKind = classifyOpenAIBaseUrl(context.baseUrl);
   const nativeEndpoint =
     endpointKind === "unresolved" || endpointKind === "platform" || endpointKind === "chatgpt";
-  const responses = usesResponsesAudio(context.model);
+  const modelId = resolveAudioModel(context.model);
+  const responses = modelId === RESPONSES_AUDIO_MODEL;
   const endpointError = responses && unsupportedAudioEndpoint(endpointKind);
   if (endpointError) {
     return { ok: false as const, error: endpointError };
@@ -194,6 +196,7 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
   const params = {
     provider: "openai",
     capability: "audio-transcription",
+    modelId,
     cfg,
     agentDir: context.agentDir,
     workspaceDir: context.workspaceDir,
