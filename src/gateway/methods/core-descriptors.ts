@@ -374,7 +374,16 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["gateway.suspend.prepare", "suspend", "operator.admin", "2026.7", SIDECAR_CONTROL_PLANE_WRITE],
   ["gateway.suspend.status", "suspend", "operator.read", "2026.7"],
   ["gateway.suspend.resume", "suspend", "operator.admin", "2026.7"],
-  ["chat.toolTitles", "chat", "operator.write", "<=2026.7"],
+  [
+    "chat.toolTitles",
+    "chat",
+    "operator.write",
+    "<=2026.7",
+    {
+      description:
+        "Deprecated. Returns an empty titles map with disabled=true. Display the descriptions supplied with tool calls.",
+    },
+  ],
   ["sessions.diff", "sessions-diff", "operator.read", "<=2026.7"],
   ["openclaw.setup.verify", "system-agent", "operator.admin", "<=2026.7"],
   ["environments.create", "environments", "operator.admin", "2026.7", SIDECAR_CONTROL_PLANE_WRITE],

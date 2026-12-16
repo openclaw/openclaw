@@ -4,6 +4,7 @@ import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-co
 import {
   createXaiRealtimeTranscriptionProviderMetadata,
   normalizeXaiRealtimeTranscriptionProviderConfig,
+  resolveXaiTranscriptionLocality,
 } from "./capability-provider-metadata-factory.js";
 import { XAI_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 import { normalizeXaiRealtimeBaseUrl } from "./realtime-voice-config.js";
@@ -30,6 +31,9 @@ export function buildXaiRealtimeTranscriptionProvider(
 ): RealtimeTranscriptionProviderPlugin {
   return {
     ...createXaiRealtimeTranscriptionProviderMetadata(runtime),
+    get local() {
+      return resolveXaiTranscriptionLocality();
+    },
     createSession: (req) => {
       const config = normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
       const baseUrl = normalizeXaiRealtimeBaseUrl(config.baseUrl);
