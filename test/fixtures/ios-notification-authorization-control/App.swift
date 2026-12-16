@@ -2,6 +2,20 @@ import Foundation
 import UIKit
 @preconcurrency import UserNotifications
 
+private func controlArgument(_ key: String, choices: Set<String>) -> String? {
+    let arguments = ProcessInfo.processInfo.arguments
+    let indices = arguments.indices.filter { arguments[$0] == key }
+    guard indices.count == 1, let index = indices.first, index + 1 < arguments.count else { return nil }
+    let value = arguments[index + 1]
+    return choices.contains(value) ? value : nil
+}
+
+private func removeControlNotification(_ identifier: String) {
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: [identifier])
+    center.removeDeliveredNotifications(withIdentifiers: [identifier])
+}
+
 private final class AuthorizationCallbackArrival: @unchecked Sendable {
     private let lock = NSLock()
     private var arrived = false
@@ -46,6 +60,9 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var authorizationCompletedAt: Double?
     private var authorizationTimerActive = false
     private let includeAlert = ProcessInfo.processInfo.arguments.contains("--include-alert")
+    private let requestPriority = controlArgument("--request-priority", choices: ["passive", "active"])
+    private let requestTrigger = controlArgument("--request-trigger", choices: ["immediate", "deferred"])
+    private var requestRemoved = false
     private let notificationIdentifier = "openclaw-notification-control"
     private var schedulingStartedAt: Double?
     private var schedulingStartEpochMs: Int?
@@ -104,6 +121,11 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard !self.started else { return }
         self.started = true
         self.startedAt = ProcessInfo.processInfo.systemUptime
+        guard self.requestPriority != nil, self.requestTrigger != nil else {
+            self.finished = true
+            self.write("configuration-failed")
+            return
+        }
         self.initialTimerActive = true
         self.write("initial-settings-started")
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
@@ -202,17 +224,18 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             guard !self.finished else { return }
             self.finished = true
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+            removeControlNotification(identifier)
             self.write("schedule-timeout")
         }
         let content = UNMutableNotificationContent()
         content.title = "OpenClaw simulator fidelity"
         content.body = "Synthetic notification delivery probe"
-        content.interruptionLevel = .passive
+        content.interruptionLevel = self.requestPriority == "active" ? .active : .passive
         let request = UNNotificationRequest(
             identifier: identifier,
             content: content,
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 3600, repeats: false))
+            trigger: self.requestTrigger == "immediate" ? nil :
+                UNTimeIntervalNotificationTrigger(timeInterval: 3600, repeats: false))
         UNUserNotificationCenter.current().add(request) { @Sendable [weak self] error in
             let category: String
             let code: Int?
@@ -225,7 +248,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
             DispatchQueue.main.async {
                 guard let self, !self.finished else {
-                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+                    removeControlNotification(identifier)
                     return
                 }
                 self.schedulingEndEpochMs = Int(Date().timeIntervalSince1970 * 1000)
@@ -234,22 +257,33 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 self.schedulingErrorCode = code
                 guard category == "none" else {
                     self.finished = true
+                    removeControlNotification(identifier)
                     self.write("schedule-failed")
                     return
                 }
                 UNUserNotificationCenter.current().getPendingNotificationRequests { @Sendable [weak self] requests in
                     let observed = requests.contains { $0.identifier == identifier }
-                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+                    removeControlNotification(identifier)
                     UNUserNotificationCenter.current()
                         .getPendingNotificationRequests { @Sendable [weak self] remaining in
                             let removed = !remaining.contains { $0.identifier == identifier }
-                            DispatchQueue.main.async {
-                                guard let self, !self.finished else { return }
-                                self.pendingObserved = observed
-                                self.pendingRemoved = removed
-                                self.finished = true
-                                self.write(observed && removed ? "passed" : "schedule-missing")
-                            }
+                            UNUserNotificationCenter.current()
+                                .getDeliveredNotifications { @Sendable [weak self] delivered in
+                                    let deliveredRemoved = !delivered.contains { $0.request.identifier == identifier }
+                                    DispatchQueue.main.async {
+                                        guard let self, !self.finished else {
+                                            removeControlNotification(identifier)
+                                            return
+                                        }
+                                        self.pendingObserved = observed
+                                        self.pendingRemoved = removed
+                                        self.requestRemoved = removed && deliveredRemoved
+                                        self.finished = true
+                                        let immediate = self.requestTrigger == "immediate"
+                                        let passed = self.requestRemoved && (immediate || observed)
+                                        self.write(passed ? (immediate ? "accepted" : "passed") : "schedule-missing")
+                                    }
+                                }
                         }
                 }
             }
@@ -277,8 +311,12 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             "schedulingErrorCategory": self.schedulingErrorCategory,
             "pendingObserved": self.pendingObserved,
             "pendingRemoved": self.pendingRemoved,
+            "requestRemoved": self.requestRemoved,
+            "oracle": self.requestTrigger == "immediate" ? "add-acceptance-only" : "pending-observe-remove",
             "elapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.startedAt) * 1000),
         ]
+        if let priority = self.requestPriority { result["requestPriority"] = priority }
+        if let trigger = self.requestTrigger { result["requestTrigger"] = trigger }
         if let status = initialAuthorizationStatus {
             result["initialAuthorizationStatus"] = status
         }

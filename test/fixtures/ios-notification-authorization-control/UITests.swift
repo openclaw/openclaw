@@ -2,10 +2,30 @@ import XCTest
 
 @MainActor
 final class NotificationPermissionUITests: XCTestCase {
-    func testExplicitPermissionAllowsPendingNotification() {
+    func testPassiveDeferred() {
+        self.checkRequest(priority: "passive", trigger: "deferred")
+    }
+
+    func testActiveDeferred() {
+        self.checkRequest(priority: "active", trigger: "deferred")
+    }
+
+    func testPassiveImmediate() {
+        self.checkRequest(priority: "passive", trigger: "immediate")
+    }
+
+    func testActiveImmediate() {
+        self.checkRequest(priority: "active", trigger: "immediate")
+    }
+
+    private func checkRequest(priority: String, trigger: String) {
+        let expected = trigger == "immediate" ? "accepted" : "passed"
         self.continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--include-alert", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = [
+            "--include-alert", "--request-priority", priority, "--request-trigger", trigger,
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ]
         app.launch()
         defer { app.terminate() }
         let request = app.buttons["NotificationControl.Request"]
@@ -28,11 +48,11 @@ final class NotificationPermissionUITests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 10))
         let terminal = NSPredicate(
             format: "value == %@ OR value CONTAINS %@ OR value CONTAINS %@",
-            "passed",
+            expected,
             "failed",
             "timeout")
         expectation(for: terminal, evaluatedWith: result)
         waitForExpectations(timeout: 30)
-        XCTAssertEqual(result.value as? String, "passed")
+        XCTAssertEqual(result.value as? String, expected)
     }
 }

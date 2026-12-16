@@ -3,6 +3,14 @@ set -euo pipefail
 
 case "${CONTROL_INCLUDE_ALERT:-false}" in true) ;; *) exit 2 ;; esac
 export CONTROL_INCLUDE_ALERT="${CONTROL_INCLUDE_ALERT:-false}"
+case "${CONTROL_REQUEST_PRIORITY:-}:${CONTROL_REQUEST_TRIGGER:-}" in
+  passive:deferred) test_method=testPassiveDeferred ;;
+  active:deferred) test_method=testActiveDeferred ;;
+  passive:immediate) test_method=testPassiveImmediate ;;
+  active:immediate) test_method=testActiveImmediate ;;
+  *) exit 2 ;;
+esac
+export CONTROL_TEST_SELECTOR="NotificationPermissionUITests/NotificationPermissionUITests/$test_method"
 
 fixture_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d "$RUNNER_TEMP/notification-control.XXXXXX")"
@@ -17,8 +25,9 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'standard-runner-identity-diagnostic',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'request-shape-matrix',
                'includeAlert':os.environ['CONTROL_INCLUDE_ALERT']=='true',
+               'requestPriority':os.environ['CONTROL_REQUEST_PRIORITY'],'requestTrigger':os.environ['CONTROL_REQUEST_TRIGGER'],
                'simulatorUIWasRunning':{'1':True,'0':False}.get(os.getenv('CONTROL_REFERENCE_GUI_PRESENT')),
                'qualifiesCurrentTarget':False, 'status': 'failed',
                'stage': 'setup', 'cleanupConfirmed': False}, f)
@@ -158,17 +167,17 @@ TEST_RUN
 )"
 ui_exit=0
 ui_tests_validated=0
-if ! xcodebuild -xctestrun "$test_run" -parallel-testing-enabled NO   -destination "platform=iOS Simulator,id=$sim"   -only-testing:NotificationPermissionUITests/NotificationPermissionUITests   -resultBundlePath "$work/permission.xcresult" -collect-test-diagnostics never   test-without-building > "$work/ui.log" 2>&1; then
+if ! xcodebuild -xctestrun "$test_run" -parallel-testing-enabled NO   -destination "platform=iOS Simulator,id=$sim"   -only-testing:"$CONTROL_TEST_SELECTOR"   -resultBundlePath "$work/permission.xcresult" -collect-test-diagnostics never   test-without-building > "$work/ui.log" 2>&1; then
   ui_exit=1
 fi
 if [[ "$ui_exit" == 0 ]] && xcrun xcresulttool get test-results tests   --path "$work/permission.xcresult" --compact > "$work/tests.json"; then
   repo_root="$(cd "$fixture_dir/../../.." && pwd)"
-  if node --input-type=module - "$work/tests.json" "$repo_root/scripts/lib/ios-test-results.mjs" <<'TEST_RESULTS'
+  if node --input-type=module - "$work/tests.json" "$repo_root/scripts/lib/ios-test-results.mjs" "$CONTROL_TEST_SELECTOR" <<'TEST_RESULTS'
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const {requireExactTestResults}=await import(pathToFileURL(process.argv[3]).href);
 requireExactTestResults(JSON.parse(readFileSync(process.argv[2],'utf8')), [
-  'NotificationPermissionUITests/NotificationPermissionUITests/testExplicitPermissionAllowsPendingNotification',
+  process.argv[4],
 ]);
 TEST_RESULTS
   then ui_tests_validated=1; else ui_exit=1; fi
@@ -189,9 +198,9 @@ probe_status=0
 CONTROL_RESULT="$container/Documents/notification-control.json" python3 - <<'PY' || probe_status=$?
 import json, os, pathlib, time
 p=pathlib.Path(os.environ['CONTROL_PROOF']); result=pathlib.Path(os.environ['CONTROL_RESULT'])
-allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','authorizationMode','bundleMatches','executableMatches','packageTypeMatches','schedulingStartEpochMs','schedulingEndEpochMs'}
-states={'ready-for-permission','initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing'}
-terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing'}
+allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','authorizationMode','bundleMatches','executableMatches','packageTypeMatches','schedulingStartEpochMs','schedulingEndEpochMs','requestPriority','requestTrigger','requestRemoved','oracle'}
+states={'accepted','configuration-failed','ready-for-permission','initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing'}
+terminal={'accepted','configuration-failed','passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing'}
 latest=None
 deadline=time.monotonic()+90
 while time.monotonic()<deadline:
@@ -200,6 +209,11 @@ while time.monotonic()<deadline:
         assert set(value)<=allowed and value['state'] in states
         assert value['schema']==1 and type(value['schema']) is int
         assert value['authorizationMode']=='explicit-alert'
+        assert value['requestPriority']==os.environ['CONTROL_REQUEST_PRIORITY']
+        assert value['requestTrigger']==os.environ['CONTROL_REQUEST_TRIGGER']
+        immediate=value['requestTrigger']=='immediate'
+        expected='accepted' if immediate else 'passed'
+        assert value['oracle']==('add-acceptance-only' if immediate else 'pending-observe-remove')
         for key in ['bundleMatches','executableMatches','packageTypeMatches']:
             if key in value: assert type(value[key]) is bool
         for key in ['schedulingStartEpochMs','schedulingEndEpochMs']:
@@ -207,17 +221,19 @@ while time.monotonic()<deadline:
         assert value['errorCategory'] in {'none','user-notifications','other'}
         assert value['schedulingErrorCategory'] in {'none','user-notifications','other'}
         assert type(value['includeAlert']) is bool and value['includeAlert']==(os.environ['CONTROL_INCLUDE_ALERT']=='true')
-        assert all(type(value[k]) is bool for k in ['callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','schedulingCallbackReceived','pendingObserved','pendingRemoved'])
+        assert all(type(value[k]) is bool for k in ['callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','schedulingCallbackReceived','pendingObserved','pendingRemoved','requestRemoved'])
         for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,180000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,90000),('initialReadinessMs',0,90000),('schedulingElapsedMs',0,90000),('alertSetting',0,2),('schedulingErrorCode',-1000000,1000000)]:
             if key in value: assert type(value[key]) is int and lower<=value[key]<=upper
         assert {'applicationState','elapsedMs'} <= set(value)
         if 'granted' in value: assert type(value['granted']) is bool
-        if value['state']=='passed':
+        if value['state'] in {'accepted','passed'}:
+            assert value['state']==expected
             assert value['callbackReceived'] and value['callbackArrived'] and value.get('granted') is True
             assert value['initialSettingsReceived'] and value['initialSettingsArrived'] and value.get('initialAuthorizationStatus')==0
             assert value.get('authorizationStatus')==2 and value['errorCategory']=='none'
             assert 'errorCode' not in value
-            assert value['schedulingCallbackReceived'] and value['pendingObserved'] and value['pendingRemoved']
+            assert value['schedulingCallbackReceived'] and value['requestRemoved']
+            assert immediate or (value['pendingObserved'] and value['pendingRemoved'])
             assert value['initialReadinessMs']<=60000 and value['authorizationElapsedMs']<=30000 and value['schedulingElapsedMs']<=10000
             assert value['schedulingErrorCategory']=='none' and 'schedulingErrorCode' not in value
         latest=value
@@ -228,7 +244,7 @@ if latest and latest.get('initialSettingsReceived') and 'initialReadinessMs' in 
     d['initialReadinessMs']=latest['initialReadinessMs']
 d['uiTestExitCode']=int(os.environ['CONTROL_UI_EXIT'])
 d['uiTestsValidated']=os.environ['CONTROL_UI_TESTS_VALIDATED']=='1'
-d['status']='passed' if latest and latest['state']=='passed' and d['uiTestExitCode']==0 and d['uiTestsValidated'] else 'failed'
+d['status']='passed' if latest and latest['state']==('accepted' if os.environ['CONTROL_REQUEST_TRIGGER']=='immediate' else 'passed') and d['uiTestExitCode']==0 and d['uiTestsValidated'] else 'failed'
 if not latest or latest['state'] not in terminal: d['failure']='host-deadline'
 p.write_text(json.dumps(d,indent=2))
 raise SystemExit(0 if d['status']=='passed' else 1)
