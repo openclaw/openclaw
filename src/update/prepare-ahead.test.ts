@@ -341,6 +341,24 @@ it.runIf(process.platform === "linux")(
   },
 );
 
+it("stops looking up the version when the Gateway stops", async () => {
+  await publish();
+  vi.mocked(targets.resolveTarget).mockRestore();
+  const signals: unknown[] = [];
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+    signals.push(init.signal);
+    return new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  });
+  const stop = new AbortController();
+  const preparation = prepare(stop.signal);
+  await vi.waitFor(() => expect(signals).toHaveLength(1), 20_000);
+  stop.abort();
+  await expect(preparation).rejects.toThrow();
+  vi.unstubAllGlobals();
+});
+
 it("stops preparing when the Gateway stops, and the update installs the release", async () => {
   await publish();
   const stop = new AbortController();

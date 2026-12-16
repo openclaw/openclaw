@@ -84,7 +84,8 @@ export function createDeferredGatewayUpdateCheck(params: {
       broadcastUpdateAvailable(payload);
       const runningRoot = lifecycle.installStatus?.root;
       const { campaign, target } = schedule;
-      if (campaign?.state === "countdown" && target?.kind === "package" && runningRoot) {
+      const announced = campaign && campaign.state !== "applying";
+      if (announced && target?.kind === "package" && runningRoot) {
         void lifecycle
           .run(async (signal) => {
             const { prepareAhead } = await import("../update/prepare-ahead.js");

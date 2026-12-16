@@ -54,7 +54,7 @@ async function stageRelease(version: string, { runningRoot, signal, log }: Prepa
   for (const name of [PREPARED, `.staging-${PREPARED}`]) {
     await fs.rm(path.join(prefix, "releases", name), { recursive: true, force: true });
   }
-  const target = await resolveTarget({ kind: "package", channel: "stable", tag: version });
+  const target = await resolveTarget({ kind: "package", channel: "stable", tag: version, signal });
   const checked = await preflight({ target, runningRoot, prefix });
   if (!checked.ok) {
     throw new Error(checked.message);

@@ -174,6 +174,7 @@ export async function resolveTarget(params: {
   tag?: string;
   sha?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   staging?: string;
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
@@ -237,7 +238,7 @@ export async function resolveTarget(params: {
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
     const selected = params.tag
-      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs })
+      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, signal: params.signal })
       : await resolveNpmChannelTag({ channel: params.channel, timeoutMs });
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");

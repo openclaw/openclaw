@@ -137,7 +137,7 @@ it("owns RPC update work when autonomous checks never start", async () => {
   expect(scheduler.nextWakeAtMs).toBeNull();
 });
 
-it("prepares a package update when its countdown starts", async () => {
+it("prepares a package update as soon as it is announced", async () => {
   await startUpdateCheck({}, false);
   const lifecycle = currentUpdateCheckLifecycle();
   lifecycle.installStatus = { ...initialized, root: "/running" };
@@ -153,9 +153,11 @@ it("prepares a package update when its countdown starts", async () => {
   change("2099.1.1");
   change("2099.1.2", "applying");
   change("2099.1.3", "waiting-for-idle");
+  await waitForGatewayTestState(() => expect(mocks.prepareAhead).toHaveBeenCalledTimes(1));
   change("2099.1.4", "countdown");
-  await waitForGatewayTestState(() => expect(mocks.prepareAhead).toHaveBeenCalled());
+  await waitForGatewayTestState(() => expect(mocks.prepareAhead).toHaveBeenCalledTimes(2));
   expect(mocks.prepareAhead.mock.calls).toEqual([
+    ["2099.1.3", expect.anything()],
     ["2099.1.4", expect.objectContaining({ runningRoot: "/running", signal: lifecycle.signal })],
   ]);
 });

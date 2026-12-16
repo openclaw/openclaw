@@ -213,17 +213,16 @@ commit it announced. The displayed list previews up to five commits from that
 fixed target and does not move if upstream `main` advances during the countdown.
 
 For package installs, the Gateway downloads and installs the announced version
-into a separate release directory when the countdown starts, while the current
-version keeps serving. Applying the update then reuses that prepared release
-instead of installing it again. If the countdown ends first, the update waits
-for the preparation to finish. Choosing **Update Gateway** or running
-`openclaw update` for the same version also reuses a finished one. If
-preparation fails, the version no longer matches, or the Gateway never became
-idle before the update was forced, the update installs the release when it
-applies. The Gateway keeps at most one prepared release, which needs the same
-disk space as an installed one; preparing a newer version replaces it. It tries
-to prepare each version once per Gateway process. Nothing is prepared while
-automatic updates are off.
+into a separate release directory as soon as it announces the update, while the
+current version keeps serving. Applying the update then reuses that prepared
+release instead of installing it again. An update that applies sooner waits for
+the preparation to finish. Choosing **Update Gateway** or running `openclaw
+update` for the same version also reuses a finished one. If preparation fails or
+the version no longer matches, the update installs the release when it applies.
+The Gateway keeps at most one prepared release, which needs the same disk space
+as an installed one; preparing a newer version replaces it. It tries to prepare
+each version once per Gateway process. Nothing is prepared while automatic
+updates are off.
 
 ### Owed plugin steps
 
