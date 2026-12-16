@@ -60,6 +60,29 @@ const UNAVAILABLE_SEND_PREFIXES = [
   ["The database connection was lost.", "storage-connection"],
 ] as const;
 
+// Observed log events only, not a substitute for the paired UI checkpoint.
+function collectConnectionFacts(log: string, facts: Set<string>) {
+  const events = [
+    ["connect attempt epochMs=", "node-attempt"],
+    ["gateway connected host=", "node-connected"],
+    ["gateway connect error: ", "node-error"],
+    ["gateway disconnected reason: ", "node-disconnected"],
+    ["operator gateway connected host=", "operator-connected"],
+    ["operator gateway connect error: ", "operator-error"],
+    ["operator gateway disconnected reason=", "operator-disconnected"],
+  ] as const;
+  for (const line of log.split("\n")) {
+    const message = line.replace(/^\[[^\]]+\] /u, "");
+    if (message === line) {
+      continue;
+    }
+    const event = events.find(([prefix]) => message.startsWith(prefix));
+    if (event) {
+      facts.add(`app-connection:${event[1]}`);
+    }
+  }
+}
+
 function collectUnavailableSendFacts(log: string, facts: Set<string>) {
   const marker = "] chat.send failed error=chat.send: [UNAVAILABLE] ";
   for (const line of log.split("\n")) {
@@ -1112,6 +1135,7 @@ export async function createNativeDependencies(options: {
                                 }
                               }
                               collectUnavailableSendFacts(appLog.value, facts);
+                              collectConnectionFacts(appLog.value, facts);
                               facts.add("app-evidence-read");
                             } else {
                               facts.add("app-evidence-unavailable");

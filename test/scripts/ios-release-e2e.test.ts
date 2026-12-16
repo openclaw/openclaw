@@ -1722,7 +1722,10 @@ it.each([
       mkdirSync(path.join(appContainer, "Library/Caches"), { recursive: true });
       writeFileSync(
         path.join(appContainer, "Library/Caches/openclaw-gateway.log"),
-        "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
+        "[2026-09-26T00:00:00Z] connect attempt epochMs=123 url=private\n" +
+          "[2026-09-26T00:00:00Z] gateway connected host=private scheme=private\n" +
+          "[2026-09-26T00:00:00Z] operator gateway connect error: private ] gateway connect error: private\n" +
+          "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
@@ -2140,6 +2143,9 @@ it.each([
             ? ["app-evidence-unavailable"]
             : [
                 "app-evidence-read",
+                "app-connection:node-attempt",
+                "app-connection:node-connected",
+                "app-connection:operator-error",
                 "app-send-stage:invoked",
                 "app-send-stage:optimistic-message",
                 "app-send-stage:transport-start",
@@ -2158,6 +2164,7 @@ it.each([
       expect(context).not.toContain("provider-marker-match:true");
       expect(context).not.toContain("app-send-stage:transport-accepted");
       expect(context).not.toContain("app-send-unavailable:startup");
+      expect(context).not.toContain("app-connection:node-error");
       expect(context).not.toContain("app-send-rpc-error:UNKNOWN_CODE");
       expect(historyReadBeforeCommandExit).toBe(true);
       expect(JSON.stringify(report)).not.toMatch(/private|OPENCLAW_E2E_|metadata/);
