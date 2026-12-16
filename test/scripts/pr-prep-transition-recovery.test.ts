@@ -140,7 +140,9 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     ["root and nested rules", [".gitignore", "docs/.gitignore"]],
     ["nested rule alone", ["docs/.gitignore"]],
     ["configured excludes", [".saved-excludes"]],
+    ["redirected excludes query", [".saved-excludes"]],
     ["active include", [".rule-config"]],
+    ["redirected include query", [".rule-config"]],
     ["conditional include", [".rule-config"]],
     ["global config", [".rule-config"]],
     ["XDG through symlink/..", ["settings/git/ignore"]],
@@ -161,11 +163,27 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
         symlinkSync(child, alias);
         configHome = alias + "/..";
       }
-      if (kind === "configured excludes") {
+      if (kind.startsWith("redirected")) {
+        options.GIT_CONFIG = join(f.root, "legacy-query-config");
+        writeFileSync(options.GIT_CONFIG, readFileSync(join(f.repo, ".git/config")));
+      }
+      if (kind === "configured excludes" || kind === "redirected excludes query") {
         f.prepGit("config", "core.excludesFile", ".saved-excludes");
-      } else if (kind === "active include" || kind === "conditional include") {
-        const key = kind === "active include" ? "include.path" : "includeIf.onbranch:other.path";
-        f.prepGit("config", key, relative(join(f.repo, ".git"), join(f.worktree, ".rule-config")));
+      } else if (
+        ["active include", "conditional include", "redirected include query"].includes(kind)
+      ) {
+        const key =
+          kind === "conditional include" ? "includeIf.onbranch:other.path" : "include.path";
+        if (kind === "redirected include query") {
+          options.HOME = f.worktree;
+          f.prepGit("config", key, "~/.rule-config");
+        } else {
+          f.prepGit(
+            "config",
+            key,
+            relative(join(f.repo, ".git"), join(f.worktree, ".rule-config")),
+          );
+        }
       } else if (kind === "global config") {
         options.GIT_CONFIG_GLOBAL = join(f.worktree, ".rule-config");
       } else if (kind.startsWith("XDG")) {
@@ -197,8 +215,8 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     },
   );
 
-  it.each(["default", "below a regular file"])(
-    "preserves preimages and completes bound preparation with excludes %s",
+  it.each(["default rules", "excludes below a regular file", "an unexpandable inactive include"])(
+    "preserves preimages and completes bound preparation with %s",
     (where) => {
       const {
         f,
@@ -215,8 +233,14 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
         journal,
         baseline,
       } = fixture();
-      if (where === "below a regular file") {
+      if (where === "excludes below a regular file") {
         f.prepGit("config", "core.excludesFile", join(zero, "ignore"));
+      } else if (where === "an unexpandable inactive include") {
+        f.prepGit(
+          "config",
+          "includeIf.onbranch:unrelated.path",
+          "~openclaw-missing-user-fixture/settings",
+        );
       }
       const ordinary = f.run("prepare-baseline-refresh", args, { GIT_OPTIONAL_LOCKS: "0" });
       expect(ordinary.status).not.toBe(0);

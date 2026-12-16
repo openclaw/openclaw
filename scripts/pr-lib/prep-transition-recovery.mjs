@@ -16,10 +16,17 @@ const empty = "100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 const maxBytes = 64 * 1024 * 1024;
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const stat = (path) => fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
-const git = (args, options) =>
+const git = (args, { env, ...options } = {}) =>
   execFileSync(process.env.OPENCLAW_PR_GIT || process.env.GIT_EXEC || "git", args, {
     maxBuffer: maxBytes + 128 * 1024,
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+    env: {
+      ...process.env,
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_OPTIONAL_LOCKS: "0",
+      // GIT_CONFIG redirects only the config command. Inspect the stack replay uses.
+      ...(args[0] === "config" && { GIT_CONFIG: undefined }),
+      ...env,
+    },
     ...options,
   });
 const text = (...args) => git(args).toString("utf8").trimEnd();
@@ -247,6 +254,29 @@ function optionalPathMetadata(args) {
   }
 }
 
+function includePath(raw) {
+  if (!raw.startsWith("~") && !raw.startsWith("%(")) {
+    return raw;
+  }
+  try {
+    const value = git(
+      ["config", "get", "--file=-", "--null", "--type=path", "--default=" + raw, "include.path"],
+      { input: "", stdio: "pipe", env: { LC_ALL: "C" } },
+    );
+    return pathDecoder.decode(value.subarray(0, -1));
+  } catch (error) {
+    // The preceding --includes read already rejected unusable active includes.
+    if (
+      raw.startsWith("~") &&
+      error.status === 128 &&
+      error.stderr?.toString() === "fatal: failed to expand user dir in: '" + raw + "'\n"
+    ) {
+      return "";
+    }
+    throw error;
+  }
+}
+
 function configSources(common, admin) {
   const sources = [join(common, "config"), join(admin, "config.worktree")];
   for (const variable of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]) {
@@ -265,12 +295,11 @@ function configSources(common, admin) {
     "--null",
     "--all",
     "--regexp",
-    "--type=path",
     "^(include\\.path|includeif\\..*\\.path)$",
   ]).split("\0");
   for (let i = 0; i + 1 < includes.length; i += 2) {
     const origin = includes[i];
-    const path = includes[i + 1];
+    const path = includePath(includes[i + 1]);
     if (isAbsolute(path)) {
       sources.push(path);
     } else if (origin.startsWith("file:") && path) {
