@@ -24,7 +24,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
     - Named accounts inherit `channels.discord.allowFrom` when their own `allowFrom` and legacy `dm.allowFrom` are unset.
     - Named accounts do not inherit `channels.discord.accounts.default.allowFrom`.
 
-    Legacy `channels.discord.dm.policy` and `channels.discord.dm.allowFrom` still work. `openclaw doctor --fix` migrates them `dmPolicy` and `allowFrom` when it can do so without changing access.
+    Legacy `channels.discord.dm.policy` and `channels.discord.dm.allowFrom` still work. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
 
     DM target format for delivery:
 

@@ -69,7 +69,9 @@ Example:
 - On startup, when Graph permissions allow, OpenClaw resolves team/channel allowlist names to IDs (and user allowlist names when `channels.msteams.dangerouslyAllowNameMatching: true` is set) and logs the mapping. Names that do not resolve stay in your config but are not used for routing. Editing these allowlists restarts the Teams channel under the default [hot reload](/gateway/configuration/hot-reload#reload-modes) mode; with `gateway.reload.mode: "off"`, edits wait for a manual restart.
 
 The `read`, `search`, `reactions`, `list-pins`, `member-info`, `channel-info`, and
-`channel-list` actions follow these access rules. Listing a team's channels requires
+`channel-list` actions follow these access rules. With compatible core and Teams
+versions, reads from an installed plugin work for verified official npm and ClawHub
+installations. Listing a team's channels requires
 access to the whole team; access to one channel does not grant that permission.
 [Member lookups](/channels/msteams/cards-and-actions#member-info-action) are limited
 to standard channels and the current requester.
