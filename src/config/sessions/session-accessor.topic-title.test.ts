@@ -66,6 +66,52 @@ it("shows an X root until the first addressed task, without replacing existing n
   }
 });
 
+it("matches the private topic peer after a reply uses a topic-qualified address", async () => {
+  const scope = {
+    storePath: path.join(tempDirs.make("openclaw-topic-peer-"), "sessions.json"),
+    sessionKey: "agent:main:main:thread:456:77",
+  };
+  await replaceSessionEntry(scope, { sessionId: "topic-peer", updatedAt: 123 });
+  const ctx = {
+    Provider: "telegram",
+    Surface: "telegram",
+    ChatType: "direct",
+    From: "telegram:direct:456",
+    To: "telegram:456",
+    AccountId: "default",
+    MessageThreadId: "77",
+  };
+  await recordInboundSessionMeta({
+    ...scope,
+    ctx: { ...ctx, ThreadLabel: "Saved", ThreadLabelSource: "explicit" },
+  });
+  const target = "telegram:456:topic:77";
+  await recordInboundSessionMeta({
+    ...scope,
+    ctx: {
+      ...ctx,
+      OriginatingTo: target,
+      To: target,
+      From: target,
+      NativeDirectUserId: "456",
+      MessageThreadId: 77,
+    },
+  });
+  const replied = loadSessionEntry(scope);
+  expect(replied?.topicName).toBe("Saved");
+  expect(sessionDeliveryOrigin(replied ?? undefined)?.to).toBe(target);
+  await recordInboundSessionMeta(
+    { ...scope, createIfMissing: false, ctx: { ...ctx, ThreadLabel: "Renamed", ThreadLabelSource: "explicit" } },
+    { keepDeliveryRoute: true },
+  );
+  expect(loadSessionEntry(scope)).toMatchObject({
+    topicName: "Renamed",
+    topicNameSource: "explicit",
+    updatedAt: 123,
+    delivery: replied?.delivery,
+  });
+});
+
 it("publishes private Telegram topic renames when conversation label is the sender", async () => {
   const storePath = path.join(tempDirs.make("openclaw-topic-title-"), "sessions.json");
   const sessionKey = "agent:main:telegram:direct:42001:thread:77";

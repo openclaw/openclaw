@@ -4,10 +4,9 @@ import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
-import { sessionThreadTitleRoute } from "../config/sessions/thread-title.js";
+import { directThreadTitleRef, sessionThreadTitleRoute } from "../config/sessions/thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
-import { channelRouteCompactKey } from "./channel-route.js";
 
 export type SessionStoreReadParams = {
   agentId?: string;
@@ -34,8 +33,11 @@ export async function getSessionEntryAsync(
   }
   const result = structuredClone(projectPluginSessionEntry(entry));
   if (params.threadTitleFor && result.topicName) {
-    const route = channelRouteCompactKey(params.threadTitleFor);
+    const route = directThreadTitleRef(params.threadTitleFor);
     if (!route || route !== sessionThreadTitleRoute(result)) {
+      if (result.displayName === result.topicName) {
+        delete result.displayName;
+      }
       delete result.topicName;
       delete result.topicNameSource;
       delete result.topicNameRoute;
