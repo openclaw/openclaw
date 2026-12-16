@@ -7,7 +7,7 @@ import {
   resolveTelegramGroupThreadKind,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
-import { getTelegramRuntime } from "./runtime.js";
+import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
@@ -36,16 +36,13 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   }
   const inbox = kind === "direct-messages";
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, direct });
-  const progress = getTelegramRuntime().state.openKeyedStoreV2<true>({
-    namespace: "telegram.topic-discovery",
-    retention: "retained",
-  });
+  const progress = openTelegramTopicProgress();
+  const deleted = inbox ? new Set<number>() : await readDeletedTelegramTopics(accountId, chatId);
   const scopeKey = `${accountId}\0${chatId}\0${kind}`;
   const backfillKey = sha256Hex(`backfill.v1\0${scopeKey}\0${agentId}`);
   const backfilled = await progress.lookup(backfillKey);
   const snapshot = inbox ? undefined : await readTelegramTopicSnapshot(chatId, scope);
-  const allowed = (id: number) =>
-    resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
+  const allowed = (id: number) => !deleted.has(id) && resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
@@ -66,7 +63,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   }
   const sources = new Map<number, "binding" | "observed" | "configured">();
   for (const id of configuredTopicIds(config, chatId)) {
-    sources.set(id, "configured");
+    if (allowed(id)) {
+      sources.set(id, "configured");
+    }
   }
   for (const binding of listBindingsForAccount(accountId)) {
     const id = match(binding.conversationId);

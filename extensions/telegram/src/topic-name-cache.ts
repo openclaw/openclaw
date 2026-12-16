@@ -229,6 +229,14 @@ export async function observeTelegramTopic(params: {
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", params.accountId);
 }
 
+export async function forgetTelegramTopic(chatId: string, threadId: number, scope: string) {
+  const state = getTopicStoreState(scope);
+  await hydrateTopicStoreState(state);
+  const key = cacheKey(chatId, threadId);
+  state.store.delete(key);
+  await state.persistentStore.delete(key);
+}
+
 export async function getTopicMetadata(
   chatId: number | string,
   threadId: number | string,

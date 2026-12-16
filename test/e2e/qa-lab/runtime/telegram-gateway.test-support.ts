@@ -163,6 +163,8 @@ export function createTelegramApi(options: {
         updates.poll(res);
       } else if (method === "getChat") {
         succeedTelegram(res, { ...options.chat, ...options.chatDetails });
+      } else if (method === "getChatMember" && options.topicId !== undefined) {
+        succeedTelegram(res, { status: "administrator", can_delete_messages: true, user: options.bot });
       } else if (method === "createForumTopic" && options.topicId !== undefined) {
         succeedTelegram(res, {
           message_thread_id: options.topicId,

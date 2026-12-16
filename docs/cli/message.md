@@ -308,6 +308,8 @@ Use `thread close` and `thread reopen` with a forum topic address. For General,
 `thread hide` and `thread unhide` also work. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic)
 on the selected account first.
 
+For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. This removes every message in the Telegram topic.
+
 A Telegram thread reply requires a topic address. Use [configured topics](/channels/telegram/threads-and-sessions#find-configured-topics) to find a known address.
 
 Discord supports the following commands.

@@ -624,6 +624,7 @@ export type { ChannelThreadActions } from "./thread-actions.js";
 
 export type ChannelMessageActionAdapter = {
   threadActions?: ChannelThreadActions;
+  describeOperatorThreadActions?: (context: Pick<ChannelMessageActionDiscoveryContext, "cfg" | "accountId">) => readonly ChannelMessageActionName[];
   describeMessageTool: (
     params: ChannelMessageActionDiscoveryContext,
   ) => ChannelMessageToolDiscovery | null | undefined;

@@ -29,6 +29,7 @@ import {
 import {
   readTelegramMessageEffectId,
   readTelegramThreadControlTarget,
+  assertTelegramTopicDeleteConfirmation,
   TELEGRAM_FORUM_TOPIC_ICON_COLORS,
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
@@ -137,6 +138,8 @@ const threadActions = {
 
 export const telegramMessageActions: ChannelMessageActionAdapter = {
   threadActions,
+  describeOperatorThreadActions: (params) =>
+    resolveTelegramActionDiscovery(params)?.isEnabled("deleteForumTopic", false) ? ["thread-delete"] : [],
   describeMessageTool: ({ cfg, accountId }) => {
     const discovery = resolveTelegramActionDiscovery({ cfg, accountId });
     if (!discovery) {
@@ -309,6 +312,17 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     };
   },
   resolveCliActionRequest: ({ action, args }) => {
+    if (action === "thread-delete") {
+      const target = readTelegramThreadControlTarget(args, action);
+      const account = readStringParam(args, "account");
+      if (!account) {
+        throw new Error("Select --account before deleting a Telegram topic.");
+      }
+      if (!args.dryRun) {
+        assertTelegramTopicDeleteConfirmation(args, account, target);
+      }
+      return { action, args };
+    }
     if (action === threadActions.list) {
       const target = telegramThreadParent(readStringParam(args, "target", { required: true }));
       if (args.guildId || args.channelId || args.includeArchived || args.before) {

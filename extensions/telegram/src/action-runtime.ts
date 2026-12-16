@@ -34,6 +34,7 @@ import {
   readTelegramSendMediaUrls,
   readTelegramThreadId,
   readTelegramThreadControlTarget,
+  assertTelegramTopicDeleteConfirmation,
 } from "./action-params.js";
 import {
   appendTelegramDroppedControlFallback,
@@ -63,6 +64,7 @@ import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import {
   createForumTopicTelegram,
   controlForumTopicTelegram,
+  deleteForumTopicTelegram,
   deleteMessageTelegram,
   editForumTopicTelegram,
   editMessageReplyMarkupTelegram,
@@ -726,6 +728,18 @@ export async function handleTelegramAction(
     return jsonResult(
       await controlForumTopicTelegram(action, target, { ...apiOptions, token: requireToken() }),
     );
+  }
+
+  if (action === "thread-delete") {
+    if (options?.conversationReadOrigin !== "direct-operator" || !options.gatewayClientScopes?.includes("operator.admin")) {
+      throw new Error("Deleting a Telegram topic requires a direct administrator command.");
+    }
+    if (!accountId || !isActionEnabled("deleteForumTopic", false)) {
+      throw new Error("Select a Telegram account and enable actions.deleteForumTopic before deleting a topic.");
+    }
+    const target = readTelegramThreadControlTarget(params, action);
+    assertTelegramTopicDeleteConfirmation(params, accountId, target);
+    return jsonResult(await deleteForumTopicTelegram(target, { ...apiOptions, accountId, token: requireToken() }));
   }
 
   if (action === "createForumTopic" || action === "editForumTopic") {

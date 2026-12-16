@@ -112,6 +112,22 @@ openclaw message thread unhide --channel telegram --target=-1001:topic:1
 
 Hiding General also closes it. Unhiding it leaves it closed. Reopen General to allow messages again and make it visible. These actions apply to [forum supergroups](https://core.telegram.org/bots/api#closeforumtopic) only.
 
+## Delete a topic
+
+[Telegram deletes the topic and every message in it](https://core.telegram.org/bots/api#deleteforumtopic). To stop new posts and keep the messages, close the forum topic instead.
+
+Only a direct Gateway administrator can delete a topic. Enable `channels.telegram.accounts.<id>.actions.deleteForumTopic` on the selected account. It defaults to off. In a forum supergroup the bot needs the **Delete Messages** administrator right, even for a topic it created. Private bot topics also support deletion. General and channel inbox topics cannot be deleted this way.
+
+First check the account and full topic address. Without confirmation, the command stops before contacting Telegram.
+
+```bash
+openclaw message thread delete --channel telegram --account work --target=-1001:topic:23
+```
+
+To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly.
+
+After Telegram confirms deletion, OpenClaw stops listing the topic for that account and releases the active thread binding. Local session history stays available. Follow any cleanup warning separately. If the connection drops before confirmation, check Telegram before running the command again.
+
 ## Bot-created forum topics
 
 Set `requireMentionInBotThreads` on a group or topic to override mention gating only in forum topics created by the receiving bot. `false` allows unmentioned messages to start turns there; `true` requires a mention, including for replies to the bot. Omission preserves existing behavior. A topic setting wins over the selected group setting. The same paths are available under `channels.telegram.accounts.<accountId>.groups`.

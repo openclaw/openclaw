@@ -249,6 +249,7 @@ const TelegramAccountSchemaBase = z
         createForumTopic: z.boolean().optional(),
         editForumTopic: z.boolean().optional(),
         manageForumTopics: z.boolean().optional(),
+        deleteForumTopic: z.boolean().optional(),
       })
       .strict()
       .optional(),

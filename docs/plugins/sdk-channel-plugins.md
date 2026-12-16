@@ -932,6 +932,8 @@ Share that mapping with `resolveCliActionRequest` and validate the destination
 before mapping a thread reply to a send. Discovery filters these declarations
 through the account's available actions. They grant no permissions.
 
+Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
+
 ### Known threads
 
 Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Keep native filters and identifiers in the plugin.
