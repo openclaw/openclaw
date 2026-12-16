@@ -102,8 +102,15 @@ async function startAdvisor(
     await send("lifecycle", "start", {}, undefined, runId);
   };
   // An exec or subagent completion: no user hook, and only lifecycle events carry the session key.
-  const wake = (runId: string, reviews?: number) =>
-    send("lifecycle", "start", {}, reviews, runId, "agent:main:main");
+  const wake = async (runId: string, reviews?: number) => {
+    await send("lifecycle", "start", {}, undefined, runId, "agent:main:main");
+    if (reviews !== undefined) {
+      // An overdue deadline fires on one tick and queues the review for the next.
+      await flush();
+      await flush();
+      expect(forkSession).toHaveBeenCalledTimes(reviews);
+    }
+  };
   const tool = async (reviews?: number, runId?: string) => {
     const toolCallId = `call-${(calls += 1)}`;
     await send("tool", "start", { toolCallId }, undefined, runId);
@@ -335,11 +342,10 @@ it("retries on the next wake when the run ends under a review", async () => {
         signal?.addEventListener("abort", reject);
       }),
   );
-  await run.clock.advanceBy(20 * 60_000);
-  await run.flush();
-  expect(run.forkSession).toHaveBeenCalledTimes(1);
+  const review = run.clock.advanceBy(20 * 60_000).then(run.flush);
+  await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
   await run.send("lifecycle", "end");
-  await run.flush();
+  await review;
   await run.wake("wake", 2);
 });
 
