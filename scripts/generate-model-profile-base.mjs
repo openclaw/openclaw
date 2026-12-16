@@ -151,7 +151,11 @@ const profileSources = /** @type {const} */ ([
   [
     "DEEPINFRA_SPEECH",
     "extensions/deepinfra/model-profiles/speech.yml",
-    { provider: "deepinfra", task: "speech-synthesis" },
+    {
+      provider: "deepinfra",
+      task: "speech-synthesis",
+      outputFormats: ["mp3", "opus", "flac", "wav", "pcm"],
+    },
   ],
   [
     "DEEPSEEK_V4_FLASH",

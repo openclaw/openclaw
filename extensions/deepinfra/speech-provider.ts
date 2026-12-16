@@ -6,10 +6,10 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   DEEPINFRA_BASE_URL,
   DEEPINFRA_TTS_FALLBACK_MODELS,
-  DEFAULT_DEEPINFRA_TTS_VOICE,
   normalizeDeepInfraModelRef,
 } from "./media-models.js";
 import type { DeepInfraSurfaceModel } from "./media-models.js";
+import { DEEPINFRA_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEEPINFRA_TTS_RESPONSE_FORMATS = ["mp3", "opus", "flac", "wav", "pcm"] as const;
 
@@ -21,19 +21,20 @@ export function buildDeepInfraSpeechProvider(options?: {
       ? options.ttsModels.map((model) => model.id)
       : [...DEEPINFRA_TTS_FALLBACK_MODELS];
   const defaultModel = ids[0] ?? DEEPINFRA_TTS_FALLBACK_MODELS[0];
+  const defaultVoice = DEEPINFRA_SPEECH_DEFAULTS.voice;
   return createOpenAiCompatibleSpeechProvider({
     id: "deepinfra",
     label: "DeepInfra",
     autoSelectOrder: 45,
     models: ids,
-    voices: [DEFAULT_DEEPINFRA_TTS_VOICE],
+    voices: [defaultVoice],
     defaultModel,
-    defaultVoice: DEFAULT_DEEPINFRA_TTS_VOICE,
+    defaultVoice,
     defaultBaseUrl: DEEPINFRA_BASE_URL,
     defaultTimeoutMs: 120_000,
     envKey: "DEEPINFRA_API_KEY",
     responseFormats: DEEPINFRA_TTS_RESPONSE_FORMATS,
-    defaultResponseFormat: "mp3",
+    defaultResponseFormat: DEEPINFRA_SPEECH_DEFAULTS.outputFormat,
     voiceCompatibleResponseFormats: ["mp3", "opus"],
     baseUrlPolicy: { kind: "trim-trailing-slash" },
     normalizeModel: normalizeDeepInfraModelRef,
