@@ -68,7 +68,15 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogRequest = 0;
   private catalogRead?: Promise<TalkCatalogResult>;
 
-  readonly readDictationReady = async () => {
+  readonly readDictationReady = async (sessionKey?: string) => {
+    if (
+      sessionKey &&
+      sessionKey === this.catalogSessionKey &&
+      this.catalogConnected &&
+      !this.stopFocus
+    ) {
+      return "check-on-admission" as const;
+    }
     if (this.dictationStatus === "unavailable" || this.dictationStatus === "unknown") {
       void this.loadCatalog();
     }

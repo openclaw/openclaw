@@ -37,7 +37,9 @@ type ComposerDictationOwnerOptions = {
   draftKey?: string;
   connected: boolean;
   enabled: boolean;
-  readDictationReady?: () => boolean | Promise<boolean | undefined>;
+  readDictationReady?: (
+    sessionKey?: string,
+  ) => boolean | Promise<boolean | undefined | "check-on-admission">;
   realtimeTalkActive: boolean;
   recovery?: ComposerDictationRecoveryTarget;
   canRestore?: () => boolean;
@@ -319,13 +321,14 @@ export class ComposerDictationOwner extends EventTarget {
       const [ready, dictation] = await Promise.all([
         this.options.prepareSession || !this.options.readDictationReady
           ? true
-          : this.options.readDictationReady(),
+          : this.options.readDictationReady(sessionKey),
         retryControlUiImport(() => import("./composer-dictation-session.ts")),
       ]);
       const {
         ComposerDictationSession,
         ComposerDictationCommits,
         describeDictationStartError,
+        isDictationAdmissionUnavailable,
         showDictationUnavailable,
       } = dictation;
       if (
@@ -374,7 +377,26 @@ export class ComposerDictationOwner extends EventTarget {
         },
       );
       this.session = session;
-      await session.start();
+      try {
+        await session.start();
+      } catch (error) {
+        if (
+          ready !== "check-on-admission" ||
+          this.session !== session ||
+          !isDictationAdmissionUnavailable(error)
+        ) {
+          throw error;
+        }
+        const configured = await this.options.readDictationReady?.();
+        if (this.session !== session) {
+          return;
+        }
+        if (configured !== false) {
+          throw error;
+        }
+        showDictationUnavailable(false, this.options.onOpenDictationSettings);
+        await this.stop({ commit: false });
+      }
     } catch (error) {
       if (this.captureStart !== captureStart || this.disposed || this.finalizing) {
         return;
