@@ -54,7 +54,8 @@ export function isTranscriptOnlyOpenClawAssistantMessage(message: unknown): bool
 export const STOPPED_PARTIAL_MODEL_TAG = "[Response interrupted]";
 
 export function isStoppedPartialMessage(message: unknown): boolean {
-  return asOptionalRecord(asOptionalRecord(message)?.openclawAbort)?.aborted === true;
+  const entry = asOptionalRecord(message);
+  return entry?.role === "assistant" && asOptionalRecord(entry.openclawAbort)?.aborted === true;
 }
 
 export function isExcludedFromModelReplay(message: unknown): boolean {

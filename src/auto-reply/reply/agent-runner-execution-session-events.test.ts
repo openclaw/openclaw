@@ -6,6 +6,8 @@ import {
 } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
@@ -17,6 +19,13 @@ import {
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../sessions/user-turn-transcript.test-support.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -77,6 +86,56 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it.for([
+    { runtime: "cli", started: true },
+    { runtime: "cli", started: false },
+    { runtime: "embedded", started: true },
+    { runtime: "embedded", started: false },
+  ] as const)(
+    "records only execution-started $runtime input on Stop ($started)",
+    async ({ runtime, started }, { onTestFinished }) => {
+      const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-stop-execution-").make();
+      const target = createSqliteTranscriptTarget({ dir, sessionKey: "agent:main:stop-execution" });
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const recorder = createUserTurnTranscriptRecorder({
+        target,
+        input: { text: "Remember the screenshot", idempotencyKey: "inbound-message" },
+      });
+      await recorder.persistApproved();
+      const followupRun = createFollowupRun({
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+      });
+      followupRun.userTurnTranscriptRecorder = recorder;
+      const execute = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (started) {
+          params.onExecutionPhase?.({
+            phase: runtime === "cli" ? "process_spawned" : "model_call_started",
+          });
+        }
+        const stopped = createAgentRunDirectAbortError("rpc");
+        await settleUserTurnPendingInput(recorder, AbortSignal.abort(stopped));
+        throw stopped;
+      };
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+        state.runCliAgentMock.mockImplementationOnce(execute);
+      } else {
+        state.runEmbeddedAgentMock.mockImplementationOnce(execute);
+      }
+      const runId = `stop-${runtime}-${started}`;
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }),
+        sessionKey: target.sessionKey,
+        storePath: target.storePath,
+      });
+      const messages = await readTranscriptMessages(target);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.openclawAbort).toEqual(started ? { aborted: true, runId } : undefined);
+    },
+  );
+
   it("saves a confirmed late result before publishing the continuation completion", async ({
     signal,
     onTestFinished,

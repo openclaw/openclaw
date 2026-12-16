@@ -1,4 +1,5 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import type { EmbeddedAgentExecutionPhase } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
 import type { SessionPendingInputReceipt } from "../config/sessions/session-pending-input-receipt.types.js";
@@ -33,6 +34,8 @@ export type UserTurnPromptReactionSource = Readonly<{
 
 type AdmissionOwner = {
   markInputAccepted: () => void;
+  observeExecutionPhase: (runId: string, phase: EmbeddedAgentExecutionPhase) => void;
+  recordStoppedInput: () => Promise<void>;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,

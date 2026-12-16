@@ -1,6 +1,8 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
 import {
+  describeStoppedRunToolResult,
+  isAgentRunDirectAbortReason,
   isUserInitiatedAgentRunAbortReason,
   resolveAgentRunErrorLifecycleFields,
 } from "../agents/run-termination.js";
@@ -13,6 +15,7 @@ import {
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import { getUserTurnTranscriptAdmissionOwner } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 export async function completeUserTurnProcessing(
@@ -72,20 +75,33 @@ export async function settleUserTurnPendingInput(
   accepted = false,
   explicitStop?: "user-stop",
 ): Promise<void> {
-  const consumed = recorder?.isPendingInputConsumed?.();
-  const endCause = consumed
-    ? undefined
-    : resolvePendingInputEndCause(signal, failure, deleted ? "delete" : explicitStop);
   try {
-    if (!consumed && accepted && (endCause === undefined || endCause === "restart-unrecoverable")) {
-      recorder?.relinquishPendingInput?.();
-    } else if (consumed) {
-      recorder?.releasePendingInput?.();
-    } else {
-      recorder?.finishPendingInput?.(disposition, endCause ?? "failed");
+    const reason: unknown = signal?.aborted ? signal.reason : failure;
+    const stopped =
+      isAgentRunDirectAbortReason(reason) && describeStoppedRunToolResult(reason) !== undefined;
+    if (recorder && !deleted && (explicitStop === "user-stop" || stopped)) {
+      await getUserTurnTranscriptAdmissionOwner(recorder)?.recordStoppedInput();
     }
   } finally {
-    await recorder?.waitForPendingInputSettlement?.();
+    const consumed = recorder?.isPendingInputConsumed?.();
+    const endCause = consumed
+      ? undefined
+      : resolvePendingInputEndCause(signal, failure, deleted ? "delete" : explicitStop);
+    try {
+      if (
+        !consumed &&
+        accepted &&
+        (endCause === undefined || endCause === "restart-unrecoverable")
+      ) {
+        recorder?.relinquishPendingInput?.();
+      } else if (consumed) {
+        recorder?.releasePendingInput?.();
+      } else {
+        recorder?.finishPendingInput?.(disposition, endCause ?? "failed");
+      }
+    } finally {
+      await recorder?.waitForPendingInputSettlement?.();
+    }
   }
 }
 

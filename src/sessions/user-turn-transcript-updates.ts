@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.sqlite-events.js";
 import {
   capturePreparedTranscriptModelPromptProjection,
@@ -16,6 +17,35 @@ import type {
   PreparedModelPromptProjection,
   UserTurnTranscriptAdmissionReceipt,
 } from "./user-turn-transcript.types.js";
+
+export async function annotateStoppedUserTurn(
+  receipt: UserTurnTranscriptAdmissionReceipt,
+  runId: string,
+) {
+  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
+    receipt,
+    (message) => {
+      if (!isUserMessage(message) || message.excludeFromContext === true) {
+        return undefined;
+      }
+      const stopped = asOptionalRecord(asOptionalRecord(message)?.openclawAbort);
+      return stopped?.aborted === true && stopped.runId === runId
+        ? undefined
+        : { ...message, openclawAbort: { aborted: true, runId } };
+    },
+    { active: "sequence" },
+  );
+  if (!rewritten) {
+    return undefined;
+  }
+  const admission = { ...receipt, generation: rewritten.generation };
+  await publishTranscriptUpdate(admission, {
+    message: rewritten.message,
+    messageId: admission.entryId,
+    messageSeq: admission.activeMessagePosition + 1,
+  });
+  return { admission, message: rewritten.message };
+}
 
 export async function confirmPersistedSteerTargetRunId(
   receipt: UserTurnTranscriptAdmissionReceipt,

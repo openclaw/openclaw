@@ -3,6 +3,7 @@ import {
   isSessionPersonalBootstrapTurn,
   resolveTurnPersonalProfiles,
 } from "../../sessions/session-participant-input.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { resolveAgentConfig } from "../agent-scope-config.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { resolveCommandReplyExpectation } from "../reply-completion.js";
@@ -52,6 +53,11 @@ export function buildCommonCommandRunParams(
     runId: params.runId,
     lifecycleGeneration: params.lifecycleGeneration,
     onExecutionPhase: (info) => {
+      if (params.userTurnTranscriptRecorder) {
+        getUserTurnTranscriptAdmissionOwner(
+          params.userTurnTranscriptRecorder,
+        )?.observeExecutionPhase(params.runId, info.phase);
+      }
       params.observeMeteredPhase?.(info.phase);
       emitAgentAttemptRuntimeStart(info, params.onAgentEvent);
     },

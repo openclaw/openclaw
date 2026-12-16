@@ -3,8 +3,13 @@ import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
 import {
+  appendTranscriptMessage,
   forkSessionFromParentTranscript,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -13,14 +18,22 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type { CliBackendExecuteContextV2 } from "../../plugins/cli-backend.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
+import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
+import { makeRunAgentAttemptParams } from "../command/attempt-execution.cli.test-support.js";
+import { buildCommonCommandRunParams } from "../command/attempt-run-params.js";
 import { FailoverError } from "../failover-error.js";
+import { createAgentRunDirectAbortError } from "../run-termination.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
 import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
@@ -31,6 +44,185 @@ import {
 import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
+
+it.for(
+  (["reply", "direct"] as const).flatMap((entryPoint) =>
+    [false, true].flatMap((partial) =>
+      ["", "Remember this screenshot"].map((caption) => ({ entryPoint, partial, caption })),
+    ),
+  ),
+)(
+  "keeps stopped fork images for $entryPoint with partial=$partial and caption=$caption",
+  async (scenario, { onTestFinished }) => {
+    const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-stopped-fork-").make();
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+    onTestFinished(() => env.restore());
+    onTestFinished(clearRuntimeConfigSnapshot);
+    setTestEnvValue("OPENCLAW_STATE_DIR", dir);
+    setRuntimeConfigSnapshot({});
+    const parent = {
+      agentId: "main",
+      sessionId: "parent",
+      sessionKey: "agent:main:parent",
+      storePath: path.join(dir, "openclaw-agent.sqlite"),
+    };
+    const native = { sessionId: "native-parent", resumeCheckpointId: "checkpoint" };
+    const parentEntry = {
+      sessionId: parent.sessionId,
+      updatedAt: 1,
+      cliSessionBindings: { "claude-cli": native },
+    };
+    await upsertSessionEntryCore(parent, parentEntry);
+    await appendTranscriptMessage(parent, {
+      eventId: "checkpoint",
+      message: {
+        ...buildAssistantMessage({
+          model: { api: "cli", provider: "claude-cli", id: "test-model" },
+          content: [{ type: "text", text: "Ready" }],
+          stopReason: "stop",
+          usage: buildUsageWithNoCost({}),
+        }),
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: native.sessionId,
+          externalId: "checkpoint",
+        },
+      },
+    });
+    const png = createSolidPngBuffer(1, 1, { r: 255, g: 128, b: 0 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { ...parent, sessionEntry: parentEntry },
+      input: {
+        text: scenario.caption,
+        idempotencyKey: "channel-message:screenshot",
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    });
+    await recorder.persistApproved();
+    if (scenario.entryPoint === "direct") {
+      const params = makeRunAgentAttemptParams({
+        agentDir: path.join(dir, "agent"),
+        workspaceDir: dir,
+        sessionEntry: parentEntry,
+        sessionKey: parent.sessionKey,
+        runId: "stopped",
+        userTurnTranscriptRecorder: recorder,
+      });
+      buildCommonCommandRunParams(params, {
+        disableTools: false,
+        bootstrapPromptWarningSignaturesSeen: [],
+      }).onExecutionPhase({ phase: "process_spawned" });
+    } else {
+      getUserTurnTranscriptAdmissionOwner(recorder)?.observeExecutionPhase?.(
+        "stopped",
+        "process_spawned",
+      );
+    }
+    if (scenario.caption) {
+      await appendTranscriptMessage(parent, {
+        message: {
+          ...makeUserMessage("Keep the image in mind", Date.now()),
+          __openclaw: { steerTargetRunId: "stopped" },
+        },
+      });
+    }
+    if (scenario.partial) {
+      const result = await appendInjectedAssistantMessageToTranscript({
+        ...parent,
+        message: "Checking now.",
+        abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
+      });
+      assert(result.ok);
+    }
+    const controller = new AbortController();
+    controller.abort(createAgentRunDirectAbortError("rpc"));
+    await settleUserTurnPendingInput(recorder, controller.signal);
+    const queued = createUserTurnTranscriptRecorder({
+      target: { ...parent, sessionEntry: parentEntry },
+      input: { text: "Unrelated queued request", idempotencyKey: "queued:user" },
+    });
+    await queued.stageApproved?.({ runId: "queued", assertCurrent: () => {} });
+    await settleUserTurnPendingInput(queued, controller.signal);
+    const sessionKey = "agent:main:fork";
+    const fork = await forkSessionFromParentTranscript({
+      ...parent,
+      parentEntry,
+      parentSessionKey: parent.sessionKey,
+      sessionKey,
+    });
+    assert(fork.status === "created");
+    const target = { ...parent, sessionId: fork.transcript.sessionId, sessionKey };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const admission = prepareSystemAgentRunAdmission({}, "fork-run", "main", "stopped-fork-test");
+    onTestFinished(() => admission.close());
+    const params = {
+      ...target,
+      sessionTarget: target,
+      admittedRunContext: await admission.admit("embedded"),
+      runId: "fork-run",
+      provider: "claude-cli",
+      nativeSessionId: native.sessionId,
+      cliSessionBinding: { ...native, forkNextResume: true as const },
+      forkImageInput: { workspaceDir: dir },
+    };
+    const context = await loadCliSessionPromptContext(params);
+    expect(context.forkImages).toEqual([
+      { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+    ]);
+    expect(context.resumeContext).toContain(
+      JSON.stringify([
+        { role: "user", content: scenario.caption || "[Image attachment]", images: [1] },
+        ...(scenario.caption ? [{ role: "user", content: "Keep the image in mind" }] : []),
+        ...(scenario.partial
+          ? [{ role: "assistant", content: `Checking now.\n${STOPPED_PARTIAL_MODEL_TAG}` }]
+          : []),
+      ]),
+    );
+    expect(context.resumeContext).not.toContain("Unrelated queued request");
+    const transcript = await SessionManager.openAsync(target);
+    expect(
+      transcript
+        .getBranch()
+        .filter((entry) => entry.type === "message" && entry.message.role === "assistant"),
+    ).toHaveLength(scenario.partial ? 2 : 1);
+    if (!scenario.partial && scenario.caption) {
+      const opening = await appendTranscriptMessage(target, {
+        message: makeUserMessage("Fork work", Date.now()),
+      });
+      for (let index = 0; index < 6; index++) {
+        await appendTranscriptMessage(target, {
+          message: {
+            ...makeUserMessage(`New guidance ${index}`, Date.now()),
+            __openclaw: { steerTargetRunId: "opening" },
+          },
+        });
+      }
+      const bounded = await loadCliSessionPromptContext({
+        ...params,
+        forkRequesterUserEntryId: opening.messageId,
+        liveForkRequester: { runId: "opening" },
+      });
+      expect(bounded.resumeContext).not.toMatch(/Remember this screenshot|Keep the image in mind/);
+      expect(bounded.forkImages).toBeUndefined();
+    } else if (!scenario.partial) {
+      await persistCliCompactionCheckpoint({
+        ...parent,
+        provider: "claude-cli",
+        expectedSession: parentEntry,
+        binding: { ...native, resumeCheckpointId: "summary" },
+      });
+      const compacted = await readSessionEntryReadOnlyInWorker({
+        ...parent,
+        readConsistency: "latest",
+      });
+      expect(compacted?.cliSessionBindings?.["claude-cli"]?.compactionAnchor?.entryId).toBe(
+        recorder.getAdmissionReceipt()?.entryId,
+      );
+    }
+  },
+);
 
 const directive = "Report the final row.";
 const openingRequest = "Inspect the table. ".padEnd(3_000 - directive.length, "x") + directive;
