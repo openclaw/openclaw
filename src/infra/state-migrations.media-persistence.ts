@@ -1,5 +1,6 @@
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
+import { readAgentDatabaseCorruption } from "../state/agent-database-admission.js";
 import {
   AGENT_MEDIA_SCHEMA_VERSION,
   AGENT_STORAGE_SCHEMA_VERSION,
@@ -123,6 +124,11 @@ async function migrateAgentDatabase(params: {
     return inspectPostgresMediaPersistence(params);
   }
   const { pathname, integrityCheck: check, migratedFromVersion } = params;
+  const knownDamaged = () =>
+    Boolean(
+      agentDatabaseLifecycle.terminal.peek(pathname) ||
+      readAgentDatabaseCorruption(pathname, { env: params.env }),
+    );
   const database = openNodeSqliteDatabase(pathname);
   const schemaWarnings: string[] = [];
   const schemaOptions = {
@@ -153,7 +159,7 @@ async function migrateAgentDatabase(params: {
       isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
       userVersion === OPENCLAW_AGENT_SCHEMA_VERSION &&
       !hasPendingCurrentVersionAgentDatabaseMigration(database) &&
-      !agentDatabaseLifecycle.terminal.peek(params.pathname) &&
+      !knownDamaged() &&
       !readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
         env: params.env,
         fresh: true,
@@ -260,7 +266,7 @@ async function migrateAgentDatabase(params: {
     if (
       integrityChanges.length > 0 ||
       (check &&
-        (agentDatabaseLifecycle.terminal.peek(params.pathname) ||
+        (knownDamaged() ||
           readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
             env: params.env,
             fresh: true,

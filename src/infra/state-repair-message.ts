@@ -1,4 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { formatCliCommand } from "../cli/command-format.js";
 import {
   classifyGatewayStorageFailure,
   isSqliteCorruptionError,
@@ -33,6 +34,10 @@ export function describeUnreadableStateDatabase(
     recovery:
       "Stop OpenClaw processes, then restore this file from a verified backup; the unreadable database was left unchanged.",
   };
+}
+
+export function formatStartupStateDatabaseCorruption(path: string, reason: string): string {
+  return `OpenClaw cannot start: shared state database ${path} is corrupt: ${reason}. Stop OpenClaw processes and preserve the database together with any -wal and -shm files. If only its indexes are damaged, ${formatCliCommand("openclaw doctor --fix")} rebuilds them. Otherwise restore a verified backup: ${formatCliCommand("openclaw backup restore <archive> --target <fresh-directory>")} stages it so you can move the database into place. The database was left unchanged.`;
 }
 
 export class DoctorUnreadableStateDatabaseError extends Error {

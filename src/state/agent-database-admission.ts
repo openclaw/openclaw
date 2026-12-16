@@ -67,6 +67,7 @@ export function createAgentDatabaseAdmissionErrorShape(
 const log = createSubsystemLogger("state/agent-database");
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
 const corruptByState = new Map<string, Map<string, AgentDatabaseAdmissionRefusal>>();
+const corruptRefusals = new WeakSet<AgentDatabaseAdmissionRefusal>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
   { key: string; paths: readonly string[]; assertCurrent: () => void }
@@ -172,9 +173,7 @@ export function forgetAgentDatabaseCorruption(pathname: string, options: Admissi
 }
 
 export function isAgentDatabaseCorruptionRefusal(refusal: AgentDatabaseAdmissionRefusal): boolean {
-  return admissionRefusalParts(refusal).some((part) =>
-    [...corruptByState.values()].some((paths) => [...paths.values()].includes(part)),
-  );
+  return admissionRefusalParts(refusal).some((part) => corruptRefusals.has(part));
 }
 
 export function classifyAgentDatabaseFailure(
@@ -197,15 +196,13 @@ export function classifyAgentDatabaseFailure(
   });
   const paths = corruptByState.get(key) ?? new Map<string, AgentDatabaseAdmissionRefusal>();
   corruptByState.set(key, paths.set(resolved, refusal));
+  corruptRefusals.add(refusal);
   log.error(`Agent ${refusal.agentId} ${refusal.reason}. ${refusal.repairHint}`);
   return new AgentDatabaseAdmissionError(refusal);
 }
 
-function withCorruptionRefusals(
-  key: string,
-  refusals: ReadonlyMap<string, AgentDatabaseAdmissionRefusal>,
-): Map<string, AgentDatabaseAdmissionRefusal> {
-  const merged = new Map(refusals);
+function currentAdmissionRefusals(key: string): Map<string, AgentDatabaseAdmissionRefusal> {
+  const merged = new Map(refusalsByState.get(key)?.refusals);
   for (const corrupt of corruptByState.get(key)?.values() ?? []) {
     const previous = merged.get(corrupt.agentId);
     if (!previous) {
@@ -594,9 +591,7 @@ function readSelectedAgentDatabaseAdmissionRefusal(
   requestedAgentId: string,
   access: "read" | "write" = "write",
 ): AgentDatabaseAdmissionRefusal | undefined {
-  const refusal =
-    refusalsByState.get(key)?.refusals.get(agentId) ??
-    [...(corruptByState.get(key)?.values() ?? [])].find((corrupt) => corrupt.agentId === agentId);
+  const refusal = currentAdmissionRefusals(key).get(agentId);
   if (
     refusal?.code === "agent-database-held" &&
     admissionRefusalParts(refusal).every((part) => part.code === "agent-database-held") &&
@@ -709,8 +704,7 @@ export function failPendingAgentDatabase(
 export function listAgentDatabaseAdmissionRefusals(
   options: AdmissionOptions = {},
 ): AgentDatabaseAdmissionRefusal[] {
-  const key = stateKey(options);
-  return [...withCorruptionRefusals(key, refusalsByState.get(key)?.refusals ?? new Map()).values()];
+  return [...currentAdmissionRefusals(stateKey(options)).values()];
 }
 
 export class AgentDatabaseAdmissionError extends Error {

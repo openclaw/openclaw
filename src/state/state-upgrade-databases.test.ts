@@ -8,6 +8,11 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
+import {
+  isAgentDatabaseCorruptionRefusal,
+  listAgentDatabaseAdmissionRefusals,
+  readAgentDatabaseCorruption,
+} from "./agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import { seedLegacyAgentFixture } from "./openclaw-agent-db.test-support.js";
 import {
@@ -150,6 +155,38 @@ it("inspects current stores on ordinary boot without allocating a private whole-
     ]),
   );
   expect(prepare).not.toHaveBeenCalled();
+});
+
+it("skips a corrupt agent store with one typed refusal instead of failing the inventory", async () => {
+  const root = dirs.make("state-boundary-corrupt-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const healthy = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+  const corrupt = path.join(root, "agents", "beta", "agent", "openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(healthy), { recursive: true });
+  fs.mkdirSync(path.dirname(corrupt), { recursive: true });
+  {
+    using db = new DatabaseSync(healthy);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
+  }
+  fs.writeFileSync(corrupt, Buffer.alloc(8192, 0x5a));
+  const discover = () => discoverDatabases(root, {}, env);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { targets } = await discover();
+    expect(targets.map((target) => target.path)).toContain(healthy);
+    expect(targets.map((target) => target.path)).not.toContain(corrupt);
+  }
+  const refusals = listAgentDatabaseAdmissionRefusals({ env });
+  expect(refusals).toEqual([
+    expect.objectContaining({
+      agentId: "beta",
+      reason: expect.stringContaining(`database ${corrupt} is corrupt`),
+      repairHint: expect.stringContaining(
+        "openclaw doctor --session-sqlite recover --session-sqlite-agent beta",
+      ),
+    }),
+  ]);
+  expect(isAgentDatabaseCorruptionRefusal(refusals[0]!)).toBe(true);
+  expect(readAgentDatabaseCorruption(corrupt, { env })?.refusal).toBe(refusals[0]);
 });
 
 function openCurrentStores(root: string, sql: string) {

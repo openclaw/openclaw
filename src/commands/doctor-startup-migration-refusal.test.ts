@@ -5,7 +5,7 @@ import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "../state/open
 import { rethrowStartupConfigFailure } from "./doctor-startup-migration-refusal.js";
 
 describe("startup refusal handoff", () => {
-  it("adds preservation steps only to the Gateway refusal for native corruption", () => {
+  it("names the shared store and its recovery when native corruption stops startup", () => {
     const message = "SQLite integrity_check failed for state/openclaw.sqlite: malformed";
     const damage = new SqliteIntegrityError(message, Object.assign(new Error(), { errcode: 779 }));
     const locked = new SqliteIntegrityError(
@@ -20,7 +20,7 @@ describe("startup refusal handoff", () => {
     );
     expect(output).toHaveBeenCalledWith(
       expect.stringMatching(
-        /state\/openclaw\.sqlite.*Stop the Gateway.*preserve.*-wal.*-shm.*restore a verified backup/,
+        /shared state database .*openclaw\.sqlite is corrupt: .*malformed.*-wal.*-shm.*openclaw doctor --fix.*openclaw backup restore/,
       ),
     );
     expect(damage.message).toBe(message);
