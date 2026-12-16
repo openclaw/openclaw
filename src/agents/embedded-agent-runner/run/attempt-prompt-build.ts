@@ -104,7 +104,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     toolsAllow: string[] | undefined,
     pruneForDecision?: boolean,
   ) => string[];
-  registerSystemPromptTransform?: (transform: (prompt: string) => string) => void;
+  registerSystemPromptTransform?: (
+    transform: (prompt: string) => string,
+    options: { replacesBase: boolean },
+  ) => void;
   prepareSystemPrompt?: (currentSystemPrompt: string) => Promise<string>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
 }) {
@@ -326,7 +329,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
           model,
         });
   };
-  input.registerSystemPromptTransform?.(compose);
+  input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
   const composedSystemPrompt = compose(systemPromptText);
   if (composedSystemPrompt !== systemPromptText) {
     setSystemPrompt(composedSystemPrompt);

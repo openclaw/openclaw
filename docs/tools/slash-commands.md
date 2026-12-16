@@ -503,6 +503,7 @@ QQBot-only: `/bot-ping`, `/bot-version`, `/bot-help`, `/bot-upgrade`, `/bot-logs
 User-invocable skills are exposed as slash commands:
 
 - `/skill <name> [input]` always works as the generic entrypoint.
+- A [Skill Library](/tools/skills#personal-skills-on-a-shared-gateway) import slug also works with `/skill` when it matches one visible skill. Exact command and skill names take precedence.
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.

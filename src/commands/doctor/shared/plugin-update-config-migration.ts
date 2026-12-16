@@ -156,7 +156,9 @@ export async function preparePluginUpdateConfigMigration(params: {
           });
           params.assertCurrent();
           const rules = contracts.legacyConfigRules();
-          const legacyIssues = findLegacyConfigRuleIssues(activationConfig, rules);
+          const legacyIssues = findLegacyConfigRuleIssues(activationConfig, rules).filter(
+            (issue) => !issue.reviewOnly,
+          );
           if (legacyIssues.length > 0) {
             throw new Error(
               `Plugin config repair is incomplete: ${legacyIssues.map((issue) => `${issue.path}: ${issue.message}`).join("\n")}`,
