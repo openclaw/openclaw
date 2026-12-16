@@ -277,6 +277,7 @@ const earlierTurns = {
     ),
     assistantMessage([readCall()], "toolUse"),
   ],
+  "a reply then a silent tail": [answer("File saved."), answer("NO_REPLY")],
   "a tool call only": [assistantMessage([readCall()], "toolUse")],
   "a silent reply": [assistantMessage([{ type: "text", text: "NO_REPLY" }, readCall()], "toolUse")],
   "a visible reply": [
@@ -292,6 +293,7 @@ const earlierReplyAfterSteer: Record<
   "text then a tool-only message": { handler: false, none: false },
   "a caption-less attachment": { handler: true, none: true },
   "a caption-less attachment then a tool-only message": { handler: true, none: false },
+  "a reply then a silent tail": { handler: true, none: true },
   "a tool call only": { handler: false, none: false },
   "a silent reply": { handler: false, none: false },
   "a visible reply": { handler: true, none: true },

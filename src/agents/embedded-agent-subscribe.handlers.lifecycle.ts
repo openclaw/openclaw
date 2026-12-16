@@ -281,8 +281,8 @@ function hasEarlierSegmentReply(ctx: EmbeddedAgentSubscribeContext) {
   if (ctx.state.answerSegments.length === 0) {
     return false;
   }
-  if (typeof ctx.params.onBlockReply === "function") {
-    return ctx.holdsEarlierSegmentRelease();
+  if (ctx.holdsEarlierSegmentRelease()) {
+    return true;
   }
   return buildEmbeddedRunPayloads({
     assistantTexts: ctx.state.assistantTexts,
