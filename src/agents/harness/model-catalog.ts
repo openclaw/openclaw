@@ -81,13 +81,8 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
   signal?: AbortSignal;
-  readSnapshot?: () => ModelCatalogSnapshot;
-  onSnapshot?: (
-    snapshot: ModelCatalogSnapshot,
-    runtime: string,
-    settled: boolean,
-    error?: unknown,
-  ) => Promise<void>;
+  readSnapshot?: () => ModelCatalogSnapshot | undefined;
+  onSnapshot?: (snapshot: ModelCatalogSnapshot) => Promise<void>;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;
@@ -272,7 +267,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       retainedEntries.length === result.entries.length &&
       retainedVariants.length === result.routeVariants.length
     ) {
-      await params.onSnapshot?.(result, runtime, settled);
+      await params.onSnapshot?.(result);
       return;
     }
     result = { ...result };
@@ -284,7 +279,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     result.routeVariants = dedupeByKey([...rows, ...retainedVariants], (entry) =>
       modelCatalogRouteVariantKey(entry, variantKeyOf(entry)),
     );
-    await params.onSnapshot?.(result, runtime, settled);
+    await params.onSnapshot?.(result);
   };
   await Promise.all(
     [...runtimeProviders].map(async ([runtime, providers]) => {
@@ -362,7 +357,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
             ),
           };
           params.onError?.(error, scopedProviders);
-          await params.onSnapshot?.(result, runtime, true, error);
+          await params.onSnapshot?.(result);
         });
       } finally {
         accepting = false;
@@ -457,13 +452,8 @@ export function augmentPreparedModelCatalogWithAgentHarness(params: {
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
   signal?: AbortSignal;
-  readSnapshot?: () => ModelCatalogSnapshot;
-  onSnapshot?: (
-    snapshot: ModelCatalogSnapshot,
-    runtime: string,
-    settled: boolean,
-    error?: unknown,
-  ) => Promise<void>;
+  readSnapshot?: () => ModelCatalogSnapshot | undefined;
+  onSnapshot?: (snapshot: ModelCatalogSnapshot) => Promise<void>;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;

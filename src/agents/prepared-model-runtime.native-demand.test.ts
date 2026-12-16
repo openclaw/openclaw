@@ -35,8 +35,8 @@ import { resolveEmbeddedRunModelSetup } from "./embedded-agent-runner/run/model-
 import type { AgentHarnessModelCatalogResult, AgentHarness } from "./harness/types.js";
 import { harnessRegistry, snapshot } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
-import { loadPreparedModelCatalogSnapshot as loadCatalog } from "./prepared-model-catalog.js";
-import { withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
+import { loadPreparedModelCatalogSnapshot as loadCatalog, loadProviderScopedThinkingCatalog } from "./prepared-model-catalog.js";
+import { scopePreparedModelRuntimeLease, withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
@@ -884,7 +884,7 @@ describe("native selection authority", () => {
   });
 });
 
-it("publishes native snapshots before completion and joins only the selected runtime", async ({
+it("readies scoped thinking selections without waiting for another native observation", async ({
   signal,
 }) => {
   const config = nativeConfig("custom/saved-model", {});
@@ -902,53 +902,54 @@ it("publishes native snapshots before completion and joins only the selected run
     await release.promise;
     return [initial, later];
   });
+  const loadOther = vi.fn(async () => [other]);
   installHarnesses(
     { id: "acp-vibe", modelCatalogProviderIds: ["acp-vibe"], loadModelCatalog: loadVibe },
     {
       id: "native-other",
       modelCatalogProviderIds: ["other"],
-      loadModelCatalog: async () => [other],
+      loadModelCatalog: loadOther,
     },
   );
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
   const owner = await prepareOwner(config);
+  await using lease = scopePreparedModelRuntimeLease(await acquirePreparedModelRuntimeSnapshot(fixture.agentInput("pro", config)));
   const select = (row: ModelCatalogEntry) =>
-    owner.loadNativeModelCatalog!({
-      provider: row.provider,
-      modelId: row.id,
-      runtime: row.nativeRuntime!,
+    loadProviderScopedThinkingCatalog({
+      config, agentId: "pro", provider: row.provider, model: row.id, agentRuntime: row.nativeRuntime,
     });
-  const full = owner.loadFullModelCatalog!({ wait: true });
+  const initialSelection = select(initial);
   const absent = { ...initial, id: "absent" };
   try {
     const emit = await withinTest(observed.promise, signal);
-    const first = await withinTest(select(initial), signal);
-    expect(first.entries).toContainEqual(expect.objectContaining(initial));
-    const waiting = select(later);
+    const first = await withinTest(initialSelection, signal);
+    expect(first).toContainEqual(expect.objectContaining(initial));
+    const waiting = lease.run(() => select(later));
     const missing = select(absent);
     const settled = vi.fn();
     const missingSettled = vi.fn();
     void waiting.then(settled);
     void missing.then(missingSettled);
-    const disjoint = await withinTest(select(other), signal);
-    expect(disjoint.entries).toContainEqual(expect.objectContaining(other));
+    expect(loadOther).not.toHaveBeenCalled();
+    const disjoint = await withinTest(lease.run(() => select(other)), signal);
+    expect(disjoint).toContainEqual(expect.objectContaining(other));
     expect(settled).not.toHaveBeenCalled();
     await emit([initial, later]);
-    expect((await withinTest(waiting, signal)).entries).toContainEqual(
+    expect(await withinTest(waiting, signal)).toContainEqual(
       expect.objectContaining(later),
     );
     expect(owner.readFullModelCatalog!()!.entries).toContainEqual(expect.objectContaining(other));
-    expect(first.authoritative).toBe(false);
+    expect(owner.readFullModelCatalog!()!.authoritative).toBe(false);
     expect(missingSettled).not.toHaveBeenCalled();
     const read = await loadCatalog({ agentId: "pro", config });
     expect(read.entries).toContainEqual(expect.objectContaining(later));
     expect(loadVibe).toHaveBeenCalledOnce();
     release.resolve();
-    expect((await withinTest(missing, signal)).entries).not.toContainEqual(
+    expect(await withinTest(missing, signal)).not.toContainEqual(
       expect.objectContaining(absent),
     );
   } finally {
     release.resolve();
-    await full;
+    await owner.loadFullModelCatalog!({ wait: true });
   }
 });
