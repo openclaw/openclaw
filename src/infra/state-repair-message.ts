@@ -1,7 +1,4 @@
-import {
-  collectNestedErrorCandidates,
-  extractErrorCode,
-} from "@openclaw/normalization-core/error-coercion";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import {
   classifyGatewayStorageFailure,
   isSqliteCorruptionError,
@@ -17,12 +14,11 @@ export function describeUnreadableStateDatabase(
   reason: string,
   options?: ErrorOptions,
 ): { problem: string; recovery: string } {
-  const corrupted = collectNestedErrorCandidates(options?.cause).some(
-    (cause) =>
-      isSqliteCorruptionError(cause) ||
-      /^SQLITE_(?:CORRUPT|NOTADB)(?:_|$)/u.test(extractErrorCode(cause) ?? "") ||
-      (cause instanceof SqliteIntegrityError && cause.findings !== undefined),
-  );
+  const corrupted =
+    isSqliteCorruptionError(options?.cause) ||
+    collectNestedErrorCandidates(options?.cause).some(
+      (cause) => cause instanceof SqliteIntegrityError && cause.findings !== undefined,
+    );
   if (!corrupted) {
     const ioFailure = classifyGatewayStorageFailure(options?.cause) === "SQLITE_IOERR";
     return {

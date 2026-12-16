@@ -19,6 +19,7 @@ import {
   readSqliteDatabaseIntegrityVerification,
   readSqliteDatabaseCleanCloseRefusal,
 } from "../infra/sqlite-database-admission.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
 import {
   isTerminalSqliteIntegrityError,
@@ -47,7 +48,10 @@ import {
   registerAgentCreationClaimHandle,
   reserveAgentCreationClaimAdmission,
 } from "./agent-creation-claim.js";
-import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
+import {
+  assertAgentDatabaseAdmitted,
+  recordAgentDatabaseCorruption,
+} from "./agent-database-admission.js";
 import {
   getAgentDeletionDatabaseCleanup,
   registerAgentDeletionDatabaseCleanup,
@@ -477,6 +481,12 @@ function* openOpenClawAgentDatabaseSteps(
         (isSqliteSchemaVersionError(err) || isTerminalSqliteIntegrityError(err))
       ) {
         recordOpenClawAgentDatabaseOpenFailure(pathname, err);
+      }
+      if (isSqliteCorruptionError(err)) {
+        recordAgentDatabaseCorruption(
+          { agentId, path: pathname, cause: err },
+          { env: options.env },
+        );
       }
       throw err;
     }

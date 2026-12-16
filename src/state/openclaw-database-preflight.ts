@@ -16,6 +16,7 @@ import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import {
   AgentDatabaseAdmissionError,
   canIsolateAgentDatabase,
+  isAgentDatabaseCorruptionRefusal,
   createAgentDatabaseHeldRefusal,
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
@@ -132,7 +133,8 @@ export async function assertOpenClawDatabasesReady(
       !options.config ||
       ((refusal.code === "agent-database-ownership-mismatch" ||
         (options.operation === "gateway-startup" &&
-          refusal.code !== "agent-database-inspection-pending")) &&
+          refusal.code !== "agent-database-inspection-pending" &&
+          !isAgentDatabaseCorruptionRefusal(refusal))) &&
         !canIsolateAgentDatabase(options.config, refusal.agentId))
     ) {
       failures.push(error);

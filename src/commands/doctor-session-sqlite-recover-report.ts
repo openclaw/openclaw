@@ -21,10 +21,12 @@ import {
   resolveTargetSqliteOptions,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
   SqliteIntegrityError,
+  SqliteRepairableForeignKeyError,
 } from "../infra/sqlite-integrity.js";
 import {
   inspectSqliteRecoveryFiles,
@@ -329,7 +331,7 @@ async function recoverCorruptSqliteTargets(
     if (inspection.ok) {
       continue;
     }
-    if (hasDatabase && !isSqliteCorruptionError(inspection.error)) {
+    if (hasDatabase && !isRecoverableSqliteDamage(inspection.error)) {
       reports.push(
         createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.error),
       );
@@ -467,18 +469,11 @@ function createRecoverInspectionFailureTargetReport(
   return report;
 }
 
-function isSqliteCorruptionError(error: unknown): boolean {
-  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
-  if (code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB") {
-    return true;
-  }
-  const message = String(error).toLowerCase();
+function isRecoverableSqliteDamage(error: unknown): boolean {
   return (
-    message.includes("database disk image is malformed") ||
-    message.includes("not a database") ||
-    message.includes("sqlite quick_check failed") ||
-    message.includes("sqlite integrity_check failed") ||
-    message.includes("sqlite foreign_key_check failed")
+    isSqliteCorruptionError(error) ||
+    error instanceof SqliteIntegrityError ||
+    error instanceof SqliteRepairableForeignKeyError
   );
 }
 
