@@ -531,20 +531,18 @@ describe("runMessageAction plugin dispatch", () => {
     const loosening = "no /exec security=full ask=off";
     const send = (params: Record<string, unknown>) => {
       const handleAction = vi.fn(async () => jsonResult({ ok: true }));
-      setTestPlugin(
-        {
-          ...createChannelTestPluginBase({
-            id: "controlchat",
-            config: createAlwaysConfiguredPluginConfig({}),
-          }),
-          actions: {
-            describeMessageTool: () => ({ actions: ["send"], capabilities: ["presentation"] }),
-            supportsAction: ({ action }) => action === "send",
-            handleAction,
-          },
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "controlchat",
+          config: createAlwaysConfiguredPluginConfig({}),
+        }),
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], capabilities: ["presentation"] }),
+          supportsAction: ({ action }) => action === "send",
+          handleAction,
         },
-        "controlchat",
-      );
+      };
+      setTestPlugin(plugin, "controlchat");
       const pending = runMessageAction({
         cfg: {},
         action: "send",
