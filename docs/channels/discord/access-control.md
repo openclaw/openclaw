@@ -18,7 +18,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
 
     Multi-account precedence:
 
-    - Omitted account `dmPolicy` and `groupPolicy` inherit the channel root. Explicit account policies win; with neither scope set, defaults remain `pairing` and `allowlist` respectively.
+    - Account `dmPolicy` and `groupPolicy` follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
     - `channels.discord.accounts.default.allowFrom` applies only to the `default` account.
     - For one account, `allowFrom` takes precedence over legacy `dm.allowFrom`.
     - Named accounts inherit `channels.discord.allowFrom` when their own `allowFrom` and legacy `dm.allowFrom` are unset.

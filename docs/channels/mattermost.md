@@ -653,7 +653,7 @@ Mattermost supports multiple accounts under `channels.mattermost.accounts`:
 }
 ```
 
-Account values override top-level fields; `channels.mattermost.defaultAccount` picks which account is used when none is specified.
+Account values override top-level fields. `defaultAccount` and the other shared account keys follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
 ## Troubleshooting
 
@@ -663,7 +663,6 @@ Account values override top-level fields; `channels.mattermost.defaultAccount` p
   </Accordion>
   <Accordion title="Auth or multi-account errors">
     - Check the bot token, base URL, and whether the account is enabled.
-    - Multi-account issues: env vars only apply to the `default` account.
     - Private/LAN Mattermost hosts need `network.dangerouslyAllowPrivateNetwork: true` (the SSRF guard blocks private IPs by default).
 
   </Accordion>
