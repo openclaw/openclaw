@@ -339,10 +339,10 @@ describe("Telegram recorded session destinations", () => {
     expectDelivery("agent:ops:acp:bound", deliveryContext("telegram:555", "7"));
   });
 
-  async function seedLegacyPrivateTitle(topicName:string) {
+  async function seedLegacyPrivateTitle(topicName: string) {
     await upsertSessionEntry({
       storePath,
-      sessionKey:privateTopicKey,
+      sessionKey: privateTopicKey,
       entry: {
         sessionId: "private-topic-session",
         updatedAt: 1,
@@ -356,7 +356,7 @@ describe("Telegram recorded session destinations", () => {
             to: "telegram:42001",
             accountId: "default",
             threadId: "77",
-            label:topicName,
+            label: topicName,
           },
         }),
       },
@@ -364,29 +364,42 @@ describe("Telegram recorded session destinations", () => {
   }
 
   it.each([
-    {title:"Family",replayed:"Draft title",retry:false},
-    {title:"Family",replayed:"Family",retry:false},
-    {title:"New Thread",replayed:"New Thread",retry:true},
-  ])("keeps an upgraded $title separate from a delayed implicit $replayed",async ({title,replayed,retry})=>{
-    cfg.channels = {telegram:{...cfg.channels?.telegram,autoTopicLabel:true}};
-    const generate = vi.spyOn(replyRuntime,"generateConversationLabel").mockResolvedValue("Invoice review");
-    onTestFinished(()=>generate.mockRestore());
-    const bot=await createBot(false,true,cfg,true);
-    await seedLegacyPrivateTitle(title);
-    const topic={message_thread_id:77,is_topic_message:true};
-    await receive(bot,serviceMessage({...topic,forum_topic_created:{name:replayed,is_name_implicit:true,icon_color:7322096}}));
-    await receive(bot,{...commandMessage("Continue"),chat,...topic});
-    expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
-    expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabelSource).toBeUndefined();
-    if(retry){
-      await vi.waitFor(()=>expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
-    }else{
-      await receive(bot,{...commandMessage("One more"),chat,...topic});
-      expect(entry(privateTopicKey)?.topicName).toBe(title);
-    }
-    expect(generate).toHaveBeenCalledTimes(retry?1:0);
-    expect(apiCalls.mock.calls.filter(([method])=>method==="editForumTopic")).toHaveLength(retry?1:0);
-  });
+    { title: "Family", replayed: "Draft title", retry: false },
+    { title: "Family", replayed: "Family", retry: false },
+    { title: "New Thread", replayed: "New Thread", retry: true },
+  ])(
+    "keeps an upgraded $title separate from a delayed implicit $replayed",
+    async ({ title, replayed, retry }) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const generate = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Invoice review");
+      onTestFinished(() => generate.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      await seedLegacyPrivateTitle(title);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      await receive(
+        bot,
+        serviceMessage({
+          ...topic,
+          forum_topic_created: { name: replayed, is_name_implicit: true, icon_color: 7322096 },
+        }),
+      );
+      await receive(bot, { ...commandMessage("Continue"), chat, ...topic });
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(title);
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabelSource).toBeUndefined();
+      if (retry) {
+        await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+      } else {
+        await receive(bot, { ...commandMessage("One more"), chat, ...topic });
+        expect(entry(privateTopicKey)?.topicName).toBe(title);
+      }
+      expect(generate).toHaveBeenCalledTimes(retry ? 1 : 0);
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
+        retry ? 1 : 0,
+      );
+    },
+  );
 
   it("renames an existing private bot topic session from a title service update without a turn", async () => {
     const sessionKey = privateTopicKey;
