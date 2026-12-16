@@ -40,7 +40,7 @@ export function decodePalettePreference(value: unknown): PaletteSessionPreferenc
 }
 
 export type NewSessionWhere =
-  | { kind: "local" }
+  | { kind: "local"; keepLocal?: true }
   | { kind: "auto-device" }
   | { kind: "device"; id: string }
   | { kind: "cloud"; id: string };
@@ -198,6 +198,9 @@ function normalizeBrowserPreference(value: unknown): NewSessionPreference | null
 function normalizeWhere(value: unknown): NewSessionWhere | undefined {
   if (!isRecord(value) || typeof value.kind !== "string") {
     return undefined;
+  }
+  if (value.kind === "local" && value.keepLocal === true) {
+    return { kind: "local", keepLocal: true };
   }
   if (value.kind === "local" || value.kind === "auto-device") {
     return { kind: value.kind };

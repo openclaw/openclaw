@@ -967,10 +967,10 @@ describe("device pairing tokens", () => {
     await expect(getCanonicalUserPreferences(profileId, undefined, stateOptions)).resolves.toEqual({
       profileId,
       entries: {
-        "new-session.v1:main": { where: { kind: "local" } },
-        "new-session.v1:mixed": { where: { kind: "local" } },
-        "new-session.v1:mixed-keep-operator": { where: { kind: "local" } },
-        "new-session.v1:silent": { where: { kind: "local" } },
+        "new-session.v1:main": { where: { kind: "local", keepLocal: true } },
+        "new-session.v1:mixed": { where: { kind: "local", keepLocal: true } },
+        "new-session.v1:mixed-keep-operator": { where: { kind: "local", keepLocal: true } },
+        "new-session.v1:silent": { where: { kind: "local", keepLocal: true } },
       },
     });
   });

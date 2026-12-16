@@ -17,7 +17,7 @@ type DraftPlaceRestoreState = {
   freshWorkspace: boolean;
   folderSelectedByUser: boolean;
   preferredWhereRestore: NewSessionWhere | null;
-  recoveredMissingDevice: boolean;
+  localAfterDeviceReset: boolean;
   keepDraftDestination: boolean;
   preferredProjectRestore: string;
   preferredRemoteProjectRestore: DraftRemoteProject | null;
@@ -36,7 +36,7 @@ export function createDraftPlaceRestoreState(): DraftPlaceRestoreState {
     freshWorkspace: true,
     folderSelectedByUser: false,
     preferredWhereRestore: null,
-    recoveredMissingDevice: false,
+    localAfterDeviceReset: false,
     keepDraftDestination: false,
     preferredProjectRestore: "",
     preferredRemoteProjectRestore: null,
@@ -62,7 +62,10 @@ export function resolveDraftPlacePreferenceSelection(
     projectId: state.preferredProjectRestore || browser.projectId,
     remoteProject: state.preferredRemoteProjectRestore ?? browser.remoteProject,
     defaultRepositoryOptOut: state.configuredDefaultRepositoryOptOut,
-    where,
+    where:
+      where.kind === "local" && state.localAfterDeviceReset && !state.whereSelectedByUser
+        ? { kind: "local", keepLocal: true }
+        : where,
     worktree:
       (where.kind !== "local" || repository.preferenceWorktree) && !repository.remoteRepository,
     freshWorkspace: state.freshWorkspace,
@@ -94,11 +97,13 @@ export function markDraftPlaceProjectChoice(state: DraftPlaceRestoreState, optOu
 export function reconcileDraftPlacePreferredWhere(
   state: DraftPlaceRestoreState,
   where: NewSessionWhere | undefined,
+  source: "defaults" | "external",
 ): boolean {
   if (state.whereSelectedByUser) {
     return false;
   }
-  state.recoveredMissingDevice = false;
+  state.localAfterDeviceReset =
+    where?.kind === "local" && (source === "external" || where.keepLocal === true);
   if (!where || where.kind === "local") {
     const changed =
       state.preferredWhereRestore !== null ||
@@ -127,7 +132,11 @@ export function adoptDraftPlaceRestorePreference(
 ) {
   const localTarget = groupTarget || catalogTarget;
   if (localTarget || !state.keepDraftDestination) {
-    reconcileDraftPlacePreferredWhere(state, localTarget ? undefined : preference?.where);
+    reconcileDraftPlacePreferredWhere(
+      state,
+      localTarget ? undefined : preference?.where,
+      "defaults",
+    );
   }
   state.preferredProjectRestore = localTarget ? "" : (preference?.projectId ?? "");
   state.preferredRemoteProjectRestore = localTarget ? null : (preference?.remoteProject ?? null);
@@ -278,6 +287,7 @@ export function restoreDraftPlacePreferences(params: {
       configuredProfileId &&
       selectingConfiguredRemoteProject &&
       configuredDefaultAllowed &&
+      !state.localAfterDeviceReset &&
       !state.whereSelectedByUser &&
       !preferredWhere &&
       params.where.kind === "local"
@@ -342,8 +352,8 @@ export function restoreDraftPlacePreferences(params: {
       } else if (preferredWhere.kind === "device") {
         state.autoDevice = false;
         state.cloudProfileId = "";
-        state.recoveredMissingDevice = deviceVerification === "deleted";
-        state.deviceId = state.recoveredMissingDevice ? "" : preferredWhere.id;
+        state.localAfterDeviceReset = deviceVerification === "deleted";
+        state.deviceId = state.localAfterDeviceReset ? "" : preferredWhere.id;
       } else {
         state.autoDevice = preferredWhere.kind === "auto-device";
         state.deviceId = "";

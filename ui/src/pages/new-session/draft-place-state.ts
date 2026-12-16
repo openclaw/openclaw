@@ -735,10 +735,6 @@ export class DraftPlaceState {
     return this.repositoryState.captureSubmittedName(params, { agentId, recovered });
   }
 
-  finishMissingDeviceRecovery() {
-    this.selection.recoveredMissingDevice = false;
-  }
-
   synchronizeDraftDestination(hasContent: boolean) {
     if (!hasContent || (this.agentsHydrated && !this.gateway.preferenceLoading)) {
       this.selection.keepDraftDestination = hasContent;
@@ -750,7 +746,6 @@ export class DraftPlaceState {
     if (
       snapshot.submitting ||
       snapshot.pendingPlacementSessionKey ||
-      this.selection.whereSelectedByUser ||
       !this.agentIdValue ||
       catalog.isTarget(snapshot.data) ||
       snapshot.data?.group
@@ -760,22 +755,21 @@ export class DraftPlaceState {
     const where = (paletteSelection ?? this.gateway.readPreference(this.agentIdValue))?.where;
     const previousDeviceId = this.selection.deviceId;
     const restoringDevice = this.selection.preferredWhereRestore?.kind === "device";
-    if (hasPrompt && where?.kind === "local" && (previousDeviceId || restoringDevice)) {
-      void this.gateway.inventory.refresh();
-      return false;
-    }
-    if (hasPrompt && !(where?.kind === "device" && restoringDevice)) {
+    if (hasPrompt || this.selection.whereSelectedByUser) {
+      if (where?.kind === "local" && (previousDeviceId || restoringDevice)) {
+        void this.gateway.inventory.refresh();
+      }
       return false;
     }
     if (
       !previousDeviceId &&
       !restoringDevice &&
-      !this.selection.recoveredMissingDevice &&
+      !this.selection.localAfterDeviceReset &&
       where?.kind !== "device"
     ) {
       return false;
     }
-    if (!reconcileDraftPlacePreferredWhere(this.selection, where)) {
+    if (!reconcileDraftPlacePreferredWhere(this.selection, where, "external")) {
       return false;
     }
     if (this.selection.deviceId !== previousDeviceId) {
@@ -791,14 +785,15 @@ export class DraftPlaceState {
     if (this.hostedEnvironment) {
       return;
     }
-    const { deviceId, whereSelectedByUser, preferredWhereRestore } = this.selection;
-    if (deviceId && !whereSelectedByUser && !preferredWhereRestore) {
+    const { deviceId, preferredWhereRestore } = this.selection;
+    if (deviceId && !preferredWhereRestore && !this.requiredPlacement) {
       const snapshot = this.read();
       if (
         !snapshot.submitting &&
         !snapshot.pendingPlacementSessionKey &&
         this.gateway.inventory.verifyMissingDevice(deviceId) === "deleted"
       ) {
+        this.selection.whereSelectedByUser = false;
         this.selection.preferredWhereRestore = { kind: "device", id: deviceId };
       }
     }

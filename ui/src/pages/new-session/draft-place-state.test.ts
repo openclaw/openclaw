@@ -9,6 +9,7 @@ import { DraftCloudMachineState } from "./draft-cloud-machine-state.ts";
 import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
 import { DraftEnvironmentInventory } from "./draft-environment-inventory.ts";
 import { createRepositoryFixture } from "./draft-place-state.test-support.ts";
+import { resolveDraftSessionPlacement } from "./draft-session-placement.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import type { NewSessionRouteData } from "./location.ts";
 import { waitForModelControl } from "./model-control.test-support.ts";
@@ -942,6 +943,7 @@ describe("stale deleted device preference recovery", () => {
     nodeList?: () => Promise<unknown>;
   }) {
     const f = createRepositoryFixture();
+    onTestFinished(() => f.state.modelControl.reset());
     const inventoryRequest = vi.fn(async (method: string, _params?: unknown) => {
       if (method === "environments.list") {
         return { environments: options.environments ?? [localEnvironment], profiles: [] };
@@ -1065,8 +1067,8 @@ describe("stale deleted device preference recovery", () => {
     },
   );
 
-  it.each(["manual", "cross-tab"])(
-    "keeps a %s device choice made while node.list verification is pending",
+  it.each(["manual", "cross-tab", "typed"] as const)(
+    "resolves a %s device choice while node.list verification is pending",
     async (choice) => {
       const nodeList = createDeferred<{ nodes: Array<{ nodeId: string; paired: boolean }> }>();
       const f = await verifiedInventoryFixture({
@@ -1089,9 +1091,9 @@ describe("stale deleted device preference recovery", () => {
         f.state.selectDevice("replacement-mac");
       } else {
         f.readPreference.mockReturnValue({ where: { kind: "device", id: "replacement-mac" } });
-        f.state.reconcileExternalPreferences(true);
+        f.state.reconcileExternalPreferences(choice === "typed");
       }
-      expect(f.state.deviceId).toBe("replacement-mac");
+      expect.soft(f.state.placementPreferenceReady).toBe(choice !== "typed");
       f.persistPreference.mockClear();
 
       nodeList.resolve({ nodes: [{ nodeId: "replacement-mac", paired: true }] });
@@ -1099,8 +1101,17 @@ describe("stale deleted device preference recovery", () => {
         expect(f.inventory.verifyMissingDevice("deleted-mac")).toBe("deleted");
       });
 
-      expect(f.state.deviceId).toBe("replacement-mac");
+      const target = resolveDraftSessionPlacement({ sessionKey: "", target: null }, f.state);
+      expect(target).toEqual(
+        choice === "typed" ? null : { kind: "device", deviceId: "replacement-mac" },
+      );
       expect(f.persistPreference).not.toHaveBeenCalled();
+      if (choice === "typed") {
+        f.state.resetDraft();
+        f.state.adoptAgentDefaults();
+        f.state.restorePreferenceSelections();
+        expect(f.state.deviceId).toBe("replacement-mac");
+      }
     },
   );
 
@@ -1130,6 +1141,50 @@ describe("stale deleted device preference recovery", () => {
     });
     expect(f.persistPreference).not.toHaveBeenCalled();
   });
+
+  it.each(["removed", "offline", "replaced"] as const)(
+    "verifies a manually selected device after inventory refresh: %s",
+    async (scenario) => {
+      const available = (id: string): DraftEnvironment => ({
+        id: `node:${id}`,
+        type: "node",
+        status: "available",
+        sessionHost: true,
+        workerSlots: { total: 2, available: 2 },
+      });
+      const environments = [localEnvironment, available("other"), available("manual")];
+      const list = createDeferred<{ nodes: Array<{ nodeId: string; paired: boolean }> }>();
+      const f = await verifiedInventoryFixture({
+        deviceId: "other",
+        environments,
+        nodeList: () => list.promise,
+      });
+      f.state.selectDevice("manual");
+      expect(f.state.deviceId).toBe("manual");
+      f.persistPreference.mockClear();
+      environments.pop();
+      await f.inventory.refresh();
+      expect.soft(f.inventoryRequest).toHaveBeenCalledWith("node.list", {});
+      expect(f.state.deviceId).toBe("manual");
+      if (scenario === "replaced") {
+        f.state.selectDevice("other");
+        f.persistPreference.mockClear();
+      }
+      list.resolve({ nodes: scenario === "offline" ? [{ nodeId: "manual", paired: true }] : [] });
+      await vi.waitFor(() => {
+        expect(f.inventory.verifyMissingDevice("manual")).toBe(
+          scenario === "offline" ? "paired" : "deleted",
+        );
+      });
+      const target = resolveDraftSessionPlacement({ sessionKey: "", target: null }, f.state);
+      expect(target).toEqual(
+        scenario === "removed"
+          ? null
+          : { kind: "device", deviceId: scenario === "offline" ? "manual" : "other" },
+      );
+      expect(f.persistPreference).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves an explicit user device selection during external preference reconciliation", async () => {
     const f = await verifiedInventoryFixture({

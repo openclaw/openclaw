@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { createChangeListeners } from "../../../src/shared/listeners.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -107,6 +107,7 @@ export class PaletteDraftHost {
 
 export async function mount(options: Parameters<typeof createDraftFixture>[0] = {}) {
   const fixture = createDraftFixture(options);
+  onTestFinished(() => fixture.place.modelControl.reset());
   const { context } = fixture;
   const changes = createChangeListeners();
   const eventListeners = new Set<Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0]>();

@@ -241,9 +241,6 @@ export class NewSessionDraft {
   connect() {
     if (!this.stopLifetime) {
       const stopReloadGuard = this.protectPrivateDraftFromReload();
-      const stopDraftChanges = this.submission.composerDraft.subscribe(() =>
-        this.place.finishMissingDeviceRecovery(),
-      );
       const wake = () => {
         this.synchronize();
         this.changed();
@@ -251,7 +248,6 @@ export class NewSessionDraft {
       const stopWake = listen(document, "visibilitychange", wake);
       this.stopLifetime = () => {
         stopWake();
-        stopDraftChanges();
         stopReloadGuard();
       };
     }

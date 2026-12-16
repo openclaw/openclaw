@@ -76,7 +76,7 @@ function clearRemovedDeviceWhere(
       ...value,
       selection: {
         ...value.selection,
-        where: { kind: "local" },
+        where: { kind: "local", keepLocal: true },
       },
     };
   }
@@ -88,7 +88,7 @@ function clearRemovedDeviceWhere(
   }
   return {
     ...value,
-    where: { kind: "local" },
+    where: { kind: "local", keepLocal: true },
   };
 }
 

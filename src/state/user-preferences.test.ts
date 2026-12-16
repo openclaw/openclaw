@@ -359,7 +359,7 @@ describe("user preferences", () => {
       "new-session.v1:main": {
         workspace: "/ws",
         folder: "/ws",
-        where: { kind: "local" },
+        where: { kind: "local", keepLocal: true },
         worktree: true,
         freshWorkspace: true,
         thinkingLevel: "high",
@@ -373,7 +373,7 @@ describe("user preferences", () => {
       "new-session.palette.v1": {
         agentId: "main",
         selection: {
-          where: { kind: "local" },
+          where: { kind: "local", keepLocal: true },
           folder: "/ws",
           worktree: true,
         },
@@ -385,7 +385,7 @@ describe("user preferences", () => {
     expect(profileB.get(["new-session.v1:ops"])).toEqual({
       "new-session.v1:ops": {
         folder: "/ops",
-        where: { kind: "local" },
+        where: { kind: "local", keepLocal: true },
       },
     });
   });
