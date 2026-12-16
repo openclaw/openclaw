@@ -49,9 +49,6 @@ const { getActiveMcpLoopbackRuntime } = requireHost(
 const { resolveMcpLoopbackClientGrant } = requireHost(
   "./mcp-grant-store.ts",
 ) as typeof import("./mcp-grant-store.js");
-const { resolveManagedCodexNativeCommand } = requireHost(
-  "../../extensions/codex/src/app-server/managed-binary.ts",
-) as typeof import("../../extensions/codex/src/app-server/managed-binary.js");
 
 type Receipt = { status: string; runId: string; childSessionKey: string };
 type Observation = {
@@ -107,8 +104,6 @@ it("preserves native Codex tools for an unrestricted Claude spawn without wideni
     path.dirname(codexRequire.resolve("@openai/codex/package.json")),
     "bin/codex.js",
   );
-  const nativeBinary = resolveManagedCodexNativeCommand(launcher);
-  assert(nativeBinary, "The pinned native Codex platform binary must be installed");
   await fs.writeFile(
     path.join(codexHome, "config.toml"),
     [
@@ -354,8 +349,9 @@ it("preserves native Codex tools for an unrestricted Claude spawn without wideni
               command: process.execPath,
               args: [
                 recorder,
-                nativeBinary,
+                process.execPath,
                 wirePath,
+                launcher,
                 "app-server",
                 "--listen",
                 "stdio://",
