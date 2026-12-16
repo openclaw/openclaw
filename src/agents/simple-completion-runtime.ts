@@ -595,8 +595,6 @@ async function acquireCommittedSimpleCompletionModel(
   if (!selection) {
     return { error: `No model configured for agent ${agentId}.` };
   }
-  // Only a different canonical model needs another metadata scope. Rebuilding the
-  // original scope would serialize and hash the entire config a second time.
   if (
     selection.provider !== tentativeSelection.provider ||
     selection.modelId !== tentativeSelection.modelId
