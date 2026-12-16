@@ -191,8 +191,19 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     ).toBeNull();
   });
 
+  it("sends an OpenAI cyber refusal on another provider route to the next model", () => {
+    const result = cyberRefusalResult();
+    result.meta.agentMeta.provider = "openai-proxy";
+    expect(
+      classifyEmbeddedAgentRunResultForModelFallback({
+        provider: "openai-proxy",
+        model: "gpt-general",
+        result,
+      }),
+    ).toMatchObject({ code: "PROVIDER_REFUSAL" });
+  });
+
   it.each([
-    { label: "another provider", provider: "anthropic", harness: "openclaw", replayInvalid: false },
     { label: "another harness", provider: "openai", harness: "codex", replayInvalid: false },
     { label: "replay-unsafe work", provider: "openai", harness: "openclaw", replayInvalid: true },
   ])(
@@ -214,8 +225,12 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
 
   const safetyRefusalResult = (refusal: { provider?: string; category?: string }) => {
     const result = cyberRefusalResult();
-    result.payloads[0].text =
-      "The provider refused this request (category: bio). Revise the request and try again.";
+    result.payloads = [
+      {
+        isError: true,
+        text: "The provider refused this request (category: bio). Revise the request and try again.",
+      },
+    ];
     Object.assign(result.meta.agentMeta, {
       provider: "claude-proxy",
       model: "claude-opus",

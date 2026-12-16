@@ -52,11 +52,7 @@ export function isReplaySafeEmbeddedOpenAiCyberRefusal(params: {
 
 export function isReplaySafeEmbeddedProviderRefusal(result: EmbeddedAgentRunResult): boolean {
   const refusal = readReplaySafeEmbeddedRefusal(result);
-  return (
-    refusal !== undefined &&
-    !NON_FAILOVER_REFUSAL_CATEGORIES.has(refusal.category ?? "") &&
-    !(refusal.provider === "openai" && refusal.category === "cyber")
-  );
+  return refusal !== undefined && !NON_FAILOVER_REFUSAL_CATEGORIES.has(refusal.category ?? "");
 }
 
 export function isEmbeddedCyberFailoverTargetUsable(result: EmbeddedAgentRunResult): boolean {

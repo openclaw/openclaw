@@ -589,7 +589,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - context overflow after committed tool effects or delivered replies that cannot safely be replayed
     - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting. Chat shows how many tokens the request needs and how many the provider allows. In an established chat, `/new` or `/reset` clears the accumulated conversation from the next request. If the first turn already exceeds the limit, choose a model or provider with a higher limit instead
     - a final unknown error when there are no candidates left
-    - provider refusals that are not replay-safe or are excluded from [safety refusal failover](#safety-refusal-failover): `reasoning_extraction`, misalignment precautions, a refusal the model wrote itself, and OpenAI cyber-policy refusals, which use [Access escalation](#automatic-cyber-policy-escalation) instead
+    - provider refusals that are not replay-safe or are excluded from [safety refusal failover](#safety-refusal-failover): `reasoning_extraction`, misalignment precautions, a refusal the model wrote itself, and OpenAI cyber-policy refusals on the `openai` provider, which use [Access escalation](#automatic-cyber-policy-escalation) instead
 
   </Tab>
 </Tabs>
@@ -607,7 +607,7 @@ The session then keeps starting on the model that answered (see [session stickin
 - `reasoning_extraction`, which needs a different prompt rather than a different model
 - misalignment precautions (see below)
 - a refusal the model wrote itself, such as an OpenAI Responses `refusal` part
-- OpenAI cyber-policy refusals, which use [Access escalation](#automatic-cyber-policy-escalation)
+- OpenAI cyber-policy refusals on the `openai` provider, which use [Access escalation](#automatic-cyber-policy-escalation)
 
 `agents.defaults.embeddedAgent.cyberFailover.mode: "off"` keeps every provider refusal terminal. For Anthropic direct API-key requests, Anthropic first tries its own [in-request refusal fallback](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5). A refusal that remains after that step continues to the configured chain.
 
