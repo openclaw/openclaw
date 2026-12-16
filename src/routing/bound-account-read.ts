@@ -36,6 +36,7 @@ export function resolveFirstBoundAccountId(params: {
   agentId: string;
   peerId?: string;
   exactPeerIdAliases?: string[];
+  parentPeerId?: string;
   peerKind?: ChatType;
   groupSpace?: string | null;
   memberRoleIds?: string[];
@@ -59,6 +60,7 @@ export function resolveFirstBoundAccountId(params: {
       return params.memberRoleIds ? (memberRoleIds ??= new Set(params.memberRoleIds)) : undefined;
     },
   };
+  let parentPeerMatch: string | undefined;
   let wildcardPeerMatch: string | undefined;
   let channelOnlyFallback: string | undefined;
   for (const binding of listConfiguredBindings(params.cfg)) {
@@ -99,9 +101,12 @@ export function resolveFirstBoundAccountId(params: {
       if (exactPeerIds.has(resolved.peerId)) {
         return resolved.accountId;
       }
+      if (resolved.peerId === params.parentPeerId) {
+        parentPeerMatch ??= resolved.accountId;
+      }
     } else {
       channelOnlyFallback ??= resolved.accountId;
     }
   }
-  return wildcardPeerMatch ?? channelOnlyFallback;
+  return parentPeerMatch ?? wildcardPeerMatch ?? channelOnlyFallback;
 }

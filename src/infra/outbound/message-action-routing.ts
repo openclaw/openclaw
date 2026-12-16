@@ -30,7 +30,7 @@ import {
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
-import { enforceCrossContextPolicy } from "./outbound-policy.js";
+import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
 import {
   invalidMessageActionTargetError,
   missingMessageActionTargetError,
@@ -195,7 +195,7 @@ export async function prepareMessageRoute(params: {
       agentId,
       channel,
       channelPlugin,
-      readTrimmedStringAlias(actionParams, ["to", "channelId"]),
+      resolveActionContextTarget(action, actionParams, channelPlugin.threading),
     );
   }
   const delegatesActionToGateway =

@@ -327,22 +327,33 @@ describe("session-store-runtime", () => {
     },
   );
 
-  it.each(["context", "partial", "unknown", "origin", "inbound"] as const)(
+  it.each([
+    ["context", "telegram:456", true],
+    ["partial", "telegram:456", false],
+    ["unknown", "telegram:456", false],
+    ["origin", "telegram:456", true],
+    ["inbound", "telegram:456", true],
+    ["qualified", "telegram:456:topic:77", true],
+    ["qualified-context", "telegram:456:topic:77", true],
+    ["qualified-short", "456:77", true],
+    ["mismatched", "telegram:456:topic:88", false],
+    ["inbox", "telegram:456:direct-topic:77", false],
+  ] as const)(
     "keeps a legacy %s title bound to the original account after routing changes",
-    async (source) => {
+    async (source, to, attributed) => {
       const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
       const latest = { ...scope, readConsistency: "latest" } as const;
       const original = {
         channel: "telegram",
         accountId: "alerts",
-        to: "telegram:456",
+        to,
         threadId: "77",
       };
       const delivery = normalizeSessionDeliveryState({ context: original });
       if (delivery.kind !== "external") {
         throw new Error("Expected an external delivery");
       }
-      if (source === "context") {
+      if (source === "context" || source === "qualified-context") {
         delivery.origin = { provider: "telegram", chatType: "direct" };
       } else if (source === "partial") {
         delete delivery.origin.accountId;
@@ -359,12 +370,11 @@ describe("session-store-runtime", () => {
           ...latest,
           threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: "77" },
         });
-      const attributed = source !== "unknown" && source !== "partial";
       expect((await read("alerts"))?.topicName).toBe(attributed ? "Budget" : undefined);
       const inbound = {
         Provider: "telegram",
         From: "telegram:direct:456",
-        To: original.to,
+        To: "telegram:456",
         MessageThreadId: original.threadId,
       };
       if (source === "inbound") {

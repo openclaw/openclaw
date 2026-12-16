@@ -14,6 +14,7 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
+import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
@@ -137,6 +138,24 @@ export function resolveThreadContextTarget(
   return threadId ? (threading?.resolveCurrentChannelId?.({ to, threadId }) ?? to) : to;
 }
 
+export function resolveActionContextTarget(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  threading?: ChannelThreadingAdapter,
+  currentTarget?: string,
+) {
+  const preferChannel = resolveChannelMessageActionFacts(action)?.preferChannelId;
+  const target = readTrimmedStringAlias(
+    args,
+    preferChannel ? ["channelId", "to"] : ["to", "channelId"],
+  );
+  const to = target ?? currentTarget;
+  const threadTarget = resolveActionThreadTarget(action, threading);
+  return to && (threadTarget === "delivery" || threadTarget === "explicit")
+    ? resolveThreadContextTarget(to, args.threadId, threading)
+    : target;
+}
+
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
   plugin?: Pick<ChannelPlugin, "threading">;
@@ -178,19 +197,8 @@ export function enforceCrossContextPolicy(params: {
     return;
   }
 
-  const targetKeys = facts.preferChannelId ? ["channelId", "to"] : ["to", "channelId"];
-  let target: string | undefined;
-  for (const key of targetKeys) {
-    target = normalizeOptionalString(params.args[key]);
-    if (target) {
-      break;
-    }
-  }
   const threading = (params.plugin ?? getChannelPlugin(params.channel))?.threading;
-  const threadTarget = resolveActionThreadTarget(params.action, threading);
-  if (threadTarget === "delivery" || threadTarget === "explicit") {
-    target = resolveThreadContextTarget(target ?? currentTarget, params.args.threadId, threading);
-  }
+  const target = resolveActionContextTarget(params.action, params.args, threading, currentTarget);
   if (
     !target ||
     !isCrossContextTarget(
