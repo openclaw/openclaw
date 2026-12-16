@@ -176,6 +176,8 @@ export function buildMemoryFileInstructions({
   if (canRead || canWrite || personal) {
     lines.push("## Memory files");
     if (personal) {
+      // The workspace USER.md guidance introduced in 6be948762201 is single-user only.
+      // On shared Gateways the requester can differ from the session owner.
       lines.push(
         "When the user asks to save or change a personal preference, use personal_instructions. Get their current instructions, preserve unrelated entries, then set with the returned hash. Confirm only after the save succeeds. Keep personal preferences out of shared workspace files.",
       );

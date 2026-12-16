@@ -109,6 +109,7 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 - Citation hashes identify the searched revision. Compare hashes before relying
   on a later read.
 
+The shared memory provider applies a requested minimum score before pagination.
 BM25 weights are title 8, aliases 6, body 1. Scores are positive and only
 comparable within one query, filter set, and corpus snapshot. Scope and filters
 are applied before corpus statistics, so other scopes cannot affect rank, counts,

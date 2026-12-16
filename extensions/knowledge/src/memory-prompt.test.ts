@@ -58,6 +58,7 @@ it("guides the available claim operation in a write-only session", () => {
     const text = prompt([tool]);
     expect(text).toContain(tool);
     expect(text).not.toMatch(/knowledge_(grep|lookup|record)\b/u);
+    expect(text.includes("leave the claim unchanged")).toBe(tool !== "knowledge_remember");
   }
   expect(prompt(["sessions_history"])).toBe("");
 });

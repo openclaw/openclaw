@@ -506,6 +506,7 @@ export function keywordSearch(
   binding: string,
   generation: string,
   withdrawn = new Set<string>(),
+  minScore?: number,
 ): SearchOutput {
   const strictExpression = keywordExpression(input),
     offset = input.offset ?? 0,
@@ -558,7 +559,8 @@ export function keywordSearch(
           input,
           input.mode === "phrase" ? "phrase" : "any",
         );
-        const count = db.prepare(`SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`);
+        const matched = `FROM ${corpus} WHERE ${corpus} MATCH ?`;
+        const count = db.prepare(`SELECT count(*) AS n ${matched}`);
         let expression = strictExpression;
         let total = Number(count.get(expression)!.n);
         let preferAllTerms: string | undefined;
@@ -581,18 +583,26 @@ export function keywordSearch(
             preferAllTerms = allTerms;
           }
         }
+        // Public scores negate SQLite's BM25. Filter before slicing so a lower-scoring
+        // complete match cannot hide an eligible partial match on the next page.
+        const score = `bm25(${corpus},0,8,6,1)`;
+        const eligibleRows = minScore === undefined ? matched : `${matched} AND ${score} <= ?`;
+        const bindings = minScore === undefined ? [expression] : [expression, -minScore];
+        if (minScore !== undefined) {
+          total = Number(db.prepare(`SELECT count(*) AS n ${eligibleRows}`).get(...bindings)!.n);
+        }
         const rows = db
-          .prepare(`SELECT id,bm25(${corpus},0,8,6,1) AS score,
+          .prepare(`SELECT id,${score} AS score,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},2,?,'') END AS aliases,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,'') END AS body
-      FROM ${corpus} WHERE ${corpus} MATCH ?
+      ${eligibleRows}
       ORDER BY ${completeMatchOrder(corpus, preferAllTerms)}score,id LIMIT ? OFFSET ?`)
           .all(
             marker,
             marker,
             marker,
-            expression,
+            ...bindings,
             ...(preferAllTerms ? [preferAllTerms] : []),
             limit,
             offset,
@@ -623,20 +633,21 @@ export function keywordSearch(
             -Number(row.score),
           );
         });
-        const followed = ranked.length
-          ? followReplacements(
-              db,
-              historyCorpus,
-              expression,
-              new Map(ranked.map((r) => [r.id, r])),
-              targets,
-              () => {
-                const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
-                return new Set(ids.all(expression).map((r) => String(r.id)));
-              },
-              preferAllTerms,
-            )
-          : [];
+        const followed =
+          ranked.length && minScore === undefined
+            ? followReplacements(
+                db,
+                historyCorpus,
+                expression,
+                new Map(ranked.map((r) => [r.id, r])),
+                targets,
+                () => {
+                  const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
+                  return new Set(ids.all(expression).map((r) => String(r.id)));
+                },
+                preferAllTerms,
+              )
+            : [];
         const from = Math.max(0, offset - total);
         for (const { record, via } of followed.slice(from, from + limit - hits.length)) {
           const result = hit(record, "body", 0, ["superseded"], null);

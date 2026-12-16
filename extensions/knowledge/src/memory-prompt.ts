@@ -67,6 +67,14 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       "If the lift or other replacement is already saved, retire only the exact hold it ends with knowledge_supersede, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
     );
   }
+  if (
+    (tools.has("knowledge_correct") || tools.has("knowledge_supersede")) &&
+    !(record && tools.has("knowledge_status") && tools.has("knowledge_ontology"))
+  ) {
+    lines.push(
+      "Use a correction or supersession only with verified target IDs, current revisions and hashes, and the vault and ontology details the operation requires. If you cannot read them and they are missing from context, leave the claim unchanged and explain what you need to verify.",
+    );
+  }
   if (tools.has("knowledge_remember")) {
     lines.push(
       `Save new claims with knowledge_remember before your final reply: one call shaped knowledge_remember({ attribution, excerpt, items: [{ kind: "fact" | "preference" | "decision" | "commitment" | "event" | "belief", text, subject?, about?, occurred_at? }] }): one attribution identifying the source of the words (speaker name for the active user message, including steering; file locator with workspace filePath or retained source ID and inclusive start_line/end_line for a file), one shared excerpt copied unchanged from that source, one item per fact supported by that passage, subject the exact page title or alias when you know it (otherwise omit it; one named entity page is inferred), and about naming what the claim concerns in your own words, without looking anything up. For a known event, use occurred_at at the source’s precision. Resolve relative timing against the source date. It is the fast path for one-off information: no search or readback first, and the claim needs no page. Omit requestId for ordinary new saves. If acceptance is uncertain, retry with the original requestId and identical input. Skip guesses, secrets, and anything marked ‘don’t save.’ ${pages ? "Record your own conclusions on pages instead (below)." : "Skip your own inference."} Recording a commitment does not execute it.`,
