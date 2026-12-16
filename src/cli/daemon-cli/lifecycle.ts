@@ -218,7 +218,7 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
   });
 }
 
-async function tryAdoptManagedGatewayPackage(
+export async function tryAdoptManagedGatewayPackage(
   service: GatewayService,
   action: "start" | "restart",
   json: boolean,

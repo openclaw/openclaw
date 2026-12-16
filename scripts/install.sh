@@ -3585,7 +3585,7 @@ gateway_service_refresh_plan() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    gateway_service_status_json "$claw" | "$status_runtime" -e '
+    { if [[ $# -gt 1 ]]; then printf '%s\n' "$2"; else gateway_service_status_json "$claw"; fi; } | "$status_runtime" -e '
 function unloadedLaunchAgentPlan(service, enabled, disabled) {
   try {
     const label = JSON.stringify(require("node:path").basename(service.command.sourcePath, ".plist"));
@@ -3658,8 +3658,43 @@ report_unknown_gateway_startup_setting() {
     ui_info "To check the startup setting, run launchctl print-disabled \"gui/\$(id -u)\""
 }
 
+refresh_npm_gateway_release() {
+    local claw="$1" mode="$2" port="$3" package_root expected
+    package_root="$(npm root -g)/openclaw"
+    expected="$(node -e '
+const build = require(process.argv[1] + "/dist/build-info.json").buildId;
+if (typeof build !== "string" || !build.trim() || build.length > 96) process.exit(1);
+process.stdout.write(JSON.stringify({buildId: build.trim()}));
+' "$package_root")" || return 1
+    if [[ "$mode" == stage ]]; then
+        local -a args=(gateway install --force --stage-only)
+        [[ -z "$port" ]] || args+=(--port "$port")
+        run_quiet_step "Preparing the next Gateway release" "$claw" "${args[@]}" || return 1
+        if ! "$claw" update status --json | node -e '
+const status = JSON.parse(require("node:fs").readFileSync(0, "utf8")).releaseStatus;
+const expected = JSON.parse(process.argv[1]).buildId;
+const trial = status?.trial;
+const pending = trial && !["committed", "rolled-back"].includes(trial.phase);
+process.exit(pending ? (trial.phase === "pending" && trial.buildId === expected ? 0 : 1) :
+  (status?.selectedRelease?.build === expected ? 0 : 1));
+' "$expected"; then
+            ui_error "Could not verify the installed release for the next Gateway start."
+            ui_info "Run: $(openclaw_command_for_user "$claw") update status"
+            return 1
+        fi
+        verify_mode=stopped
+        ui_info "The Gateway will use the installed release the next time it starts."
+    else
+        run_quiet_step "Applying the installed Gateway release" "$claw" gateway restart --preserve-definition || return 1
+        verify_gateway_release "$claw" "$expected" || return 1
+        NPM_GATEWAY_RELEASE="$expected"
+        VERIFY_INSTALL=1
+        verify_mode=verify
+    fi
+}
+
 refresh_gateway_service_if_loaded() {
-    local claw="${OPENCLAW_BIN:-}" refresh_output
+    local claw="${OPENCLAW_BIN:-}" refresh_output status
     if [[ -z "$claw" ]]; then
         claw="$(resolve_openclaw_bin || true)"
     fi
@@ -3669,7 +3704,18 @@ refresh_gateway_service_if_loaded() {
 
     local mode port
     local -a install_args=(gateway install --force "$@")
-    read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
+    status="$(gateway_service_status_json "$claw")"
+    read -r mode port < <(gateway_service_refresh_plan "$claw" "$status") || mode=unknown
+    if [[ "${OS:-}" == linux && "${INSTALL_METHOD:-}" == npm && "$INSTALL_RUNTIME" == node &&
+          ( "$mode" == stage || "$mode" == restart ) ]] &&
+        printf '%s\n' "$status" | node -e '
+const service = JSON.parse(require("node:fs").readFileSync(0, "utf8")).service;
+process.exit(service?.targetRole !== "diagnostic-only" &&
+  service?.command?.programArguments?.some(arg => arg.endsWith("/git-install/openclaw-launcher.mjs")) ? 0 : 1);
+'; then
+        refresh_npm_gateway_release "$claw" "$mode" "$port"
+        return $?
+    fi
     case "$mode" in
         stage)
             can_refresh_stopped_gateway "$claw" || return 0
@@ -4883,7 +4929,7 @@ main() {
         config_present=true
     elif has_openclaw_config; then
         config_present=true
-        refresh_gateway_service_if_loaded
+        refresh_gateway_service_if_loaded || return $?
     fi
 
     if [[ "$is_upgrade" == "true" || "$config_present" == "true" || "$VERIFY_INSTALL" == "1" ]]; then
@@ -4936,7 +4982,7 @@ main() {
         ui_info "Config already present; skipping onboarding"
     fi
 
-    if [[ "$config_present" == "true" && "$verify_mode" != stopped ]]; then
+    if [[ "$config_present" == "true" && "$verify_mode" != stopped && "$verify_mode" != verify ]]; then
         local claw="${OPENCLAW_BIN:-}"
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
