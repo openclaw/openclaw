@@ -156,7 +156,10 @@ extension DashboardManager {
                     retry?()
                 } catch {
                     guard let message = MacOpenClawIDConnectionIssue.signInFailure(error) else { return }
-                    self?.presentGatewayError(title: String(localized: "Couldn’t Sign In"), message: message, over: host)
+                    self?.presentGatewayError(
+                        title: String(localized: "Couldn’t Sign In"),
+                        message: message,
+                        over: host)
                 }
             }
         }

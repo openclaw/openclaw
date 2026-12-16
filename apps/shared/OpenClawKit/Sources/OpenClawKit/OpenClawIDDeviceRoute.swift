@@ -58,7 +58,8 @@ public enum OpenClawIDDeviceRoute {
         }
         if response == nil {
             guard let session = try await session(),
-                  session.expiresAt > now() + Self.minimumSessionLifetime else { throw OpenClawIDDeviceRouteError.signInRequired }
+                  session.expiresAt > now() + Self.minimumSessionLifetime
+            else { throw OpenClawIDDeviceRouteError.signInRequired }
             do {
                 response = try await OpenClawIDDiscoveryAccount(origin: discoveryOrigin, http: http, now: now)
                     .descriptorAndSnapshot(session, clawID: previous.clawID)

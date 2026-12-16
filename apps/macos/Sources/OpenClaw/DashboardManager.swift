@@ -925,12 +925,14 @@ extension DashboardManager {
                 _ = current.takePendingNativeActions()
                 guard !(error is CancellationError) else { return }
                 self.presentGatewayError(
-                    error, title: String(localized: "Could Not Switch Gateway"), over: window
-                ) { [weak self, weak window] in
-                    guard let self, let window, let source = self.controller(in: window, for: currentTarget)
-                    else { return }
-                    self.switchTarget(target, in: source, forceReload: forceReload, present: present)
-                }
+                    error,
+                    title: String(localized: "Could Not Switch Gateway"),
+                    over: window,
+                    retry: { [weak self, weak window] in
+                        guard let self, let window, let source = self.controller(in: window, for: currentTarget)
+                        else { return }
+                        self.switchTarget(target, in: source, forceReload: forceReload, present: present)
+                    })
             }
         }
     }
@@ -1000,9 +1002,10 @@ extension DashboardManager {
                     } catch {
                         guard !Task.isCancelled, !(error is CancellationError), self.windowLifetime == lifetime,
                               intent.currentController(for: target, in: self) != nil else { return }
-                        self.presentGatewayError(error, title: "Could Not Open Gateway Window") { [weak self] in
-                            self?.openWindow(for: target, reuseExisting: reuseExisting)
-                        }
+                        self.presentGatewayError(
+                            error,
+                            title: "Could Not Open Gateway Window",
+                            retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                         return
                     }
                 } else if target == .primary || target == .local ||
@@ -1043,10 +1046,9 @@ extension DashboardManager {
                     self.showFailure(error)
                 } else {
                     self.presentGatewayError(
-                        error, title: String(localized: "Could Not Open Gateway Window")
-                    ) { [weak self] in
-                        self?.openWindow(for: target, reuseExisting: reuseExisting)
-                    }
+                        error,
+                        title: String(localized: "Could Not Open Gateway Window"),
+                        retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                 }
             }
         }

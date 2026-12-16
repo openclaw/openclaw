@@ -338,7 +338,11 @@ final class MacOpenClawIDDeviceStore {
 
     /// Renewal deletes the saved session once the issuer refuses its refresh token and keeps it
     /// through an outage, so a saved refresh token means the sign-in has not ended.
-    nonisolated static func signInEnded(saved: OpenClawIDDiscoverySession?, device: MacOpenClawIDDevice, now: Int64) -> Bool {
+    nonisolated static func signInEnded(
+        saved: OpenClawIDDiscoverySession?,
+        device: MacOpenClawIDDevice,
+        now: Int64) -> Bool
+    {
         guard let saved = saved.flatMap({ Self.readable($0, by: device) }) else { return true }
         return saved.refreshToken == nil && saved.expiresAt <= now + OpenClawIDDeviceRoute.minimumSessionLifetime
     }
