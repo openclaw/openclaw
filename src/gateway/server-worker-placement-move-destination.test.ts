@@ -138,7 +138,7 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
         await expect(resolveDestination.mock.results[0]?.value).resolves.toMatchObject({
           executionMode: "remote-exec",
           devicePlacement: requirement,
-          ...(target.kind === "profile"
+          ...(target.kind === "profile" && target.machineClass
             ? { machineClass: target.machineClass, os: target.os }
             : {}),
         });
