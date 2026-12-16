@@ -124,32 +124,32 @@ function lastJsonObject(text: string): unknown {
   }
 }
 
+export type CronReviewChoice = "none" | "script" | "prompt" | "script-refused" | "unreadable";
+
 /** Reads the review's final reply: what it chose, and the offer when it is usable. */
 export function parseCronReviewReply(
   text: string,
   job: CronStoredJob,
   acceptsScript: (script: string) => boolean,
-): { choice: string; offer?: CronReviewOffer } {
+): { choice: CronReviewChoice; offer?: CronReviewOffer } {
   const reply = lastJsonObject(text);
-  if (!isRecord(reply) || typeof reply.kind !== "string" || job.payload.kind !== "agentTurn") {
+  if (!isRecord(reply) || job.payload.kind !== "agentTurn") {
     return { choice: "unreadable" };
   }
-  const { kind, script, message, reason } = reply;
-  if (typeof reason !== "string" || !reason.trim()) {
-    return { choice: kind };
+  const { kind, script, message } = reply;
+  if (kind === "none") {
+    return { choice: "none" };
   }
-  if (kind === "script" && typeof script === "string" && script.trim()) {
+  const reason = typeof reply.reason === "string" ? reply.reason.trim() : "";
+  if (kind === "script" && reason && typeof script === "string" && script.trim()) {
     return acceptsScript(script.trim())
-      ? { choice: kind, offer: { kind, script: script.trim(), reason: reason.trim() } }
+      ? { choice: "script", offer: { kind, script: script.trim(), reason } }
       : { choice: "script-refused" };
   }
-  if (
-    kind === "prompt" &&
-    typeof message === "string" &&
-    message.trim() &&
-    message.trim() !== job.payload.message.trim()
-  ) {
-    return { choice: kind, offer: { kind, message: message.trim(), reason: reason.trim() } };
+  if (kind === "prompt" && reason && typeof message === "string" && message.trim()) {
+    return message.trim() === job.payload.message.trim()
+      ? { choice: "none" }
+      : { choice: "prompt", offer: { kind, message: message.trim(), reason } };
   }
-  return { choice: kind };
+  return { choice: "unreadable" };
 }

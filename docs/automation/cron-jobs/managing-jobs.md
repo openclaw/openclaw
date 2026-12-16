@@ -267,7 +267,7 @@ Once a day per agent, OpenClaw reviews one recurring agent-turn automation in th
 - has at least five runs since its last review (or ever, if it was never reviewed)
 - has no pending offer, and wasn't already reviewed in its current version
 
-The review is a hidden fork of the run that just finished. It sees that run's transcript, the automation's definition, and a summary of its recent runs. It uses the agent's default model, not a model the automation pins. It runs under the automation's own authority: it gets read-only tools plus `exec` when the automation's tools allow it, never more than the automation could use. It can't send messages or change the automation, and nothing it does appears in a chat. Reviews run at most once per agent every 24 hours, so a frequent automation can't multiply the cost.
+The review is a hidden fork of the run that just finished. It sees that run's transcript, the automation's definition, and a summary of its recent runs. It uses the agent's default model, not a model the automation pins. It runs under the automation's own authority: it gets read-only tools plus `exec` when the automation's tools allow it, never more than the automation could use. It can't send messages or change the automation, and nothing it does appears in a chat. Reviews, including failed ones, run at most once per agent every 24 hours, so a frequent automation can't multiply the cost.
 
 The review ends with one of these outcomes:
 

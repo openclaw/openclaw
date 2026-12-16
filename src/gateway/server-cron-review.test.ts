@@ -38,7 +38,12 @@ vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
 const { startCronRunReview } = await import("./server-cron-review.js");
 
 function setup(
-  params: { runs?: number; otherJobs?: CronStoredJob[]; currentRecorded?: boolean } = {},
+  params: {
+    runs?: number;
+    otherJobs?: CronStoredJob[];
+    currentRecorded?: boolean;
+    completedMessage?: string;
+  } = {},
 ) {
   const job: CronStoredJob = {
     ...createDueIsolatedJob({ id: "disk", nowMs: 0, nextRunAtMs: 0 }),
@@ -68,23 +73,36 @@ function setup(
       recordReview,
     },
   } as unknown as GatewayRequestContext;
-  const release = vi.fn();
-  const settled = new Promise<void>((resolve) => {
-    release.mockImplementation(() => resolve());
-  });
-  startCronRunReview(
-    {
-      job,
-      cfg: {},
-      agentId: "main",
-      agentSessionKey: "agent:main:cron:disk",
-      runSessionKey: "agent:main:cron:disk:run:1",
-      operatorAuthority: undefined,
-      release,
-    },
-    () => context,
-  );
-  return { recordReview, release, settled };
+  const completed: CronStoredJob = params.completedMessage
+    ? { ...job, payload: { kind: "agentTurn", message: params.completedMessage } }
+    : job;
+  const runOnce = () => {
+    const release = vi.fn();
+    const settled = new Promise<void>((resolve) => {
+      release.mockImplementation(() => resolve());
+    });
+    startCronRunReview(
+      {
+        job: completed,
+        cfg: {},
+        agentId: "main",
+        agentSessionKey: "agent:main:cron:disk",
+        runSessionKey: "agent:main:cron:disk:run:1",
+        operatorAuthority: undefined,
+        release,
+      },
+      () => context,
+    );
+    return { release, settled };
+  };
+  return { recordReview, ...runOnce(), runAgain: runOnce };
+}
+
+function reply(outcome: unknown) {
+  fork.mockImplementation(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
+    status: "settled",
+    value: await input.onSettled(outcome),
+  }));
 }
 
 afterEach(() => {
@@ -138,13 +156,28 @@ describe("startCronRunReview", () => {
     });
   });
 
-  it("records nothing when the review fails, so a later run retries it", async () => {
-    fork.mockImplementation(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
-      status: "settled",
-      value: await input.onSettled({ ok: false, error: new Error("provider down") }),
-    }));
+  it("records nothing when the review fails, and counts the attempt against the daily window", async () => {
+    reply({ ok: false, error: new Error("provider down") });
+    const { recordReview, settled, runAgain } = setup();
+    await settled;
+    await runAgain().settled;
+    expect(fork).toHaveBeenCalledTimes(1);
+    expect(recordReview).not.toHaveBeenCalled();
+  });
+
+  it("leaves the definition unreviewed when the reply is unreadable", async () => {
+    reply({ ok: true, text: "Looks good to me." });
     const { recordReview, settled } = setup();
     await settled;
+    expect(fork).toHaveBeenCalledTimes(1);
+    expect(recordReview).not.toHaveBeenCalled();
+  });
+
+  it("skips a run whose automation was edited before the review started", async () => {
+    reply({ ok: true, text: '{"kind":"none","reason":"Fine."}' });
+    const { recordReview, settled } = setup({ completedMessage: "Check memory usage." });
+    await settled;
+    expect(fork).not.toHaveBeenCalled();
     expect(recordReview).not.toHaveBeenCalled();
   });
 

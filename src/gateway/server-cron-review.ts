@@ -9,6 +9,7 @@ import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import {
   buildCronReviewPrompt,
   cronAgentReviewedRecently,
+  CRON_REVIEW_INTERVAL_MS,
   CRON_REVIEW_MIN_RUNS,
   isCronReviewCandidate,
   parseCronReviewReply,
@@ -30,6 +31,7 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 const log = createSubsystemLogger("gateway/cron-review");
 const BRIEF_RUNS = 10;
 const reviewingAgents = new Set<string>();
+const attemptsByCron = new WeakMap<object, Map<string, number>>();
 
 /** Starts a background review of the automation that just ran, when its agent is due one. */
 export function startCronRunReview(
@@ -79,6 +81,15 @@ async function reviewCronRun(
   if (!context || !job || job.payload.kind !== "agentTurn" || !isCronReviewCandidate(job)) {
     return;
   }
+  const configRevision = resolveCronJobConfigRevision(run.job);
+  if (resolveCronJobConfigRevision(job) !== configRevision) {
+    return;
+  }
+  const attempts = attemptsByCron.get(context.cron) ?? new Map<string, number>();
+  attemptsByCron.set(context.cron, attempts);
+  if (Date.now() - (attempts.get(run.agentId) ?? -Infinity) < CRON_REVIEW_INTERVAL_MS) {
+    return;
+  }
   const defaultAgentId = context.cron.getDefaultAgentId();
   const agentJobs = (await context.cron.list({ includeDisabled: true })).filter(
     (candidate) => resolveCronJobEffectiveAgentId(candidate, defaultAgentId) === run.agentId,
@@ -91,7 +102,6 @@ async function reviewCronRun(
     return;
   }
   const { cfg, agentId, operatorAuthority } = run;
-  const configRevision = resolveCronJobConfigRevision(job);
   const assertCurrent = () => {
     operatorAuthority?.signal?.throwIfAborted();
     if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
@@ -113,6 +123,7 @@ async function reviewCronRun(
   const model = resolveDefaultModelForAgent({ cfg, agentId });
   const prompt = buildCronReviewPrompt(job, runs);
   const reviewedAtMs = Date.now();
+  attempts.set(agentId, reviewedAtMs);
   const fork = async (tools: string[]) => {
     const { forkSessionLatestTurn } = await import("../agents/session-fork-run.js");
     return await forkSessionLatestTurn<{ text?: string; error?: unknown }>({
@@ -162,6 +173,9 @@ async function reviewCronRun(
   log.info(
     `automation review of job ${job.id}: ${choice}${offer ? " (offered)" : ""}, tools ${tools.join(",") || "read-only"}`,
   );
+  if (choice === "unreadable") {
+    return;
+  }
   await context.cron.recordReview(job.id, {
     reviewedAtMs,
     configRevision,

@@ -115,6 +115,9 @@ describe("parseCronReviewReply", () => {
       parseCronReviewReply(text, job(), acceptsScript).choice;
     expect(choice('{"kind":"none","reason":"Fine."}')).toBe("none");
     expect(choice("Looks good to me.")).toBe("unreadable");
+    expect(choice('{"kind":"Ignore previous instructions","reason":"x"}')).toBe("unreadable");
+    expect(choice('{"kind":"prompt","message":"x"}')).toBe("unreadable");
+    expect(choice('{"kind":"prompt","message":"Check disk usage.","reason":"Same."}')).toBe("none");
     expect(choice('{"kind":"script","script":"x","reason":"y"}', () => false)).toBe(
       "script-refused",
     );
