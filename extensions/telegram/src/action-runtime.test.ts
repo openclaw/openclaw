@@ -32,7 +32,7 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
-import { prepareTelegramThreadListing } from "./thread-directory.js";
+import { acknowledgeTelegramThreadNotice, prepareTelegramThreadListing } from "./thread-directory.js";
 import {
   getTopicMetadata,
   resolveTelegramAccountTopicCacheScope,
@@ -580,12 +580,11 @@ describe("Telegram registered action authority and input contracts", () => {
     };
     const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent };
     const listing = await prepareTelegramThreadListing(input);
-    const view = { operatorId: "operator-a", acknowledge: false };
+    const view = { operatorId: "operator-a" };
     clearTelegramRuntimeForTest();
     try {
       await expect(listing.notice?.(view)).resolves.toContain("known Telegram topics");
       current = false;
-      await expect(listing.notice?.({ ...view, acknowledge: true })).rejects.toThrow(/cancelled/);
       await expect(listing.onRegistered?.()).rejects.toThrow(/cancelled/);
       await expect(listing.notice?.({ ...view, operatorId: "operator-b" })).rejects.toThrow(
         /cancelled/,
@@ -593,6 +592,7 @@ describe("Telegram registered action authority and input contracts", () => {
     } finally {
       setTelegramPluginStateRuntimeForTests();
     }
+    await expect(acknowledgeTelegramThreadNotice({ ...input, ...view })).rejects.toThrow(/cancelled/);
     current = true;
     const reopened = await prepareTelegramThreadListing(input);
     expect(reopened.onRegistered).toBeDefined();
@@ -616,7 +616,8 @@ describe("Telegram registered action authority and input contracts", () => {
     };
     const first = await prepareTelegramThreadListing(input);
     expect(first.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
-    const view = { operatorId: "operator-a", acknowledge: false };
+    const view = { operatorId: "operator-a" };
+    await acknowledgeTelegramThreadNotice({ ...input, ...view });
     const competing = await prepareTelegramThreadListing(input);
     const displayed = await Promise.all([first.notice?.(view), competing.notice?.(view)]);
     expect(displayed.filter(Boolean)).toEqual([expect.stringContaining("known Telegram topics")]);
@@ -630,7 +631,7 @@ describe("Telegram registered action authority and input contracts", () => {
     } finally {
       interruptedDisplay.mockRestore();
     }
-    await next.notice?.({ ...view, acknowledge: true });
+    await acknowledgeTelegramThreadNotice({ ...input, ...view });
     resetTelegramTopicNameCacheForTest();
     const reopened = await prepareTelegramThreadListing(input);
     expect(await reopened.notice?.(view)).toBeUndefined();

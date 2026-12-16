@@ -20,6 +20,22 @@ type PrepareListing = NonNullable<ChannelDirectoryAdapter["prepareThreadListing"
 
 const NOTICE_DISPLAY_WINDOW_MS = 60_000;
 
+function noticeKey(accountId: string, chatId: string, operatorId: string) {
+  return sha256Hex(`partial.v1\0${accountId}\0${chatId}\0${operatorId}`);
+}
+
+export const acknowledgeTelegramThreadNotice: NonNullable<
+  ChannelDirectoryAdapter["acknowledgeThreadNotice"]
+> = async ({ accountId, parent, operatorId, assertCurrent }) => {
+  const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
+  const progress = openTelegramTopicProgress(assertCurrent);
+  const pending = await progress.lookup(key);
+  // Acknowledgement only advances a prior display claim. A premature call must not suppress the FYI.
+  if (pending && pending !== true) {
+    await progress.register(key, true);
+  }
+};
+
 export const prepareTelegramThreadListing: PrepareListing = async ({
   cfg,
   agentId,
@@ -103,12 +119,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       };
     },
     onRegistered: backfilled ? undefined : () => progress.register(backfillKey, true),
-    async notice({ operatorId, acknowledge }) {
-      const key = sha256Hex(`partial.v1\0${scopeKey}\0${operatorId}`);
-      if (acknowledge) {
-        await progress.register(key, true);
-        return undefined;
-      }
+    async notice({ operatorId }) {
+      const key = noticeKey(accountId, chatId, operatorId);
       const { value, comparison } = await progress.observe(key);
       const now = Date.now();
       if (value === true || (value && value.displayUntil > now)) {

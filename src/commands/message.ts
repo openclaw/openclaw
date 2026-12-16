@@ -301,7 +301,11 @@ async function reportMessageCommandResult(
     runtime.log(line);
   }
   if (result.kind === "action" && result.acknowledgeThreadNotice) {
-    await result.acknowledgeThreadNotice();
+    try {
+      await result.acknowledgeThreadNotice();
+    } catch {
+      runtime.error("Could not save the thread notice acknowledgement. The notice may appear again.");
+    }
   }
   return result;
 }

@@ -155,6 +155,21 @@ export async function runGatewayConversationList(params: {
           runtime: defaultRuntime,
         };
         const directory = plugin.directory;
+        if (threads?.notice === "acknowledge") {
+          if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
+            throw new Error("Acknowledge a thread notice as the same operator without a page token.");
+          }
+          assertMutationCurrent();
+          await directory.acknowledgeThreadNotice({
+            cfg: params.config,
+            accountId,
+            parent: threads.parent,
+            operatorId: params.operatorId,
+            assertCurrent: assertMutationCurrent,
+          });
+          assertMutationCurrent();
+          return { conversations: [] };
+        }
         if (threads) {
           listing = await directory.prepareThreadListing?.({
             cfg: params.config,
@@ -337,11 +352,8 @@ export async function runGatewayConversationList(params: {
     if ([...discoveredConversationRefs].every((ref) => visible.has(ref))) {
       await listing.onRegistered?.();
     }
-    if (threads.notice && params.operatorId && listing.notice && result.threads) {
-      const notice = await listing.notice({
-        operatorId: params.operatorId,
-        acknowledge: threads.notice === "acknowledge",
-      });
+    if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
+      const notice = await listing.notice({ operatorId: params.operatorId });
       if (notice) {
         result.threads.notice = notice;
       }

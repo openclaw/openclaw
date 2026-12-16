@@ -223,14 +223,14 @@ describe("runGatewayConversationList", () => {
 
   it("filters by parent and account before paging, verifies the cursor and separates notice acknowledgement", async () => {
     const listPeers = vi.fn(async () => []);
-    const notice = vi.fn(async ({ acknowledge }: { acknowledge: boolean }) =>
-      acknowledge ? undefined : "Partial catalogue",
-    );
+    const notice = vi.fn(async () => "Partial catalogue");
+    const acknowledgeThreadNotice = vi.fn(async () => {});
     const onRegistered = vi.fn(async () => {});
     const fixture = directoryFixture(
       "reef",
       {
         listPeers,
+        acknowledgeThreadNotice,
         prepareThreadListing: async ({ parent }) => ({
           parent,
           entries: [],
@@ -290,10 +290,20 @@ describe("runGatewayConversationList", () => {
       partial: true,
       notice: "Partial catalogue",
     });
-    await fixture.run({ operatorId: "op", threads: { ...threads, notice: "acknowledge" } });
-    expect(notice).toHaveBeenLastCalledWith(
-      expect.objectContaining({ operatorId: "op", acknowledge: true }),
+    const ack = { ...threads, notice: "acknowledge" as const };
+    await expect(fixture.run({ threads: ack })).rejects.toThrow(/same operator/);
+    await expect(fixture.run({ operatorId: "op", threads: { ...ack, pageToken: "old" } }))
+      .rejects.toThrow(/without a page token/);
+    await expect(fixture.run({ operatorId: "op", threads: ack })).resolves.toEqual({
+      conversations: [],
+    });
+    expect(acknowledgeThreadNotice).toHaveBeenCalledOnce();
+    expect(acknowledgeThreadNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ ...threads, operatorId: "op", assertCurrent: expect.any(Function) }),
     );
+    expect(notice).toHaveBeenCalledOnce();
+    expect(onRegistered).toHaveBeenCalledTimes(2);
+    expect(listConversations).toHaveBeenCalledTimes(2);
     await expect(
       fixture.run({ threads: { ...threads, pageToken: rows[0]!.conversationRef } }),
     ).rejects.toThrow(/page token/);
