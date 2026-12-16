@@ -24,6 +24,7 @@ const enChatCommandResults = {
         failedWithReason: "Couldn’t compact this session. Try again.\n\n{reason}",
         skipped: "Compaction skipped.",
         skippedWithReason: "Compaction skipped.\n\n{reason}",
+        sentWithReason: "Compaction sent.\n\n{reason}",
       },
       model: {
         current: "**Current model:** {model}",
@@ -100,7 +101,6 @@ const enChatCommandResults = {
         timeout: "Couldn’t guide the agent’s reply because it ended. Send a new message.",
         failed: "Couldn’t guide the agent’s reply. Try again.",
         usage: "Usage: `/steer <message>`",
-        requested: "Steering…",
         succeeded: "Steered.",
         requestFailed: "Couldn’t guide the agent’s reply. Try again.\n\n{error}",
       },

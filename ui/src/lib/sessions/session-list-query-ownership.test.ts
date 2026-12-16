@@ -21,6 +21,34 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
   ).toBe(false);
 });
 
+it("checks complete child membership in one pass on a parent update", () => {
+  const parent = row("parent", { childOwnerSessionKeys: [] });
+  const held = [row("main"), row("matrix:channel:!Room:example.org"), row("subagent:worker")];
+  const result = { ...sessionsResult(held), hasMore: false };
+  const canApply = (childSessions: unknown[]) =>
+    canApplySessionListSnapshot(
+      result,
+      { session: { ...parent, childSessions }, ancestorSessions: [] },
+      { spawnedBy: parent.key },
+    );
+  const first = held[2]!.key;
+  const keys = [first, "Agent:Main:Matrix:Channel:!Room:example.org", " MAIN "];
+  let reads = 0;
+  Object.defineProperty(keys, 0, {
+    get() {
+      reads += 1;
+      return first;
+    },
+  });
+  expect(canApply(keys)).toBe(true);
+  expect(reads).toBe(1);
+  expect(canApply([first, first, "main"])).toBe(false);
+  expect(canApply([first, "agent:main:matrix:channel:!room:example.org", "main"])).toBe(false);
+  expect(canApply([first, null, "main"])).toBe(false);
+  expect(canApply([first, keys[1], " "])).toBe(false);
+  expect(canApply([...keys, "main"])).toBe(false);
+});
+
 it("skips certified unrelated child changes while revalidating working and finished membership", () => {
   const parent = "agent:main:parent";
   const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });
@@ -258,7 +286,7 @@ it.each([
         return sessionsResult([]);
       }
       reads.push(params.limit!);
-      const now = 10_000 + Math.floor(performance.now()); // Independent of the client's wall clock.
+      const now = 10_000 + Math.floor(performance.now());
       return {
         ...sessionsResult(now > 10_100 ? [saved, returning] : [saved, active], now),
         hasMore: true,
@@ -270,7 +298,7 @@ it.each([
     await sessions.refreshList(query);
     expect(listRows(query)).toEqual([saved, active]);
     await vi.advanceTimersByTimeAsync(100);
-    expect(reads).toEqual([2]); // Still valid at the inclusive boundary.
+    expect(reads).toEqual([2]);
     await vi.advanceTimersByTimeAsync(2);
     expect(listRows(query)).toEqual([saved, returning]);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -381,7 +409,6 @@ it.each([
         key === previous.key ? previous : undefined,
       ),
     ).toBe(false);
-    // A separate descriptor may have observed the running worker before the badge refresh.
     expect(
       canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
         key === next.key ? next : undefined,

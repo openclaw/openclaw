@@ -70,7 +70,6 @@ export function runEventFixture(
   run: (state: OpenClawTestState) => Promise<void>,
 ) {
   const work = withOpenClawTestState({ label, env: { OPENCLAW_TEST_FAST: "0" } }, run);
-  // Cancellation must settle the state owner even when the test body times out.
   onTestFinished(async () => {
     await Promise.allSettled([work]);
   });
@@ -90,14 +89,19 @@ export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
   });
 }
 
-/** Admits an event turn and opens its real managed tool host; only the model is synthetic. */
 export async function openEventToolHost(
   params: RunEmbeddedAgentParams,
   label: string,
   options: { includeOpenClawTools?: boolean } = {},
 ) {
   const admittedRunContext = await startEmbeddedTurn(params, label);
-  const workspace = await resolveAttemptWorkspaceSandbox({ ...params, admittedRunContext });
+  const { permissionMode, sessionRoot } = admittedRunContext.executionGrant ?? {};
+  const workspace = await resolveAttemptWorkspaceSandbox({
+    ...params,
+    permissionMode,
+    sessionRoot,
+    admittedRunContext,
+  });
   const host = createAgentHarnessHostCapabilities({
     attempt: {
       admittedRunContext,
@@ -108,7 +112,7 @@ export async function openEventToolHost(
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
       sessionTarget: params.sessionTarget,
-      permissionMode: params.permissionMode,
+      permissionMode,
       requireWorkspaceOnly: params.requireWorkspaceOnly,
       sessionRoot: workspace.sessionPermissionRoot,
       workspaceDir: params.workspaceDir,

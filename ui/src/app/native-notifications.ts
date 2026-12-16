@@ -23,7 +23,6 @@ type NativeNotificationsWindow = Window & {
   __OPENCLAW_NATIVE_NOTIFICATIONS__?: unknown;
 };
 
-// Wire contract with the Mac app's dashboard bridge (DashboardWindowController+Notifications.swift).
 const NATIVE_NOTIFICATIONS_STATUS_EVENT = "openclaw:native-notifications-status";
 
 export type NativeNotificationsCapability = NonNullable<
@@ -70,7 +69,7 @@ export function createNativeNotificationsCapability() {
     test: null,
   };
   let render: ((snapshot: NativeNotificationsSnapshot) => void) | undefined;
-  let testCompletion: PromiseWithResolvers<NativeNotificationTestOutcome | undefined> | undefined;
+  let testCompletion: PromiseWithResolvers<NativeNotificationsSnapshot | undefined> | undefined;
   let testAcknowledged = false;
 
   const publish = (next: NativeNotificationsSnapshot) => {
@@ -87,11 +86,10 @@ export function createNativeNotificationsCapability() {
         const completion = testCompletion;
         testCompletion = undefined;
         testAcknowledged = false;
-        completion?.resolve(next.test);
+        completion?.resolve(next);
       }
     }
   };
-  // Permission may change in System Settings while the app is backgrounded.
   const refreshStatus = () => postMessage({ type: "status" });
 
   const stops = [
@@ -121,7 +119,6 @@ export function createNativeNotificationsCapability() {
         return undefined;
       }
       testCompletion = Promise.withResolvers();
-      // A focus/status reply may still carry the previous test's terminal outcome.
       testAcknowledged = false;
       publish({ ...snapshot, test: { state: "pending" } });
       postMessage({ type: "send-test" });

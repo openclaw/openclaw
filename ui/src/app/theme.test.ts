@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover theme behavior.
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
@@ -81,7 +80,6 @@ it("paints embedded iOS from native appearance without changing web preferences"
   }
 });
 
-// Exercise the real document-start owner, not just its runtime counterpart.
 it.each([
   ["claw", "dark", "light"],
   ["knot", "openknot", "openknot-light"],

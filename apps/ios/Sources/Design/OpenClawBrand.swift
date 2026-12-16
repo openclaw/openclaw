@@ -40,10 +40,6 @@ enum OpenClawBrand {
     static let carapaceSea = Color(red: 79 / 255.0, green: 200 / 255.0, blue: 174 / 255.0)
     static let uiAccent = OpenClawNativePalette.color(.accent, fallback: OpenClawIOSBrand.accent)
     static let uiAccentFill = OpenClawNativePalette.color(.primary, fallback: OpenClawIOSBrand.accent)
-    // periphery:ignore - Keep the legacy UIKit hot-accent fill name for source compatibility.
-    static let uiAccentHot = uiAccentFill
-    // periphery:ignore - Keep the legacy UIKit hot-accent foreground name for source compatibility.
-    static let uiAccentHotForeground = uiAccent
     static let uiVoid = OpenClawNativePalette.color(.canvas, fallback: OpenClawIOSBrand.canvas)
     static let uiObsidian = OpenClawNativePalette.color(.raised, fallback: OpenClawIOSBrand.raisedSurface)
     static let uiTextSecondary = OpenClawNativePalette.color(.muted, fallback: OpenClawIOSBrand.secondaryText)
@@ -63,10 +59,6 @@ enum OpenClawBrand {
     static let prominentForeground = Color(uiColor: OpenClawIOSBrand.prominentForeground)
     static let switchOn = Color(uiColor: OpenClawIOSBrand.switchOn)
     static let accentFill = Color(uiColor: Self.uiAccentFill)
-    // periphery:ignore - Keep the legacy SwiftUI hot-accent fill name for source compatibility.
-    static let accentHot = Color(uiColor: Self.uiAccentHot)
-    // periphery:ignore - Keep the legacy SwiftUI hot-accent foreground name for source compatibility.
-    static let accentHotForeground = Color(uiColor: Self.uiAccentHotForeground)
     static let canvas = Color(uiColor: Self.uiVoid)
     static let surfaceRaised = Color(uiColor: Self.uiObsidian)
     static let surfaceMuted = Color(uiColor: OpenClawIOSBrand.mutedSurface)
@@ -77,10 +69,6 @@ enum OpenClawBrand {
     static let text = Color(uiColor: OpenClawNativePalette.color(.text, fallback: OpenClawIOSBrand.text))
     static let textSecondary = Color(uiColor: Self.uiTextSecondary)
     static let textTertiary = Color(uiColor: OpenClawIOSBrand.tertiaryText)
-    // periphery:ignore - Keep the legacy SwiftUI name for the canvas color for source compatibility.
-    static let void = canvas
-    // periphery:ignore - Keep the legacy SwiftUI name for the raised surface color for source compatibility.
-    static let obsidian = surfaceRaised
     static let danger = Color(uiColor: Self.uiDanger)
     static let ok = Color(uiColor: Self.uiOK)
     static let warn = Color(uiColor: Self.uiWarn)

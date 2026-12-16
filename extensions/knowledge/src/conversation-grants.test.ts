@@ -1,8 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { featurePrincipal } from "./access.js";
+import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
+import { attachWorkspaceFile } from "./attachment-file.js";
 import { contract } from "./contract.js";
 import { createKnowledgeService } from "./service.js";
 import { parsePolicy } from "./stores-config.js";
@@ -37,7 +41,6 @@ async function fixture(options = {}) {
   afterTest(() => services.forEach((s: any) => s.stop()));
   const admin = operatorContext(host.api, ["operator.admin"]);
   const owner = toolContext(host.api, "main");
-  // A host-minted conversation audience for a session key; each key is its own conversation.
   const sessionIds = new Map<string, string>();
   const chat = (sessionKey: string) => {
     sessionIds.set(sessionKey, sessionIds.get(sessionKey) ?? randomUUID());
@@ -91,7 +94,6 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   const checkSources = () => f.service.memory_import_progress({ operation: "check" }, group);
   await expect(checkSources()).rejects.toThrow(/permission to save.*private Knowledge/);
   await f.save(f.owner, "Owner plan");
-  // Ungranted: the group keeps its own conversation partition.
   await f.save(group, "Group note");
   expect(await f.titles(group)).toStrictEqual(["Group note"]);
   expect(await f.titles(f.owner)).toStrictEqual(["Owner plan"]);
@@ -99,13 +101,11 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect((await f.grant(GROUP, "read")).outcome).toBe("applied");
   await expect(checkSources()).rejects.toThrow(/read-only/);
   expect(await f.titles(group)).toStrictEqual(["Owner plan"]);
-  // Threads inherit their conversation's grant; a key that merely shares a prefix does not.
   expect(await f.titles(thread)).toStrictEqual(["Owner plan"]);
   expect(await f.titles(other)).toStrictEqual([]);
   await expect(f.save(group, "Not allowed")).rejects.toThrow(/read-only in this conversation/);
   await expect(f.save(thread, "Not allowed")).rejects.toThrow(/read-only/);
   expect((await f.service.status({}, group)).writesEnabled).toBe(false);
-  // Save guidance leaves the read-only conversation's prompt; the owner keeps it.
   const tools = new Set(["knowledge_grep", "knowledge_remember"]);
   const prompt = (agentSessionKey: string) =>
     f.capability().promptBuilder({ availableTools: tools, agentSessionKey }).join("\n");
@@ -127,12 +127,92 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   await f.save(thread, "Thread fact");
   expect(await f.titles(thread)).toStrictEqual(["Group decision", "Owner plan", "Thread fact"]);
 
-  // Revoking restores the group's own partition; nothing else changed along the way.
   expect((await f.grant(GROUP, "none")).outcome).toBe("applied");
   expect(await f.titles(group)).toStrictEqual(["Group note"]);
   expect(await f.titles(other)).toStrictEqual([]);
   expect(f.host.config.plugins.entries.knowledge.config).not.toHaveProperty("conversationGrants");
 });
+
+it.each(["read", "read-write"] as const)(
+  "keeps an admitted import in its conversation after a %s grant",
+  async (grant) => {
+    const f = await fixture();
+    await f.save(f.owner, "Owner plan");
+    const stores = new Stores(
+      f.api,
+      parsePolicy({ operatorRead: true, writesEnabled: true }),
+      () => {},
+    );
+    afterTest(() => stores.stop());
+    const context = f.chat(GROUP);
+    const workspace = tempDirs.make("knowledge-grant-import-");
+    context.tool.workspaceDir = workspace;
+    const bytes = Buffer.alloc(ATTACHMENT_CHUNK_BYTES + 7, 65);
+    await writeFile(path.join(workspace, "source.txt"), bytes);
+    const opened = await stores.open(
+      featurePrincipal(context, true, true, "main", stores.grantFor),
+      { provision: false },
+    );
+    if (opened.kind !== "ready") {
+      throw new Error("expected a ready store");
+    }
+    const original = opened.access.scope;
+    let changed = false;
+    const receipt = await opened.runtime.enqueue(opened.access.assertCurrent, () =>
+      attachWorkspaceFile(
+        {
+          requestId: randomUUID(),
+          filePath: "source.txt",
+          filename: "source.txt",
+          attribution: "Synthetic source",
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+        context,
+        opened.access.assertCurrent,
+        async (chunk) => {
+          const result = await opened.runtime.client.call("attach", opened.access, chunk);
+          if (!changed) {
+            changed = true;
+            await stores.registry.call("grant", GROUP, grant, stores.grants().revision);
+          }
+          return result;
+        },
+      ),
+    );
+    expect(receipt.state).toBe("complete");
+    expect(opened.access.scope).toEqual(original);
+    expect(original).toEqual({
+      visibility: "conversation",
+      sessionId: context.tool.memoryAudience.sessionId,
+    });
+    expect(
+      await readFile(
+        path.join(
+          opened.runtime.client.config.root,
+          "conversations",
+          context.tool.memoryAudience.sessionId,
+          receipt.evidence!.path,
+        ),
+      ),
+    ).toEqual(bytes);
+    const fresh = await stores.open(
+      featurePrincipal(context, true, false, "main", stores.grantFor),
+      { provision: false },
+    );
+    expect(fresh.kind === "ready" && fresh.access.scope).toEqual({ visibility: "private" });
+    const audience = context.tool.memoryAudience;
+    context.tool.memoryAudience = { ...audience, sessionId: randomUUID() };
+    expect(() => opened.access.assertCurrent()).toThrow(/authority is required/);
+    context.tool.memoryAudience = audience;
+    if (grant === "read") {
+      await expect(
+        stores.open(featurePrincipal(context, true, true, "main", stores.grantFor), {
+          provision: false,
+        }),
+      ).rejects.toThrow(/read-only/);
+    }
+  },
+);
 
 it("refuses the first Memory import check when Knowledge writes are disabled", async () => {
   const f = await fixture({ policy: { writesEnabled: false } });
@@ -189,7 +269,6 @@ it("grant changes need operator admin and the current revision, and persist in t
     { sessionKey: GROUP, agent: "main", access: "read" },
   ]);
   expect((await f.grant("agent:ghost:discord:channel:1", "read")).outcome).toBe("invalid");
-  // The operator's agent ceiling is checked at the write, after every await.
   let allowsMain = true;
   const roleScoped = operatorContext(f.api, ["operator.admin"]);
   roleScoped.action.client.allowsAgent = (agent: string) => agent !== "main" || allowsMain;
@@ -206,7 +285,6 @@ it("grant changes need operator admin and the current revision, and persist in t
   expect(
     (await f.service.stores_snapshot({}, f.admin)).grants.entries.map((e) => e.sessionKey),
   ).toStrictEqual([GROUP]);
-  // Losing access while the registry write is queued undoes the committed grant.
   let checks = 0;
   const disconnecting = operatorContext(f.api, ["operator.admin"], () => {
     if (++checks > 1) {
@@ -225,9 +303,7 @@ it("grant changes need operator admin and the current revision, and persist in t
   expect(
     (await f.service.stores_snapshot({}, f.admin)).grants.entries.map((e) => e.sessionKey),
   ).toStrictEqual([GROUP]);
-  // Final effect: the room never reads private knowledge through the reverted grant.
   expect(await f.titles(f.chat("agent:main:discord:channel:888"))).toStrictEqual([]);
-  // Grants are Knowledge state, not configuration, and survive a restart.
   expect(f.host.config.plugins.entries.knowledge.config).not.toHaveProperty("conversationGrants");
   await Promise.all(f.services.map((s: any) => s.stop()));
   const restarted = createKnowledgeService(f.api);
@@ -283,7 +359,6 @@ it("conversations granted saves can approve automatic recall; read-only and ungr
   await f.grant(GROUP, "read");
   await expect(recall(f.chat(GROUP))).rejects.toThrow(/read-only/);
   await f.grant(GROUP, "read-write");
-  // Approval is the first call after a restart; the persisted grant still applies.
   const record = (await f.service.record_detail({ id: saved.id }, f.owner)).record!;
   await Promise.all(f.services.map((s: any) => s.stop()));
   const restarted = createKnowledgeService(f.api);

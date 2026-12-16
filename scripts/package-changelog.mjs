@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Temporarily narrows CHANGELOG.md to packaged release notes for npm tarballs.
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -51,7 +50,6 @@ function assertMeaningfulReleaseBody(section, version) {
 export function extractCurrentPackageChangelog(content, packageVersion, options = {}) {
   const targetVersions = resolvePackageChangelogVersions(packageVersion, options);
   const lines = splitLines(content);
-  // Keep numbered drafts exact-matchable; their marker only widens the allowed draft fallback.
   let selected;
   for (const version of targetVersions) {
     selected = findChangelogSection(lines.join("\n"), version);
@@ -71,7 +69,6 @@ export function extractCurrentPackageChangelog(content, packageVersion, options 
   assertMeaningfulReleaseBody(releaseSection, selectedVersion);
   let packaged = `${preamble}\n\n${releaseSection}\n`;
   if (Buffer.byteLength(packaged, "utf8") > MAX_PACKAGED_CHANGELOG_BYTES) {
-    // Keep every editorial note; only the audited record moves behind its immutable source link.
     const compacted = compactReleaseNotes(
       releaseSection,
       "openclaw/openclaw",
@@ -97,7 +94,6 @@ export function extractCurrentPackageChangelog(content, packageVersion, options 
   return packaged;
 }
 
-/** Resolves the source layout before applying the package's release-selection and size policy. */
 export function readCurrentPackageChangelog(rootDir, packageVersion, options = {}) {
   const targetVersions = resolvePackageChangelogVersions(packageVersion, options);
   for (const version of targetVersions) {
@@ -152,11 +148,8 @@ export async function restorePackageChangelog(cwd = process.cwd()) {
   if (current !== backup) {
     let expectedPackaged;
     if (existsSync(packagedBackupPath)) {
-      // The split index cannot reconstruct package bytes. Retain the exact prepared
-      // output so recovery also works after source notes or package versions change.
       expectedPackaged = await readFile(packagedBackupPath, "utf8");
     } else {
-      // Recover backups written by the published monolithic packaging lifecycle.
       const packageVersion = await readPackageVersion(cwd);
       try {
         expectedPackaged = extractCurrentPackageChangelog(backup, packageVersion);

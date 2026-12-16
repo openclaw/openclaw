@@ -134,7 +134,6 @@ export function registerSlackMessageEvents(params: {
     });
   };
 
-  // Slack subscription names such as message.channels still deliver the message event.
   for (const source of ["message", "app_mention"] as const) {
     ctx.app.event(
       source,
@@ -159,13 +158,10 @@ export function registerSlackMessageEvents(params: {
           const message = event as SlackMessageEvent;
           let assistantChangedInbound: SlackMessageEvent | undefined;
           if (source === "message") {
-            // Subtype handlers do not enter the regular message pipeline. Observe any explicit
-            // type here so edits and deletes share the same authoritative conversation cache.
             ctx.rememberSlackChannelType(message.channel, message.channel_type, eventScope);
             if (event.type === "message" && event.subtype === "message_changed") {
               const editedTs = event.message?.ts ?? event.previous_message?.ts;
               if (editedTs) {
-                // Use the edited message's own timestamp: editing a reply leaves its root cached.
                 invalidateSlackThreadStarter({
                   channelId: message.channel,
                   threadTs: editedTs,
@@ -223,8 +219,6 @@ export function registerSlackMessageEvents(params: {
               return;
             }
 
-            // DM and MPIM messages are owned by message.im/message.mpim. Resolve the
-            // omitted type before this guard so event ordering cannot change ownership.
             const { type: channelType, lookupFailureCategory } = await (async (): Promise<{
               type: SlackMessageEvent["channel_type"] | undefined;
               lookupFailureCategory?: Awaited<
@@ -239,8 +233,6 @@ export function registerSlackMessageEvents(params: {
               if (rememberedType) {
                 return { type: normalizeSlackChannelType(rememberedType, mention.channel) };
               }
-              // app_mention omits channel_type, and Slack ID prefixes are not a type contract.
-              // Only an authoritative event/cache/API type may choose this event's owner.
               const resolved = await ctx.resolveChannelName(mention.channel, eventScope);
               return {
                 type: resolved.type
@@ -250,8 +242,6 @@ export function registerSlackMessageEvents(params: {
               };
             })();
             if (!channelType) {
-              // OpenClaw manifests pair app_mention with message.channels/groups/im/mpim.
-              // Never guess here: the canonical message event still owns delivery.
               const channelId = /^[CDG][A-Z0-9]{1,32}$/.test(mention.channel)
                 ? mention.channel
                 : "unrecognized";
@@ -270,7 +260,6 @@ export function registerSlackMessageEvents(params: {
           noteConversationMessage(inbound, eventScope);
           await handleSlackMessage(inbound, {
             source,
-            // Assistant metadata identifies an asserted sender, not Slack's event actor.
             senderAuthentication: assistantChangedInbound
               ? undefined
               : resolveSlackSenderAuthentication(context),

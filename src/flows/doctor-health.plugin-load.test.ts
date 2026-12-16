@@ -47,7 +47,6 @@ it.each([false, true])(
         plugins: { allow: [id], load: { paths: [root] }, slots: { memory: "none" } },
       };
       mocks.config.mockReturnValue(cfg);
-      // Copy-owner tests cover fs-safe translation; Doctor consumes this capture boundary.
       const copy = pluginSourceFiles.copyPluginSourceFile;
       vi.spyOn(pluginSourceFiles, "copyPluginSourceFile").mockImplementation((...args) => {
         if (args[0] === source) {
@@ -80,7 +79,6 @@ it.each([false, true])(
       );
       expect(runtime.error.mock.calls.flat().join("\n")).toContain(source);
       expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
-      // A later invocation must not inherit released inspection failures.
       mocks.runContributions.mockResolvedValue(undefined);
       runtime.exit.mockClear();
       runtime.error.mockClear();
@@ -98,7 +96,6 @@ it("keeps an advisory plugin warning nonfatal", async () => {
     mocks.outro.mockClear();
     const id = "doctor-warning-fixture";
     const root = state.statePath("plugin");
-    // An open object schema yields a warn-level load diagnostic; the plugin still loads.
     await state.writeText(
       "plugin/index.cjs",
       `module.exports = { id: "${id}", register(api) {

@@ -14,8 +14,6 @@ import { prepareSqliteReadOnlyLocationInProcess } from "./sqlite-readonly-locati
 import type { StateDatabaseDiscovery } from "./update-candidate-paths.js";
 import { updateStateDatabaseExists } from "./update-candidate-state.sizes.js";
 
-// Production callers run in update-candidate-state.worker.ts's inventory/snapshot
-// subprocess modes. Direct in-process calls are confined to test fixtures.
 function readColdArchiveNames(database: DatabaseSync): string[] {
   if (!tableExists(database, "session_transcript_cold_archives")) {
     return [];
@@ -52,10 +50,6 @@ function readColdArchiveNames(database: DatabaseSync): string[] {
   return [...new Set(executeSqliteQuerySync(database, query).rows.map((row) => row.archive_name))];
 }
 
-/**
- * Budget a full copy fallback using metadata only, in the isolated inventory subprocess.
- * Referenced payloads already missing from live state become a warning, not a refusal.
- */
 export async function measureColdArchiveBytes(
   databases: ReadonlyMap<string, StateDatabaseDiscovery>,
   stagingRoot: string,
@@ -68,7 +62,6 @@ export async function measureColdArchiveBytes(
     if (!(await updateStateDatabaseExists(file))) {
       continue;
     }
-    // Preserve incomplete WAL families; opening them directly creates source sidecars.
     let names = tryInspectSqliteReadOnlyInProcess(file, readColdArchiveNames)?.value;
     if (!names) {
       const prepared = await prepareSqliteReadOnlyLocationInProcess(file, stagingRoot);
@@ -105,10 +98,6 @@ export async function measureColdArchiveBytes(
   return { bytes, warnings };
 }
 
-/**
- * Mirror the copied rows' file storage without decoding or changing their payloads.
- * A payload missing from live state stays missing, so only a step that reads it fails.
- */
 export async function copyColdArchives(
   database: DatabaseSync,
   sourceStorePath: string,
@@ -121,7 +110,6 @@ export async function copyColdArchives(
         resolveSessionColdArchivePath(targetStorePath, name),
       );
     } catch (error) {
-      // Missing files and dangling symlinks alike stay missing in the rehearsal.
       if (!isMissingPathError(error)) {
         throw error;
       }
@@ -132,10 +120,6 @@ export async function copyColdArchives(
 async function projectColdArchive(source: string, target: string): Promise<void> {
   const regularFile = (await fs.lstat(source)).isFile();
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  // Cold publication never overwrites an existing file; reset only unlinks it.
-  // Do not chmod a shared inode. Symlinks instead get an independent file copy.
-  // Windows always copies: unlinking a hard link where POSIX delete is unavailable
-  // (for example an SMB share) clears the shared file's read-only attribute.
   if (process.platform !== "win32" && regularFile) {
     try {
       await fs.link(source, target);

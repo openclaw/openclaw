@@ -1,5 +1,3 @@
-// Used by the wizard flows (doctor/onboard/configure) and the foreground
-// gateway run; non-TTY and CI paths always get the plain static banner.
 import {
   decorativeEmoji,
   supportsDecorativeEmoji,
@@ -8,8 +6,6 @@ import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
 import { sleep } from "../utils/sleep.js";
 
-// Mascot and wordmark are separate so they can be tinted independently; the
-// wordmark starts on mascot row 3, keeping the claws above the text line.
 const MASCOT_ART = [
   " •●●:.        .:●●•",
   ":●●●●:        :●●●●:",
@@ -22,8 +18,6 @@ const MASCOT_ART = [
   "      .●●●●●●.",
   "       :••••:",
 ] as const;
-// Claw tips with the pincer notch widened; swapping the top two rows in and
-// out produces the "snip".
 const MASCOT_OPEN_ROWS = ["•●•.:.        .:.•●•", ":●●●•:        :•●●●:"] as const;
 const MASCOT_WIDTH = 20;
 const WORDMARK_ROW_OFFSET = 3;
@@ -43,8 +37,6 @@ type CellTint = (col: number) => (text: string) => string;
 
 const identityTint: (text: string) => string = (text) => text;
 
-// Composes one banner frame. Tints run per glyph column so the wipe edge and
-// shimmer band can cut through individual letters.
 function composeFrame(params: {
   mascotRows?: readonly string[];
   mascotTint?: CellTint;
@@ -73,9 +65,6 @@ function composeFrame(params: {
   return lines;
 }
 
-// One combined entrance: a left-to-right molt wipe reveals the color, a
-// shimmer band sweeps the wordmark, and the claws snip once. The 330ms sequence
-// ends on the exact static banner.
 async function animateBanner(
   settleWhen?: PromiseLike<unknown>,
 ): Promise<Exclude<ClawBannerResult, "static">> {
@@ -109,8 +98,6 @@ async function animateBanner(
     drewFrame = true;
     write(`${prefix}${lines.map((line) => `\x1b[K${line}`).join("\n")}\n`);
   };
-  // Record interruption here and unwind at the next short animation pause.
-  // Throwing from the signal callback would bypass this owner’s cursor cleanup.
   const onSignal = (signal: "SIGINT" | "SIGTERM") => {
     interruptedExitCode ??= signal === "SIGINT" ? 130 : 143;
   };
@@ -120,7 +107,6 @@ async function animateBanner(
   process.once("SIGTERM", onSigterm);
   write("\x1b[?25l");
   try {
-    // Molt wipe: dim shell ahead of a bright 2-column edge, color behind it.
     const wipeSteps = 5;
     for (let step = 0; step <= wipeSteps; step++) {
       const edge = Math.round((BANNER_WIDTH * step) / wipeSteps);
@@ -138,7 +124,6 @@ async function animateBanner(
         return "settled";
       }
     }
-    // Shimmer: a wider bright band sweeps the wordmark once.
     for (let x = MASCOT_WIDTH; x < BANNER_WIDTH + 6; x += 9) {
       const band: CellTint = (col) => (col >= x && col < x + 9 ? theme.accentBright : identityTint);
       draw(composeFrame({ wordmarkTint: band }));
@@ -146,7 +131,6 @@ async function animateBanner(
         return "settled";
       }
     }
-    // Snip: claws open and close once.
     draw(composeFrame({ mascotRows: [...MASCOT_OPEN_ROWS, ...MASCOT_ART.slice(2)] }));
     if (!(await pause(35))) {
       return "settled";
@@ -159,8 +143,6 @@ async function animateBanner(
     return "completed";
   } finally {
     try {
-      // Parallel work owns startup latency; leave a complete banner instead of
-      // an interrupted frame before its logs or errors take over the terminal.
       if (settleRequested && drewFrame && interruptedExitCode === undefined) {
         draw(composeFrame({}));
       }
@@ -175,7 +157,6 @@ async function animateBanner(
 export async function printClawBanner(
   runtime: RuntimeEnv,
   options: {
-    /** Ends the animation on its static frame when parallel startup work settles. */
     settleWhen?: PromiseLike<unknown>;
   } = {},
 ): Promise<ClawBannerResult> {

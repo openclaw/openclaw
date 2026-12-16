@@ -513,7 +513,6 @@ describe("microsoft-foundry plugin", () => {
       const tenant = (index: number) => `boundary-${runtimeAuthTestTenantId}-${index}`;
       const prepareForTenant = prepareForTenants("boundary");
       execFileMock.mockResolvedValue(tokenResponse("synthetic-seed-token"));
-      // Fill through the provider without launching a process for each cached account.
       for (let index = 0; index <= foundryTokenCacheMaxEntries; index++) {
         await prepareForTenant(index);
       }
@@ -585,7 +584,6 @@ describe("microsoft-foundry plugin", () => {
         "recovered-token",
       ]);
     } finally {
-      // Broken dedupe can consume the recovery response in the first pair.
       failed.release();
       recovery.release();
       await settled;
@@ -624,12 +622,14 @@ describe("microsoft-foundry plugin", () => {
   });
 
   it.each`
-    modelName               | api                     | reasoning | input                | contextWindow | maxTokens  | compat                                                                                                                                      | thinkingLevelMap
-    ${"MAI-DS-R1"}          | ${"openai-completions"} | ${true}   | ${["text"]}          | ${163_840}    | ${163_840} | ${{ supportsReasoningEffort: false, maxTokensField: "max_tokens" }}                                                                         | ${undefined}
-    ${"claude-3.5-sonnet"}  | ${"anthropic-messages"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${undefined}                                                                                                                                | ${undefined}
-    ${"gpt-5.1-codex-mini"} | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportsReasoningEffort: true, supportedReasoningEfforts: ["none", "low", "medium", "high"], maxTokensField: "max_completion_tokens" }} | ${{ off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
-    ${"gpt-5-codex"}        | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportedReasoningEfforts: ["low", "medium", "high"] }}                                                                                 | ${{ off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
-    ${"gpt-5-chat"}         | ${"openai-completions"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${{ supportsReasoningEffort: false, maxTokensField: "max_completion_tokens" }}                                                              | ${undefined}
+    modelName               | api                     | reasoning | input                | contextWindow | maxTokens  | compat                                                                                                                                              | thinkingLevelMap
+    ${"MAI-DS-R1"}          | ${"openai-completions"} | ${true}   | ${["text"]}          | ${163_840}    | ${163_840} | ${{ supportsReasoningEffort: false, maxTokensField: "max_tokens" }}                                                                                 | ${undefined}
+    ${"claude-3.5-sonnet"}  | ${"anthropic-messages"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${undefined}                                                                                                                                        | ${undefined}
+    ${"gpt-5.1-codex-mini"} | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportsReasoningEffort: true, supportedReasoningEfforts: ["none", "low", "medium", "high"], maxTokensField: "max_completion_tokens" }}         | ${{ off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
+    ${"gpt-5-codex"}        | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportedReasoningEfforts: ["low", "medium", "high"] }}                                                                                         | ${{ off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
+    ${"gpt-6.2-sol"}        | ${"openai-responses"}   | ${true}   | ${["text", "image"]} | ${1_050_000}  | ${128_000} | ${{ supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"], maxTokensField: "max_completion_tokens" }} | ${{ off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" }}
+    ${"claude-opus-5-5"}    | ${"anthropic-messages"} | ${true}   | ${["text", "image"]} | ${1_000_000}  | ${128_000} | ${undefined}                                                                                                                                        | ${{ xhigh: "xhigh", max: "max" }}
+    ${"gpt-5-chat"}         | ${"openai-completions"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${{ supportsReasoningEffort: false, maxTokensField: "max_completion_tokens" }}                                                                      | ${undefined}
   `("builds $modelName", ({ modelName, api, compat, thinkingLevelMap, ...expected }) => {
     const model = builtModel({ modelId: "prod-model", modelNameHint: modelName, api });
     expect(model).toMatchObject({ id: "prod-model", name: modelName, api, ...expected });
@@ -722,6 +722,42 @@ describe("microsoft-foundry plugin", () => {
     expect(normalizeAlias(overrides)).toMatchObject(expected);
   });
 
+  it("only corrects misleading GPT deployment ids for recognized backing models", () => {
+    const resolveClasses = expectDefined(
+      registerProvider().resolveModelProfileClasses,
+      "Foundry profile classes",
+    );
+    const selected = {
+      provider: providerId,
+      modelId: "gpt-5-prod",
+      classes: ["openclaw:gpt-5-prompt", "caller"],
+      runtime: "embedded",
+      task: "chat",
+    } as const;
+    for (const catalogCanonicalModelId of ["gpt-4o", "claude-fable-5", "o3", "deepseek-v4-pro"]) {
+      expect(resolveClasses({ ...selected, catalogCanonicalModelId })).toEqual(["caller"]);
+    }
+    for (const catalogCanonicalModelId of [
+      undefined,
+      "",
+      "production",
+      "production alias",
+      "o4ops",
+      "gpt-5",
+      "gpt-5.4",
+    ]) {
+      expect(resolveClasses({ ...selected, catalogCanonicalModelId })).toBeUndefined();
+    }
+    const neutral = { ...selected, modelId: "prod", classes: ["caller"] };
+    for (const catalogCanonicalModelId of ["gpt-5", "gpt-50", "gpt-5.4 sales", "tenant/gpt-5.4"]) {
+      expect(resolveClasses({ ...neutral, catalogCanonicalModelId })).toBeUndefined();
+    }
+    const recognized = { ...neutral, catalogCanonicalModelId: "GPT-5-mini" };
+    expect(resolveClasses(recognized)).toEqual(["caller", "openclaw:gpt-5-prompt"]);
+    expect(resolveClasses({ ...recognized, runtime: "codex" })).toBeUndefined();
+    expect(resolveClasses({ ...recognized, provider: "other" })).toBeUndefined();
+  });
+
   it.each(["openai-responses", "openai-completions"] as const)(
     "wraps only %s replay streams",
     async (api) => {
@@ -803,6 +839,33 @@ describe("microsoft-foundry plugin", () => {
       ["deployment-fable", `${endpoint}/anthropic`],
     ]);
     expect(result.defaultModel).toBe("microsoft-foundry/deployment-gpt5");
+    const registered = registerProvider();
+    const resolveClasses = expectDefined(
+      registered.resolveModelProfileClasses,
+      "Foundry profile classes",
+    );
+    const normalize = expectDefined(registered.normalizeResolvedModel, "Foundry normalization");
+    const classes = expectDefined(provider.models, "discovered deployments").map(
+      ({ id, name, params }) => {
+        const model = expectDefined(
+          normalize({ provider: providerId, modelId: id, model: makeModel({ id, name, params }) }),
+          "normalized deployment",
+        );
+        expect(model).toMatchObject({ id, params: { canonicalModelId: name } });
+        return resolveClasses({
+          provider: providerId,
+          modelId: id,
+          catalogCanonicalModelId:
+            typeof model.params?.canonicalModelId === "string"
+              ? model.params.canonicalModelId
+              : undefined,
+          runtime: "embedded",
+          task: "chat",
+          classes: ["caller"],
+        });
+      },
+    );
+    expect(classes).toEqual([["caller", "openclaw:gpt-5-prompt"], undefined, undefined]);
     expect(provider.models?.[0]).toMatchObject({
       input: ["text", "image"],
       compat: { supportsStore: false, maxTokensField: "max_completion_tokens" },

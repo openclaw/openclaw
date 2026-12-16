@@ -145,7 +145,6 @@ it("uses the supervisor deadline after preparation and returns its timeout as a 
   expect(child.kill).not.toHaveBeenCalled();
 
   await vi.advanceTimersByTimeAsync(deadline - Date.now());
-  // Deadline decisions wait one timer turn for pending child exit notifications.
   await vi.advanceTimersToNextTimerAsync();
   const result = await execution;
   expect(result.details).toMatchObject({ status: "failed", failureKind: "overall-timeout" });
@@ -211,7 +210,6 @@ it("releases foreground liveness when exec backgrounds without removing its proc
   controller.abort();
   expect(child.kill).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
-  // Drain the deferred supervisor decision before checking background termination.
   await vi.advanceTimersToNextTimerAsync();
   expect(child.kill).toHaveBeenCalledOnce();
 });

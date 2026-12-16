@@ -1,20 +1,12 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/mcp-acquisition-measure.ts
-// Add --allocation for a separate sampled-allocation pass. --base-dir <dir>
-// loads saved base-manager.ts and base-install.ts through the same import graph.
-// Measures 2,000 warm acquisitions after 100 warmups with 45 enabled native
-// plugins declaring one MCP server each. Real manager/runtime admission runs;
-// catalog discovery and tool execution do not (no child processes or network).
-// Acceptance: fewer configuration preparations, lower main-thread CPU/allocation, unchanged admission
-// and reload behavior. This owner probe does not measure end-to-end chat latency.
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { PluginManifestRegistry } from "../../src/plugins/manifest-registry.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: { allocation: { type: "boolean" }, "base-dir": { type: "string" } },
@@ -102,9 +94,7 @@ try {
   let sampledBytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-    sampledBytes = bytes(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
   }
   samples.sort((a, b) => a - b);
   console.log(

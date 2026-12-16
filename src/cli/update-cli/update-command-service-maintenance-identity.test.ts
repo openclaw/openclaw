@@ -14,10 +14,8 @@ import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
-import {
-  isUpdateRunTerminalNoticeText,
-  renderUpdateRunSummary,
-} from "../../infra/update-run-notice.js";
+import { isUpdateRunTerminalNoticeText } from "../../infra/update-run-conversation-notice.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { summarizeUpdateStepFailure } from "../../infra/update-run-record.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import * as nativeExec from "../../process/exec.js";
@@ -530,9 +528,16 @@ describe("service fingerprint", () => {
   it.each([
     { scenario: "the selected Gateway", startupPid: 4242, accepted: true },
     { scenario: "another live Gateway", startupPid: 5151, accepted: false },
+    { scenario: "a different profile", startupPid: 4242, profile: "other", accepted: false },
+    {
+      scenario: "the selected Gateway without a stop",
+      startupPid: 4242,
+      shouldRestart: false,
+      accepted: false,
+    },
   ])(
     "treats a leftover Startup entry observing $scenario before the Task stop",
-    ({ startupPid, accepted }) =>
+    ({ startupPid, profile, shouldRestart = true, accepted }) =>
       withServiceHome(async (home) => {
         mockProcessPlatform("win32");
         const taskEnv = { HOME: home, OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway" };
@@ -543,11 +548,11 @@ describe("service fingerprint", () => {
           environment: taskEnv,
           sourcePath: "C:\\Users\\dev\\.openclaw\\gateway.cmd",
         };
-        const live = (pid: number): GatewayServiceState => ({
+        const live = (pid: number, observedProfile?: string): GatewayServiceState => ({
           installed: true,
           loadState: { status: "loaded" },
           running: true,
-          env: taskEnv,
+          env: observedProfile ? { ...taskEnv, OPENCLAW_PROFILE: observedProfile } : taskEnv,
           command,
           runtime: { status: "running", pid },
         });
@@ -556,10 +561,12 @@ describe("service fingerprint", () => {
           { env: { HOME: home }, scope: "user", windowsStartupEntry: startup },
         ]);
         vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation(
-          async (_service, args) => live(args?.windowsStartupEntry ? startupPid : 4242),
+          async (_service, args) =>
+            args?.windowsStartupEntry ? live(startupPid, profile) : live(4242),
         );
         const admission = publish(taskEnv, {
           phase: "before-stop",
+          shouldRestart,
           selected: selected(command, false, { servicePid: 4242 }),
         });
         if (accepted) {
@@ -568,7 +575,7 @@ describe("service fingerprint", () => {
           await expect(admission).rejects.toMatchObject({
             reason: "runtime-artifact-publication",
             message: expect.stringContaining(
-              'Gateway "OpenClaw Gateway" still uses this installation',
+              `Gateway "${profile ?? "OpenClaw Gateway"}" still uses this installation`,
             ),
           });
         }
@@ -613,7 +620,6 @@ describe("service fingerprint", () => {
       const directory = path.join(home, "Library", "LaunchAgents");
       const pathname = path.join(directory, "ai.openclaw.sibling.plist");
       await fs.mkdir(directory, { recursive: true });
-      // Native normalization fails before command fields are decoded.
       await fs.writeFile(pathname, "<plist><dict/></plist>");
       const collect = serviceFiles.collectServiceFiles;
       vi.spyOn(serviceFiles, "collectServiceFiles").mockImplementation((params) =>
@@ -647,7 +653,6 @@ describe("service fingerprint", () => {
       };
       const protectedCommand = scenario.includes("protected");
       const fingerprint = sha256Hex(stableStringify(command));
-      // Stable updaters through v2026.9.4 omit metadata for known-empty systemd overrides.
       const before = selected(command, !protectedCommand, { stopped: true });
       const environment: Record<string, string> = { ...command.environment };
       const observed: Command = { ...command, environment };

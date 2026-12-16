@@ -108,7 +108,8 @@ pnpm test:e2e:node-auto-update \
 ```
 
 The proof starts isolated Gateway, paired-node, supervisor, and fixture-registry
-processes. It verifies busy-work deferral, idle activation, preserved pairing
+processes. It verifies that a release published after the node's first check
+is found when the Gateway restarts and the node reconnects, busy-work deferral, idle activation, preserved pairing
 and launch options, activation cooldown, all three public opt-outs, and retention
 of the working node when a candidate is malformed. A same-state Gateway/node
 case confirms that the Gateway process, configuration, and global installation
@@ -736,6 +737,6 @@ rerunning the whole release umbrella.
 
 ## Related
 
-- [Tests](/reference/test) - index of the testing reference, one page per reader job
+- [Tests](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md) - index of the testing reference, one page per reader job
 - [Testing](/help/testing) - the full testing kit: suites, live lanes, and Docker runners
 - [Release policy](/reference/RELEASING) - the release process this checklist gates

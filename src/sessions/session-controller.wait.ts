@@ -1,6 +1,7 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../packages/retry/src/index.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import type {
   ReplyRunAdmissionSource,
   ReplyRunWaiter,
@@ -60,7 +61,6 @@ function waitForSessionControllerEntryIdle(
   });
 }
 
-/** Waits for every active physical owner selected by a logical key to release its slot. */
 export function waitForSessionRunIdle(
   sessionKey: string,
   timeoutMs?: number | null,
@@ -70,7 +70,6 @@ export function waitForSessionRunIdle(
   if (!normalizedSessionKey) {
     return Promise.resolve(true);
   }
-  // A target narrows the wait to its physical owner instead of every store sharing the key.
   const owners = findSessionControllerEntries(normalizedSessionKey, opts?.target).filter(
     (entry) => entry.active,
   );
@@ -112,7 +111,8 @@ async function waitForReplyRunAdmissionBarrier(
     if (remainingMs !== undefined && remainingMs <= 0) {
       return { settled: false };
     }
-    const settled = barrier.settled.then(() => true);
+    const { promise: settled, resolve } = createDeferredCore<boolean>();
+    using _ = { [Symbol.dispose]: barrier.subscribeSettled(() => resolve(true)) };
     const aborted = new Error("Admission wait aborted");
     const outcome = await (remainingMs === undefined
       ? racePromiseWithAbortSignal(settled, signal, () => aborted).catch((error: unknown) => {

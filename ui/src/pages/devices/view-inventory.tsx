@@ -52,7 +52,6 @@ function toRemovalRequest(entry: DeviceInventoryEntry): InventoryRemovalRequest 
 }
 
 export function DeviceInventoryContent(props: DevicesProps & { pending: boolean }) {
-  // Inventory reads replace their snapshots; config and approval drafts publish independently.
   const pending = createMemo(() => props.devicesList?.pending ?? []);
   const pendingNodes = createMemo(() =>
     props.nodes.filter((node) => isPendingNode(node) && node.pendingRequestId),
@@ -66,7 +65,6 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
   const gatewayPresence = createMemo(() => findGatewayPresence(presenceSnapshot()));
   const unpairedPresence = createMemo(() => listUnpairedPresence(presenceSnapshot(), groups()));
   const stale = createMemo(() => listStaleInventoryEntries(groups()));
-  // A pairing refresh still has a current list to show, even when that list is empty.
   const loading = () =>
     props.loading || (!props.devicesList && (props.pending || props.devicesLoading));
   const actions = (
@@ -95,7 +93,6 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
       </button>
     </>
   );
-  // Created once, so rows and their open state outlive a loading skeleton.
   const groupedRows = (
     <For each={groups()} keyed={(group) => group.key}>
       {(group) => <InventoryGroup group={group()} devices={props} />}
@@ -197,7 +194,6 @@ function resolveNodeCoreVersion(entry: DeviceInventoryEntry): string | undefined
     return undefined;
   }
   const platform = normalizeOptionalString(entry.node?.platform)?.toLowerCase();
-  // Legacy headless desktop nodes reported one version field as their core version.
   const legacyHeadless =
     platform === "darwin" || platform === "linux" || platform === "win32" || platform === "windows";
   return legacyHeadless ? normalizeOptionalString(entry.node?.version) : undefined;
@@ -285,7 +281,6 @@ function identityParts(
   return parts;
 }
 
-/** The closed row names the machine and, once it is gone, when it was last around. */
 function entryMeta(entry: DeviceInventoryEntry, connected: boolean): string[] {
   const parts = identityParts(entry, entry.name);
   if (!connected && entry.lastSeenAtMs) {
@@ -321,13 +316,11 @@ function InventoryEntry(props: {
     deviceDesktopEnvironment(props.devices, `node:${props.entry.id}`),
   );
   const rowConnected = () => props.entry.node?.connected ?? props.entry.connected;
-  // OpenClaw ID membership owns these browsers; the Access page removes them.
   const managedByOpenClawId = () => props.entry.device?.managedBy === "openclaw-id";
   const warnings = createMemo(() => entryWarnings(props.entry, props.devices.gatewayVersion));
   const tokens = createMemo(() => props.entry.device?.tokens ?? []);
   const tokenRoles = createMemo(() => new Set(tokens().map((token) => token.role)));
   const tokenScopes = createMemo(() => new Set(tokens().flatMap((token) => token.scopes ?? [])));
-  // Tokens already carry their role and scopes; the rest only appears when a token does not.
   const showRoles = () => props.entry.roles.some((role) => !tokenRoles().has(role));
   const showScopes = () => props.entry.scopes.some((scope) => !tokenScopes().has(scope));
   const desktopUnavailable = () =>
@@ -586,7 +579,6 @@ function PressureLine(props: { stats: Parameters<typeof HostPressure>[0]["stats"
   );
 }
 
-/** A live connection with no pairing to manage: there is nothing further to open. */
 function UnpairedEntry(props: { entry: PresenceEntry }) {
   const title = () => props.entry.host ?? props.entry.mode ?? t("devices.inventory.unknownClient");
   const parts = createMemo(() => {

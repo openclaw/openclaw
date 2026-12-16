@@ -116,7 +116,6 @@ export type DreamingReviewPanel = "waiting" | "promotions" | "dailyLog" | "insig
 export type DreamingViewState = {
   dreamIndex: number;
   dreamLastSwap: number;
-  /** Only one review list stays open, so the page stays short enough to scan. */
   openReviewPanel: DreamingReviewPanel | null;
   advancedWaitingSort: "recent" | "signals";
   expandedInsightCards: Record<string, boolean>;
@@ -171,7 +170,6 @@ export type DreamingState = {
   hello: GatewayHelloOk | null;
   configSnapshot: ConfigSnapshot | null;
   selectedAgentId: string | null;
-  // Mutation/config outcome; read failures stay on the issued promise.
   dreamingStatusError: string | null;
   dreamingStatus: DreamingStatus | null;
   dreamingModeSaving: boolean;
@@ -416,7 +414,6 @@ async function loadDreamingResourceSpec<Key extends DreamingResourceKey>(
   if (key === "dreamingStatus") {
     state.dreamingStatusError = null;
   }
-  // The Memory owner replaces this state when its agent or connection epoch changes.
   const promise = client
     .request<DreamingResourcePayloads[Key]>(spec.method, { agentId })
     .then((payload) => {
@@ -429,7 +426,6 @@ async function loadDreamingResourceSpec<Key extends DreamingResourceKey>(
   try {
     await promise;
   } catch {
-    // Rendering consumes the rejected read; actions keep their own confirmed outcome.
   } finally {
     issued.pending = false;
   }
@@ -466,9 +462,7 @@ export async function runDreamDiaryAction(
     if (!isCurrent()) {
       return false;
     }
-    // Reads issued before this write cannot satisfy its refresh or publish stale data.
     delete state.resourceReads.dreamingStatus;
-    // Keep the confirmed receipt if a follow-up read is interrupted.
     state.dreamDiaryActionArchivePath =
       method === "doctor.memory.repairDreamingArtifacts"
         ? (normalizeTrimmedString(payload?.archiveDir) ?? null)
@@ -531,14 +525,6 @@ export async function copyDreamingArchivePath(
 
 export type DreamingConfigPathSupport = "supported" | "unsupported" | "unknown";
 
-/**
- * Whether the slot-owning memory plugin's config schema can hold `dreaming`.
- * Only a closed schema without the child proves it cannot. An unreachable
- * gateway or a failed lookup answers "unknown", which callers treat as
- * optimistic but must not cache: the gateway still has the final say, and a
- * cached guess would survive the reconnect that could settle it.
- * Shared by the enablement toggle and the Memory page's Dreaming tab.
- */
 export async function resolveDreamingConfigPathSupport(
   config: Pick<DreamingConfigCapability, "lookupSchemaPath" | "state">,
   pluginId: string,
@@ -548,11 +534,14 @@ export async function resolveDreamingConfigPathSupport(
   }
   try {
     const lookup = asRecord(await config.lookupSchemaPath(`plugins.entries.${pluginId}.config`));
-    const children = Array.isArray(lookup?.children) ? lookup.children : [];
+    if (!lookup) {
+      return "unknown";
+    }
+    const children = Array.isArray(lookup.children) ? lookup.children : [];
     if (children.some((child) => normalizeTrimmedString(asRecord(child)?.key) === "dreaming")) {
       return "supported";
     }
-    return asRecord(lookup?.schema)?.additionalProperties === false ? "unsupported" : "supported";
+    return asRecord(lookup.schema)?.additionalProperties === false ? "unsupported" : "supported";
   } catch {
     return "unknown";
   }
@@ -574,18 +563,17 @@ export async function updateDreamingEnabled(
   const { pluginId } = resolveConfiguredDreaming(
     asRecord(config.state.configSnapshot?.config) ?? null,
   );
-  // "unknown" stays optimistic: the gateway rejects the write if it is wrong.
-  if ((await resolveDreamingConfigPathSupport(config, pluginId)) === "unsupported") {
+  const support = await resolveDreamingConfigPathSupport(config, pluginId);
+  if (state.dreamingModeSaving || !canDispatch()) {
+    return "not-updated";
+  }
+  if (support === "unsupported") {
     const message = t("dreaming.actions.unsupportedPlugin", { pluginId });
     state.dreamingStatusError = message;
     state.lastError = message;
     return "not-updated";
   }
-  if (
-    state.dreamingModeSaving ||
-    !canDispatch() ||
-    !canCallDreamingMethod(state, "config.patch", "operator.admin")
-  ) {
+  if (!canCallDreamingMethod(state, "config.patch", "operator.admin")) {
     return "not-updated";
   }
   state.dreamingModeSaving = true;
@@ -625,9 +613,7 @@ export async function updateDreamingEnabled(
         config.state.lastError ?? state.lastError ?? t("dreaming.actions.updateFailed");
     }
   } finally {
-    if (canDispatch()) {
-      state.dreamingModeSaving = false;
-    }
+    state.dreamingModeSaving = false;
   }
   if (updated && state.dreamingStatus) {
     state.dreamingStatus = {

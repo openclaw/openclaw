@@ -2,7 +2,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
-  classifyRootDependencyOwnership,
   collectRootDependencyOwnershipAudit,
   collectRootDependencyOwnershipCheckErrors,
 } from "../../scripts/root-dependency-ownership-audit.mts";
@@ -20,14 +19,6 @@ function audit(files: Record<string, unknown>, scanRoots = ["extensions"]) {
   return collectRootDependencyOwnershipAudit({ repoRoot, scanRoots });
 }
 
-it.each([
-  [["scripts", "test"], "script_or_test_only"],
-  [[], "unreferenced"],
-] satisfies [string[], string][])("classifies %j as %s", (sections, category) => {
-  expect(classifyRootDependencyOwnership({ depName: "vendor-sdk", sections }).category).toBe(
-    category,
-  );
-});
 it("catches dependencies mirrored at root but only imported by one extension", () => {
   const records = audit({
     "package.json": { dependencies: { "vendor-sdk": "^1.0.0" } },

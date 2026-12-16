@@ -29,7 +29,6 @@ it("does not admit observers from marked stdout or displace an existing run", as
   expect(resolve).not.toHaveBeenCalled();
   expect(harness.readSession).not.toHaveBeenCalled();
 
-  // An unmarked update retains meaningful-event admission, even mid-command.
   await harness.observer.handleEventAsync(
     event({ stream: "tool", data: { phase: "update", partialResult: { text: "legacy" } } }),
   );
@@ -86,7 +85,6 @@ it("adopts stdout after queued admission, refreshes the live state and drains be
       lastActivityAt: 600,
     });
 
-    // State existence, rather than its optional reader, controls stdout adoption.
     const state = [...states.values()][0]!;
     const reader = state.reader;
     state.reader = undefined;

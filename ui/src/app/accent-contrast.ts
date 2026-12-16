@@ -13,7 +13,6 @@ export function controlUiAccentInk(accent: string): "#000000" | "#ffffff" {
   if (!/^#[0-9a-f]{6}$/i.test(accent)) {
     return "#ffffff";
   }
-  // Black and white reach equal WCAG contrast at relative luminance 0.179.
   return luminance(accent) > 0.179 ? "#000000" : "#ffffff";
 }
 
@@ -42,7 +41,6 @@ export function controlUiAccentStates(
   };
   const pair = (preferred: string, amount: number, minimumContrast = 4.5) => {
     let background = preferred;
-    // Preserve authored ink too; deepen the fill only as far as readability requires.
     const target = inkLuminance > 0.179 ? 0 : 255;
     for (
       let percent = Math.round(amount * 100);
@@ -67,7 +65,6 @@ export function controlUiAccentFocus(color: string, surfaces: readonly string[])
   const backgrounds = [color, ...surfaces].map((background) => luminance(background) + 0.05);
   let best = 0;
   let bestContrast = 0;
-  // A neutral midtone can contrast with both a dark control and a light page.
   for (let channel = 0; channel <= 255; channel++) {
     const value = linearChannel(channel) + 0.05;
     const contrast = Math.min(...backgrounds.map((bg) => Math.max(bg / value, value / bg)));

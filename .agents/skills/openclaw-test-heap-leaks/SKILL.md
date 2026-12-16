@@ -5,11 +5,7 @@ description: Investigate OpenClaw pnpm test memory growth, Vitest OOMs, RSS spik
 
 # OpenClaw Test Heap Leaks
 
-Use this skill for test-memory investigations. Do not guess from RSS alone when heap snapshots are available. Treat snapshot-name deltas as triage evidence, not proof, until retainers or dominators support the call.
-
-Read `../openclaw-test-performance/SKILL.md` first for the current test-performance commands and proof routing.
-
-For **runtime fixes** (e.g., closure leaks in long-running services like the gateway), see [Validating runtime fixes](#validating-runtime-fixes-not-test-memory) below — that uses a dedicated harness rather than the unit-test profiling workflow.
+For `pnpm test` memory investigations, read `../openclaw-test-performance/SKILL.md` first for commands and proof routing. For runtime closures use [the dedicated harness](#validating-runtime-fixes-not-test-memory).
 
 ## Workflow
 
@@ -24,7 +20,7 @@ For **runtime fixes** (e.g., closure leaks in long-running services like the gat
      ```
 
    - For a suspected file, rerun that file with one worker and collect wall/RSS evidence: `/usr/bin/time -l pnpm test <file> --maxWorkers=1 --reporter=verbose`.
-   - Current `pnpm test` execution is planned by `scripts/test-projects.mts`. Record the printed Vitest config or shard and preserve that shape when the report is configuration- or worker-budget-specific.
+   - Preserve the printed config or shard for worker- or config-specific reports.
 
 2. Collect the strongest available heap evidence.
    - Run `pnpm test:perf:profile:runner -- --output-dir .artifacts/test-perf/vitest-runner-profile -- <file>` for a CPU profile plus a sampling heap profile of the unit runner. Open the heap profile in DevTools and inspect the largest allocation families.
@@ -33,17 +29,13 @@ For **runtime fixes** (e.g., closure leaks in long-running services like the gat
    - If no snapshot or heap profile is available, RSS growth is useful triage evidence, but keep the leak classification inconclusive.
 
 3. Classify the growth before choosing a fix.
-   - If growth is dominated by Vite/Vitest transformed source strings, `Module`, `system / Context`, bytecode, descriptor arrays, or property maps, treat it as likely retained module graph growth in long-lived workers.
-   - If growth is dominated by app objects, caches, buffers, server handles, timers, mock state, sqlite state, or similar runtime objects, treat it as a likely cleanup or lifecycle leak.
-   - If the names are ambiguous, stop short of a confident label and inspect retainers/dominators in DevTools for the top deltas.
+   - Transformed strings, `Module`, `system / Context`, bytecode, descriptors or property maps suggest a retained Vite/Vitest graph.
+   - App objects, caches, buffers, handles, timers, mocks or SQLite state suggest a lifecycle leak.
+   - Confirm with retainers or dominators in DevTools. Names alone never prove a leak.
 
-4. Fix the right layer.
-   - For likely retained transformed-module growth in shared workers:
-   - Inspect the owning Vitest config and the process chunking in `scripts/test-projects.test-support.mts`. Fix process lifetime or project ownership there only when the same-shape evidence shows that shared-worker retention is the cause.
-   - `test/vitest/vitest.unit-fast-isolated.config.ts` is for audited stateful tests that need a fresh module graph. Do not use it as a generic memory-hotspot list.
-   - For real leaks:
-   - Patch the implicated test or runtime cleanup path.
-   - Look for missing `afterEach`/`afterAll`, module-reset gaps, retained global state, unreleased DB handles, or listeners/timers that survive the file.
+4. Fix the responsible layer.
+   - Change Vitest project ownership or process lifetime in `scripts/test-projects.test-support.mts` and the owning config only after same-shape proof of worker retention. Reserve `test/vitest/vitest.unit-fast-isolated.config.ts` for audited stateful tests needing a fresh graph.
+   - For lifecycle leaks, fix cleanup at the test or runtime owner. Check `afterEach`/`afterAll`, module resets, globals, DB handles, listeners and timers.
 
 5. Verify with the most direct proof.
    - Re-run the same grouped or scoped command and confirm the max-RSS trend or OOM is reduced.
@@ -52,11 +44,10 @@ For **runtime fixes** (e.g., closure leaks in long-running services like the gat
 
 ## Heuristics
 
-- Do not call everything a leak. Growth in a non-isolated shared Vitest project can be a worker-lifetime problem rather than an application object leak.
 - `scripts/test-projects.mts`, `scripts/test-group-report.mts`, and `scripts/run-vitest-profile.mts` are the current execution, grouped-RSS, and profile entrypoints.
 - The `[test] starting ...` lines identify the Vitest config or shard to reproduce.
 - `.artifacts/vitest-shard-timings.json` stores config/shard durations for scheduling. It is not a file-level memory-hotspot or behavior manifest.
-- When the same retained object families grow across multiple intervals in the same worker PID, trust the snapshots over intuition, then confirm ambiguous calls with retainer evidence.
+- Compare repeated intervals in one PID for recurring retained families.
 
 ## Snapshot Comparison
 
@@ -69,13 +60,9 @@ For **runtime fixes** (e.g., closure leaks in long-running services like the gat
   - `--min-kb 32`
   - `--pid 16133`
 
-Read the top positive deltas first. Large positive growth in module-transform artifacts points to shared-process lifetime or project ownership; large positive growth in runtime objects suggests a real leak. If the names alone do not settle it, open the same snapshot pair in DevTools and inspect retainers/dominators for the top rows before declaring root cause.
+Read the largest positive deltas first. Classify and confirm them as in step 3.
 
 ## Validating runtime fixes (not test-memory)
-
-The workflow above is for diagnosing Vitest worker memory growth. For
-validating that a runtime/closure fix actually releases captured state, use the
-dedicated harness:
 
 - `pnpm leak:embedded-run` — runs `scripts/embedded-run-abort-leak.ts`. Loops N
   aborted runs in a function-shaped scope mimicking `runEmbeddedAttempt`,
@@ -105,11 +92,4 @@ scope of the function where the leak lives, not be a generic abort-loop.
 
 ## Output Expectations
 
-When using this skill, report:
-
-- The exact reproduce command.
-- Which Vitest config or target was reproduced, and which PID was compared when snapshots were available.
-- The dominant retained object families from the heap profile or snapshot delta, when available.
-- Whether the issue is a likely real leak or likely shared-worker retained module growth, plus whether retainers/dominators confirmed it.
-- The concrete fix or impact-reduction patch.
-- What you verified, and what snapshot overhead prevented you from verifying.
+Report command, config/target, snapshot PID, retained families, classification and retainer evidence, fix, verification and gaps from snapshot overhead.

@@ -21,6 +21,7 @@ import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navi
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { OutboxStoreRuntime } from "./app-shell-gateway.ts";
 import type { ShellLazyOverlayHost } from "./app-shell-lazy-view.tsx";
+import { isFirstUseRoute } from "./app-shell-navigation.ts";
 import type { ShellViewCallbacks } from "./app-shell-view-callbacks.ts";
 import type { ApplicationRuntime } from "./bootstrap.ts";
 import { canGoBackInNativeEmbed } from "./browser.ts";
@@ -34,6 +35,7 @@ import {
 } from "./mobile-nav-layout.ts";
 import type { NativeHistoryState } from "./native-web-chrome.ts";
 import { isNativeEmbedHost, nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
+import type { NavigationAutoCollapse } from "./navigation-auto-collapse.ts";
 import {
   floatingSidebarAttentionVisible,
   navigationSurfaceIsHidden,
@@ -64,6 +66,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   readonly custodianMinimizeRequestId: number;
   readonly firstUse: boolean;
   readonly desktopNavigationExpanded: boolean;
+  readonly navigationAutoCollapse: NavigationAutoCollapse;
   readonly nativeHistoryState: () => NativeHistoryState;
   readonly navDrawerOpen: boolean;
   readonly initialConnectionPending: boolean;
@@ -78,6 +81,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
   readonly handleNativeNewSession: () => void;
   nativeNavCollapsed(): boolean;
+  fitNavigationToContent(contentWidth: number): void;
   readonly openPalette: () => void;
   refreshControlUi: () => Promise<boolean>;
   invalidate(): void;
@@ -101,7 +105,6 @@ export function readShellView(host: ShellViewHost) {
   const navigationSnapshot = context.navigation.snapshot;
   const overlaySnapshot = context.overlays.snapshot;
   const controlUiRefreshRequired = overlaySnapshot.controlUiRefreshRequired;
-  // Chat owns the live panes beneath its retained route island.
   const historyRecovering = (host.routeOutlet?.renderedElements?.("openclaw-chat-pane") ?? []).some(
     (pane) => pane.conversationPresented && pane.historyRecovering,
   );
@@ -111,8 +114,6 @@ export function readShellView(host: ShellViewHost) {
     historyRecovering,
   );
   const presentationScope = gatewayPresentationScope(context.gateway);
-  // Cold hello can paint the shell before recovery finishes. Suppress that brief
-  // startup feedback, but keep admitted warm-boot chrome stable through reconnect.
   const initialConnection =
     !runtime.warmBoot &&
     !presentationScope.readyOnce &&
@@ -127,7 +128,6 @@ export function readShellView(host: ShellViewHost) {
   const activeRoute = host.routeState.routeId ?? "chat";
   const sessionRoute = isSessionRouteId(activeRoute);
   const reloadRequired = gatewaySnapshot.phase === "reload-required";
-  // Plugin tabs share one route; the URL picks the active item.
   const activePluginRef =
     activeRoute === "plugin"
       ? pluginTabRefFromSearch(
@@ -136,7 +136,6 @@ export function readShellView(host: ShellViewHost) {
           context.basePath,
         )
       : null;
-  // Plugin pages on native routes (Workboard) carry their plugin key like plugin tabs do.
   const activePluginKey = pluginPageKeyForRoute(
     activeRoute,
     activePluginRef ? pluginTabKey(activePluginRef) : undefined,
@@ -151,8 +150,6 @@ export function readShellView(host: ShellViewHost) {
           tab.id === activePluginRef.id &&
           tab.placement === "route:workboard",
       ));
-  // Onboarding renders without any navigation chrome, so the settings takeover
-  // must not reserve its sidebar column (the grid would stay off-center).
   const nativeEmbed = isNativeEmbedHost();
   const initialGatewayConnection = host.initialConnectionPending;
   const embedSettingsRoot = nativeEmbed && activeRoute === "settings";
@@ -170,7 +167,6 @@ export function readShellView(host: ShellViewHost) {
       activeRoute === "cron");
   const settingsTakeover = settingsRoute && !host.onboardingMode && !nativeEmbed;
   const onboarding = host.onboardingMode;
-  // Drawer motion invalidates only the bindings that read its presentation.
   const navDrawerOpen = () => {
     host.navigationRevision();
     return host.navDrawerOpen && !onboarding && !nativeEmbed;
@@ -197,11 +193,6 @@ export function readShellView(host: ShellViewHost) {
         host.shellNavigation.navigate(routeId, location);
       }
     : undefined;
-  // Drawer navigation always opens expanded; the tab's desktop collapse state
-  // stays in memory for when the viewport returns to the desktop layout.
-  // Settings needs expanded navigation, so the collapse state pauses there too.
-  // A page without a sidebar shows only the rail; the saved collapse preference is untouched.
-  // Automations without any automation shows only the rail beside its empty state.
   const pageSidebar = sidebarViewForPage(
     activeRoute,
     Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),
@@ -214,13 +205,12 @@ export function readShellView(host: ShellViewHost) {
       (pageSidebar === "automations" && !sectionListsItems("automations")));
   const navCollapsed = () =>
     !nativeEmbed &&
-    (navigationSnapshot.navCollapsed || navPageHidden) &&
+    (navigationSnapshot.navCollapsed || host.navigationAutoCollapse.collapsed || navPageHidden) &&
     !host.desktopNavigationExpanded &&
     !navDrawerOpen() &&
     !settingsTakeover;
   const railAvailable = !nativeEmbed && !onboarding && (!settingsTakeover || !mobileNavLayout);
   const railWidth = railAvailable ? NAVIGATION_RAIL_WIDTH : 0;
-  // Settings replaces the adjacent sidebar without moving the desktop reading surface.
   const expandedNavWidth =
     navigationSnapshot.navWidth +
     (settingsTakeover && !mobileNavLayout ? NAVIGATION_RAIL_WIDTH : railWidth);
@@ -240,8 +230,6 @@ export function readShellView(host: ShellViewHost) {
       onboarding,
       compact: mergedChatChrome,
     });
-  // A route query is navigation input, not an owner record. Let it override the
-  // live selection only after the roster proves that agent exists.
   const requestedRouteAgentId = host.shellNavigation.newSessionRouteAgentId();
   const routeAgentId = requestedRouteAgentId ? normalizeAgentId(requestedRouteAgentId) : null;
   const routeAgentIsKnown =
@@ -259,10 +247,11 @@ export function readShellView(host: ShellViewHost) {
     missingScopeReasonKey: "sessionsView.createPermissionDenied",
   });
   const newSessionDisabledReason = newSessionAccess.allowed ? undefined : newSessionAccess.reason;
-  const workspacePluginsEnabled = activeRoute !== "plugins" && activeRoute !== "plugin-settings";
+  const workspacePluginsEnabled =
+    activeRoute !== "plugins" &&
+    activeRoute !== "plugin-settings" &&
+    !isFirstUseRoute(host.routeState);
   const uiSettings = context.theme.settings;
-  // The new-session draft shares the chat layout: full-height pane that owns
-  // its scrolling and pins the composer dock to the bottom.
   const chatLikeRoute = sessionRoute || activeRoute === "new-session" || activeRoute === "systems";
   const sidebarProperties = {
     newSessionInRail: usesBrowserDrawer(mobileNavLayout),
@@ -296,7 +285,10 @@ export function readShellView(host: ShellViewHost) {
       );
     },
     get navigationCollapsedByChoice() {
-      return navigationSnapshot.navCollapsed && !host.desktopNavigationExpanded;
+      return (
+        (navigationSnapshot.navCollapsed || host.navigationAutoCollapse.collapsed) &&
+        !host.desktopNavigationExpanded
+      );
     },
     sidebarAgentsMode: uiSettings.sidebarAgentsMode ?? "chip",
     sidebarLiveActivity: uiSettings.sidebarLiveActivity !== false,
@@ -320,7 +312,6 @@ export function readShellView(host: ShellViewHost) {
   };
   const embedNavigation =
     nativeEmbed && !(nativeEmbedHost()?.surface === "conversation" && activeRoute === "chat");
-  // Nothing expands on a page without a sidebar, so it offers no expand control.
   const collapsedControls = () =>
     !nativeEmbed &&
     navCollapsed() &&
@@ -337,13 +328,10 @@ export function readShellView(host: ShellViewHost) {
       : 0,
     onRetry: callbacks.retryGateway,
   };
-  // The refresh notice above the composer speaks for the connection while it
-  // shows, so the sidebar and pane headers show no second status.
   const refreshNoticeVisible = controlUiRefreshRequired && !initialGatewayConnection;
   const chromeGatewayStatus = refreshNoticeVisible
     ? { ...gatewayStatus, kind: null }
     : gatewayStatus;
-  // Desktop panes resolve their own badge unless the refresh notice owns it.
   const mobileGatewayStatus = () =>
     refreshNoticeVisible ||
     (mobileNavLayout && !navDrawerOpen() && !nativeEmbed && !initialGatewayConnection)
@@ -440,7 +428,6 @@ export function readShellView(host: ShellViewHost) {
       if (host.routeState.routeFailed && !host.routeState.routeId) {
         return "";
       }
-      // The brand alone: "Ask OpenClaw" has no centered room beside History's three-button pill.
       return activeRoute === "custodian"
         ? currentThemeBranding().brandName
         : pageTitleForRoute(
@@ -462,7 +449,6 @@ export function readShellView(host: ShellViewHost) {
     get floatingAttentionVisible() {
       return floatingAttentionVisible();
     },
-    // Only the visible desktop divider needs viewport geometry.
     get shellWidth() {
       return Math.max(globalThis.innerWidth || 0, NAV_WIDTH_MAX);
     },

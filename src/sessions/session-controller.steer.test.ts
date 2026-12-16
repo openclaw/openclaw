@@ -7,6 +7,8 @@ import {
 import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import type { AgentHarnessAttemptParams } from "../plugin-sdk/agent-harness-runtime.js";
@@ -22,6 +24,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   abortSessionControllerInput,
+  bindSessionControllerSource,
   clearSessionControllerMailbox,
   releaseSessionControllerClaim,
   reserveSessionControllerSource,
@@ -38,6 +41,10 @@ import { createReplyOperation } from "./session-controller.operation.js";
 import { findSessionControllerOperationByRunId } from "./session-controller.queries.js";
 import { readSessionControllerOperationState } from "./session-controller.state.js";
 import {
+  beginSessionControllerQueuedSteer,
+  readSessionControllerSteerNow,
+  sendSessionControllerSteer,
+  sendSessionControllerSteerNow,
   steerSessionControllerOperation,
   submitSessionControllerSteer,
 } from "./session-controller.steer.js";
@@ -215,6 +222,40 @@ function revocableAuthority(message: string) {
     assertCurrent: () => controller.signal.throwIfAborted(),
   };
 }
+
+it("reports a promoted queue row while it waits without granting tool interruption", async () => {
+  const release = createDeferredCore();
+  const { input } = startTurn({
+    queueMessage: async ({ onQueueAccepted }) => {
+      onQueueAccepted?.(true);
+      await release.promise;
+    },
+  });
+  const source = createQueueTestRun({ prompt: "Change the label" });
+  bindSessionControllerSource(input, source);
+  expect(enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false)).toBe(
+    true,
+  );
+  input.steer = {
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  expect(readSessionControllerSteerNow(input)).toBeUndefined();
+  try {
+    expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+    expect(await sendSessionControllerSteerNow(input)).toMatchObject({ status: "settled" });
+    expect(readSessionControllerSteerNow(input)).toEqual({ status: "blocked", tools: [] });
+  } finally {
+    release.resolve();
+    await input.injection?.settled;
+  }
+  expect(readSessionControllerSteerNow(input)).toBeUndefined();
+});
 
 describe("submitSessionControllerSteer", () => {
   it.each([
@@ -612,7 +653,6 @@ describe("steerSessionControllerOperation", () => {
   });
 
   it("joins duplicate receipts without holding later input behind the first commit", async () => {
-    // A native commit can wait on later input, such as the answer to a pending question.
     const commit = createDeferredCore();
     const accepted: string[] = [];
     const { operation, injected } = startTurn({
@@ -635,7 +675,6 @@ describe("steerSessionControllerOperation", () => {
     const duplicate = directSteer(operation, options("first", "duplicate"), "first");
     const second = directSteer(operation, options("second", "unrelated"), "second");
     try {
-      // Admission and injection are promise continuations; one macrotask drains them all.
       await nextTask();
       expect(injected).toEqual(["first", "second"]);
       expect(accepted).toEqual(["original", "duplicate", "unrelated"]);
@@ -761,8 +800,6 @@ describe("steerSessionControllerOperation", () => {
       ...options(),
       assertCurrent: authority.assertCurrent,
     });
-    // Production adoption callers may await only outcome. The other receipt
-    // still rejects on revocation and must not become an unhandled rejection.
     const rejected = expect(duplicate.outcome).rejects.toBe(authority.error);
     try {
       authority.revoke();

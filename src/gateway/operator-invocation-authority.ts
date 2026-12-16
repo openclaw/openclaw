@@ -21,7 +21,6 @@ function hasOperatorToolSource(authority: OperatorToolGatewayAuthority | undefin
   );
 }
 
-/** Known operator sources cannot turn missing Gateway routing into standalone host access. */
 export function hasOperatorToolGatewayAuthority(): boolean {
   const admitted = getGatewayToolCallerIdentity()?.operatorAuthority;
   const direct = readOperatorToolGatewayAuthority();
@@ -38,7 +37,6 @@ export function hasOperatorToolGatewayAuthority(): boolean {
   return Boolean(admitted || hasOperatorToolSource(direct) || scopedOperator);
 }
 
-/** Read the host-issued operator grant; the Gateway dispatcher validates it at admission. */
 export function readOperatorToolRunAuthority(): AdmittedRunOperatorAuthority | undefined {
   return (
     getGatewayToolCallerIdentity()?.operatorAuthority ??
@@ -47,22 +45,22 @@ export function readOperatorToolRunAuthority(): AdmittedRunOperatorAuthority | u
   );
 }
 
-/** Acquire the ambient requester; consumers own retention through their distinct work lifetimes. */
-export async function captureAmbientGatewayOperatorAuthority(params: {
-  missingBindingError: () => Error;
-  retainInherited?: true;
-}): Promise<{
+export type CapturedGatewayOperatorAuthority = {
   authority?: AdmittedRunOperatorAuthority;
   assertInvocationCurrent?: () => void;
   release?: () => void;
-}> {
+};
+
+export async function captureAmbientGatewayOperatorAuthority(params: {
+  missingBindingError: () => Error;
+  retainInherited?: true;
+}): Promise<CapturedGatewayOperatorAuthority> {
   const ambientScope = getPluginRuntimeGatewayRequestScope();
   const scope = ambientScope ? { ...ambientScope } : undefined;
   const inheritedOperator = readOperatorToolRunAuthority();
   const context = scope?.context ?? scope?.resolveGatewayContext?.();
   const direct = readOperatorToolGatewayAuthority();
   const assertCallerCurrent = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
-  // Admitted once here; later calls keep only Stop and the caller's session fences.
   const assertInvocationCurrent =
     inheritedOperator || !scope?.client || !context
       ? composeSessionSourceAssertion(

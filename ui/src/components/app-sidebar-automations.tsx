@@ -35,13 +35,9 @@ const formatLastRun = createCompactMsFormatter();
 const formatTimeToday = createMsFormatter({ hour: "numeric", minute: "2-digit" });
 const formatLaterDay = createMsFormatter({ month: "short", day: "numeric" });
 
-// Failed and automatically stopped automations leave Active and Paused for their own group on top,
-// and automations with a result not yet opened in this browser follow under Unread.
 const sidebarGroups = ["attention", "results", ...automationGroups] as const;
 type SidebarGroup = (typeof sidebarGroups)[number];
 
-/** When it runs next, then how often: "Today 5:05 PM · Every 20 minutes", "Nov 21 · Weekly",
-    or the last run for an ended one-shot. */
 function automationByline(job: CronCompactJob, group: SidebarGroup): string {
   if (group === "results") {
     return job.lastMeaningfulResult?.summary ?? "";
@@ -73,7 +69,6 @@ function automationByline(job: CronCompactJob, group: SidebarGroup): string {
   return [delivery, next, cadence].filter(Boolean).join(" · ");
 }
 
-/** Every automation of one agent, or of all agents when unset, read live from the cron inventory. */
 export function createCronInventory(agentId: () => string | null = () => null) {
   const app = useApplication();
   const gateway = projectGateway(app.gateway);
@@ -95,11 +90,9 @@ export function createCronInventory(agentId: () => string | null = () => null) {
     if (!snapshot.client || !canCallGatewayMethod(snapshot, "cron.list", "operator.read")) {
       return { jobs: [], error: null };
     }
-    // The inventory refuses reads for a hidden tab. Keep the rows it showed; returning reads again.
     if (!visible()) {
       return previous ?? { jobs: [], error: null };
     }
-    // The sidebar is the only list beside the Automations page, so it reads every page.
     const rows: CronCompactJob[] = [];
     let offset = 0;
     try {
@@ -120,8 +113,6 @@ export function createCronInventory(agentId: () => string | null = () => null) {
         offset = page.nextOffset;
       }
     } catch (error) {
-      // A read abandoned because the tab hid or the connection changed is not a failure; the
-      // visible or reconnected read that follows replaces it.
       if (error instanceof DOMException && error.name === "AbortError") {
         return previous ?? { jobs: [], error: null };
       }
@@ -131,14 +122,11 @@ export function createCronInventory(agentId: () => string | null = () => null) {
   return { app, inventory, retry: () => setRevision((value) => value + 1) };
 }
 
-/** The Automations sidebar also serves as the list in the native embed. */
 export function SidebarAutomations(props: {
   host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
 }): JSX.Element {
   const { app, inventory, retry } = createCronInventory();
   const gateway = projectGateway(app.gateway);
-  // The automations of the filter's agent. Unset follows the agent selected now; automations
-  // without one run on the default agent.
   const scoped = createMemo(() => {
     const filterAgentId = automationsFilter().agentId;
     const agentId =
@@ -151,8 +139,6 @@ export function SidebarAutomations(props: {
         agentId === null || normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId,
     );
   });
-  // With no automation in its agent's scope the section shows only the rail and the page's empty
-  // state. An agent picked in the filter keeps the sidebar, so the filter stays in reach.
   const listed = createMemo(
     () =>
       Boolean(inventory().error) ||
@@ -161,7 +147,6 @@ export function SidebarAutomations(props: {
     { loadingValue: undefined },
   );
   createSectionItemsSource("automations", () => latest(listed));
-  // The header's filter narrows and orders the list; sorting stays local to the loaded rows.
   const shown = createMemo(() => {
     const filter = automationsFilter();
     const direction = filter.sortDir === "desc" ? -1 : 1;
@@ -181,7 +166,6 @@ export function SidebarAutomations(props: {
         }
         const leftMs = left[filter.sort];
         const rightMs = right[filter.sort];
-        // Automations without the time sort last in either direction.
         return leftMs == null || rightMs == null
           ? Number(leftMs == null) - Number(rightMs == null)
           : direction * (leftMs - rightMs);
@@ -191,8 +175,6 @@ export function SidebarAutomations(props: {
     job.autoDisabled || job.lastRunStatus === "error";
   const failing = (job: CronCompactJob) =>
     failedOrStopped(job) || (job.enabled && hasMissedCronDelivery(job));
-  // Read marks come from the attention owner; the rows are this sidebar's own, whatever agent
-  // its filter shows.
   const attention = projectOwner(app.sidebarAttention, (owner) => owner);
   const unread = (job: CronCompactJob) =>
     !failing(job) &&
@@ -217,7 +199,6 @@ export function SidebarAutomations(props: {
     }
     return rows;
   });
-  // What the page has open, as the page records it for returning to Automations.
   const opened = () =>
     new URLSearchParams(sectionLocation(app.gateway, "automations")?.options.search ?? "");
   const openedJob = () => opened().get("job");
@@ -226,7 +207,6 @@ export function SidebarAutomations(props: {
   const jobSearch = (job: CronCompactJob) => `?job=${encodeURIComponent(job.id)}`;
   const openJob = (job: CronCompactJob) =>
     props.host.onNavigate?.("cron", { search: jobSearch(job) });
-  // The dot on a group's heading opens the group's first failed automation.
   const groupFailureIndicator = (jobs: CronCompactJob[], open: () => void) => {
     const job = jobs.find(failedOrStopped);
     const label = job && `${t("common.failed")} · ${job.displayName ?? job.name}`;
@@ -320,7 +300,12 @@ export function SidebarAutomations(props: {
               {row.job.displayName ?? row.job.name}
             </span>
             <span class="sidebar-automations__byline sidebar-row-byline text-ellipsis">
-              {automationByline(row.job, row.group)}
+              {[
+                row.job.reauthorizationRequired && t("cron.attention.reauthorizationRequired"),
+                automationByline(row.job, row.group),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           </span>
           <Show

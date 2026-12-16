@@ -54,7 +54,6 @@ it("expires only entries whose newest file is older than 24 hours, retaining bou
   const fresh = await f.file(".openclaw/tmp/mixed/fresh", 1);
   const oldSibling = await f.file(".openclaw/tmp/mixed/old");
   const outside = await f.file("source.txt");
-  // A prior partial drain may leave a newly empty directory beside old files.
   const empty = path.join(f.root, ".openclaw/tmp/expired/empty");
   await fs.mkdir(empty);
   await fs.utimes(empty, now / 1000, now / 1000);
@@ -124,7 +123,6 @@ it("joins worker cancellation at a deletion checkpoint before releasing the chec
   const remaining = await fs.readdir(path.join(f.root, ".openclaw/tmp"));
   expect(remaining).toHaveLength(1);
   expect(await fs.readdir(path.join(f.root, ".openclaw/tmp", remaining[0]!))).toHaveLength(2);
-  // Ordinary expiry rediscovers the partially drained entry without a claim journal.
   expect(await f.run()).toMatchObject({ entriesRemoved: 1, filesRemoved: 3, errors: [] });
   expect(await fs.readdir(path.join(f.root, ".openclaw/tmp"))).toEqual([]);
 });
@@ -174,7 +172,6 @@ it("resumes a claimed tree after a process crash without touching a replacement 
   const claims = await fs.readdir(scratch);
   expect(claims).toHaveLength(1);
   expect(claims[0]).toMatch(/^\.reclaim-/);
-  // 131 files, the Git directory and the claimed root, less the first 128 removals.
   expect(await listDirectoryTreeStrict(path.join(scratch, claims[0]!))).toHaveLength(4);
   const fresh = await f.file(".openclaw/tmp/proof/fresh", 1);
   const resumed = await run(false);
@@ -212,7 +209,6 @@ it("expires nested clone object links by directory age, not another checkout's p
   await fs.mkdir(packs, { recursive: true });
   await fs.link(shared, path.join(packs, "pack-synthetic.pack"));
   const old = (now - SCRATCH_TTL_MS - 1) / 1000;
-  // A newly linked object still protects the entry until its directory ages out.
   await fs.utimes(packs, now / 1000, now / 1000);
   expect(await f.run()).toMatchObject({ entriesRemoved: 0, errors: [] });
   await fs.utimes(packs, old, old);
@@ -273,7 +269,6 @@ it("resumes beyond 4096 names without restarting the prefix or deleting outside 
       ),
     );
   }
-  // Use the actual filesystem order; only the final name is old enough to expire.
   let last = "";
   for await (const entry of await fs.opendir(directory)) {
     last = entry.name;
