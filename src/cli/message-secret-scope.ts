@@ -15,7 +15,10 @@ function resolveScopedChannelCandidate(value: unknown): string | undefined {
   return normalized;
 }
 
-export function resolveMessageTargetChannel(target: unknown, registry?:ActivePluginChannelRegistry): string | undefined {
+export function resolveMessageTargetChannel(
+  target: unknown,
+  registry?: ActivePluginChannelRegistry,
+): string | undefined {
   const trimmed = normalizeOptionalString(target);
   if (!trimmed) {
     return undefined;
@@ -36,7 +39,9 @@ function resolveChannelFromTargets(targets: unknown): string | undefined {
     return undefined;
   }
   const channels = new Set(
-    targets.map(target=>resolveMessageTargetChannel(target)).filter((channel) => channel !== undefined),
+    targets
+      .map((target) => resolveMessageTargetChannel(target))
+      .filter((channel) => channel !== undefined),
   );
   return channels.size === 1 ? [...channels][0] : undefined;
 }
