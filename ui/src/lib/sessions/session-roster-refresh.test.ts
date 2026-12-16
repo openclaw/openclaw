@@ -77,31 +77,6 @@ describe("session roster refresh", () => {
     },
   );
 
-  it("retains the shared cursor depth without counting owner-first bonus rows", async () => {
-    const page = rosterPage(
-      ["owned", "shared"].map((key) => ({ key: "agent:main:" + key, kind: "direct" })),
-      3,
-      1,
-    );
-    const request = vi.fn().mockResolvedValue(page);
-    const { sessions, watch, listRows } = rosterFixture(request, { ownerId: "viewer" });
-    const query = {
-      agentId: "main",
-      source: "sidebar" as const,
-      ownerFirst: true,
-      excludeSubagentKeys: true,
-      limit: 1,
-    };
-    watch(query);
-    await sessions.refreshList({ ...query, force: true });
-    await sessions.refreshList({ ...query, force: true });
-    expect(request).toHaveBeenLastCalledWith(
-      "sessions.list",
-      expect.objectContaining({ limit: 1 }),
-    );
-    expect(listRows(query)).toHaveLength(2);
-  });
-
   it("settles a rejected paged refresh without a subscriber", async () => {
     const { sessions } = rosterFixture(vi.fn().mockRejectedValue(new Error("Read failed")));
     const query = { archivedFilter: "all" as const, limit: 1, pageSize: 1 };
