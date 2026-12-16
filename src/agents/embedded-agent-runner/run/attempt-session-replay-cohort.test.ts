@@ -29,13 +29,28 @@ import { cleanupEmbeddedAttemptResources } from "./attempt-subscription-cleanup.
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
-  it.each(["foreign", "same-run", "newer-user", "prior-work", "branch", "two-receipts"] as const)(
+  it.each([
+    "foreign",
+    "same-run",
+    "newer-user",
+    "prior-work",
+    "branch",
+    "two-receipts",
+    "same-run-trailing-space",
+    "foreign-trailing-space",
+  ] as const)(
     "protects the original input when a %s failure receipt lands before admission",
     async (change) => {
       await withInterruptedTurn(
         false,
         async (fixture) => {
-          const failedRunId = change === "same-run" ? fixture.attempt.runId : "foreign-run";
+          const sameRun = change === "same-run" || change === "same-run-trailing-space";
+          const failedRunId = sameRun
+            ? fixture.attempt.runId
+            : change === "foreign-trailing-space"
+              ? "run-1 "
+              : "foreign-run";
+          const replays = change === "foreign" || change === "foreign-trailing-space";
           const image = {
             type: "image" as const,
             mimeType: "image/png",
@@ -51,18 +66,26 @@ describe("transcript replay cohorts", () => {
           await withReplaySession(
             fixture,
             async (session, submit) => {
-              if (change !== "foreign") {
-                await expect(submit()).rejects.toBeInstanceOf(
+              const result = await submit().catch((error: unknown) => error);
+              expect(requests).toHaveLength(replays ? 1 : 0);
+              if (!replays) {
+                expect(result).toBeInstanceOf(
                   change === "branch"
                     ? SessionTranscriptProjectionUnavailableError
                     : SessionReplayAdmissionConflictError,
                 );
-                expect(requests).toEqual([]);
+                if (change === "same-run-trailing-space") {
+                  expect(loadTranscriptEventsSync(fixture.target)).toContainEqual(
+                    expect.objectContaining({
+                      customType: "run-failed-before-reply",
+                      details: expect.objectContaining({ runId: "run-1 " }),
+                    }),
+                  );
+                }
                 return;
               }
-              await submit();
+              expect(result).toBeUndefined();
               expect(session.getLastAssistantText()).toBe("Original request answered.");
-              expect(requests).toHaveLength(1);
               expect(
                 requests[0]?.filter(
                   (message) =>
@@ -151,7 +174,13 @@ describe("transcript replay cohorts", () => {
             },
           );
         },
-        { interruptedTurn: false, selectedOwner: true, admittedReceipt: true },
+        {
+          interruptedTurn: false,
+          selectedOwner: true,
+          admittedReceipt: true,
+          ...(change === "same-run-trailing-space" ? { runId: "run-1 " } : {}),
+          ...(change === "foreign-trailing-space" ? { runId: "run-1" } : {}),
+        },
       );
     },
   );

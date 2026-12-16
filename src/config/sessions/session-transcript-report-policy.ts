@@ -25,7 +25,9 @@ export function isContextExcludedForeignFailureReceipt(
   runId: string,
 ): boolean {
   const failedRunId =
-    entry.excludeFromContext === true ? readSessionTranscriptFailureRunId(entry) : undefined;
+    entry.excludeFromContext === true
+      ? readSessionTranscriptFailureRunId(entry, { exact: true })
+      : undefined;
   return failedRunId !== undefined && failedRunId !== runId;
 }
 

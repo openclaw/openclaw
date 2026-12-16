@@ -22,6 +22,9 @@ it("recognizes only an excluded failure receipt attributed to a different run", 
   } as const;
   expect(isContextExcludedForeignFailureReceipt(receipt, "current-run")).toBe(true);
   expect(isContextExcludedForeignFailureReceipt(receipt, "other-run")).toBe(false);
+  const padded = { ...receipt, details: { runId: "current-run " } };
+  expect(isContextExcludedForeignFailureReceipt(padded, "current-run ")).toBe(false);
+  expect(isContextExcludedForeignFailureReceipt(padded, "current-run")).toBe(true);
   expect(isContextExcludedForeignFailureReceipt({ ...receipt, details: {} }, "current-run")).toBe(
     false,
   );
