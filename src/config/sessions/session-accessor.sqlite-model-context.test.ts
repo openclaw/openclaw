@@ -3,6 +3,10 @@ import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { selectSwitchView, withContextHandoff } from "../../agents/harness/context-handoff.js";
+import {
+  sessionManagerProjectedEntryIds,
+  sessionManagerReadInitialContext,
+} from "../../agents/sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import * as admission from "../../infra/sqlite-database-admission.js";
@@ -111,6 +115,14 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
       expect(first.events.slice(1, 3)).toMatchObject([{ id: goal }, { id: media }]);
       expect(first.events.length).toBeLessThanOrEqual(limits.maxEvents + 1);
       expect(readSessionTranscriptModelContext(scope, undefined, limits)).toEqual(first);
+      const resident = await SessionManager.openBoundedAsync(scope, limits);
+      const projected = await resident[sessionManagerReadInitialContext]();
+      expect(resident.getBranch().some((entry) => entry.id === goal)).toBe(false);
+      expect(
+        projected.messages
+          .slice(0, 2)
+          .map((message) => resident[sessionManagerProjectedEntryIds]?.get(message)),
+      ).toEqual([goal, media]);
       const opened = await SessionManager.openModelContextAsync(scope, { limits });
       expect(view(opened)?.messages.slice(0, original.messages.length)).toEqual(original.messages);
     }

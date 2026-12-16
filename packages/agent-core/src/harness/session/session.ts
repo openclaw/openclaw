@@ -258,10 +258,12 @@ function* iterateContextSource<T extends ContextEntry>(
 export function* iterateSessionContextMessages<T extends SessionTreeEntry>(
   pathEntries: readonly T[],
   readEntry: (entry: T) => SessionTreeEntry = (entry) => entry,
+  entryIds?: WeakMap<AgentMessage, string>,
 ): Generator<AgentMessage> {
   for (const selected of iterateSessionContextEntries(pathEntries)) {
     const message = projectSessionContextMessage(selected, readEntry);
     if (message) {
+      entryIds?.set(message, selected.entry.id);
       yield message;
     }
   }
@@ -302,7 +304,10 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
   return message;
 }
 
-export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): SessionContext {
+export function buildSessionContext(
+  pathEntries: readonly SessionTreeEntry[],
+  entryIds?: WeakMap<AgentMessage, string>,
+): SessionContext {
   let thinkingLevel = "off";
   let model: { provider: string; modelId: string } | null = null;
   for (const entry of pathEntries) {
@@ -318,5 +323,9 @@ export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): S
       model = { provider: entry.message.provider, modelId: entry.message.model };
     }
   }
-  return { messages: Array.from(iterateSessionContextMessages(pathEntries)), thinkingLevel, model };
+  return {
+    messages: Array.from(iterateSessionContextMessages(pathEntries, undefined, entryIds)),
+    thinkingLevel,
+    model,
+  };
 }

@@ -176,7 +176,21 @@ function reserveHandoffGoal(
       return row?.type === "message" ? [row.message] : [];
     }),
   );
-  const previous = selected.slice(0, selected.indexOf(marker)).findLastIndex(({ entry }) => {
+  const requestBefore = (end: number) =>
+    selected.slice(0, end).findLastIndex(({ entry }) => {
+      const row = payloads.get(entry);
+      return (
+        row?.type === "message" &&
+        row.message.role === "user" &&
+        !isLateMedia(row.message) &&
+        !isSteeredTurnInput(row.message)
+      );
+    });
+  const opening = requestBefore(selected.indexOf(marker));
+  if (opening < 0) {
+    return undefined;
+  }
+  const previous = selected.slice(0, opening).findLastIndex(({ entry }) => {
     const row = payloads.get(entry);
     return (
       row?.type === "message" &&
@@ -189,15 +203,7 @@ function reserveHandoffGoal(
   if (previous < 0) {
     return undefined;
   }
-  const start = selected.slice(0, previous).findLastIndex(({ entry }) => {
-    const row = payloads.get(entry);
-    return (
-      row?.type === "message" &&
-      row.message.role === "user" &&
-      !isLateMedia(row.message) &&
-      !isSteeredTurnInput(row.message)
-    );
-  });
+  const start = requestBefore(previous);
   if (start < 0) {
     return undefined;
   }

@@ -46,6 +46,7 @@ import {
 } from "./session-manager-core.js";
 import {
   sessionManagerInheritedMessages,
+  sessionManagerProjectedEntryIds,
   sessionManagerReadInitialContext,
   sessionManagerReadTranscriptStart,
 } from "./session-manager-current-turn.js";
@@ -121,6 +122,7 @@ export function findInheritedBranchEnd(
 
 export class SessionManager extends SessionManagerBranching {
   private preparedInitialContext?: { branch: SessionEntry[]; writeToken: string; view: object };
+  [sessionManagerProjectedEntryIds]?: WeakMap<AgentMessage, string>;
   [sessionManagerInheritedMessages]?: () => WeakSet<AgentMessage> | undefined;
 
   private constructor(
@@ -136,6 +138,7 @@ export class SessionManager extends SessionManagerBranching {
 
   override [sessionManagerReleaseTranscript](): void {
     this.preparedInitialContext = undefined;
+    this[sessionManagerProjectedEntryIds] = undefined;
     this[sessionManagerInheritedMessages] = undefined;
     super[sessionManagerReleaseTranscript]();
   }
@@ -171,7 +174,8 @@ export class SessionManager extends SessionManagerBranching {
                 );
           }
         : undefined;
-      return buildCoreSessionContext(branch);
+      this[sessionManagerProjectedEntryIds] = this.boundedContextLimits ? new WeakMap() : undefined;
+      return buildCoreSessionContext(branch, this[sessionManagerProjectedEntryIds]);
     };
     const prepared = this.preparedInitialContext;
     this.preparedInitialContext = undefined;

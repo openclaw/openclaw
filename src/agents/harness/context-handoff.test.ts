@@ -235,6 +235,28 @@ function projectWindow(
     .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
 }
 
+it("keeps the preceding exchange when a mixed fallback uses the last four slots", () => {
+  const history = [
+    userTurn("goal"),
+    Object.assign(userTurn("attachment"), { __openclaw: { lateMedia: true } }),
+    reply(A, "x".repeat(25000)),
+    ...exchange(A, 1, 25000),
+  ];
+  const pending = [
+    userTurn("fallback request"),
+    reply(A, "work", "done"),
+    toolResult("done", "ok"),
+  ];
+  const first = viewOf([...history, ...pending], B, history.length)!;
+  const reloaded = projectWindow(
+    [...history, ...pending, withContextHandoff(reply(B, "answer"), first.record!)],
+    6,
+  );
+  expect(reloaded.slice(0, 2)).toEqual(history.slice(-2));
+  expect(reloaded.slice(2, 5)).toEqual(pending);
+  expect(JSON.stringify(viewOf(reloaded, B)?.messages[0])).toContain("[OpenClaw context handoff]");
+});
+
 it("keeps the packing allowance when fewer lookup IDs are rendered than reserved", () => {
   const entryId = (message: AgentMessage) =>
     String(Reflect.get(message, "timestamp")).padStart(36, "0");

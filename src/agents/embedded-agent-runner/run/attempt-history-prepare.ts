@@ -43,7 +43,10 @@ import {
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
-import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
+import {
+  sessionManagerInheritedMessages,
+  sessionManagerProjectedEntryIds,
+} from "../../sessions/session-manager-current-turn.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -474,6 +477,16 @@ export async function prepareEmbeddedAttemptHistory(
                 entry.customType === "openclaw.runtime-context"
               ) {
                 entryIds.set(`custom:${Date.parse(entry.timestamp)}`, entry.id);
+              }
+            }
+            const projected = sessionManager[sessionManagerProjectedEntryIds];
+            if (projected) {
+              for (const source of replaySource) {
+                const id = projected.get(source);
+                if (id) {
+                  entryIds.set(source, id);
+                  entryIds.set(replayIdentity(source), id);
+                }
               }
             }
           }

@@ -27,6 +27,10 @@ export const sessionManagerReadInitialContext: unique symbol = Symbol.for(
   "openclaw.session-manager.read-initial-context",
 );
 
+export const sessionManagerProjectedEntryIds: unique symbol = Symbol.for(
+  "openclaw.session-manager.projected-entry-ids",
+);
+
 export const sessionManagerInheritedMessages: unique symbol = Symbol.for(
   "openclaw.session-manager.inherited-messages",
 );
