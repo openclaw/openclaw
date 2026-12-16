@@ -306,19 +306,15 @@ jobs:
         timeout-minutes: 47
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          WATCHER_ROLE: ${{ inputs.mode }}
           WATCHER_LABEL: ${{ needs.provision.outputs.label }}
         with:
           script: |
             const startupDeadline = Date.now() + 5 * 60_000;
             const settlementDeadline = Date.now() + 45 * 60_000;
-            const provisionName = `Provision Boat ${process.env.WATCHER_ROLE} watcher`;
-            const isProvision = (job) => /(?:^| \/ )Provision Boat (?:decision|drain) watcher$/.test(job.name);
             while (Date.now() < settlementDeadline) {
               try {
-                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-                  ...context.repo, run_id: context.runId,
-                  attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100,
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  ...context.repo, run_id: context.runId, filter: "latest", per_page: 100,
                   request: { timeout: 10_000 },
                 });
                 const matches = jobs.filter((job) => job.labels.includes(process.env.WATCHER_LABEL));
@@ -330,34 +326,26 @@ jobs:
                   }
                   if (job.status === "completed" || (job.status === "in_progress" &&
                       job.runner_id > 0 && job.runner_name === process.env.WATCHER_LABEL)) return;
+                  // Both callers share the same prerequisites. Latest jobs also
+                  // include the retained sibling on a selective retry.
+                  const settled = ["decision", "drain"].every((role) => jobs.some((provision) =>
+                    (provision.name === `Provision Boat ${role} watcher` ||
+                     provision.name.endsWith(` / Provision Boat ${role} watcher`)) &&
+                    provision.head_sha === context.sha && provision.status === "completed"));
+                  if (Date.now() >= startupDeadline && job.status === "queued" && settled) {
+                    await github.rest.actions.cancelWorkflowRun({
+                      ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
+                    });
+                    core.setFailed("Boat watcher stayed queued after provisioning settled. Cancelled this run; wait for Remove Boat watcher before retrying provisioning.");
+                    return;
+                  }
                 }
               } catch (error) {
                 core.warning(`Could not verify Boat watcher startup: ${error.message}`);
               }
-              if (Date.now() >= startupDeadline) {
-                try {
-                  // Cancellation must not interrupt the sibling between VM creation
-                  // and receipt publication. Latest jobs include selective reruns.
-                  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-                    ...context.repo, run_id: context.runId, filter: "latest", per_page: 100,
-                    request: { timeout: 10_000 },
-                  });
-                  const provisions = jobs.filter(isProvision);
-                  const ownsProvision = provisions.some((job) => job.name === provisionName || job.name.endsWith(` / ${provisionName}`));
-                  if (ownsProvision && provisions.every((job) => job.head_sha === context.sha && job.status === "completed")) {
-                    await github.rest.actions.cancelWorkflowRun({
-                      ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
-                    });
-                    core.setFailed("Boat watcher startup was not confirmed. Cancelled this run after provisioning settled; wait for Remove Boat watcher before retrying provisioning.");
-                    return;
-                  }
-                } catch (error) {
-                  core.warning(`Could not confirm settled Boat provisioning: ${error.message}`);
-                }
-              }
               await new Promise((resolve) => setTimeout(resolve, 5_000));
             }
-            core.setFailed(`Boat provisioning could not be confirmed settled. Use pnpm frv cancel --run ${context.runId} to reconcile this run before replacing it.`);
+            core.setFailed(`Boat watcher state is unconfirmed. Settle both provisioning jobs or reconcile their VMs before cancelling run ${context.runId} with pnpm frv cancel --run ${context.runId}.`);
 
   cleanup:
     name: Remove Boat watcher

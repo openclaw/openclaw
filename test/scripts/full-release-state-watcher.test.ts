@@ -149,6 +149,7 @@ it.each([
   "offline",
   "inflight",
   "missing",
+  "missing-sibling",
   "foreign",
   "ambiguous",
   "unreadable",
@@ -156,7 +157,6 @@ it.each([
   let now = 0;
   let cancelled = false;
   let reads = 0;
-  let settlementReads = 0;
   const failures: string[] = [];
   const job = {
     name: "release_decision / Watch",
@@ -172,12 +172,11 @@ it.each([
     runner_name: ["running", "transient"].includes(scenario) ? "owned-label" : "",
   };
   const step = workflow.requiredWorkflowStep(startup.steps, "Bound the Boat watcher queue");
-  const listJobs = Symbol("listJobsForWorkflowRunAttempt");
-  const latestJobs = Symbol("listJobsForWorkflowRun");
+  const listJobs = Symbol("listJobsForWorkflowRun");
   await runInNewContext(`(async () => { ${step.with.script} })()`, {
     context: { repo: { owner: "openclaw", repo: "openclaw" }, runId: 123, sha: "source" },
     process: {
-      env: { GITHUB_RUN_ATTEMPT: "2", WATCHER_LABEL: "owned-label", WATCHER_ROLE: "decision" },
+      env: { GITHUB_RUN_ATTEMPT: "2", WATCHER_LABEL: "owned-label" },
     },
     Date: { now: () => now },
     setTimeout: (callback: () => void, delay: number) => {
@@ -187,30 +186,10 @@ it.each([
     core: { warning: () => {}, setFailed: (message: string) => failures.push(message) },
     github: {
       paginate: async (method: unknown, request: unknown) => {
-        if (method === latestJobs) {
-          expect(request).toMatchObject({ run_id: 123, filter: "latest", per_page: 100 });
-          settlementReads++;
-          if (scenario === "unreadable") {
-            throw new Error("GitHub unavailable");
-          }
-          return [
-            {
-              name: "Release Decision / Provision Boat decision watcher",
-              head_sha: "source",
-              status: "completed",
-            },
-            {
-              name: "Diagnostic Drain / Provision Boat drain watcher",
-              head_sha: "source",
-              status:
-                scenario === "inflight" && settlementReads === 1 ? "in_progress" : "completed",
-            },
-          ];
-        }
         expect(method).toBe(listJobs);
         expect(request).toMatchObject({
           run_id: 123,
-          attempt_number: 2,
+          filter: "latest",
           per_page: 100,
           request: { timeout: 10_000 },
         });
@@ -221,6 +200,22 @@ it.each([
         // The matching job can follow a full first page of unrelated jobs.
         const unrelated = Array.from({ length: 100 }, () => ({ ...job, labels: ["other-label"] }));
         return [
+          {
+            name: "Release Decision / Provision Boat decision watcher",
+            head_sha: "source",
+            labels: [],
+            status: "completed",
+          },
+          ...(scenario === "missing-sibling"
+            ? []
+            : [
+                {
+                  name: "Diagnostic Drain / Provision Boat drain watcher",
+                  head_sha: "source",
+                  labels: [],
+                  status: scenario === "inflight" && now < 305_000 ? "in_progress" : "completed",
+                },
+              ]),
           ...unrelated,
           ...(scenario === "missing" ? [] : [job]),
           ...(scenario === "ambiguous" ? [job] : []),
@@ -228,8 +223,7 @@ it.each([
       },
       rest: {
         actions: {
-          listJobsForWorkflowRunAttempt: listJobs,
-          listJobsForWorkflowRun: latestJobs,
+          listJobsForWorkflowRun: listJobs,
           cancelWorkflowRun: async (request: unknown) => {
             expect(request).toMatchObject({ run_id: 123, request: { timeout: 10_000 } });
             cancelled = true;
@@ -239,7 +233,7 @@ it.each([
     },
   });
   const accepted = ["running", "transient", "completed"].includes(scenario);
-  expect(cancelled).toBe(!accepted && scenario !== "unreadable");
+  expect(cancelled).toBe(scenario === "offline" || scenario === "inflight");
   expect(failures).toHaveLength(accepted ? 0 : 1);
   expect(now).toBe(
     scenario === "transient"
@@ -248,9 +242,9 @@ it.each([
         ? 0
         : scenario === "inflight"
           ? 305_000
-          : scenario === "unreadable"
-            ? 2_700_000
-            : 300_000,
+          : scenario === "offline"
+            ? 300_000
+            : 2_700_000,
   );
   expect(reads).toBeGreaterThan(0);
 });

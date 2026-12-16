@@ -456,8 +456,8 @@ A hosted startup watchdog waits five minutes for the current watcher to start on
 its unique runner. Before cancelling the parent, it waits for both watcher
 provisioning jobs to settle so cancellation cannot interrupt VM receipt creation.
 This settlement wait is bounded at 45 minutes. If GitHub cannot confirm settlement,
-the watchdog reports a manual recovery command instead of interrupting an unknown
-allocation. Cleanup waits for Watch to terminate before removing the runner and VM;
+the watchdog reports uncertainty instead of interrupting an unknown allocation.
+Settle both provisioning jobs or reconcile their VMs before manually cancelling. Cleanup waits for Watch to terminate before removing the runner and VM;
 it never deletes a VM while Watch is still running.
 
 An in-place provisioning retry resumes the same immutable execution plan and its
