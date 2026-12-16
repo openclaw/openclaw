@@ -37,7 +37,11 @@ import type {
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
-import { getTelegramTextParts, resolveTelegramReplyId } from "./bot/helpers.js";
+import {
+  getTelegramTextParts,
+  resolveTelegramReplyId,
+  telegramPrivateTopicRoute,
+} from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
   buildTelegramNativeQuoteCandidate,
@@ -145,7 +149,14 @@ export const dispatchTelegramMessage = async (
   } = dispatchParams;
   const dispatchStartedAt = Date.now();
   const dispatchContext = await resolveDispatchTelegramContext({ context });
-  const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({ cfg });
+  const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({
+    cfg,
+    threadTitleFor: telegramPrivateTopicRoute(
+      dispatchContext.route.accountId,
+      dispatchContext.chatId,
+      dispatchContext.threadSpec,
+    ),
+  });
   const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
   const statusReactionController = isRoomEvent ? null : dispatchContext.statusReactionController;
   const finalizeStatus = async (outcome: "done" | "error" | "cancelled") => {
@@ -336,17 +347,18 @@ export const dispatchTelegramMessage = async (
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
         const incoming = dispatchContext.topicNameSource;
         const intent =
-          (!incoming || incoming === "quoted") && entry?.topicName === topicNameBeforeLabel
-            ? (entry?.topicNameSource ?? incoming)
+          (!incoming || incoming === "quoted") &&
+          entry?.topicName &&
+          entry.topicName === topicNameBeforeLabel
+            ? entry.topicNameSource
             : incoming;
         shouldLabelDmTopic =
           !entry?.label?.trim() &&
           entry?.topicNameSource !== "explicit" &&
-          intent !== "explicit" &&
-          intent !== "created" &&
           (intent === "automatic" ||
-            (topicNameBeforeLabel === "New Thread" && entry?.topicNameSource !== "quoted") ||
-            (!intent && !topicNameBeforeLabel && !entry?.systemSent));
+            (!intent &&
+              (topicNameBeforeLabel === "New Thread" ||
+                (!topicNameBeforeLabel && !entry?.systemSent))));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
