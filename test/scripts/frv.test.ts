@@ -3236,6 +3236,60 @@ describe("FRV watch", () => {
     },
   );
 
+  it("does not report a continuous watch timeout as success", async () => {
+    const statePath = path.join(tempDirs.make("frv-timeout-"), "state.json");
+    const client = {
+      ...unsealedWatcherReads,
+      getRun: async () => rootRun(1, null),
+      getParentJobs: async () => [],
+    };
+    const options = { statePath, operationDeadline: Date.now() - 1, emit: vi.fn() };
+    await expect(watchRelease("77", client, options)).rejects.toThrow("watch deadline expired");
+    await expect(watchRelease("77", client, { ...options, once: true })).resolves.toMatchObject({
+      complete: false,
+    });
+  });
+
+  it("distinguishes a lost watcher from a hosted outcome and resumes the saved cursor", async () => {
+    const statePath = path.join(tempDirs.make("frv-interrupted-"), "state.json");
+    const emit = vi.fn();
+    let denied = false;
+    let conclusion: string | null = null;
+    const resume = () =>
+      watchRelease(
+        "77",
+        {
+          ...unsealedWatcherReads,
+          repository: REPOSITORY,
+          getRun: async () => {
+            if (denied) {
+              throw new Error("gh: Bad credentials (HTTP 401)");
+            }
+            return rootRun(1, conclusion);
+          },
+          getParentJobs: async () => [{ ...job("Check"), run_attempt: 1 }],
+        },
+        { once: true, statePath, emit },
+      );
+    await resume();
+    const cursor = readFileSync(statePath, "utf8");
+    emit.mockClear();
+    denied = true;
+    await expect(resume()).rejects.toThrow(
+      `Local watch stopped for ${REPOSITORY} run 77; hosted outcome unknown`,
+    );
+    expect(readFileSync(statePath, "utf8")).toBe(cursor);
+    expect(emit).not.toHaveBeenCalled();
+    denied = false;
+    await resume();
+    expect(emit).not.toHaveBeenCalled();
+    conclusion = "success";
+    await expect(resume()).resolves.toMatchObject({ complete: true });
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "parent 77 attempt 1 completed success" }),
+    );
+  });
+
   it("refuses a permission-denied 403 instead of scheduling another poll", async () => {
     const statePath = path.join(tempDirs.make("frv-forbidden-"), "state.json");
     const emit = vi.fn();

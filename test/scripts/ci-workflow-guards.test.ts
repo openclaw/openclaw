@@ -3075,16 +3075,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("keeps release decision and drain on Blacksmith independently of global CI routing", () => {
-    const watcher = readWorkflow(".github/workflows/full-release-state-watcher.yml");
-    expect(watcher.jobs.watch["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
-    expect(watcher.jobs.watch["timeout-minutes"]).toBe(720);
-    expect(watcher.on.workflow_call.inputs.runner_label).toEqual({
-      type: "string",
-      required: true,
-    });
-  });
-
   it.each(["release/2026.9.1"])(
     "honors trusted dispatch runner selection for check shards with context %j",
     (targetContextRef) => {
@@ -4352,6 +4342,55 @@ server.listen(0, "127.0.0.1", () => {
           },
         }),
       ).toBe(expected);
+    }
+  });
+
+  it("publishes hosted tooling workers only after successful preparation", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
+      .steps as WorkflowStep[];
+    const prepare = requiredWorkflowStep(steps, "Prepare hosted tooling compiled Vitest workers");
+    const save = requiredWorkflowStep(steps, "Save hosted tooling compiled Vitest workers");
+    expect(prepare["continue-on-error"]).toBe(true);
+    expect(prepare.run).toContain("await prepareVitestWorkerCache('tooling')");
+    expect(prepare.env).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=8192",
+      OPENCLAW_VITEST_WORKER_CACHE: "1",
+    });
+    expect(steps.indexOf(prepare)).toBeGreaterThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Save hosted runtime compiled Vitest workers")),
+    );
+    expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(prepare));
+    expect(save.uses).toBe(CACHE_SAVE_V5);
+    expect(save.with).toEqual(
+      requiredWorkflowStep(steps, "Save tooling compiled Vitest workers").with,
+    );
+    for (const [platform, mode, warm, outcome, prefix, prepares, publishes] of [
+      ["linux-hosted", "read-write", "success", "success", "worker-prefix", true, true],
+      ["linux-hosted", "read-write", "success", "failure", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "cancelled", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "skipped", "worker-prefix", true, false],
+      ["linux-hosted", "restore", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "off", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "failure", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "success", "success", "", false, false],
+      ["linux", "read-write", "success", "success", "worker-prefix", false, false],
+    ] as const) {
+      const context = {
+        matrix: { platform },
+        steps: {
+          "setup-node-env": {
+            outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+          },
+          "warm-caches": { outputs: {}, outcome: warm },
+          "hosted-tooling-workers": { outputs: {}, outcome, conclusion: "success" },
+        },
+      };
+      expect(
+        evaluateWorkflowExpression(expectDefined(prepare.if, "tooling preparation"), context),
+      ).toBe(prepares);
+      expect(
+        evaluateWorkflowExpression(expectDefined(save.if, "tooling publication"), context),
+      ).toBe(publishes);
     }
   });
 

@@ -961,6 +961,7 @@ export function ${first}() { return read(); }`,
     expect(phases).toEqual([
       "inputs",
       "project",
+      "sources-prefetch",
       "sources-registration",
       "closure-expansion",
       "binding-forwarding",
