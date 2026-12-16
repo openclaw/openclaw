@@ -66,7 +66,7 @@ describe("gateway config methods", () => {
   installConfigWriteGatewayHooks();
 
   it("reloads owners independently and reports a changed unresolved owner as cold", async () => {
-    const original = await getCurrentConfigObject({ warmRedactionHints: true });
+    const original = await getCurrentConfigObject({ warmConfigRead: true });
     const secretFile = path.join(await resetTempDir("owner-reload"), "secrets.json");
     await writeJsonFile(secretFile, { first: "first-old", second: "second-old" });
     await fs.chmod(secretFile, 0o600);
@@ -122,7 +122,7 @@ describe("gateway config methods", () => {
         { ownerKind: "provider", ownerId: "reload-first", degradationState: "stale" },
       ]);
 
-      const beforeCold = await getCurrentConfigObject();
+      const beforeCold = await getCurrentConfigObject({ warmConfigRead: true });
       const cold = await rpcReq<{
         degradedSecretOwners?: Array<{ ownerId?: string; state?: string }>;
       }>(

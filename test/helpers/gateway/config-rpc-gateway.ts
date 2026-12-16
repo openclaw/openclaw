@@ -262,11 +262,13 @@ export async function sendConfigSet(
   return await rpcReq(requireClient(), "config.set", params, timeoutMs);
 }
 
-export async function getCurrentConfigObject(options?: { warmRedactionHints?: boolean }) {
-  if (options?.warmRedactionHints) {
-    // A fixture that tests a later owner transition need not time cold schema discovery.
-    const { loadGatewayConfigRedactionHints } =
-      await import("../../../src/config/runtime-schema.js");
+export async function getCurrentConfigObject(options?: { warmConfigRead?: boolean }) {
+  if (options?.warmConfigRead) {
+    // Prepare the lazy handler family and this revision's schema before timing the RPC.
+    const [{ loadGatewayConfigRedactionHints }] = await Promise.all([
+      import("../../../src/config/runtime-schema.js"),
+      import("../../../src/gateway/server-methods/config.js"),
+    ]);
     loadGatewayConfigRedactionHints();
   }
   const current = await rpcReq<{
