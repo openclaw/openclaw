@@ -1701,6 +1701,8 @@ function liveFixture(stateDir: string) {
           : null,
       subscribe: () => () => {},
       stop: async () => {},
+      status: () =>
+        instance ? { state: "held", holder: "synthetic", remainingMs: 1 } : { state: "acquiring" },
     }),
     serverKey: () => server,
     ownerPeers: () => [mapped],

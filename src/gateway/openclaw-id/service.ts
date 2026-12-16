@@ -30,6 +30,7 @@ import { armLocalExpiry, createPeopleExpiry, ownerLifecycleEvents } from "./owne
 import { createPublicationRetry } from "./publication-retry.js";
 import type { PublishOutcome } from "./publisher.js";
 import { createRebindPublication } from "./rebind-publication.js";
+import type { RegistrationLeaseState } from "./registration-lease.js";
 import { signOutTunnelPeer } from "./remote-signout.js";
 import { createServiceGatewayKey } from "./service-gateway-key.js";
 import { createServiceRebindOwner } from "./service-rebind-owner.js";
@@ -183,9 +184,10 @@ export function createOpenClawIdService(params: {
               scheduler,
             );
             live = owner.api;
-            stopRegistrationChanges = owner.api.registration.subscribe(() =>
-              refreshBrowserChannels(),
-            );
+            stopRegistrationChanges = owner.api.registration.subscribe(() => {
+              refreshBrowserChannels();
+              queue = queue.then(reconcile, reconcile);
+            });
             return owner.authority;
           })
         : import("./authority.js").then(({ createOpenClawIdAuthority }) =>
@@ -314,6 +316,12 @@ export function createOpenClawIdService(params: {
     if ("missing" in settings) {
       await stopRuntime();
       status = { state: "unconfigured", missing: settings.missing };
+      return;
+    }
+    const standby = live && registrationStandby(live.registration.status());
+    if (standby) {
+      await stopRuntime();
+      status = { state: "failed", reason: standby };
       return;
     }
     if (
@@ -912,3 +920,12 @@ export function createOpenClawIdService(params: {
 }
 
 export type OpenClawIdService = ReturnType<typeof createOpenClawIdService>;
+
+function registrationStandby(lease: RegistrationLeaseState) {
+  if (lease.state === "held") {
+    return null;
+  }
+  return lease.state === "stale"
+    ? "This Gateway's state is older than its published registration; remote access stays off"
+    : "Waiting for this claw's registration; another Gateway run may hold it";
+}

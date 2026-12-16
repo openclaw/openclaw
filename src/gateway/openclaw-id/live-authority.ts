@@ -573,6 +573,7 @@ export async function createLiveAuthority(
     registration: {
       subscribe: (listener: () => void) => registration.subscribe(listener),
       stop: () => registration.stop(),
+      status: () => registration.status(),
     },
     status: recovery.status,
   };

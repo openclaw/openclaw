@@ -1,4 +1,5 @@
 import type { ClientRecoveryTrustSource, ClientTrust } from "./client-recovery-operations.js";
+import type { RegistrationLeaseState } from "./registration-lease.js";
 
 type Binding = ClientTrust["binding"];
 export type ExclusiveRegistration = {
@@ -12,6 +13,7 @@ export type ExclusiveRegistration = {
 export type RegistrationOwner = ExclusiveRegistration & {
   subscribe(listener: () => void): () => void;
   stop(): Promise<void>;
+  status(): RegistrationLeaseState;
 };
 
 export function registrationForRun(source: ClientRecoveryTrustSource | undefined) {
