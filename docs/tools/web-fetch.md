@@ -246,8 +246,19 @@ If Readability extraction fails, `web_fetch` can fall back to
 ```
 
 `plugins.entries.firecrawl.config.webFetch.apiKey` is optional and supports SecretRef objects.
-Legacy `tools.web.fetch.firecrawl.*` config auto-migrates to
-`plugins.entries.firecrawl.config.webFetch` via `openclaw doctor --fix`.
+`openclaw doctor --fix` moves legacy `tools.web.fetch.firecrawl` options to
+`plugins.entries.firecrawl.config.webFetch`. Existing plugin values take precedence.
+
+<Warning>
+  The old `tools.web.fetch.firecrawl.enabled: false` switch disabled only the fetch
+  fallback. Doctor removes the switch. If other Firecrawl fetch options remain,
+  Doctor enables the plugin unless you explicitly set `plugins.entries.firecrawl.enabled`.
+  An empty block or the switch alone leaves plugin enablement unchanged.
+
+Review `tools.web.fetch.provider` before applying the repair. Omitting the provider
+allows automatic selection. To disable Firecrawl entirely, set
+`plugins.entries.firecrawl.enabled: false`. This also disables Firecrawl search and scrape.
+</Warning>
 
 <Note>
   If you configure a Firecrawl API-key SecretRef and it is unresolved with no

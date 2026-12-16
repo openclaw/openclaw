@@ -160,14 +160,16 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
   // SAFETY: resolveWebSlot admitted a record root; cloning preserves its input shape.
   const next = structuredClone(raw) as T & JsonRecord;
   const payload = { ...source.firecrawl };
+  const disabled = payload.enabled === false;
   delete payload.enabled;
   ensureRecord(ensureRecord(next, "tools"), "web").fetch = retainedSource(
     source,
     new Set(["firecrawl"]),
   );
   const changes: string[] = [];
+  let activated = false;
   if (Object.keys(payload).length > 0) {
-    applyPluginMove(
+    activated = applyPluginMove(
       next,
       {
         pluginId: "firecrawl",
@@ -178,8 +180,16 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
       },
       changes,
     );
-  } else {
+  } else if (!disabled) {
     changes.push("Removed empty tools.web.fetch.firecrawl.");
+  }
+  if (disabled) {
+    const action = activated
+      ? "Set plugins.entries.firecrawl.enabled=true."
+      : "Kept the plugin enablement setting.";
+    changes.push(
+      `Removed tools.web.fetch.firecrawl.enabled=false. ${action} Review tools.web.fetch.provider because the old fetch opt-out no longer applies.`,
+    );
   }
   return { config: next, changes };
 }
