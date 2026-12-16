@@ -256,9 +256,9 @@ export function createChatComposerContext(
   const syncComposerDraftAfterSend = (target: HTMLTextAreaElement | null) => {
     state.emojiMenu.close();
     state.mentionMenu.close();
-    const submittedDraft = target?.value ?? props.getDraft?.() ?? props.draft;
+    const submittedDraft = target?.value;
     const hostDraft = props.getDraft?.() ?? props.draft;
-    if (target && submittedDraft && (hostDraft === "" || props.attachments?.length)) {
+    if (submittedDraft) {
       consumeComposerInputIntent(state, draftKey);
       state.pendingClearedSubmittedDraft = {
         key: draftKey,

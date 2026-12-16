@@ -120,30 +120,39 @@ it("keeps a follow-up sendable during delivery and ignores the rest of a multi-c
   expect(onAbort).toHaveBeenCalledOnce();
 });
 
-it("rejects a late editor replay when an attachment clears the draft asynchronously", async () => {
-  let draft = "Review this";
-  const props = createComposerProps({
-    draft,
+it.each([
+  {
+    text: "Review this",
     attachments: [{ id: "palette", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }],
-    getDraft: () => draft,
-    onDraftChange: (value) => {
-      draft = value;
-    },
-    onSend: async () => {
-      await Promise.resolve();
-      draft = "";
-    },
-  });
-  const { button, container, input } = mount(props);
-  button().click();
-  await Promise.resolve();
-  renderComposerInto(container, { ...props, draft, attachments: [] });
-  expect(input.value).toBe("");
-  input.value = "Review this";
-  input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-  expect(input.value).toBe("");
-  expect(draft).toBe("");
-});
+  },
+  { text: "/redirect Review this", attachments: [] },
+])(
+  "rejects late editor replay after asynchronously clearing $text",
+  async ({ text, attachments }) => {
+    let draft = text;
+    const props = createComposerProps({
+      draft,
+      attachments,
+      getDraft: () => draft,
+      onDraftChange: (value) => {
+        draft = value;
+      },
+      onSend: async () => {
+        await Promise.resolve();
+        draft = "";
+      },
+    });
+    const { button, container, input } = mount(props);
+    button().click();
+    await Promise.resolve();
+    renderComposerInto(container, { ...props, draft, attachments: [] });
+    expect(input.value).toBe("");
+    input.value = text;
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    expect(input.value).toBe("");
+    expect(draft).toBe("");
+  },
+);
 
 it("does not leave composition state stuck after pointer Send", () => {
   const { input, button, onSend } = editable("構成中");
