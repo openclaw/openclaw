@@ -70,4 +70,27 @@ describe("channel schema error ownership", () => {
   it("keeps malformed bundled channel schemas on the throwing path", () => {
     expect(() => validate("bundled")).toThrow("invalid schema");
   });
+
+  it.each([
+    [{ sharePointFolder: "Team:Reports" }, "channels.msteams.sharePointFolder"],
+    [
+      { accounts: { support: { sharePointFolder: "CON" } } },
+      "channels.msteams.accounts.support.sharePointFolder",
+    ],
+    [{ sharePointFolder: "Team Reports" }, undefined],
+  ])("validates Microsoft Teams SharePoint folder names in %j", (msteams, rejectedPath) => {
+    const result = validateConfigObjectRawWithPlugins(
+      { channels: { msteams } },
+      { pluginMetadataSnapshot: { manifestRegistry: { plugins: [], diagnostics: [] } } },
+    );
+
+    if (!rejectedPath) {
+      expect(result).toMatchObject({ ok: true });
+      return;
+    }
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.issues.map((issue) => issue.path)).toEqual([rejectedPath]);
+    }
+  });
 });
