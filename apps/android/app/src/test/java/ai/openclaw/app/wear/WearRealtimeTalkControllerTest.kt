@@ -1281,6 +1281,25 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `an interrupted response ending preserves the next direct question`() =
+    runTest {
+      val row = TransitionRow(this, "new transcript before interrupted response ends")
+      assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
+      with(row) {
+        relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
+        relay("""{"relaySessionId":"relay-1","type":"clear","reason":"barge-in","talkEvent":{"type":"output.audio.done","turnId":"interrupted-turn","payload":{"reason":"barge-in"},"final":true}}""", WearRealtimeTalkStatus.LISTENING)
+        relay(USER_TURN, WearRealtimeTalkStatus.THINKING)
+        relay(
+          """{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.cancelled","turnId":"interrupted-turn","final":true}}""",
+          WearRealtimeTalkStatus.THINKING,
+        )
+        relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
+        playbackEnds(WearRealtimeTalkStatus.LISTENING)
+      }
+      assertTrue(row.controller.stop("watch-a"))
+    }
+
+  @Test
   fun `an admitted response shows working without an agent consult`() =
     runTest {
       val row = TransitionRow(this, "direct provider response")

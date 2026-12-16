@@ -56,8 +56,15 @@ internal data class WearRealtimeTalkProgress(
 
   fun responseStarted(turnId: String): WearRealtimeTalkProgress = if (pendingReply is WearRealtimeReply.Admitted) this else copy(pendingReply = WearRealtimeReply.Admitted(turnId))
 
-  fun replyEnded(turnId: String? = null): WearRealtimeTalkProgress =
-    if (pendingReply is WearRealtimeReply.Admitted && turnId != null && pendingReply.turnId != null && pendingReply.turnId != turnId) this else copy(pendingReply = null)
+  fun replyEnded(
+    turnId: String? = null,
+    cancelled: Boolean = false,
+  ): WearRealtimeTalkProgress =
+    when {
+      cancelled && pendingReply == WearRealtimeReply.Transcript -> this
+      pendingReply is WearRealtimeReply.Admitted && turnId != null && pendingReply.turnId != null && pendingReply.turnId != turnId -> this
+      else -> copy(pendingReply = null)
+    }
 
   fun outputCleared(
     turnCancelled: Boolean,
