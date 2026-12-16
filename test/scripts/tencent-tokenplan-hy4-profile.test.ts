@@ -7,6 +7,7 @@ it.each(["hy4", "hy4-flash"])(
     await expectPublishedProfileDefaults({
       pluginDir: "tencent",
       pluginId: "tencent",
+      installedProviders: ["tencent-tokenhub", "tencent-tokenplan"],
       provider: "tencent-tokenplan",
       profileFile: "model-profiles/tokenplan-hy4.yml",
       modelId,
