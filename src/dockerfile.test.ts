@@ -144,6 +144,7 @@ describe("Dockerfile", () => {
         encoding: "utf8",
         env: {
           PATH: process.env.PATH,
+          COREPACK_HOME: process.env.COREPACK_HOME,
           COREPACK_ENABLE_NETWORK: "0",
           OPENCLAW_BUNDLED_PLUGIN_DIR: BUNDLED_PLUGIN_ROOT_DIR,
         },
