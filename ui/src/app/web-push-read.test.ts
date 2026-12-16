@@ -33,6 +33,7 @@ function fixture() {
   vi.stubGlobal("crypto", webcrypto);
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const notifications: Array<{ tag: string; data: unknown; close: ReturnType<typeof vi.fn> }> = [];
+  const readData = vi.fn();
   const getNotifications = vi.fn(async () => notifications);
   const worker = Object.assign(new EventTarget(), {
     getRegistration: vi.fn(async () => ({ getNotifications })),
@@ -49,9 +50,13 @@ function fixture() {
   disposals.push(() => tracker.dispose());
   const add = async (patch = {}, profileId = "alice") => {
     const identity = { ...completion, ...patch };
+    const key = await webPushCompletionKey(identity, profileId);
     const notification = {
       tag: `openclaw-agent-finished-${identity.runId}`,
-      data: { completion: { v: 1, key: await webPushCompletionKey(identity, profileId) } },
+      get data() {
+        readData();
+        return { completion: { v: 1, key } };
+      },
       close: vi.fn(),
     };
     notifications.push(notification);
@@ -61,8 +66,68 @@ function fixture() {
     worker.dispatchEvent(
       new MessageEvent("message", { data: { type: "openclaw-completion-delivered" } }),
     );
-  return { ...source, tracker, add, delivered, getNotifications, notifications, visibility };
+  return {
+    ...source,
+    tracker,
+    add,
+    delivered,
+    getRegistration: worker.getRegistration,
+    getNotifications,
+    notifications,
+    readData,
+    visibility,
+  };
 }
+
+it("reads the notification list once for simultaneous views and checks each reply before closing", async () => {
+  const f = fixture();
+  const first = await f.add();
+  const second = await f.add({ runId: "second" });
+  const unread = await f.add({ runId: "unread" });
+  let visible = true;
+  f.tracker.viewed(completion, () => visible);
+  for (const runId of ["second", "third", "fourth"]) {
+    f.tracker.viewed({ ...completion, runId }, () => true);
+  }
+  visible = false;
+  await vi.waitFor(() => expect(second.close).toHaveBeenCalledOnce());
+  expect(first.close).not.toHaveBeenCalled();
+  expect(unread.close).not.toHaveBeenCalled();
+  expect(f.getRegistration).toHaveBeenCalledOnce();
+  expect(f.getNotifications).toHaveBeenCalledOnce();
+  expect(f.readData).toHaveBeenCalledTimes(3);
+});
+
+it("drops replaced clients and closes all matches only once across simultaneous panes", async () => {
+  const f = fixture();
+  const retired = await f.add();
+  const second = await f.add({ runId: "second" });
+  const third = await f.add({ runId: "third" });
+  f.tracker.viewed(completion, () => true);
+  f.publish({ ...f.gateway.snapshot, client: {} as GatewayBrowserClient });
+  for (const runId of ["second", "third", "second"]) {
+    f.tracker.viewed({ ...completion, runId }, () => true);
+  }
+  await vi.waitFor(() => {
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(third.close).toHaveBeenCalledOnce();
+  });
+  expect(retired.close).not.toHaveBeenCalled();
+  expect(f.getNotifications).toHaveBeenCalledOnce();
+});
+
+it("takes a fresh snapshot for a later view while an earlier lookup is pending", async () => {
+  const f = fixture();
+  const pending = Promise.withResolvers<typeof f.notifications>();
+  f.getNotifications.mockReturnValueOnce(pending.promise);
+  f.tracker.viewed(completion, () => true);
+  await vi.waitFor(() => expect(f.getNotifications).toHaveBeenCalledOnce());
+  const late = await f.add();
+  f.tracker.viewed(completion, () => true);
+  await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+  pending.resolve([]);
+  expect(f.getNotifications).toHaveBeenCalledTimes(2);
+});
 
 it("dismisses only the exact viewed completion, preserving unread, other-profile and legacy alerts", async () => {
   const f = fixture();
@@ -97,7 +162,9 @@ it("dismisses only the exact viewed completion, preserving unread, other-profile
 it("leaves later arrivals untouched without retaining receipts or delivery listeners", async () => {
   const f = fixture();
   const hash = vi.spyOn(crypto.subtle, "digest");
-  f.tracker.viewed(completion, () => true);
+  for (const runId of [completion.runId, "second", "third", "fourth"]) {
+    f.tracker.viewed({ ...completion, runId }, () => true);
+  }
   await vi.waitFor(() => expect(f.getNotifications).toHaveBeenCalledOnce());
   await Promise.resolve();
   expect(hash).not.toHaveBeenCalled();

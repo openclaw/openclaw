@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { normalizeSessionProjectionRunId } from "@openclaw/gateway-client/browser";
+import {
+  normalizeSessionProjectionRunId,
+  readSessionMessageIdentity,
+} from "@openclaw/gateway-client/browser";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -211,7 +214,8 @@ export function resolveEventNotificationIntent(
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
-    const messageId = run.completionMessageId ?? completionMessageId(value.message);
+    const messageId =
+      run.completionMessageId ?? completionMessageId(readSessionMessageIdentity(value.message));
     const completionRunId = normalizeSessionProjectionRunId(value.runId);
     const completionAgentId = agentId ?? parseAgentSessionKey(sessionKey ?? "")?.agentId;
     const completion =

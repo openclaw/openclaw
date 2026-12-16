@@ -5,8 +5,54 @@ import {
 } from "../../../src/shared/web-push-completion.js";
 import type { ApplicationGateway } from "./gateway.ts";
 
+type ViewedReply = {
+  completion: WebPushCompletion;
+  profileId: string;
+  current: () => boolean;
+};
+
+async function dismissViewedReplies(batch: ViewedReply[]) {
+  const views = batch.filter((view) => view.current());
+  if (!views.length) {
+    return;
+  }
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (!registration || !views.some((view) => view.current())) {
+    return;
+  }
+  const notifications = await registration.getNotifications();
+  if (!notifications.length || !views.some((view) => view.current())) {
+    return;
+  }
+  const delivered = Map.groupBy(notifications, (notification) => {
+    const data = asNullableRecord(notification.data);
+    const match = asNullableRecord(data?.completion);
+    return match?.v === 1 && typeof match.key === "string" ? match.key : undefined;
+  });
+  delivered.delete(undefined);
+  if (!delivered.size) {
+    return;
+  }
+  await Promise.all(
+    views.map(async ({ completion, profileId, current }) => {
+      if (!current()) {
+        return;
+      }
+      const key = await webPushCompletionKey(completion, profileId);
+      const matches = delivered.get(key);
+      if (matches && current()) {
+        delivered.delete(key);
+        for (const notification of matches) {
+          notification.close();
+        }
+      }
+    }),
+  );
+}
+
 export function createWebPushReadTracker(gateway: ApplicationGateway) {
   let disposed = false;
+  let pending: ViewedReply[] = [];
   return {
     viewed(completion: WebPushCompletion, stillPresented: () => boolean) {
       const client = gateway.snapshot.client;
@@ -21,29 +67,14 @@ export function createWebPushReadTracker(gateway: ApplicationGateway) {
       if (!profileId || !current()) {
         return;
       }
-      void (async () => {
-        try {
-          const registration = await navigator.serviceWorker.getRegistration();
-          if (!current()) {
-            return;
-          }
-          const notifications = await registration?.getNotifications();
-          if (!current() || !notifications?.length) {
-            return;
-          }
-          const key = await webPushCompletionKey(completion, profileId);
-          if (!current()) {
-            return;
-          }
-          for (const notification of notifications) {
-            const data = asNullableRecord(notification.data);
-            const delivered = asNullableRecord(data?.completion);
-            if (delivered?.v === 1 && delivered.key === key) {
-              notification.close();
-            }
-          }
-        } catch {}
-      })();
+      pending.push({ completion, profileId, current });
+      if (pending.length === 1) {
+        queueMicrotask(() => {
+          const batch = pending;
+          pending = [];
+          void dismissViewedReplies(batch).catch(() => {});
+        });
+      }
     },
     dispose() {
       disposed = true;

@@ -27,7 +27,7 @@ it("exposes read presentation only for settled active rows", () => {
     const isReadPresented = useContext(TranscriptReadPresentation);
     return <div data-read-presented={String(isReadPresented())}>Done</div>;
   });
-  const row = new GuardedTranscriptItem([], { kind: "status", label: "Done" });
+  const row = new GuardedTranscriptItem([], { kind: "status", reason: "message" });
   const initial: TranscriptLayoutProps = {
     messageElements: createTranscriptMessageElements(() => undefined),
     rows: [{ kind: "item", key: "row", item: null }],

@@ -30,7 +30,7 @@ export function createChatCompletionReadRef(
   const completion = createMemo(() => {
     const value = message();
     const identity = readSessionMessageIdentity(value);
-    const messageId = completionMessageId(value);
+    const messageId = completionMessageId(identity);
     const opts = options();
     if (
       !app ||

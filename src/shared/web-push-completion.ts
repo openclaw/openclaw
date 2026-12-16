@@ -1,4 +1,4 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
+import type { SessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 
 export type WebPushCompletion = {
@@ -8,8 +8,7 @@ export type WebPushCompletion = {
   messageId: string;
 };
 
-export function completionMessageId(message: unknown): string | undefined {
-  const identity = readSessionMessageIdentity(message);
+export function completionMessageId(identity: SessionMessageIdentity | null): string | undefined {
   if (!identity || identity.role !== "assistant" || identity.isImported) {
     return undefined;
   }
