@@ -28,7 +28,8 @@ linked-worktree settings) refuse cleanup. Configured branches need
 their owning workflow; this command never removes their configuration.
 
 All selected refs must be direct commits at the selected OIDs and retained through
-the receipt's physical history, without Git replacements. One atomic transaction
+the receipt's physical history, without Git replacements or legacy grafts. Inherited
+Git repository-location overrides are refused. One atomic transaction
 removes the complete set after rechecking the receipt, operation ownership, native
 absence and branch guards with the ref locks held. Already-absent selections are
 verified absent in that transaction for

@@ -98,6 +98,9 @@ function inspect() {
   if (state.present || state.admin || state.previousAdminPresent) {
     throw new Error("native checkout or registration is present");
   }
+  if (lstatSync(join(state.common, "info/grafts"), { throwIfNoEntry: false })) {
+    throw new Error("legacy graft metadata is present");
+  }
   const directRef = (ref, oid) => {
     if (readDirectRef(ref, "%(refname) %(objectname) %(symref)") !== `${ref} ${oid}`) {
       throw new Error(`retained ref changed: ${ref}`);
@@ -113,24 +116,38 @@ function inspect() {
   }
   const worktrees = git("worktree", "list", "--porcelain", "-z").split("\0");
   const operations = operationBranches(state.common);
-  const config = worktrees
-    .filter((entry) => entry.startsWith("worktree "))
-    .flatMap((entry) =>
-      git("-C", entry.slice("worktree ".length), "config", "--null", "--list").split("\0"),
-    )
-    .map((row) => row.split("\n", 1)[0]);
+  for (const entry of worktrees) {
+    if (!entry.startsWith("worktree ")) {
+      continue;
+    }
+    // Query only ownership keys; never duplicate shared config values per worktree.
+    const config = spawnSync(
+      gitBin,
+      [
+        "-C",
+        entry.slice("worktree ".length),
+        "config",
+        "--name-only",
+        "--get-regexp",
+        `^branch\\.(pr-${pr}(-prep)?|temp/pr-${pr})\\.`,
+      ],
+      { env, encoding: "utf8" },
+    );
+    if (config.error || ![0, 1].includes(config.status) || config.stderr) {
+      throw new Error("cannot inspect branch configuration for a registered worktree");
+    }
+    if (config.status === 0) {
+      throw new Error("selected branch has configuration");
+    }
+  }
   return selected.map((selection) => {
     const [ref, expected] = selection.split("=");
-    const branch = ref.slice("refs/heads/".length);
     if (
       worktrees.includes(`worktree ${state.path}`) ||
       worktrees.includes(`branch ${ref}`) ||
       operations.has(ref)
     ) {
       throw new Error(`selected branch or native checkout is registered: ${ref}`);
-    }
-    if (config.some((key) => key.startsWith(`branch.${branch}.`))) {
-      throw new Error(`selected branch has configuration: ${ref}`);
     }
     const current = readDirectRef(ref, "%(refname) %(objectname) %(objecttype) %(symref)");
     if (current && current !== `${ref} ${expected} commit`) {

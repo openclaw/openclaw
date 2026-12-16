@@ -862,15 +862,24 @@ gc_finalized_task() (
 # Explicit selections authorize these current refs, not a historical branch
 # incarnation inferred from its reserved name or retained ancestry.
 gc_orphan_pr_refs() (
-  # Deletion must preserve physical history, independent of local replacements.
+  local key
+  for key in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_GRAFT_FILE; do
+    [ -z "${!key:-}" ] || { echo "Orphan-ref recovery refuses inherited $key." >&2; return 1; }
+  done
+  # Prove physical history without replacement refs or legacy graft files.
   export GIT_NO_REPLACE_OBJECTS=1
   local dry_run="$1" pr="$2" expected="$3"
   shift 3
-  local root existing lock_ref="" lock_oid=""
+  local root graft existing lock_ref="" lock_oid=""
   local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
   local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_TRANSPORT MERGE_ENTRY_OBSERVATION
   root=$(repo_root) || return 1
   cd "$root" || return 1
+  graft=$(pr_git rev-parse --git-path info/grafts) || return 1
+  if [ -e "$graft" ] || [ -L "$graft" ]; then
+    echo "Orphan-ref recovery refuses legacy graft metadata." >&2
+    return 1
+  fi
   if [ "$dry_run" = true ]; then
     existing=$(pr_git for-each-ref --format='%(refname)' -- "refs/openclaw/pr-operation-locks/$pr" 2>&1) || return 1
     [ -z "$existing" ] || { echo "Preserving orphan refs: native PR operation requires recovery or release." >&2; return 1; }
