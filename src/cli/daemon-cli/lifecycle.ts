@@ -426,18 +426,7 @@ export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
     renderFailureHints: renderGatewayServiceStopHints,
     opts,
     stopWhenNotLoaded: process.platform === "darwin" && Boolean(opts.disable),
-    onNotLoaded: async ({ stdout }) => {
-      if (process.platform === "linux") {
-        const runtime = await service.readRuntime(process.env).catch(ignoreNonCleanupCommandError);
-        if (runtime?.status === "running") {
-          await service.stop({
-            env: process.env,
-            stdout,
-            onMutation: createGatewayLifecycleMutationAudit({ action: "stop" }),
-          });
-          return { result: "stopped" };
-        }
-      }
+    onNotLoaded: async () => {
       assertGatewayServiceFallbackAllowed("unmanaged stop");
       const lock = await readActiveGatewayLockIdentity().catch(() => undefined);
       const ctx = lock

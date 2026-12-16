@@ -249,7 +249,6 @@
 
   .chat-pr__create:active:not(:disabled) {
     background: var(--primary-active);
-    color: var(--primary-foreground);
   }
 
   .chat-pr__create:focus-visible {

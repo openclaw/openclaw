@@ -44,6 +44,11 @@ For maintainer operations, install and read the required skills. From a reviewed
 python3 scripts/install-skills autoreview crabbox
 ```
 
+For an explicitly requested transcript, install and read the shared
+[`agent-transcript`](https://github.com/openclaw/agent-skills/blob/main/skills/agent-transcript/SKILL.md)
+with `python3 scripts/install-skills agent-transcript`. A preview request never
+authorizes publication.
+
 Install the required private workflow from `openclaw/maintainers` using its
 [installation guide](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#install-before-use):
 `update-team-server` for Team updates, `openclaw-secret-scanning-maintainer` for
@@ -54,6 +59,20 @@ Preserve existing installations and report conflicts or missing access.
 Installation grants no authority to deploy, publish, change credentials, or
 moderate repository content.
 Missing private maintainer skills do not block ordinary contributor work.
+
+## Archive lookup
+
+Read the matching skill from the tool's own reviewed checkout
+before querying a local archive. Check the source and date range before relying
+on a result. For ClawSweeper sandboxes, follow the
+[maintainer sandbox rules](https://github.com/openclaw/maintainers/blob/main/.agents/skills/clawsweeper/SKILL.md#discord-archive-in-the-clawsweeper-sandbox)
+and use only the filtered reader.
+
+- [discrawl](https://github.com/openclaw/discrawl/blob/main/.agents/skills/discrawl/SKILL.md)
+- [gitcrawl](https://github.com/openclaw/gitcrawl/blob/main/.agents/skills/gitcrawl/SKILL.md)
+- [graincrawl](https://github.com/openclaw/graincrawl/blob/main/.agents/skills/graincrawl/SKILL.md)
+- [notcrawl](https://github.com/openclaw/notcrawl/blob/main/.agents/skills/notcrawl/SKILL.md)
+- [slacrawl](https://github.com/openclaw/slacrawl/blob/main/.agents/skills/slacrawl/SKILL.md)
 
 ## Keep discovery and instructions small
 

@@ -2935,6 +2935,19 @@ jobs:
           OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
         run: pnpm build
 
+      - name: Check for internal IDs in Control UI notifications with Bombadil
+        if: ${{ !cancelled() && steps.real_gateway_build.outcome == 'success' && steps.ui_chromium.outcome == 'success' && matrix.shard == 1 && needs.preflight.outputs.frozen_target != 'true' }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          bin="$(mktemp -d)"
+          trap 'rm -rf "$bin"' EXIT
+          curl --fail --silent --show-error --location --retry 2 --max-time 30 \
+            https://github.com/antithesishq/bombadil/releases/download/v0.8.1/bombadil-x86_64-linux -o "$bin/bombadil"
+          echo "5a776ff47bf7408dda3878abd13b8e7757bdf05ec3a7249fcb95b9764181023f  $bin/bombadil" | sha256sum --check
+          chmod +x "$bin/bombadil"
+          PATH="$bin:$PATH" node --import tsx test/e2e/bombadil/notifications.ts
+
       - name: Prove desktop resize over node and SSH
         if: ${{ !cancelled() && steps.real_gateway_build.outcome == 'success' && matrix.run_desktop && (needs.preflight.outputs.frozen_target == 'true' || !matrix.run_tests || steps.ui_chromium.outcome != 'success') }}
         env:
