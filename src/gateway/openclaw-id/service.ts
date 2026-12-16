@@ -98,6 +98,7 @@ export function createOpenClawIdService(params: {
     params.memberRolePresets ?? createMemberRolePresetActivation(params.log);
   let appliedKey: string | undefined;
   let runtime: TunnelRuntime | undefined;
+  let stopRegistrationChanges: (() => void) | undefined;
   let authority: OpenClawIdAuthority | undefined;
   let live: Awaited<ReturnType<typeof createLiveAuthority>>["api"] | undefined;
   let admittedBrowser: ReturnType<NonNullable<typeof live>["browserMembership"]> = null;
@@ -182,6 +183,9 @@ export function createOpenClawIdService(params: {
               scheduler,
             );
             live = owner.api;
+            stopRegistrationChanges = owner.api.registration.subscribe(() =>
+              refreshBrowserChannels(),
+            );
             return owner.authority;
           })
         : import("./authority.js").then(({ createOpenClawIdAuthority }) =>
@@ -895,7 +899,9 @@ export function createOpenClawIdService(params: {
       stopRoleChanges();
       const stop = async () => {
         stopLocalAuthority();
+        stopRegistrationChanges?.();
         await stopRuntime();
+        await live?.registration.stop();
         setDeviceTokenBindingOwner(undefined);
         status = { state: "off" };
       };

@@ -8,6 +8,12 @@ export type ExclusiveRegistration = {
   ): { run: symbol; instance: symbol; clawId: string; bindingDigest: string } | null;
 };
 
+/** The run's registration plus change notification and release on shutdown. */
+export type RegistrationOwner = ExclusiveRegistration & {
+  subscribe(listener: () => void): () => void;
+  stop(): Promise<void>;
+};
+
 export function registrationForRun(source: ClientRecoveryTrustSource | undefined) {
   const owner = source?.exclusiveRegistration;
   const run = owner?.run;

@@ -8,8 +8,10 @@ import {
   canonicalize,
   nativeMlDsa87,
   prepareClawBinding,
+  signRegistrationLease,
   verifyOwnership,
   type BrowserDeviceKeys,
+  type RegistrationLeaseRequest,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority, type OpenClawIdAuthority } from "./authority.js";
@@ -19,7 +21,7 @@ import type {
   ClientTrust,
   ResetScheduler,
 } from "./client-recovery-operations.js";
-import { registrationForRun, type ExclusiveRegistration } from "./exclusive-registration.js";
+import { registrationForRun, type RegistrationOwner } from "./exclusive-registration.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
 import {
@@ -28,6 +30,7 @@ import {
   validateOwnerTrust,
 } from "./live-authority-inventory.js";
 import { loadV2GatewaySigner } from "./live-authority-key.js";
+import type { LeaseSigner } from "./registration-lease.js";
 export type BrowserChannelStart = Pick<
   BrowserChannel,
   "clientKey" | "serverKey" | "channelBinding"
@@ -60,7 +63,8 @@ export type LiveAuthorityInputs = {
   localSetup(connection: object): LocalSetup | null;
   approvesSetup(connection: object, approval: BindingApproval, keys: OwnerPublicKeys): boolean;
   authenticatedAccount: ClientRecoveryTrustSource["authenticatedAccount"];
-  exclusiveRegistration: ExclusiveRegistration;
+  /** Called once with this authority's lease signer; the owner may start leasing immediately. */
+  exclusiveRegistration: (signer: LeaseSigner) => RegistrationOwner;
   notifyOwners: ClientRecoveryTrustSource["notifyOwners"];
   serverKey(): IrohEndpointKey | null;
   ownerPeers(keys: BrowserDeviceKeys): readonly IrohEndpointKey[] | null;
@@ -85,6 +89,25 @@ export async function createLiveAuthority(
   let attempt: Attempt | undefined;
 
   const trust = () => authority.current()?.client_trust;
+  const registration = inputs.exclusiveRegistration({
+    pin() {
+      const pinned = leasePin();
+      return pinned && { clawId: pinned.binding.clawId, bindingDigest: pinned.bindingDigest };
+    },
+    async sign(request: RegistrationLeaseRequest) {
+      const pinned = leasePin();
+      return pinned && signRegistrationLease(pinned, request, pinned.sign);
+    },
+  });
+  function leasePin() {
+    const stored = trust();
+    const binding = stored?.publicBinding;
+    const key = signer;
+    if (!active() || !stored || !binding || !key || binding.gatewayKey !== key.gatewayKey) {
+      return null;
+    }
+    return { binding, bindingDigest: stored.binding.bindingDigest, sign: key.sign };
+  }
   function currentSetup(candidate: Attempt) {
     return (
       active() &&
@@ -135,7 +158,7 @@ export async function createLiveAuthority(
     };
   }
   const source: ClientRecoveryTrustSource = {
-    exclusiveRegistration: inputs.exclusiveRegistration,
+    exclusiveRegistration: registration,
     binding: {
       inputs: () => (attempt && currentSetup(attempt) ? attempt.input : null),
       hasSigningKeyCustody: (approval) =>
@@ -537,6 +560,10 @@ export async function createLiveAuthority(
         void notices();
       }
       return ok;
+    },
+    registration: {
+      subscribe: (listener: () => void) => registration.subscribe(listener),
+      stop: () => registration.stop(),
     },
     status: recovery.status,
   };

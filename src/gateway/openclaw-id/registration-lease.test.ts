@@ -1,0 +1,169 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createRegistrationLease,
+  type LeaseAnswer,
+  type LeasePin,
+  type LeaseTransport,
+} from "./registration-lease.js";
+
+const pin: LeasePin = { clawId: "claw-1", bindingDigest: "d".repeat(43) };
+const binding = {
+  clawId: pin.clawId,
+  generation: "g1",
+  rootPin: "r".repeat(43),
+  bindingDigest: pin.bindingDigest,
+};
+const holder = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+function harness(answers: Array<LeaseAnswer | Error>) {
+  const requests: Array<{ op: string; holder: string | null }> = [];
+  let pinned: LeasePin | null = pin;
+  const transport: LeaseTransport = {
+    challenge: async () => "c".repeat(43),
+    async lease(_clawId, statement) {
+      requests.push(JSON.parse(statement));
+      const next = answers.shift() ?? new Error("unplanned lease request");
+      if (next instanceof Error) {
+        throw next;
+      }
+      return next;
+    },
+  };
+  const lease = createRegistrationLease({
+    transport,
+    signer: {
+      pin: () => pinned,
+      sign: async (request) =>
+        pinned ? JSON.stringify({ op: request.op, holder: request.holder }) : null,
+    },
+    audience: "https://discovery.test",
+    retryMs: 1_000,
+    now: () => Date.now(),
+  });
+  const changes = vi.fn();
+  lease.subscribe(changes);
+  return { lease, requests, changes, setPin: (next: LeasePin | null) => (pinned = next) };
+}
+
+describe("registration lease", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("holds the registration only after a grant and renews before expiry", async () => {
+    const { lease, requests, changes } = harness([
+      { status: "granted", holder, validForMs: 9_000 },
+      { status: "granted", holder, validForMs: 9_000 },
+    ]);
+    expect(lease.current(binding)).toBeNull();
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = lease.current(binding);
+    expect(first).toMatchObject({ run: lease.run, ...pin });
+    expect(changes).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(requests.map((r) => r.op)).toEqual(["acquire", "renew"]);
+    expect(requests[1]?.holder).toBe(holder);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(lease.current(binding)?.instance).toBe(first?.instance);
+    expect(changes).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops at the local deadline when Discovery is unreachable, then reacquires", async () => {
+    const unreachable = new Error("network");
+    const { lease, requests, changes } = harness([
+      { status: "granted", holder, validForMs: 6_000 },
+      unreachable,
+      unreachable,
+      unreachable,
+      unreachable,
+      { status: "refused" },
+      { status: "granted", holder: "1f8fad5b-d9cb-469f-a165-70867728950e", validForMs: 6_000 },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = lease.current(binding);
+    expect(first).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(lease.current(binding)).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(lease.current(binding)).toBeNull();
+    expect(changes).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = lease.current(binding);
+    expect(second).not.toBeNull();
+    expect(second?.instance).not.toBe(first?.instance);
+    expect(requests.filter((r) => r.op === "acquire")).toHaveLength(3);
+  });
+
+  it("drops the registration as soon as Discovery refuses a renewal", async () => {
+    const { lease, changes } = harness([
+      { status: "granted", holder, validForMs: 30_000 },
+      { status: "refused" },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.current(binding)).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lease.current(binding)).toBeNull();
+    expect(changes).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a pin, never matches another binding and drops on a binding change", async () => {
+    const { lease, requests, setPin } = harness([
+      { status: "granted", holder, validForMs: 30_000 },
+    ]);
+    setPin(null);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(requests).toHaveLength(0);
+    setPin(pin);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lease.current(binding)).not.toBeNull();
+    expect(lease.current({ ...binding, bindingDigest: "e".repeat(43) })).toBeNull();
+    setPin({ ...pin, bindingDigest: "e".repeat(43) });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lease.current(binding)).toBeNull();
+  });
+
+  it("releases on stop and reports loss before release completes", async () => {
+    const { lease, requests, changes } = harness([
+      { status: "granted", holder, validForMs: 30_000 },
+      { status: "released" },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await lease.stop();
+    expect(lease.current(binding)).toBeNull();
+    expect(changes).toHaveBeenCalledTimes(2);
+    expect(requests.map((r) => r.op)).toEqual(["acquire", "release"]);
+    expect(lease.status()).toEqual({ state: "stopped" });
+  });
+
+  it("does not treat a grant that arrives after its own deadline as held", async () => {
+    let release: ((answer: LeaseAnswer) => void) | undefined;
+    const lease = createRegistrationLease({
+      transport: {
+        challenge: async () => "c".repeat(43),
+        lease: () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      },
+      signer: { pin: () => pin, sign: async () => "{}" },
+      audience: "https://discovery.test",
+      retryMs: 1_000,
+      now: () => Date.now(),
+    });
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    release?.({ status: "granted", holder, validForMs: 4_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.current(binding)).toBeNull();
+    await lease.stop();
+  });
+});

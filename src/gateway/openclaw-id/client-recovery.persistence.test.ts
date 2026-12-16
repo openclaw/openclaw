@@ -1693,13 +1693,15 @@ function liveFixture(stateDir: string) {
     localSetup: (c) => (c === connection ? context : null),
     authenticatedAccount: (c) => (c === connection ? identity.accountId : null),
     approvesSetup: (c, a) => c === connection && equal(a, approved),
-    exclusiveRegistration: {
+    exclusiveRegistration: () => ({
       run,
       current: ({ clawId, bindingDigest }) =>
         instance && remote?.checkpoint.bindingDigest === bindingDigest
           ? { run, instance, clawId, bindingDigest }
           : null,
-    },
+      subscribe: () => () => {},
+      stop: async () => {},
+    }),
     serverKey: () => server,
     ownerPeers: () => [mapped],
     notifyOwners: async () => false,
