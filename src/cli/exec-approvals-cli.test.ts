@@ -733,24 +733,29 @@ describe("exec approvals CLI", () => {
     expect(localSnapshot.file.agents?.main?.mcpTools).toEqual([retainedGrant]);
   });
 
-  it("rejects new unknown fields on agent, allowlist, or MCP grant entries in approvals set", async () => {
-    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+  it("restores a previously exported policy with agent, rule, and MCP grant metadata after removal", async () => {
+    const restoredGrant = { ...createMcpToolGrant("read_page"), note: "grant-note" };
+    localSnapshot.file = { version: 1, agents: {} };
     const filePath = policyFile({
+      version: 1,
       agents: {
         main: {
-          mcpTools: [{ ...createMcpToolGrant("read_page"), note: "newly-added" }],
+          note: "agent-note",
+          allowlist: [{ id: "rule-1", pattern: "/usr/bin/echo", note: "echo" }],
+          mcpTools: [restoredGrant],
         },
       },
     });
 
-    await expect(runApprovalsCommand(["approvals", "set", "--file", filePath])).rejects.toThrow(
-      "__exit__:1",
-    );
+    await runApprovalsCommand(["approvals", "set", "--file", filePath, "--json"]);
 
-    expect(runtimeErrors.join("\n")).toContain(
-      "Invalid exec approvals JSON (agents entry #1.mcpTools[0]: contains unsupported fields).",
-    );
-    expect(updateExecApprovals).not.toHaveBeenCalled();
+    expect(localSnapshot.file.agents?.main).toMatchObject({
+      note: "agent-note",
+      allowlist: [
+        expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/echo", note: "echo" }),
+      ],
+      mcpTools: [restoredGrant],
+    });
   });
 
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
