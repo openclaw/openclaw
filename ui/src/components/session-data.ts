@@ -14,6 +14,7 @@ import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionArchiveFilter,
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
@@ -759,10 +760,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   }
 
   needsChildSessionLoad(parentKey: string): boolean {
+    const query = this.childSessionQueries.get(parentKey);
     return (
       !this.childSessionErrorsByParent.has(parentKey) &&
-      this.childSessionQueries.get(parentKey)?.sidebarChildren !==
-        this.hasSidebarChildOverrides(parentKey)
+      (query?.sidebarChildren !== this.hasSidebarChildOverrides(parentKey) ||
+        query.archivedFilter !==
+          childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter()))
     );
   }
 
@@ -777,8 +780,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       return;
     }
     const sidebarChildren = this.hasSidebarChildOverrides(parentKey);
+    const archivedFilter = childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter());
     const existing = this.childSessionQueries.get(parentKey);
-    if (existing && existing.sidebarChildren === sidebarChildren) {
+    if (
+      existing &&
+      existing.sidebarChildren === sidebarChildren &&
+      existing.archivedFilter === archivedFilter
+    ) {
       await existing.refresh;
       await existing.hydration;
       return;
@@ -789,11 +797,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     existing?.observation?.dispose();
     const scope = {
       ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      ...(archivedFilter ? { archivedFilter } : {}),
       ...(sidebarChildren ? { sidebarChildren: true } : {}),
       source: "sidebar" as const,
       ...(involvingMe ? { involvingMe } : {}),
     };
-    const query: SidebarChildSessionQuery = { sidebarChildren };
+    const query: SidebarChildSessionQuery = { sidebarChildren, archivedFilter };
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
       this.inputs.isConnected &&

@@ -9,6 +9,7 @@ import {
   fetchChildSessionRows,
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
+import type { SessionArchivedFilter } from "../lib/sessions/navigation.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -45,6 +46,7 @@ export type SidebarChildSessionRead = {
 
 export type SidebarChildSessionQuery = {
   sidebarChildren?: boolean;
+  archivedFilter?: SessionArchivedFilter;
   observation?: ReturnType<SessionCapability["observeList"]>;
   result?: SessionsListResult;
   loading?: boolean;
@@ -384,6 +386,7 @@ export function applySidebarChildSessionSnapshot(
         parentKey,
         involvingMe: params.involvingMe,
         pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
+        archivedFilter: query.archivedFilter,
         sidebarChildren: query.sidebarChildren ? true : undefined,
         isCurrent,
         initialResult,

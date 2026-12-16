@@ -48,7 +48,9 @@ export async function showSessionMoveUndo(
   }
   const restoreRoot = session.visibleSidebarParentKey === null || session.sidebarRoot === true;
   if (session.sidebarParentKey && !restoreRoot) {
-    const allowed = await canRestoreParent(session, scope, session.sidebarParentKey);
+    const allowed =
+      readSessionMethodAccess(scope.gateway.snapshot, sessionMoveAccess(session)).allowed &&
+      (await canRestoreParent(session, scope, session.sidebarParentKey));
     if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
       return;
     }

@@ -207,7 +207,7 @@ const enSessionOrganization = {
     searchParents: "Search sessions",
     noParents: "No eligible sessions found.",
     sessionMoveNoUndo:
-      "{message}. You can’t undo this move because the previous parent is unavailable or you don’t manage it.",
+      "{message}. You can’t undo this move because the previous parent is unavailable or you don’t manage both sessions.",
     sessionMovedUnder: "Moved under {name}",
     sessionMovedToTopLevel: "Session moved to top level",
     moveFrom: "From",

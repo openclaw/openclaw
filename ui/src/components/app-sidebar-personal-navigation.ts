@@ -112,6 +112,7 @@ export function createSidebarPinnedSessions(
     | "sidebarEntries"
     | "sessionNavigationAgentId"
     | "getRouteSessionKey"
+    | "sessionsStatusFilter"
     | "sessionInvolvingMeFilterActive"
   > & {
     readonly isConnected: boolean;

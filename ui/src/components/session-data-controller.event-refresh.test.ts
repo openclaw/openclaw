@@ -759,6 +759,49 @@ describe("filtered sidebar session event refresh", () => {
     expect(childReads()).toHaveLength(count > pageLimit ? 2 : 1);
   });
 
+  it("keeps All on every page of an expanded branch with an archived moved child", async () => {
+    const { controller, host, list } = await readyController("all");
+    const key = "agent:main:dashboard:project";
+    const rows = [false, true].map((archived, i) => ({
+      key: `agent:main:dashboard:child-${i}`,
+      sessionId: `child-${i}`,
+      kind: "direct" as const,
+      sidebarParentKey: key,
+      archived,
+      updatedAt: 2 - i,
+    }));
+    controller.sessionsResult = sessionsResult([
+      {
+        key,
+        kind: "direct",
+        sessionId: "project",
+        updatedAt: 3,
+        sidebarChildSessions: rows.map((row) => row.key),
+      },
+    ]);
+    vi.spyOn(host, "childSessionParents").mockReturnValue(new Set([key]));
+    const original = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      if (options?.spawnedBy !== key) {
+        return original(options);
+      }
+      const offset = options.offset ?? 0;
+      const available = options.archivedFilter === "all" ? rows : rows.slice(0, 1);
+      const hasMore = offset + 1 < available.length;
+      return {
+        ...sessionsResult(available.slice(offset, offset + 1)),
+        offset,
+        totalCount: available.length,
+        hasMore,
+        nextOffset: hasMore ? offset + 1 : null,
+      };
+    });
+    await controller.loadChildSessions(key);
+    expect(controller.childSessionRowsByParent[key]?.map((row) => row.key)).toEqual(
+      rows.map((row) => row.key),
+    );
+  });
+
   it("retires an in-flight child snapshot when the status filter changes", async () => {
     const { controller, host, list, selectStatusFilter } = await readyController("archived");
     const parents = vi

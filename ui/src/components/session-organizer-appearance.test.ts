@@ -9,24 +9,30 @@ import { runSessionAction } from "./session-organizer-menu.runtime.ts";
 import { moveUnderSession } from "./session-organizer-operations.runtime.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 
-it("does not promise a move back to a readable parent managed by someone else", async () => {
-  const h = createHarness({ scopes: ["operator.write"] });
-  const parent = sessionRow(1, { sharingRole: "member" });
-  Object.assign(h.scope.sessions, { state: { result: null } });
-  const source = { ...sessionRow(2, { sharingRole: "owner" }), sidebarParentKey: parent.key };
-  const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
-  try {
-    h.scope.sessions.describe = vi.fn(async () => ({
-      session: { ...parent, kind: "direct" as const },
-    }));
-    await showSessionMoveUndo(h.host, source, h.scope, { sidebarRoot: true }, "Moved");
-    const notice = show.mock.calls.at(-1)?.[0];
-    expect(notice?.message).toContain("you don’t manage it");
-    expect(notice?.onAction).toBeUndefined();
-  } finally {
-    show.mockRestore();
-  }
-});
+it.each(["source", "parent"])(
+  "does not offer Undo when someone else manages the %s",
+  async (other) => {
+    const h = createHarness({ scopes: ["operator.write"] });
+    const parent = sessionRow(1, { sharingRole: other === "parent" ? "member" : "owner" });
+    Object.assign(h.scope.sessions, { state: { result: null } });
+    const source = {
+      ...sessionRow(2, { sharingRole: other === "source" ? "member" : "owner" }),
+      sidebarParentKey: parent.key,
+    };
+    const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    try {
+      h.scope.sessions.describe = vi.fn(async () => ({
+        session: { ...parent, kind: "direct" as const },
+      }));
+      await showSessionMoveUndo(h.host, source, h.scope, { sidebarRoot: true }, "Moved");
+      const notice = show.mock.calls.at(-1)?.[0];
+      expect(notice?.message).toContain("can’t undo this move");
+      expect(notice?.onAction).toBeUndefined();
+    } finally {
+      show.mockRestore();
+    }
+  },
+);
 
 it("names the blocked session actions for a read-only connection", () => {
   const h = createHarness({ scopes: ["operator.read"] });
