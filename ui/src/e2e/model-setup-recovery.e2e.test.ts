@@ -208,7 +208,7 @@ suite.define(() => {
         expect(await page.locator('[data-candidate-kind="provider-auto:lmstudio"]').count()).toBe(
           1,
         );
-        expect(await page.locator('[data-prepare-choice="lmstudio"]').count()).toBe(1);
+        expect(await page.locator('[data-prepare-choice="lmstudio"]').count()).toBe(0);
         await expectRequestCounts(gateway, { [rpc.prepare]: 0, [rpc.activate]: 0 });
       },
       { colorScheme: "dark", viewport: { height: 900, width: 1280 } },
