@@ -293,6 +293,15 @@ const profileSources = /** @type {const} */ ([
     { provider: "moonshot", model: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
+    "MOONSHOT_KIMI_K2_7_CODE",
+    "extensions/moonshot/model-profiles/kimi-k2-7-code.yml",
+    {
+      provider: "moonshot",
+      model: ["kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
+      scope: "catalog",
+    },
+  ],
+  [
     "PARTICLE_1",
     "extensions/particle/model-profiles/particle-1.yml",
     { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },

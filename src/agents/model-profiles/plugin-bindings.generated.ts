@@ -27,6 +27,7 @@ import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.j
 import { MISTRAL_LARGE_4_MODEL_PROFILE } from "./mistral-large-4.generated.js";
 import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated.js";
 import { MISTRAL_SMALL_4_MODEL_PROFILE } from "./mistral-small-4.generated.js";
+import { MOONSHOT_KIMI_K2_7_CODE_MODEL_PROFILE } from "./moonshot-kimi-k2-7-code.generated.js";
 import { MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE } from "./moonshot-kimi-k3-1-pro.generated.js";
 import { MOONSHOT_KIMI_K3_MODEL_PROFILE } from "./moonshot-kimi-k3.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
@@ -73,6 +74,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [MOONSHOT_KIMI_K3_MODEL_PROFILE, { canonicalModelId: "kimi-k3" }],
   [MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "kimi-k3.1-pro" }],
   [MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "kimi-k3.1-pro-highspeed" }],
+  [MOONSHOT_KIMI_K2_7_CODE_MODEL_PROFILE, { canonicalModelId: "kimi-k2.7-code" }],
+  [MOONSHOT_KIMI_K2_7_CODE_MODEL_PROFILE, { canonicalModelId: "kimi-k2.7-code-highspeed" }],
   [PARTICLE_1_MODEL_PROFILE, { canonicalModelId: "particle-ai/particle-1" }],
   [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
   [MINIMAX_M3_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3" }],
