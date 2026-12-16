@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -146,6 +147,33 @@ describe("config boundary guard", () => {
       `${core}:1 ${processLoad}`,
       `${extension}:1 ${processLoad}`,
     ]);
+  });
+
+  it("returns large per-file diagnostic batches without an argument limit", () => {
+    const repoRoot = makeRepoFixture();
+    const count = 140_000;
+    writeFixture(repoRoot, "src/generated.ts", "if (true) {{loadConfig();}}\n".repeat(count));
+    const moduleUrl = new URL("../../../scripts/lib/config-boundary-guard.mts", import.meta.url);
+    const child = spawnSync(
+      process.versions.bun ? "node" : process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { collectDeprecatedInternalConfigApiViolations as collect } from ${JSON.stringify(moduleUrl.href)};
+const results = collect({ repoRoot: ${JSON.stringify(repoRoot)} });
+console.log(JSON.stringify({ length: results.length, first: results[0], last: results.at(-1) }));`,
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(child.status, child.stderr).toBe(0);
+    const result: { length: number; first: string; last: string } = JSON.parse(child.stdout);
+    const message =
+      "use a passed cfg, context.getRuntimeConfig(), or getRuntimeConfig() at an explicit process boundary";
+    expect(result).toEqual({
+      length: count,
+      first: `src/generated.ts:1 ${message}`,
+      last: `src/generated.ts:${count} ${message}`,
+    });
   });
 
   it("flags loadConfig in runtime channel action helpers only", () => {

@@ -407,7 +407,9 @@ export function collectDeprecatedInternalConfigApiViolations({
     for (const { filePath } of plan.files) {
       const results = plan.results.get(filePath);
       if (results) {
-        violations.push(...results);
+        for (const violation of results) {
+          violations.push(violation);
+        }
       }
     }
   }
