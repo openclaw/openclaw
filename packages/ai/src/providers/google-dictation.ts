@@ -28,7 +28,9 @@ export function prepareGoogleDictation(
       !isRecord(turn) ||
       turn.role !== "user" ||
       !Array.isArray(turn.parts) ||
-      !turn.parts.some((part) => isRecord(part) && typeof part.text === "string")
+      !turn.parts.some(
+        (part) => isRecord(part) && typeof part.text === "string" && part.text.trim(),
+      )
     ) {
       throw new Error("Missing or ambiguous dictation input. Send again as text.");
     }

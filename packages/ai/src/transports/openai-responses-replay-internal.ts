@@ -57,7 +57,13 @@ export function prepareResponsesBody(model: Model, options?: object) {
         !isRecord(source) ||
         source.role !== "user" ||
         !Array.isArray(source.content) ||
-        !source.content.some((part) => isRecord(part) && part.type === "input_text")
+        !source.content.some(
+          (part) =>
+            isRecord(part) &&
+            part.type === "input_text" &&
+            typeof part.text === "string" &&
+            part.text.trim(),
+        )
       ) {
         throw new Error("Dictation audio cannot be replayed. Send again as text.");
       }

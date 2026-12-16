@@ -53,6 +53,11 @@ it("encodes Gemini dictation only on the bound turn after final payload policy",
 it("rejects missing, ambiguous or unsupported Gemini dictation inputs before encoding", async () => {
   const { options, contents, take } = fixture();
   const encode = expectDefined(prepareGoogleDictation(model, options), "dictation").prepareBody();
+  for (const text of ["", "  \t"]) {
+    await expect(encode({ contents: [{ ...contents[1], parts: [{ text }] }] })).rejects.toThrow(
+      "ambiguous",
+    );
+  }
   await expect(encode({ contents: structuredClone(contents) })).rejects.toThrow("ambiguous");
   await expect(encode({ contents: [...contents, { ...contents[1] }] })).rejects.toThrow(
     "ambiguous",

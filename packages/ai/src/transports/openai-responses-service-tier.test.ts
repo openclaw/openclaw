@@ -275,7 +275,12 @@ it.each(["http", "stream"])(
       service_tier: "priority",
       input,
     } satisfies Parameters<typeof createResponsesStreamWithRecovery>[0]["request"];
-    for (const invalid of [structuredClone(input), input.slice(1), [...input, input[0]]]) {
+    for (const invalid of [
+      structuredClone(input),
+      input.slice(1),
+      [...input, input[0]],
+      ...["", "  \t"].map((text) => [{ ...input[0], content: [{ type: "input_text", text }] }]),
+    ]) {
       await expect(
         prepareResponsesBody(
           routed,
