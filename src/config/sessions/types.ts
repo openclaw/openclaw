@@ -458,7 +458,7 @@ type SessionEntryCore = SessionEntryProvenance &
     subject?: string;
     topicName?: string;
     topicNameSource?: "automatic" | "explicit" | "quoted";
-    topicNameRoute?: string;
+    topicNameRoute?: string | null;
     groupChannel?: string;
     space?: string;
     ambientTranscriptWatermarks?: Record<string, AmbientTranscriptWatermark>;

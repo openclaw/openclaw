@@ -35,8 +35,8 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
 }
 
 export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRoute" | "delivery">) {
-  if (entry?.topicNameRoute) {
-    return entry.topicNameRoute;
+  if (entry?.topicNameRoute !== undefined) {
+    return entry.topicNameRoute ?? undefined;
   }
   const origin = sessionDeliveryOrigin(entry);
   if (origin?.threadId != null) {
