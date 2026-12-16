@@ -10,6 +10,7 @@ import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gatew
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
+import { findCodeRegions } from "../../shared/text/code-regions.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
 import { assertChannelEnabled } from "../account-config-enabled.js";
 import { scheduledDiscordReadAccount } from "../scheduled-discord-read.js";
@@ -613,6 +614,7 @@ export async function dispatchChannelMessageAction(
   ) {
     params.caption = stripPlainTextToolCallBlocks(
       stripUnsupportedCitationControlMarkers(params.caption),
+      { resolveProtectedRanges: findCodeRegions },
     );
   }
   const ctx = { ...dispatchCtx, params };
