@@ -57,7 +57,7 @@ recorders remain non-enumerable symbol properties, consumed before serialization
 
 ## Rules for code changes
 
-See [Database code change rules](/reference/database-schemas/code-change-rules).
+See [Database code change rules](code-change-rules.md).
 
 Agent schema admission promotes the existing publication owner when another
 worker checks the same physical database. Concurrent session creation and patch
@@ -498,8 +498,8 @@ one-shot CLI and Doctor processes may use the synchronous PostgreSQL bridge.
 Connections share four I/O services per process; inherited worker endpoints
 connect directly to those services. A bridge deadline resets the entire assigned
 service with an unknown outcome, rather than only the caller's connection. See
-[PostgreSQL topology](/gateway/postgresql#when-to-use-postgresql) and
-[timeout and recovery behavior](/gateway/postgresql#updates-and-schema-migrations).
+[PostgreSQL topology](https://docs.openclaw.ai/gateway/postgresql#when-to-use-postgresql) and
+[timeout and recovery behavior](https://docs.openclaw.ai/gateway/postgresql#updates-and-schema-migrations).
 An unset role still refuses main-thread access. Interactive onboarding and
 `setup` (including `crestodian`) keep the CLI role through their prompts and
 local setup console. Any Gateway they start runs in a separate process with
@@ -512,9 +512,9 @@ Each `openEngineStore` caller supplies `inspectSqlite()` with explicit
 whether an engine switch is safe. See
 [`admission-scope.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/admission-scope.ts),
 [`open.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/open.ts),
-and [Database engines](/reference/database-engines#anchors-and-backups).
+and [Database engines](https://docs.openclaw.ai/reference/database-engines#anchors-and-backups).
 
-The [generated inventory](/reference/database-schemas/worker-access-inventory)
+The [generated inventory](worker-access-inventory.md)
 classifies static call sites, not observed query counts:
 
 | Tier      | Meaning                                                                        |
@@ -555,7 +555,7 @@ while explicitly process-lived physical facts remain in descriptor custody.
 Reopen identifies the file and installs those facts into a new active generation.
 Replacement files also require new admission; migration and repair owners publish
 replacement facts after committed DDL. Doctor and explicit verification retain
-their checks. See [integrity admission](/reference/database-schemas/integrity-and-recovery).
+their checks. See [integrity admission](https://docs.openclaw.ai/reference/database-schemas/integrity-and-recovery).
 
 Reopening an agent's host compatibility handle reuses its retained worker's
 preparation. Closing that handle alone does not request another worker schema
@@ -843,7 +843,7 @@ original age across turns; after five minutes it can start in the next idle gap
 without another quiet period. Running turns still take priority, and a pass yields
 between bounded source batches. Search reads the last indexed state; it does not
 flush pending transcript indexing. The active turn already has its conversation
-context. See [built-in memory freshness](/concepts/memory-builtin) for timing,
+context. See [built-in memory freshness](https://docs.openclaw.ai/concepts/memory-builtin) for timing,
 shutdown, and restart catch-up, and
 [`manager-session-sync-ops.ts`](https://github.com/openclaw/openclaw/blob/main/extensions/memory-core/src/memory/manager-session-sync-ops.ts)
 for scheduling ownership.
@@ -854,7 +854,7 @@ and shadow publication follow that contract too. Committed receipts publish the
 new revision before retrieval caches can reuse their facts; failed transactions
 publish neither rows nor a revision. Schema 31 retires the per-row revision
 triggers on both engines without changing search projection triggers or retained
-content. See [memory index batch revisions](/reference/database-schemas/storage-changes#memory-index-batch-revisions).
+content. See [memory index batch revisions](storage-changes.md#memory-index-batch-revisions).
 
 Usage rollup refreshes share one queue per database and scope. Session usage reads
 promote only their requested sessions and wait for those refreshes to commit,
@@ -907,7 +907,7 @@ column migrations, validate against a fresh catalog before publishing readiness.
 Do not move size-limiting JSON projections out of SQL: selecting full transcript
 bodies or blobs to discard most fields in TypeScript adds transfer and parsing
 cost. Engine-specific projections belong behind the engine's helper. See
-[storage-change contracts](/reference/database-schemas/storage-changes).
+[storage-change contracts](storage-changes.md).
 
 Session writers validate the serialized node they already hold and
 persist its final validity with the entry. They do not enqueue or reread their own
@@ -918,7 +918,7 @@ Those operations require exclusive offline or startup maintenance custody.
 Startup and Doctor reuse a valid canonical receipt without querying pending rows again.
 Physical integrity admission remains valid independently of session readiness.
 The schema 25 migration seeds every existing node before admission; see
-[session writer validation](/reference/database-schemas/agent-schema-history#canonical-writer-validation).
+[session writer validation](https://docs.openclaw.ai/reference/database-schemas/agent-schema-history#canonical-writer-validation).
 
 Inbound session metadata and last-route changes use closed entry operations. The
 Gateway prepares plugin-owned group and origin facts once; the writer merges
@@ -1776,7 +1776,7 @@ API/operation at each remaining T1 site, including conservative residuals.
 Boot admission, migrations, Doctor/CLI one-shots, and lock primitives retain their
 existing T2/T3 classifications.
 
-Use the generated [migration inventory](/reference/database-schemas/worker-access-inventory)
+Use the generated [migration inventory](worker-access-inventory.md)
 for current remaining sites and operation names. A mixed helper's T1 classification
 does not mean every caller executes it on the host: bundled Codex SQLite history
 uses `SessionManager.openModelContextAsync`, and native history verification runs
@@ -2332,7 +2332,7 @@ SDK publication methods retain their signatures but warn and fail with an explic
 V2 or async replacement; bundled callers use those replacements. Internal native
 store adapters have been removed. SQL kernels are worker-only modules; native
 coordinators only await operations and apply committed facts. See the
-[SDK migration guide](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations)
+[SDK migration guide](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-github-publication-operations)
 for method pairs. Personal OAuth `cancelAuthorization` and `disconnect` keep their
 separate compatibility contract.
 
@@ -3653,7 +3653,7 @@ existing shared-state worker transaction. The synchronous transaction facade
 shares row reads, enforces declared write namespaces, and applies existing
 quotas and TTLs. Module loading happens before the transaction under the plugin
 instance's captured source generation. No independent writer or schema is added.
-See [plugin-state operations](/plugins/sdk-runtime/state-and-system#synchronous-keyed-store-migration).
+See [plugin-state operations](https://docs.openclaw.ai/plugins/sdk-runtime/state-and-system#synchronous-keyed-store-migration).
 
 Online state belongs to the Gateway. This operation path uses admitted schema
 facts and in-process mutation receipts rather than foreign-commit probes.
@@ -3682,7 +3682,7 @@ composition before dispatch.
 Reef's config, account-description, security-policy, and directory adapters use
 the asynchronous worker APIs. Bundled plugins release with the host and require
 its current capabilities; Reef has no older-host native-store or transport
-fallback. See the [channel authority contract](/plugins/sdk-channel-plugins)
+fallback. See the [channel authority contract](https://docs.openclaw.ai/plugins/sdk-channel-plugins)
 for the host's checks before dispatch. Schemas, stored formats, retention,
 permissions, and update behavior are unchanged.
 
@@ -5492,7 +5492,7 @@ The synchronous `modelAccountConnectService.listLinks`, `link`, `unlink`, `list`
 Plugin SDK retain their native storage kernels as deprecated compatibility
 through the next Plugin SDK major. Their synchronous SQL sites remain T1 debt;
 core and bundled callers use the corresponding `Async` methods. The
-[SDK migration guide](/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations)
+[SDK migration guide](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations)
 records the unchanged synchronous signatures and timing, per-plugin warnings,
 and removal gate.
 
@@ -5958,7 +5958,7 @@ capturing one physical store and revoking ambient reads before yielding. The rel
 synchronous upsert/delete SDK methods and native initializer's `link` method remain
 deprecated compatibility paths through December 31, 2026. Schemas, stored
 data, retention, and update behavior are unchanged. See
-[await session upstream links](/plugins/sdk-migration/how-to-migrate#await-session-upstream-links).
+[await session upstream links](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-session-upstream-links).
 
 Gateway branch listing, fork, rewind, and branch switch prepare upstream links through
 the existing shared-state reader. Local history mutations check current link absence
@@ -6634,7 +6634,7 @@ Startup/topology hydration and internal synchronous keyed and archived durable
 reads remain migration debt. Preserve the
 projection and its identity/revision invalidation instead of replacing it with
 another per-request store scan. See the
-[inventory baseline](/reference/database-schemas/worker-access-inventory#profile-priority-and-current-cutover-status)
+[inventory baseline](worker-access-inventory.md#profile-priority-and-current-cutover-status)
 for measurements and the next owners to migrate.
 
 The retired Tasks maintenance and status-summary paths no longer read backing
@@ -6763,7 +6763,7 @@ the existing SQLite runtime/library owner's decision before creating pools.
 Workers keep the decision inherited at creation: early workers stay conservative,
 while later workers inherit the completed capability. Per-operation host reads use
 conservative cleanup until that decision settles without sealing it;
-see [native-close lifecycle](/reference/database-schemas/storage-changes#keep-engine-specific-capabilities-owned).
+see [native-close lifecycle](storage-changes.md#keep-engine-specific-capabilities-owned).
 
 Shared GitHub publication prepares primary profile identity and alias-binding
 lifetimes through the existing profile catalogue and read worker. Alias writers
@@ -7217,7 +7217,7 @@ the deprecation period; each warns once per method per process. Incognito report
 use the memory actor; synchronous persistence methods refuse access and name
 the awaited replacement. Schemas, stored bytes,
 retention, and update behavior are unchanged. See the
-[SDK migration](/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence).
+[SDK migration](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence).
 
 Channel identity administration, profile display and avatar edits, role assignments, email linking, and
 HTTP/WebSocket sign-in acquisition use that writer and the existing read worker.
@@ -7345,7 +7345,7 @@ environment teardown. Discovery carries no claim, recovery, or workspace payload
 
 This execution cutover does not change schemas, stored bytes, retention, config,
 or update behavior. A change to those contracts follows the
-[storage review checkpoint](/reference/database-schemas/storage-changes#review-checkpoint-for-material-changes).
+[storage review checkpoint](storage-changes.md#review-checkpoint-for-material-changes).
 
 iMessage resource authorization reads uncached message-to-chat membership through
 its existing read-only Messages database worker and joins reader cleanup before

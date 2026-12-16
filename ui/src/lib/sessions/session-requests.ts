@@ -88,6 +88,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeLastMessage",
     "includeOwnerSessionCounts",
     "unreadAgentsOnly",
+    "includeAgentActivity",
     "ownerFirst",
     "involvingMe",
     "searchTitlesOnly",
@@ -252,6 +253,10 @@ export async function requestSessionListWindow(
     }
     const page = await read({
       ...params,
+      ...(params.includeAgentActivity &&
+      (remaining > pageSize || (!params.offset && (result?.totalCount ?? Infinity) <= params.limit))
+        ? { includeAgentActivity: undefined }
+        : {}),
       limit: Math.min(remaining, pageSize),
       ...(offset > 0 ? { offset } : {}),
     });

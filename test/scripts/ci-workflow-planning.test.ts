@@ -13615,8 +13615,10 @@ describe("ci workflow guards", () => {
     ]);
   });
 
-  it("provisions ripgrep for a selected owner without provisioning unrelated rows", () => {
-    const contract = "src/agents/filesystem-tools-output-contract.test.ts";
+  it.each([
+    "src/agents/filesystem-tools-output-contract.test.ts",
+    "test/scripts/pr-orphan-refs.test.ts",
+  ])("provisions ripgrep for %s without provisioning unrelated rows", (contract) => {
     const unrelated = "src/agents/run-wait.test.ts";
     const selections = [{ targets: [contract] }, { includePatterns: [unrelated] }];
     const result = runBundledManifest({
