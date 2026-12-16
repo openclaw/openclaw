@@ -17,15 +17,19 @@ extension OpenClawChatMessage {
     }
 }
 
-/// Two or more updates from one chat under one source line. Collapsed, each update keeps its own
-/// one-line preview; opened, each shows in full. The source chat opens on a long press.
+/// Two or more updates from one chat under one source line. Each update keeps its own rule and
+/// opening lines while collapsed and its full text once opened. The source chat opens on a long press.
 struct ChatForwardedUpdatesRow: View {
     static let previewLimit = 3
+    static let previewLines = 2
+    static let updateSpacing: CGFloat = 12
 
     let messages: [OpenClawChatMessage]
     let source: ChatForwardedSource
     let variant: ChatMarkdownVariant
     @Environment(\.openClawForwardedSession) private var open
+    @Environment(\.openClawReadingPosition) private var readingPosition
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var clipped: Set<UUID> = []
     private var column = ChatTranscriptIconColumn()
@@ -99,10 +103,29 @@ struct ChatForwardedUpdatesRow: View {
         .accessibilityValue(self.disclosureValue)
         .accessibilityAddTraits(self.canExpand ? .isButton : [])
         .accessibilityIdentifier("chat-forwarded-updates")
-        .modifier(ChatForwardedUpdatesActions(
-            canExpand: self.canExpand,
-            expanded: self.$expanded,
-            open: self.openSource))
+        .modifier(ChatForwardedUpdatesActions(toggle: self.toggleAction, open: self.openSource))
+    }
+
+    /// Same transaction as the transcript's other disclosures: the List row resizes with the state, the
+    /// rows below slide, and the reading position holds the source line still.
+    private func toggle() {
+        let animation: Animation = self.reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.25)
+        let readingPosition = self.readingPosition
+        readingPosition?.disclosureWillToggle()
+        ChatScrollSignpost.disclosureToggle(animation) {
+            self.expanded.toggle()
+        } completion: {
+            readingPosition?.disclosureDidSettle()
+        }
+    }
+
+    private var toggleAction: (() -> Void)? {
+        guard self.canExpand else { return nil }
+        return { self.toggle() }
+    }
+
+    private var shown: ArraySlice<OpenClawChatMessage> {
+        self.expanded ? self.messages[...] : self.previews
     }
 
     private var openSource: (() -> Void)? {
@@ -110,51 +133,64 @@ struct ChatForwardedUpdatesRow: View {
         return { open(link) }
     }
 
-    private var collapsed: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             self.header
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(self.previews) { message in
-                    ChatForwardedPreviewLine(text: Self.preview(of: message).text) { isClipped in
-                        if isClipped { self.clipped.insert(message.id) } else { self.clipped.remove(message.id) }
-                    }
-                    .modifier(ChatForwardedUpdateRule(column: self.column))
-                }
-            }
-        }
-        .contentShape(Rectangle())
-        .modifier(ChatForwardedUpdatesGesture(
-            canExpand: self.canExpand,
-            expanded: self.$expanded,
-            open: self.openSource))
-    }
-
-    var body: some View {
-        if self.expanded {
-            VStack(alignment: .leading, spacing: 0) {
-                self.header
+                .contentShape(Rectangle())
+                .modifier(ChatForwardedUpdatesGesture(
+                    toggle: self.toggleAction,
+                    open: self.openSource))
+            if self.expanded {
+                self.updates
+            } else {
+                // Collapsed, the previews belong to the control; opened, the text keeps its own interactions.
+                self.updates
                     .contentShape(Rectangle())
                     .modifier(ChatForwardedUpdatesGesture(
-                        canExpand: true, expanded: self.$expanded, open: self.openSource))
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(self.messages) { message in
+                        toggle: self.toggleAction,
+                        open: self.openSource))
+            }
+        }
+    }
+
+    private var updates: some View {
+        VStack(alignment: .leading, spacing: Self.updateSpacing) {
+            ForEach(self.shown) { message in
+                let preview = Self.preview(of: message)
+                Group {
+                    // Plain text keeps one view in both states, so opening only lifts its line limit and the
+                    // text grows in place; Markdown blocks the preview flattens open in the full renderer.
+                    if self.expanded, !preview.isComplete {
                         ChatMarkdownRenderer(
                             text: ChatMessageVisibleText.visibleText(in: message),
                             context: .assistant,
                             variant: self.variant,
                             typography: .response,
                             textColor: .primary)
-                            .modifier(ChatForwardedUpdateRule(column: self.column))
+                    } else {
+                        ChatForwardedPreviewLine(
+                            text: preview.text,
+                            lineLimit: self.expanded ? nil : Self.previewLines)
+                        { isClipped in
+                            self.report(message.id, clipped: isClipped)
+                        }
                     }
                 }
+                .modifier(ChatForwardedUpdateRule(column: self.column))
             }
+        }
+    }
+
+    private func report(_ id: UUID, clipped: Bool) {
+        if clipped {
+            self.clipped.insert(id)
         } else {
-            self.collapsed
+            self.clipped.remove(id)
         }
     }
 }
 
-/// Each update sits on its own short rule, so neighbours read as separate messages.
+/// Each update sits on its own rule, so neighbours read as separate messages.
 private struct ChatForwardedUpdateRule: ViewModifier {
     let column: ChatTranscriptIconColumn
 
@@ -174,6 +210,7 @@ private struct ChatForwardedUpdateRule: ViewModifier {
 
 private struct ChatForwardedPreviewLine: View {
     let text: AttributedString
+    let lineLimit: Int?
     let report: (Bool) -> Void
     @State private var shown: CGFloat = 0
     @State private var full: CGFloat = 0
@@ -182,7 +219,7 @@ private struct ChatForwardedPreviewLine: View {
         Text(self.text)
             .font(OpenClawChatTypography.transcriptBody)
             .foregroundStyle(.primary)
-            .lineLimit(1)
+            .lineLimit(self.lineLimit)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self, of: \.size.height) { self.shown = $0 }
@@ -193,13 +230,15 @@ private struct ChatForwardedPreviewLine: View {
                     .hidden()
                     .onGeometryChange(for: CGFloat.self, of: \.size.height) { self.full = $0 }
             }
-            .onChange(of: self.full > self.shown + 1) { _, clipped in self.report(clipped) }
+            .onChange(of: self.full > self.shown + 1) { _, clipped in
+                // Only the collapsed limit decides whether opening reveals anything.
+                if self.lineLimit != nil { self.report(clipped) }
+            }
     }
 }
 
 private struct ChatForwardedUpdatesGesture: ViewModifier {
-    let canExpand: Bool
-    @Binding var expanded: Bool
+    let toggle: (() -> Void)?
     let open: (() -> Void)?
 
     func body(content: Content) -> some View {
@@ -207,11 +246,11 @@ private struct ChatForwardedUpdatesGesture: ViewModifier {
             content.gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { gesture in
                 switch gesture {
                 case .first: open()
-                case .second: if self.canExpand { self.expanded.toggle() }
+                case .second: self.toggle?()
                 }
             })
-        } else if self.canExpand {
-            content.onTapGesture { self.expanded.toggle() }
+        } else if let toggle {
+            content.onTapGesture(perform: toggle)
         } else {
             content
         }
@@ -219,21 +258,20 @@ private struct ChatForwardedUpdatesGesture: ViewModifier {
 }
 
 private struct ChatForwardedUpdatesActions: ViewModifier {
-    let canExpand: Bool
-    @Binding var expanded: Bool
+    let toggle: (() -> Void)?
     let open: (() -> Void)?
 
     func body(content: Content) -> some View {
-        switch (self.canExpand, self.open) {
-        case let (true, open?):
+        switch (self.toggle, self.open) {
+        case let (toggle?, open?):
             content
-                .accessibilityAction { self.expanded.toggle() }
+                .accessibilityAction { toggle() }
                 .accessibilityAction(named: Text("Open source chat")) { open() }
-        case (true, nil):
-            content.accessibilityAction { self.expanded.toggle() }
-        case let (false, open?):
+        case let (toggle?, nil):
+            content.accessibilityAction { toggle() }
+        case let (nil, open?):
             content.accessibilityAction(named: Text("Open source chat")) { open() }
-        case (false, nil):
+        case (nil, nil):
             content
         }
     }
