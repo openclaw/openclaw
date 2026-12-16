@@ -62,30 +62,42 @@ it("keeps skip-deferral RPC behavior when bounded metadata cleanup fails", async
   expect(runtimeWriteJson).toHaveBeenCalledWith(
     expect.objectContaining({
       message:
-        "safe restart requested; gateway bypassing active-work deferral; " +
-        "shutdown may still wait for pending replies to drain",
+        "safe restart requested. The Gateway will skip the wait for active work and may interrupt replies.",
       result: "scheduled",
+      warnings: undefined,
     }),
   );
 });
 
-it.each([true, false])("reports a write-only deferral with json=%s", async (json) => {
-  const { runSafeGatewayRestart } = await import("./lifecycle-safe-restart.js");
-  const summary = "restart deferred: 1 active backup write(s)";
-  callGatewayCli.mockResolvedValueOnce({
-    status: "deferred",
-    preflight: { safe: false, blockers: [], summary },
-    restart: { pid: 123 },
-  });
+it.each(["deferred", "scheduled", "coalesced"] as const)(
+  "reports a busy preview without contradicting a %s restart",
+  async (status) => {
+    const { runSafeGatewayRestart } = await import("./lifecycle-safe-restart.js");
+    const preflight = {
+      safe: false,
+      blockers: [],
+      counts: { lifecycleWrites: 1, totalActive: 1 },
+      summary: "1 active backup write(s)",
+    };
+    callGatewayCli.mockResolvedValue({ status, preflight, restart: { pid: 123 } });
+    const opts = { safe: true, skipDeferral: status === "scheduled" };
 
-  await runSafeGatewayRestart({ json, safe: true });
+    await runSafeGatewayRestart({ ...opts, json: true });
+    expect(runtimeWriteJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        result: status,
+        preflight,
+        warnings: status === "deferred" ? [preflight.summary] : undefined,
+      }),
+    );
 
-  if (json) {
-    expect(runtimeWriteJson).toHaveBeenCalledWith(expect.objectContaining({ warnings: [summary] }));
-  } else {
-    expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining(summary));
-  }
-});
+    await runSafeGatewayRestart(opts);
+    expect(runtimeLog).toHaveBeenCalledTimes(status === "deferred" ? 2 : 1);
+    if (status === "deferred") {
+      expect(runtimeLog).toHaveBeenLastCalledWith(expect.stringContaining(preflight.summary));
+    }
+  },
+);
 
 it("keeps the RPC restart while skipping ineligible service mutation", async () => {
   resolveGatewayServiceMutationError.mockReturnValueOnce(

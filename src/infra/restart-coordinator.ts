@@ -23,7 +23,9 @@ export function createSafeGatewayRestartPreflight() {
     safe: idle,
     counts,
     blockers,
-    summary: idle ? "safe to restart now" : `restart deferred: ${details.join("; ")}`,
+    // A busy preview can still be bypassed or join a pending restart.
+    // Only the scheduling result knows whether this request was deferred.
+    summary: idle ? "safe to restart now" : details.join("; "),
   };
 }
 

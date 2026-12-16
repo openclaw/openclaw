@@ -98,7 +98,7 @@ export function createDeferredSafeRestartResult(): SafeRestartResponse {
     preflight: {
       safe: false,
       blockers: [{ kind: "queue", count: 1, message: "1 queued or active operation(s)" }],
-      summary: "restart deferred: 1 queued or active operation(s)",
+      summary: "1 queued or active operation(s)",
     },
     restart: { pid: 123 },
   };

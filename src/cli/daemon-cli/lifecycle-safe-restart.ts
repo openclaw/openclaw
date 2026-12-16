@@ -120,10 +120,9 @@ export async function runSafeGatewayRestart(
         ? "safe restart requested; gateway will restart after active work drains " +
           "(bounded wait; may force after the timeout expires)"
         : skipDeferral
-          ? "safe restart requested; gateway bypassing active-work deferral; " +
-            "shutdown may still wait for pending replies to drain"
+          ? "safe restart requested. The Gateway will skip the wait for active work and may interrupt replies."
           : "safe restart requested; gateway will restart momentarily";
-  const warning = result.preflight.safe ? undefined : result.preflight.summary;
+  const warning = result.status === "deferred" ? result.preflight.summary : undefined;
   const payload = {
     ok: true,
     result: result.status,
