@@ -190,10 +190,16 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
-      if (kind === "agent" && isSqliteCorruptionError(error)) {
+      if (!isSqliteCorruptionError(error)) {
+        throw error;
+      }
+      if (kind === "agent") {
         return;
       }
-      throw error;
+      throw new Error(
+        `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
+        { cause: error },
+      );
     }
     if (image.state) {
       metadataRows = image.state.metadataRows;

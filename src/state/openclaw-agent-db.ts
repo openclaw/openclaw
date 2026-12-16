@@ -482,7 +482,7 @@ function* openOpenClawAgentDatabaseSteps(
       ) {
         recordOpenClawAgentDatabaseOpenFailure(pathname, err);
       }
-      if (isSqliteCorruptionError(err)) {
+      if (isMainThread && isSqliteCorruptionError(err)) {
         recordAgentDatabaseCorruption(
           { agentId, path: pathname, cause: err },
           { env: options.env },

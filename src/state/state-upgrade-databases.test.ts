@@ -294,7 +294,7 @@ it.each(["direct", "artifact-preserving"] as const)(
       const discover = () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
       await expect(
         read === "direct" ? discover() : withArtifactPreservingStateReads(discover),
-      ).rejects.toMatchObject({ errcode: 26 });
+      ).rejects.toThrow(`Cannot inspect database ${shared}. Run openclaw doctor`);
       expect(fs.readFileSync(shared, "utf8")).toBe(bytes);
     }
   },

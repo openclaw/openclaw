@@ -17,7 +17,11 @@ import {
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
-import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
+import {
+  assertAgentDatabaseAdmitted,
+  isAgentDatabaseCorruptionRefusal,
+  readAgentDatabaseAdmissionRefusal,
+} from "./agent-database-admission.js";
 import { stateNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
 import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import {
@@ -130,6 +134,24 @@ const initialized = (scope: AgentDatabaseExecutionScope, sessionId: string, agen
     type: "session.transcript.initialize",
     input: { sessionKey: `agent:${agentId}:${sessionId}`, sessionId },
   });
+
+it("publishes a corrupt worker open to Gateway admission", async () => {
+  const env = makeEnv("agent-worker-corrupt-open-");
+  const database = openAgent({ agentId: "main", env });
+  await closeOpenClawAgentDatabasesAsync();
+  const file = fs.openSync(database.path, "r+");
+  try {
+    fs.writeSync(file, Buffer.alloc(100, 0xa5), 0, 100, 0);
+  } finally {
+    fs.closeSync(file);
+  }
+  const damaged = fs.readFileSync(database.path);
+  await using generation = nativeGeneration(database, workerContext({ env }));
+  await expect(generation.run(generation.source, async () => "opened")).rejects.toThrow();
+  const refusal = readAgentDatabaseAdmissionRefusal("main", { env });
+  expect(refusal && isAgentDatabaseCorruptionRefusal(refusal)).toBe(true);
+  expect(fs.readFileSync(database.path)).toEqual(damaged);
+});
 
 it.each(["confirmed close", "native exit"] as const)(
   "uses native close evidence before recovering an agent lease (%s)",
