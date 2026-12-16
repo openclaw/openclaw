@@ -84,7 +84,7 @@ class WearVoiceLayoutTest {
     val capturing: Boolean = false,
     val playing: Boolean = false,
     val stopping: Boolean = false,
-    val audioFailed: Boolean = false,
+    val audioFailure: WearTalkAudioFailure? = null,
     val permissionRequired: Boolean = false,
     val settingsRequired: Boolean = false,
     val label: Int? = null,
@@ -350,9 +350,10 @@ class WearVoiceLayoutTest {
           Scenario("thinking", status = WearRealtimeTalkStatus.THINKING, active = true, label = R.string.thinking),
           Scenario("speaking", active = true, playing = true, label = R.string.speaking),
           Scenario("stopping", stopping = true, label = R.string.stopping),
-          Scenario("channel-error", audioFailed = true, label = R.string.real_time_audio_failed),
+          Scenario("channel-error", audioFailure = WearTalkAudioFailure.AUDIO, label = R.string.real_time_audio_failed),
+          Scenario("interrupted", audioFailure = WearTalkAudioFailure.INTERRUPTED, label = R.string.live_interrupted),
           Scenario("remote-error", status = WearRealtimeTalkStatus.ERROR, label = R.string.real_time_audio_failed),
-          Scenario("audio-error-active", active = true, audioFailed = true, label = R.string.real_time_audio_failed),
+          Scenario("audio-error-active", active = true, audioFailure = WearTalkAudioFailure.AUDIO, label = R.string.real_time_audio_failed),
           Scenario("microphone-retry", permissionRequired = true, label = R.string.microphone_permission_required),
           Scenario("microphone-settings", permissionRequired = true, settingsRequired = true, label = R.string.microphone_permission_required),
         )
@@ -388,11 +389,11 @@ class WearVoiceLayoutTest {
             compose.runOnIdle { assertEquals(before + 1, recoveryClicks) }
           } else {
             compose.onNodeWithContentDescription(resources.getString(R.string.talk)).assertExists()
-            if (next.name == "idle") {
+            if (next.name == "idle" || next.name == "interrupted") {
               val before = liveClicks
               compose.onNodeWithContentDescription(resources.getString(R.string.talk)).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
               compose.runOnIdle { assertEquals(before + 1, liveClicks) }
-              println("VOICE_LAYOUT key=$key status=absent root=${root.size}")
+              println("VOICE_LAYOUT key=$key status=$status root=${root.size}")
             }
           }
           if (!next.permissionRequired) {
@@ -496,7 +497,7 @@ class WearVoiceLayoutTest {
               realtimeCapturing = value.capturing,
               realtimePlaying = value.playing,
               realtimeMouthLevel = 0.4f,
-              realtimePlaybackFailed = value.audioFailed,
+              realtimePlaybackFailure = value.audioFailure,
               realtimeThinkingOverride = false,
               realtimeStopping = value.stopping,
               microphonePermissionRequired = value.permissionRequired,

@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.AudioRecordingConfiguration
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
@@ -26,18 +27,25 @@ internal class WearAudioFocusController(
     context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
   private val handler = Handler(Looper.getMainLooper())
   private val lock = Any()
-  private val focusRequest =
-    AudioFocusRequest
-      .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-      .setAudioAttributes(wearSpeechAudioAttributes)
-      .apply {
-        if (onPlaybackGainChanged == null) {
-          setOnAudioFocusChangeListener(::onFocusChange)
-        } else {
-          setWillPauseWhenDucked(true)
-          setOnAudioFocusChangeListener(::onFocusChange, handler)
-        }
-      }.build()
+
+  private inner class FocusOwner : AudioManager.OnAudioFocusChangeListener {
+    var track: AudioTrack? = null
+    val request =
+      AudioFocusRequest
+        .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(wearSpeechAudioAttributes)
+        .apply {
+          if (onPlaybackGainChanged == null) {
+            setOnAudioFocusChangeListener(this@FocusOwner)
+          } else {
+            setWillPauseWhenDucked(true)
+            setOnAudioFocusChangeListener(this@FocusOwner, handler)
+          }
+        }.build()
+
+    override fun onAudioFocusChange(change: Int) = onFocusChange(this, change)
+  }
+
   private val modeListener = AudioManager.OnModeChangedListener { endIfCalled() }
   private val playbackCallback =
     object : AudioManager.AudioPlaybackCallback() {
@@ -48,9 +56,8 @@ internal class WearAudioFocusController(
       override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) = endIfCalled()
     }
 
+  private var owner: FocusOwner? = null
   private var hasFocus = false
-
-  private var requestPending = false
   private var watchingForCalls = false
 
   @Volatile private var focusChange = AudioManager.AUDIOFOCUS_GAIN
@@ -66,29 +73,37 @@ internal class WearAudioFocusController(
   fun request(): Boolean =
     synchronized(lock) {
       if (hasFocus) return true
-      val granted =
-        audioManager.requestAudioFocus(focusRequest) ==
-          AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-      hasFocus = granted
-      if (granted) {
-        requestPending = true
-        focusChange = AudioManager.AUDIOFOCUS_GAIN
-      }
-      hasFocus
+      val next = owner ?: FocusOwner()
+      if (audioManager.requestAudioFocus(next.request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+      owner = next
+      hasFocus = true
+      focusChange = AudioManager.AUDIOFOCUS_GAIN
+      true
     }
 
-  fun abandon() {
+  fun setPlaybackTrack(track: AudioTrack?) {
     synchronized(lock) {
-      if (!requestPending) return
-      stopWatchingForCalls()
-      audioManager.abandonAudioFocusRequest(focusRequest)
-      requestPending = false
-      hasFocus = false
-      focusChange = AudioManager.AUDIOFOCUS_GAIN
+      val current = owner ?: return
+      current.track = track
+      track?.setVolume(playbackGain)
     }
   }
 
-  private fun onFocusChange(change: Int) {
+  fun abandon() {
+    synchronized(lock) {
+      val current = owner ?: return
+      owner = null
+      hasFocus = false
+      focusChange = AudioManager.AUDIOFOCUS_GAIN
+      stopWatchingForCalls()
+      audioManager.abandonAudioFocusRequest(current.request)
+    }
+  }
+
+  private fun onFocusChange(
+    source: FocusOwner,
+    change: Int,
+  ) {
     val loss =
       change == AudioManager.AUDIOFOCUS_LOSS ||
         change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
@@ -96,18 +111,22 @@ internal class WearAudioFocusController(
     val gainChanged = onPlaybackGainChanged
     if (gainChanged == null) {
       if (!loss) return
-      synchronized(lock) { hasFocus = false }
+      synchronized(lock) {
+        if (source !== owner || !hasFocus) return
+        hasFocus = false
+      }
       onFocusLost()
       return
     }
     if (change == AudioManager.AUDIOFOCUS_LOSS) {
-      reportLost()
+      reportLost(source)
       return
     }
     if (!loss && change != AudioManager.AUDIOFOCUS_GAIN) return
     synchronized(lock) {
-      if (!hasFocus) return
+      if (source !== owner || !hasFocus) return
       focusChange = change
+      source.track?.setVolume(playbackGain)
       if (loss) watchForCalls()
     }
     gainChanged()
@@ -115,21 +134,24 @@ internal class WearAudioFocusController(
   }
 
   private fun endIfCalled() {
-    val interrupted = synchronized(lock) { hasFocus && focusChange != AudioManager.AUDIOFOCUS_GAIN }
-    if (!interrupted) return
+    val interrupted =
+      synchronized(lock) {
+        if (!hasFocus || focusChange == AudioManager.AUDIOFOCUS_GAIN) return
+        owner ?: return
+      }
     val call =
       audioManager.mode in telephonyModes ||
         audioManager.activePlaybackConfigurations.any { it.audioAttributes.usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE } ||
         audioManager.activeRecordingConfigurations.any { it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION }
-    if (call) reportLost()
+    if (call) reportLost(interrupted)
   }
 
-  private fun reportLost() {
+  private fun reportLost(source: FocusOwner) {
     synchronized(lock) {
-      if (!hasFocus) return
+      if (source !== owner || !hasFocus) return
       hasFocus = false
+      onFocusLost()
     }
-    onFocusLost()
   }
 
   private fun watchForCalls() {

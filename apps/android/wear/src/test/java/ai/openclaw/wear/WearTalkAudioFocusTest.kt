@@ -31,6 +31,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAudioTrack
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -69,10 +75,127 @@ class WearTalkAudioFocusTest {
         assertEquals(1f, client.trackVolume(), 0f)
       }
       testScheduler.runCurrent()
-      assertFalse(client.channelFailed.value)
-      assertFalse(vm.state.value.realtimePlaybackFailed)
+      assertNull(client.channelFailure.value)
+      assertNull(vm.state.value.realtimePlaybackFailure)
       assertEquals(0, fixture.channelCloses.get())
     }
+
+  @Test
+  fun duckableFocusAppliesBeforeABlockedWriteReturns() = assertGainDuringWrite(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK, 0.2f)
+
+  @Test
+  fun transientFocusMutesBeforeABlockedWriteReturns() = assertGainDuringWrite(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, 0f)
+
+  private fun assertGainDuringWrite(
+    change: Int,
+    gain: Float,
+  ) = withPlayingReply { _, fixture, _ ->
+    val client = fixture.client
+    val request = shadowOf(manager).lastAudioFocusRequest
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val listener =
+      ShadowAudioTrack.OnAudioDataWrittenListener { track, _, _ ->
+        if (track === client.talkTestField("audioTrack")) {
+          entered.countDown()
+          check(release.await(5, TimeUnit.SECONDS))
+        }
+      }
+    val write = FutureTask { client.callTalkTestMethod("writeOutput", fixture.attempt, ByteArray(WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES)) }
+    ShadowAudioTrack.addAudioDataListener(listener)
+    try {
+      Thread(write).start()
+      assertTrue(entered.await(5, TimeUnit.SECONDS))
+      request.listener.onAudioFocusChange(change)
+      assertEquals(gain, client.trackVolume(), 0f)
+      request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      assertEquals(1f, client.trackVolume(), 0f)
+      assertFalse(write.isDone)
+    } finally {
+      release.countDown()
+      ShadowAudioTrack.removeAudioDataListener(listener)
+      write.get(5, TimeUnit.SECONDS)
+    }
+  }
+
+  @Test
+  fun lateReplyFrameStaysDuckedAcrossAnIdleGap() = assertLateFrameGain(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK, 0.2f)
+
+  @Test
+  fun lateReplyFrameStaysSilentAcrossAnIdleGap() = assertLateFrameGain(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, 0f)
+
+  private fun assertLateFrameGain(
+    change: Int,
+    gain: Float,
+  ) = withPlayingReply { _, fixture, audio ->
+    val client = fixture.client
+    val request = shadowOf(manager).lastAudioFocusRequest
+    val track = client.talkTestField("audioTrack")
+    request.listener.onAudioFocusChange(change)
+    audio.drainReply(client)
+    client.callTalkTestMethod("writeOutput", fixture.attempt, replyFrame())
+
+    assertSame("late audio must not take focus back", request, shadowOf(manager).lastAudioFocusRequest)
+    assertNull(shadowOf(manager).lastAbandonedAudioFocusRequest)
+    assertSame(track, client.talkTestField("audioTrack"))
+    assertEquals(gain, client.trackVolume(), 0f)
+    assertTrue(client.isPlaying.value)
+    assertFalse(client.isCapturing.value)
+    assertEquals(1, FailingRestartAudioRecord.starts)
+
+    request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+    audio.runCurrent()
+    assertEquals(1f, client.trackVolume(), 0f)
+    assertNull(shadowOf(manager).lastAbandonedAudioFocusRequest)
+    audio.drainReply(client)
+    assertSame(request.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
+    assertFalse(client.isPlaying.value)
+    assertTrue(client.isCapturing.value)
+    assertEquals(2, FailingRestartAudioRecord.starts)
+  }
+
+  @Test
+  fun focusReturnReleasesAnAlreadyDrainedReplyImmediately() =
+    withPlayingReply { _, fixture, audio ->
+      val client = fixture.client
+      val request = shadowOf(manager).lastAudioFocusRequest
+      request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+      audio.drainReply(client)
+      assertNull(shadowOf(manager).lastAbandonedAudioFocusRequest)
+      assertFalse(client.isCapturing.value)
+      assertEquals(1, FailingRestartAudioRecord.starts)
+
+      request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      audio.runCurrent()
+      assertSame(request.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
+      assertNull(client.talkTestField("audioTrack"))
+      assertFalse(client.isPlaying.value)
+      assertTrue(client.isCapturing.value)
+      assertEquals(2, FailingRestartAudioRecord.starts)
+      assertNull(client.channelFailure.value)
+    }
+
+  @Test
+  fun permanentLossWhileDrainedEndsTalkWithoutRestartingCapture() =
+    withPlayingReply { vm, fixture, audio ->
+      val request = shadowOf(manager).lastAudioFocusRequest
+      request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      audio.drainReply(fixture.client)
+      request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+      request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      assertTalkFailed(vm, fixture, audio)
+      assertSame(request.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
+      assertEquals(1, FailingRestartAudioRecord.starts)
+    }
+
+  private fun TestCoroutineScheduler.drainReply(client: WearRealtimeTalkClient) {
+    FailingRestartAudioRecord.failStart = false
+    FailingRestartAudioRecord.onRead = { (client.talkTestField("captureJob") as Job).cancel() }
+    runCurrent()
+    ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+    advanceTimeBy(500)
+    runCurrent()
+  }
 
   @Test
   fun replyAfterAnInterruptedOneStartsAtFullVolume() =
@@ -108,13 +231,44 @@ class WearTalkAudioFocusTest {
       val request = shadowOf(manager).lastAudioFocusRequest
       request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
       audioScheduler.runCurrent()
-      assertFalse(fixture.client.channelFailed.value)
+      assertNull(fixture.client.channelFailure.value)
 
       manager.mode = AudioManager.MODE_RINGTONE
       shadowOf(Looper.getMainLooper()).idle()
 
       assertTalkFailed(vm, fixture, audioScheduler)
       assertSame(request.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
+    }
+
+  @Test
+  fun permanentLossBlocksAudioBeforeCleanupRuns() = assertInterruptedBeforeCleanup(AudioManager.AUDIOFOCUS_LOSS)
+
+  @Test
+  fun callBlocksAudioBeforeCleanupRuns() = assertInterruptedBeforeCleanup(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+
+  private fun assertInterruptedBeforeCleanup(change: Int) =
+    withPlayingReply { vm, fixture, audioScheduler ->
+      val client = fixture.client
+      val request = shadowOf(manager).lastAudioFocusRequest
+      FailingRestartAudioRecord.failStart = false
+      if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) manager.mode = AudioManager.MODE_IN_CALL
+      request.listener.onAudioFocusChange(change)
+      client.callTalkTestMethod("clearOutput", fixture.attempt)
+      assertEquals("a late clear must not restart recording", 1, FailingRestartAudioRecord.starts)
+      assertFalse(client.isCapturing.value)
+      client.callTalkTestMethod("writeOutput", fixture.attempt, replyFrame())
+      assertSame(request, shadowOf(manager).lastAudioFocusRequest)
+      assertTalkFailed(vm, fixture, audioScheduler)
+      assertEquals(1, fixture.events.count { it.endsWith(" rpc-enter") })
+      assertSame(request.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
+
+      manager.mode = AudioManager.MODE_NORMAL
+      val retry = WearTalkTestFixture(RuntimeEnvironment.getApplication(), client)
+      retry.activate()
+      client.callTalkTestMethod("startCapture", retry.attempt)
+      assertTrue(client.isCapturing.value)
+      assertEquals(2, FailingRestartAudioRecord.starts)
+      assertNull(client.channelFailure.value)
     }
 
   private fun TestScope.assertTalkFailed(
@@ -124,10 +278,10 @@ class WearTalkAudioFocusTest {
   ) {
     audioScheduler.runCurrent()
     testScheduler.runCurrent()
-    assertTrue(fixture.client.channelFailed.value)
+    assertEquals(WearTalkAudioFailure.INTERRUPTED, fixture.client.channelFailure.value)
     assertFalse(fixture.client.isPlaying.value)
     assertFalse(fixture.client.isCapturing.value)
-    assertTrue("Voice renders realtimePlaybackFailed", vm.state.value.realtimePlaybackFailed)
+    assertEquals(WearTalkAudioFailure.INTERRUPTED, vm.state.value.realtimePlaybackFailure)
     assertEquals(WearConversationFailure.INTERNAL_ERROR, vm.state.value.failure)
     assertEquals(1, fixture.channelCloses.get())
     assertTrue("a lost reply must stop its phone attempt", fixture.rpcEntered.isCompleted)

@@ -113,6 +113,29 @@ class WearAudioFocusControllerTest {
   }
 
   @Test
+  fun abandonedListenerCannotChangeTheNextReply() {
+    assertTrue(talkFocus.request())
+    val first = shadowOf(manager).lastAudioFocusRequest
+    talkFocus.abandon()
+    assertSame(first.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
+    assertTrue(talkFocus.request())
+    val second = shadowOf(manager).lastAudioFocusRequest
+    first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+    first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+    second.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+    first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+    first.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+
+    assertEquals(0, lostCount)
+    assertEquals(1, gainChanges)
+    assertEquals(0f, talkFocus.playbackGain, 0f)
+    second.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+    assertEquals(1f, talkFocus.playbackGain, 0f)
+    talkFocus.abandon()
+    assertSame(second.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
+  }
+
+  @Test
   fun permanentLossEndsTalkFocusOnce() {
     assertTrue(talkFocus.request())
     val listener = shadowOf(manager).lastAudioFocusRequest.listener
