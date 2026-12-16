@@ -785,6 +785,18 @@ describe("createVideoGenerateTool", () => {
       message: "Duration normalized: requested 5s; used 6s.",
     },
     {
+      name: "provider duration adjustment",
+      output: { metadata: { requestedDurationSeconds: 12, normalizedDurationSeconds: 10 } },
+      args: { durationSeconds: 12 },
+      details: {
+        durationSeconds: 10,
+        requestedDurationSeconds: 12,
+        attachments: [expect.objectContaining({ durationMs: 10000 })],
+      },
+      absent: ["supportedDurationSeconds"],
+      message: "Duration normalized: requested 12s; used 10s.",
+    },
+    {
       name: "changed aspect ratio",
       output: { normalization: { aspectRatio: { requested: "1:1", applied: "16:9" } } },
       args: { aspectRatio: "1:1" },

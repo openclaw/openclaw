@@ -91,6 +91,38 @@ it("keeps an ordinary listener generic while allowing explicit Llama setup on th
   );
 });
 
+it("keeps Llama and llama.cpp counts on their own ready rows", async () => {
+  await withDiscovery(
+    ({ url }) =>
+      url === "/models"
+        ? {
+            data: [
+              { id: "alpha", meta: { n_params: 596_049_920 } },
+              { id: "alpha-alt", status: { value: "sleeping" }, parameterCount: 8_000_000_000 },
+              { id: "alpha-preview" },
+              { id: "loading", status: { value: "loading" }, meta: { n_params: 99 } },
+              { id: "failed", status: { value: "unloaded", failed: true }, meta: { n_params: 99 } },
+            ],
+          }
+        : {},
+    async (baseUrl) => {
+      for (const server of [undefined, LLAMA_APP_SERVER]) {
+        const listing = await discoverLlamaServer({ baseUrl, server });
+        expect(
+          listing.kind === "success" &&
+            listing.models.map(({ config }) => [config.id, config.parameterCount]),
+        ).toEqual([
+          ["alpha", 596_049_920],
+          ["alpha-alt", 8_000_000_000],
+          ["alpha-preview", undefined],
+          ["loading", undefined],
+          ["failed", undefined],
+        ]);
+      }
+    },
+  );
+});
+
 it("selects a cold chat model instead of unfinished downloads and non-text router models", async () => {
   const rows = [
     ["interrupted", "incomplete", "text"],
@@ -234,6 +266,7 @@ it("seeds verified router facts only in explicit replace mode and refreshes with
           data: ["model-a", "model-b"].map((id) => ({
             id,
             status: { value: id === loadedModel ? "loaded" : "unloaded" },
+            meta: { n_params: id === "model-a" ? 7_000_000_000 : 12_000_000_000 },
           })),
         };
       }
@@ -266,15 +299,21 @@ it("seeds verified router facts only in explicit replace mode and refreshes with
       expect(provider.models.find((model) => model.id === "model-a")).toMatchObject(
         facts(32768, true),
       );
+      expect(JSON.stringify(saved)).not.toContain('"parameterCount"');
       const unloaded = provider.models.find((model) => model.id === "model-b");
       expect(unloaded).toMatchObject({ id: "model-b" });
       expect(JSON.stringify(unloaded)).not.toMatch(absentFacts);
 
       const refreshModel = async () =>
         (await refresh(saved)).find((model) => model.id === "model-b");
-      expect(JSON.stringify(await refreshModel())).not.toMatch(absentFacts);
+      const cold = await refreshModel();
+      expect(JSON.stringify(cold)).not.toMatch(absentFacts);
+      expect(cold).not.toHaveProperty("parameterCount");
       loadedModel = "model-b";
-      expect(await refreshModel()).toMatchObject(facts(32768, true));
+      expect(await refreshModel()).toMatchObject({
+        ...facts(32768, true),
+        parameterCount: 12_000_000_000,
+      });
 
       const savedModels = provider.models;
       for (const route of [
@@ -286,6 +325,7 @@ it("seeds verified router facts only in explicit replace mode and refreshes with
         );
         const otherRoute = await refreshModel();
         expect(otherRoute).toMatchObject(route);
+        expect(otherRoute).not.toHaveProperty("parameterCount");
         expect(JSON.stringify(otherRoute)).not.toMatch(absentFacts);
       }
       provider.models = savedModels.map((model) =>

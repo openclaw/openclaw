@@ -5,6 +5,7 @@ import {
   applyOpencodeZenModelDefault,
   applyAgentDefaultMediaModel,
   applyProviderConfigWithDefaultModels,
+  applyProviderConnectionConfig,
   createAliasOnlyPresetAppliers,
   OPENCODE_ZEN_DEFAULT_MODEL,
   type OpenClawConfig,
@@ -92,4 +93,21 @@ it("writes catalog model rows to config without their catalog family", () => {
   expect(validateConfigObjectRaw({ models }).ok).toBe(true);
   models!.providers!["family-host"]!.models[0]!.family = "moonshot";
   expect(validateConfigObjectRaw({ models }).ok).toBe(false);
+});
+
+it("keeps discovered parameter counts in the live catalog when seeding replace mode", () => {
+  const authored = buildCatalogModel("small");
+  const row = Object.freeze({ ...authored, parameterCount: 8_000_000_000 });
+  const config = applyProviderConnectionConfig(
+    { models: { mode: "replace" } },
+    {
+      providerId: "local-host",
+      api: "openai-completions",
+      baseUrl: "http://localhost:8080/v1",
+      catalogModels: [row],
+    },
+  );
+  expect(config.models?.providers?.["local-host"]?.models).toStrictEqual([authored]);
+  expect(validateConfigObjectRaw({ models: config.models }).ok).toBe(true);
+  expect(row.parameterCount).toBe(8_000_000_000);
 });

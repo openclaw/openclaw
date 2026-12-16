@@ -507,6 +507,14 @@ it.for(cases)(
               }
             }
             const pruning = current.turn === 9 && previous.turn === 8;
+            const authorityRebuild =
+              (route === "responses" || route === "in-history") &&
+              current.turn === 4 &&
+              previous.turn === 3;
+            if (authorityRebuild) {
+              expect(current.prefix.system).toContain("Synthetic day 2");
+              expect(current.prefix.system).not.toContain("Synthetic day 1");
+            }
             const firstUserIndex = previous.prefix.history.findIndex((item) =>
               item.includes("visible turn 1"),
             );
@@ -566,7 +574,9 @@ it.for(cases)(
                       deleteCount: retainedTurnIndex - firstTurnIndex,
                     },
                   }
-                : {}),
+                : authorityRebuild
+                  ? { boundary: { kind: "authority-rebuild" as const } }
+                  : {}),
             });
           }
         } finally {
