@@ -27,6 +27,48 @@ The JSON response always includes `payload.partial: true`. A separate `payload.h
 
 The agent's `thread-list` action only describes its current authenticated topic. Cross-topic listings require operator access to `conversations.list`.
 
+## Import missing topics
+
+Use a topic ID or copy a [topic link](https://core.telegram.org/api/links#forum-topic-links)
+from Telegram. Preview the resolved addresses first. Repeat the command with
+`--apply` to add them to this agent's directory.
+
+```bash
+openclaw message thread import --channel telegram --account work --target=-1012345678901 --topic 23 --topic https://t.me/c/12345678901/28
+```
+
+Replace the example chat and topic IDs with your own. For a private chat with
+your bot, use numeric topic IDs. For a group, a public link must match the
+forum's current username. A message link with an explicit thread also works.
+Check single-number links carefully. Telegram uses the same format for
+ordinary messages and topic creation messages. The bot can confirm the
+parent chat but cannot verify individual inactive topics.
+
+To add a historical list from a Telegram client you control, save a JSON
+snapshot for one account and chat. Use up to 100 entries per file and keep
+each file under 256 KiB. For a longer history, import additional batches.
+
+```json
+{
+  "channel": "telegram",
+  "accountId": "work",
+  "parent": "-1012345678901",
+  "threads": [{ "id": "23", "name": "Builds" }, { "id": "28" }]
+}
+```
+
+```bash
+openclaw message thread import --channel telegram --account work --target=-1012345678901 --snapshot topics.json
+openclaw message thread import --channel telegram --account work --target=-1012345678901 --snapshot topics.json --apply
+```
+
+The CLI reads the file locally. The Gateway checks the account, parent and
+agent's route for every entry before applying a batch. Existing entries keep
+their labels. Duplicate IDs count once. Conflicting names, disabled topics,
+known deletions and links from other chats need correction before retrying.
+An import never sends a message, creates a session, grants chat access or
+removes topics missing from the file. Listings still report partial coverage.
+
 ## Find configured topics
 
 List the topic IDs configured for one Telegram account. Replace `work` with the account ID.

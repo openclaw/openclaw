@@ -149,11 +149,13 @@ export function syncSessionActorMemoryConversations(
 
 function addressRecord(value: SessionActorMemoryConversationAddress): ConversationRecord {
   const {
-    identity: { deliveryTarget, metadata: _metadata, ...identity },
+    identity: { deliveryTarget, metadata, ...identity },
     firstSeenAt,
     lastSeenAt,
   } = value;
-  return { ...identity, target: deliveryTarget, firstSeenAt, lastSeenAt };
+  return { ...identity, target: deliveryTarget, firstSeenAt, lastSeenAt,
+    ...(metadata?.threadSource === "imported" ? { importedThread:true } : {}),
+  };
 }
 
 type ConversationReadContext = Pick<

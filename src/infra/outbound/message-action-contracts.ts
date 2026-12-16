@@ -85,6 +85,7 @@ export type MessageActionInput = Pick<
   requesterOrigin?: RequesterOrigin;
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
+  threadImport?: NonNullable<import("../../../packages/gateway-protocol/src/schema/agent.js").ConversationListParams["threads"]>["import"];
   interactiveThreadListing?: boolean;
   workspaceDir?: string;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */

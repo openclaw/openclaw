@@ -111,7 +111,7 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   if (!ids.length) {
     return [];
   }
-  const scope = await resolveTelegramGroupThreadKind(params, chatId);
+  const scope = (await resolveTelegramThreadParent(params, chatId))?.scope;
   if (!scope) {
     return [];
   }
@@ -121,7 +121,7 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
     .map((id) => ({ kind: "group" as const, id }));
 }
 
-export async function resolveTelegramGroupThreadKind(
+export async function resolveTelegramThreadParent(
   params: Pick<DirectoryConfigParams, "cfg" | "accountId">,
   chatId: string,
 ) {
@@ -130,12 +130,14 @@ export async function resolveTelegramGroupThreadKind(
     { cfg: params.cfg, accountId: params.accountId ?? undefined },
     ({ api }) => api.getChat(chatId),
   );
-  if (
-    String(chat.id) !== chatId ||
-    chat.type !== "supergroup" ||
-    (!chat.is_direct_messages && !chat.is_forum)
-  ) {
+  if (String(chat.id) !== chatId) {
     return undefined;
   }
-  return chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const);
+  if (chat.type === "private" && !chatId.startsWith("-")) {
+    return { scope: "dm" as const, username: undefined };
+  }
+  if (!chatId.startsWith("-") || chat.type !== "supergroup" || (!chat.is_direct_messages && !chat.is_forum)) {
+    return undefined;
+  }
+  return { scope: chat.is_direct_messages ? "direct-messages" as const : "forum" as const, username: chat.username };
 }

@@ -4,13 +4,14 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
-  resolveTelegramGroupThreadKind,
+  resolveTelegramThreadParent,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+import { parseTelegramTopicImport } from "./topic-links.js";
 import {
   readTelegramTopicSnapshot,
   resolveTelegramTopicNameCacheScope,
@@ -30,7 +31,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
     throw new Error("This Telegram conversation is disabled for the selected account.");
   }
-  const kind = direct ? "dm" : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId);
+  const group = direct ? undefined : await resolveTelegramThreadParent({ cfg, accountId }, chatId);
+  const kind = direct ? "dm" : group?.scope;
   if (!kind) {
     throw new Error("Select a Telegram forum or a private chat with topics.");
   }
@@ -85,6 +87,18 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       id: address(id),
       name: snapshot?.get(id)?.name,
     })),
+    async resolveImport(entries) {
+      if (inbox || (direct && (await resolveTelegramThreadParent({cfg,accountId}, chatId))?.scope !== "dm")) {
+        throw new Error("Select a Telegram forum or a private bot chat before importing topics.");
+      }
+      return entries.map(({id: value, name}) => {
+        const id = parseTelegramTopicImport(value, chatId, group?.username);
+        if (!id || !allowed(id)) {
+          throw new Error("Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.");
+        }
+        return { kind: direct ? "user" : "group", id: address(id), name };
+      });
+    },
     resolve({ target, threadId }) {
       const id = match(target, threadId);
       if (!id) {
@@ -116,7 +130,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       }
       return (await progress.lookup(key))
         ? undefined
-        : "OpenClaw can only list known Telegram topics. Send a command in a missing topic or add its ID to the chat configuration.";
+        : "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link.";
     },
   };
 };

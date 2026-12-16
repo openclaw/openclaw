@@ -30,6 +30,7 @@ import {
 import {
   resolveMessageActionMessageId,
   resolveMessageActionOutcome,
+  type MessageActionInput,
   type MessageActionResult,
 } from "../infra/outbound/message-action-contracts.js";
 import { projectMessageActionPartialDelivery } from "../infra/outbound/message-action-execution.js";
@@ -154,7 +155,7 @@ async function runOwnedGatewaySend(
 }
 
 export async function messageCommand(
-  opts: Record<string, unknown>,
+  opts: Record<string, unknown> & Pick<MessageActionInput,"threadImport">,
   deps: CliDeps,
   runtime: RuntimeEnv,
   owner?: MessageSendOwner,
@@ -222,12 +223,14 @@ export async function messageCommand(
     prepareCapturedTemplateToolPolicyConsent(cfg, {});
   }
   const outboundDeps: OutboundSendDeps = createOutboundSendDeps(deps);
+  const {threadImport,...params}=opts;
 
   const run = async () =>
     await runMessageAction({
       cfg,
       action,
-      params: opts,
+      params,
+      threadImport,
       deps: outboundDeps,
       agentId,
       senderIsOwner: LOCAL_HOST.grant.owner,

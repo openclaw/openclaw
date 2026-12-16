@@ -15,6 +15,7 @@ export async function listKnownThreads(
   ctx: ResolvedActionContext & { gateway: NonNullable<ResolvedActionContext["gateway"]> },
 ): Promise<MessageActionResult> {
   const { gateway, params, agentId, channel, cfg } = ctx;
+  const batch=ctx.input.threadImport;
   if (!agentId) {
     throw new Error("Select an agent before listing known threads.");
   }
@@ -34,6 +35,7 @@ export async function listKnownThreads(
       agentId,
       limit,
       threads: {
+        ...(batch ? { import: batch } : {}),
         accountId,
         parent,
         ...(pageToken ? { pageToken } : {}),
@@ -51,14 +53,14 @@ export async function listKnownThreads(
       ? gateway.request<ConversationListResult>(options, {})
       : callGatewayLeastPrivilege<ConversationListResult>(options));
     assertOutboundHandoffCurrent(ctx.input.assertDirectAdapterHandoff);
-    if (!result.threads) {
+    if (!result.threads || (batch && !result.threads.import)) {
       throw new Error(
         "This Gateway did not return a scoped thread page. Update the Gateway and retry.",
       );
     }
     return result;
   };
-  const result = await call(ctx.input.interactiveThreadListing ? "show" : undefined);
+  const result = await call(!batch && ctx.input.interactiveThreadListing ? "show" : undefined);
   return {
     kind: "action",
     action: "thread-list",

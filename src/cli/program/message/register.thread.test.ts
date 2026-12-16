@@ -46,6 +46,17 @@ describe("registerMessageThreadCommands", () => {
     messageCliMocks.command.mockClear();
   });
 
+  it("previews a batch of thread IDs unless --apply is explicit", async () => {
+    const args=["message","thread","import","--channel","topic-chat","--account","work","--target","room-1","--topic","77","--topic","88"];
+    for (const apply of [false,true]) {
+      await createMessageCliProgram("topic-chat|plain-chat").parseAsync(apply?[...args,"--apply"]:args,{from:"user"});
+      expect(messageCliMocks.command.mock.calls.at(-1)?.[0]).toMatchObject({
+        channel:"topic-chat",accountId:"work",target:"room-1",action:"thread-list",
+        threadImport:{entries:[{id:"77"},{id:"88"}],apply},
+      });
+    }
+  });
+
   it("preserves the inferred channel when a topic edit extracts the parent address", async () => {
     await createMessageCliProgram("topic-chat|plain-chat").parseAsync(
       [

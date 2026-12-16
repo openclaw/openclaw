@@ -83,6 +83,21 @@ test("a Telegram topic keeps its address through operator actions and a General 
         await act("thread-delete",{...topic,confirmDelete:"proof:-1001:topic:77"});
         const remaining = await list() as { conversations: {target: string}[] };
         expect(remaining.conversations.map(row=>row.target)).not.toContain(topic.to);
+        const importBatch = (apply:boolean, id="78") => gateway.call("conversations.list",{
+          agentId:"qa", channel:"telegram", threads:{accountId:"proof",parent:to,
+            import:{apply,entries:[{id,name:"Archive"},{id},{id:"79"}]}}
+        });
+        await expect(importBatch(true,"77")).rejects.toThrow(/deleted/);
+        await expect(importBatch(true,"https://t.me/c/12345678901/88")).rejects.toThrow(/selected chat/);
+        expect(await importBatch(false)).toMatchObject({threads:{import:{
+          targets:["-1001:topic:78","-1001:topic:79"],duplicates:1,alreadyKnown:0,applied:false,
+        }}});
+        expect(await list()).not.toMatchObject({conversations:expect.arrayContaining([expect.objectContaining({target:"-1001:topic:78"})])});
+        expect(await importBatch(true)).toMatchObject({threads:{import:{applied:true}}});
+        expect(await importBatch(true)).toMatchObject({threads:{import:{alreadyKnown:2}}});
+        expect(await list()).toMatchObject({conversations:expect.arrayContaining([expect.objectContaining({
+          target:"-1001:topic:78",label:"Archive",thread:expect.objectContaining({source:"imported"})
+        })])});
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")

@@ -53,7 +53,11 @@ export function selectConversationRowsFromDatabase(
       "sn.current_session_id as current_session_id",
       "sn.entry_json as current_entry_json",
       "sn.session_key as current_session_key",
-    ]);
+    ])
+    .select((eb) => eb.case()
+      .when(eb.fn<number>("json_valid",["c.metadata_json"]), "=", 1)
+      .then(eb.fn<string | null>("json_extract", [eb.ref("c.metadata_json"), eb.val("$.threadSource")]))
+      .end().as("thread_source"));
   const channel = normalizeOptionalLowercaseString(options.channel);
   if (channel) {
     query = query.where("c.channel", "=", channel);
@@ -149,6 +153,7 @@ export function selectConversationRowsFromDatabase(
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
         ...(row.label ? { label: row.label } : {}),
+        ...(row.thread_source === "imported" ? { importedThread: true as const } : {}),
         ...(role && hasCurrentBinding && row.current_session_id && row.current_session_key
           ? {
               sessionId: row.current_session_id,
