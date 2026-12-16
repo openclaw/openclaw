@@ -3,7 +3,11 @@ import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { expect, it, vi } from "vitest";
 import { makeModel } from "./model-contract-cases.test-support.js";
 
-async function request(modelId: string, route: "raw" | "simple", reasoning?: "off" | "xhigh") {
+async function captureMessagesBody(
+  modelId: string,
+  route: "raw" | "simple",
+  reasoning?: "off" | "xhigh",
+) {
   const model = makeModel(modelId);
   const context: Context = {
     messages: [{ role: "user", content: "hello", timestamp: 0 }],
@@ -74,7 +78,7 @@ it.each([
   ["claude-sonnet-5-5", undefined],
   ["claude-haiku-5-5", undefined],
 ] as const)("preserves raw omitted thinking for %s", async (modelId, effort) => {
-  const payload = await request(modelId, "raw");
+  const payload = await captureMessagesBody(modelId, "raw");
   if (effort === undefined) {
     expect(payload).not.toHaveProperty("thinking");
     expect(payload).not.toHaveProperty("output_config");
@@ -89,7 +93,7 @@ it.each([
 it.each([undefined, "off", "xhigh"] as const)(
   "sends the Opus 4.8 simple request with reasoning=%s",
   async (reasoning) => {
-    const payload = await request("claude-opus-4-8", "simple", reasoning);
+    const payload = await captureMessagesBody("claude-opus-4-8", "simple", reasoning);
     if (reasoning === "xhigh") {
       expect(payload).toMatchObject({
         thinking: { type: "adaptive", display: "summarized" },
