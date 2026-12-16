@@ -38,8 +38,7 @@ const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
 const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-type ReadDurableComposerDraft = DurableComposerDraft &
-  Pick<StoredDurableComposerDraft, "writeId" | "goalAttachmentCheckpoint">;
+type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
 
 type DurableComposerDraftReadResult =
   | { status: "found"; draft: ReadDurableComposerDraft; pendingDictationIds?: readonly string[] }
@@ -132,7 +131,6 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     permissionMode: undefined,
     attachments: [],
     attachmentManifest: undefined,
-    goalAttachmentCheckpoint: undefined,
     questionDrafts: undefined,
     updatedAt: now,
     writeId: `fence:${revision}`,
@@ -489,9 +487,6 @@ export async function readDurableComposerDraft(
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
         attachments: current.attachments,
         ...(current.attachmentManifest ? { attachmentManifest: current.attachmentManifest } : {}),
-        ...(current.goalAttachmentCheckpoint
-          ? { goalAttachmentCheckpoint: current.goalAttachmentCheckpoint }
-          : {}),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
           ? { selectionAnnotations: current.selectionAnnotations }

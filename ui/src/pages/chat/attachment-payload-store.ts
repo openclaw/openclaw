@@ -118,7 +118,7 @@ function blobFromDataUrl(dataUrl: string): Blob | null {
   }
 }
 
-export function getChatAttachmentBlob(attachment: ChatAttachment, cache = true): Blob | null {
+export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
   const stored = payloads.get(attachment.id);
   if (stored?.blob) {
     return stored.blob;
@@ -132,7 +132,7 @@ export function getChatAttachmentBlob(attachment: ChatAttachment, cache = true):
     return null;
   }
   const blob = blobFromDataUrl(dataUrl);
-  if (blob && cache) {
+  if (blob) {
     payloads.set(attachment.id, { ...stored, blob, dataUrl });
   }
   return blob;

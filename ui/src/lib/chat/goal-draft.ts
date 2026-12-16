@@ -18,9 +18,7 @@ export function storeGoalDraft(goalMode?: ChatGoalDraftMode | null): StoredGoalD
 
 export function readPreviousInput(goalMode: ChatGoalDraftMode<string> | undefined, value: unknown) {
   if (goalMode?.action === "edit" && isRecord(value)) {
-    return {
-      chatMentions: readHumanMentions(goalMode.previousDraft, value.chatMentions),
-    };
+    return { chatMentions: readHumanMentions(goalMode.previousDraft, value.chatMentions) };
   }
   return undefined;
 }

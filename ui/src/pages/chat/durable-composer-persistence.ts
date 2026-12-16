@@ -283,16 +283,9 @@ export class DurableChatComposerPersistence {
         draft?.attachments.map((attachment, index) =>
           durableComposerAttachmentId(attachment, index, draft.writeId),
         ) ?? [];
-      const checkpoint = draft?.goalAttachmentCheckpoint;
       const attachmentManifest = draft?.attachmentManifest ?? {
-        visible: checkpoint ? legacyIds.slice(0, checkpoint.visible) : legacyIds,
-        ...(draft?.goalMode?.action === "edit"
-          ? {
-              original: checkpoint
-                ? checkpoint.original.flatMap((index) => legacyIds[index] ?? [])
-                : legacyIds,
-            }
-          : {}),
+        visible: legacyIds,
+        ...(draft?.goalMode?.action === "edit" ? { original: legacyIds } : {}),
       };
       apply({
         revision: revision ?? 0,
