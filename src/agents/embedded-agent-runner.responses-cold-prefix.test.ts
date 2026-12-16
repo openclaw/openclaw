@@ -574,7 +574,9 @@ it.each([
           const config = varyStyle ? structuredClone(baseConfig) : baseConfig;
           if (varyStyle) {
             const personality = styles[index];
-            if (personality) config.plugins!.entries!.openai = { config: { personality } };
+            if (personality) {
+              config.plugins!.entries!.openai = { config: { personality } };
+            }
             // Reopen from persisted state while style is disabled. The replay must keep both turns.
             if (index === 2) {
               clearEmbeddedSessionPromptStates([sessionId]);
