@@ -262,3 +262,67 @@ it.each([
     ]);
   },
 );
+
+it("keys a completed Claude turn's pre-tool note as commentary and keeps the final answer ordinary", async () => {
+  const { persist, target, runParams } = await transcriptFixture("pretool-commentary");
+  const progressText = "Let me check the prices.";
+  const finalText = "Done.";
+  await persist(
+    resolveCliAssistantRows({
+      output: {
+        text: finalText,
+        rawFinalText: finalText,
+        sessionId: "native",
+        resumeCheckpointId: "final-uuid",
+      },
+      finalMessageText: finalText,
+      cliSessionId: "native",
+      nativeReplies: [
+        {
+          cliSessionId: "native",
+          externalId: "progress-uuid",
+          text: progressText,
+          timestamp: 1,
+        },
+        {
+          cliSessionId: "native",
+          externalId: "final-uuid",
+          text: finalText,
+          timestamp: 2,
+        },
+      ],
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const messages = await transcriptMessages(target);
+  expect(messages).toHaveLength(2);
+  expect(messages[0]).toMatchObject({
+    content: [{ type: "text", text: progressText }],
+    openclawStreamFallback: {
+      source: "segment",
+      replacementText: progressText,
+      itemId: `cli-assistant:${runParams.runId}:interim:native:progress-uuid`,
+    },
+  });
+  expect(isIntermediateAssistantTranscriptMessage(messages[0])).toBe(true);
+  expect(messages[1]).toMatchObject({
+    content: [{ type: "text", text: finalText }],
+    __openclaw: { importedFrom: "claude-cli", cliSessionId: "native", externalId: "final-uuid" },
+  });
+  expect(isIntermediateAssistantTranscriptMessage(messages[1])).toBe(false);
+  expect(messages[1]).not.toHaveProperty("openclawStreamFallback");
+});
+
+it("leaves non-stop interim pre-tool notes unmarked", async () => {
+  const { persist, target } = await transcriptFixture("pretool-commentary-error");
+  await persist({
+    text: "Let me check.",
+    stopReason: "error",
+    nativeIdentity: { cliSessionId: "native", externalId: "progress-uuid" },
+    interim: true,
+  });
+  const messages = await transcriptMessages(target);
+  expect(messages).toHaveLength(1);
+  expect(isIntermediateAssistantTranscriptMessage(messages[0])).toBe(false);
+  expect(messages[0]).not.toHaveProperty("openclawStreamFallback");
+});
