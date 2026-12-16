@@ -260,7 +260,7 @@ describe("update-cli", () => {
     expect(help).toContain("rollback-protected launcher trial (activated on restart)");
     expect(help).toContain("uncommitted changes and HEAD untouched");
     expect(help).toContain(
-      "Normal forward updates run plugin maintenance after the new core is ready",
+      "Normal forward release updates run plugin maintenance after the new core is ready",
     );
     expect(help).toContain("Downgrades require confirmation");
   });

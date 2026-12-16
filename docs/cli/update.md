@@ -16,10 +16,11 @@ Update OpenClaw and switch between stable/extended-stable/beta/dev channels.
 Git checkouts and release-updater **npm/pnpm/Bun global installs** use the same
 release updater: prepare beside the serving version, check with the new code,
 and stage a rollback-protected launcher trial for activation on restart (leaving
-it pending with `--no-restart` or when no managed Gateway is running; node-only
-package installs keep their package installer route). A candidate that cannot
-start rolls back automatically. Normal forward updates run plugin maintenance
-after the new core is ready and the trial settles. See
+it pending with `--no-restart` or when no managed Gateway is running). A candidate
+that cannot start rolls back automatically. Normal forward release updates run
+plugin maintenance after the new core is ready and the trial settles. The
+[update implementation contract](/install/updating#update-implementation-contract)
+explains when node-only package installs route to their package installer. See
 [Updating](/install/updating).
 
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
@@ -1309,21 +1310,28 @@ freshness or dependencies. Those checks run when you apply the update; use
 
 Plugin maintenance for the release this command runs from: channel sync, plugin
 updates and repair, the same work `openclaw update` runs for plugin convergence.
-Timing depends on the update path:
+The release updater follows these timing and restart rules.
 
-- **Normal forward updates** (Git and global package installs): run
+- **Normal forward release updates** (Git and global package installs) run
   asynchronously from the new release after the restarted Gateway reports core
   readiness and the trial settles, attempting to hot-reload eligible changed
   plugins (recording a plugin warning and recovery guidance if reload fails or a
   restart is required).
-- **Schema-compatible downgrades**: run from the prepared candidate release
-  before the restart and trial activation.
-- **Already-current runs**: run from the serving release and restart a running
-  managed Gateway only when plugins changed and `--no-restart` is not set.
+- **Schema-compatible release-updater downgrades** run from the prepared
+  candidate release before the restart and trial activation.
+- **Already-current release-updater runs** perform maintenance from the serving
+  release and request or schedule a Gateway restart when plugins changed or its
+  service points at another installation, unless `--no-restart` is set.
+
+In-place package and legacy updates follow their own post-update convergence
+and restart rules. They can restart an already-current Gateway when its Node
+runtime or service root requires a refresh.
 
 Individual plugin failures are reported as warnings and never fail the core
-update; `openclaw plugins update` retries them. You do not normally run this
-command yourself.
+update. To retry the failed step, run the recovery command shown by
+`openclaw update status`, such as `openclaw plugins update` for install or update
+failures or `openclaw plugins reload` for hot-reload activation failures.
+You do not normally run `openclaw update plugins` yourself.
 
 | Flag                    | Default  | Description                                |
 | ----------------------- | -------- | ------------------------------------------ |

@@ -241,7 +241,7 @@ ${fmtExamples}
 ${theme.heading("Notes:")}
   - Switch channels with --channel stable|extended-stable|beta|dev
   - Git updates leave your source checkout's uncommitted changes and HEAD untouched
-  - Normal forward updates run plugin maintenance after the new core is ready; plugin issues warn without rolling back the core update
+  - Normal forward release updates run plugin maintenance after the new core is ready; plugin issues warn without rolling back the core update
   - Downgrades require confirmation (can break configuration)
 
 ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/update")}`;

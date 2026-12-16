@@ -1600,7 +1600,7 @@ the sentinel.
 
   </Step>
   <Step title="Sync plugins">
-    Syncs plugins to the active channel against the target release. For the release updater, normal forward updates run plugin maintenance asynchronously from the new release after the restarted Gateway reports core readiness and the trial settles (attempting to hot-reload eligible changed plugins and recording a plugin warning with recovery guidance if reload fails or a restart is required); schema-compatible downgrades run it against the prepared candidate before restart; and `already-current` runs execute it against the serving release and restart a running managed Gateway only when plugins changed and `--no-restart` is not set. Legacy in-place updates sync plugins before restarting the managed service, then revalidate the service owner, start the Gateway, and verify the final snapshot. Dev uses bundled plugins; stable and beta use npm or ClawHub while preserving recorded source choices. A changed plugin snapshot, pending plugin data/settings upgrade, or deferred model retirement recorded by this update runs fresh Doctor repairs. Unchanged plugins with no pending repair do not run another full Doctor pass.
+    Syncs plugins to the active channel against the target release. For the release updater, normal forward updates run plugin maintenance asynchronously from the new release after the restarted Gateway reports core readiness and the trial settles (attempting to hot-reload eligible changed plugins and recording a plugin warning with recovery guidance if reload fails or a restart is required); schema-compatible downgrades run it against the prepared candidate before restart; and `already-current` release-updater runs execute it against the serving release and request or schedule a Gateway restart when plugins changed or the service points at another installation, unless `--no-restart` is set. In-place package and legacy updates sync plugins before restarting the managed service (and can restart an already-current Gateway when its Node runtime or service root requires a refresh), then revalidate the service owner, start the Gateway, and verify the final snapshot. Dev uses bundled plugins; stable and beta use npm or ClawHub while preserving recorded source choices. A changed plugin snapshot, pending plugin data/settings upgrade, or deferred model retirement recorded by this update runs fresh Doctor repairs. Unchanged plugins with no pending repair do not run another full Doctor pass.
 
     If plugin data/settings upgrades remain pending after Doctor, the update records a warning naming each plugin and its recovery command, such as `openclaw doctor --fix`. Doctor-only and after-session repairs keep their existing offline ownership requirements; pending work does not by itself fail the core update. Skipped plugin updates also print the plugin name and skip reason alongside the summary counts.
 
@@ -1816,10 +1816,13 @@ Doctor or readiness checks also remain errors. Disabled plugins are skipped
 unless their records are trusted official sync targets. A changed plugin snapshot
 attempts fresh Doctor; on normal forward release updates, the Gateway attempts
 to hot-reload eligible changed plugins (recording a plugin warning and recovery
-guidance if reload fails or a restart is required), while `already-current` runs
-request or schedule a Gateway restart when plugins changed and `--no-restart` is
-not set, and legacy in-place updates (when restart is requested) perform the
-Gateway restart and core runtime verification described above.
+guidance if reload fails or a restart is required), while `already-current` release-updater runs
+request or schedule a Gateway restart when plugins changed or the service points
+at another installation, unless `--no-restart` is set, and in-place
+package and legacy updates follow their own restart rules (including restarting
+an already-current Gateway when its Node runtime or service root requires a
+refresh, or performing the Gateway restart and core runtime verification
+described above when restart is requested).
 
 Post-plugin Doctor execution failures retain their exit reason and available
 plugin diagnostics as warnings in the run record and `openclaw update status`.
