@@ -662,7 +662,7 @@ it("keeps an audio defaults module alongside the packaged chat manifest and priv
     audio,
     manifest,
     "src/agents/model-profiles/base.generated.ts",
-    "src/agents/model-profiles/synthetic-chat.generated.ts",
+    "src/agents/model-profiles/providers.generated.ts",
     table,
   ]);
   expect(outputs.get(audio)).toBe(

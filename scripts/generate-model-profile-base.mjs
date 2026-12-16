@@ -540,6 +540,8 @@ export async function generateModelProfileModules(sources = profileSources) {
   );
 
   const manifestDefaults = [];
+  const profileTargets = new Set();
+  const providerProfiles = [];
   for (const { exportStem, source, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
     if (manifestDefault && !("model" in manifestDefault)) {
@@ -589,21 +591,29 @@ export async function generateModelProfileModules(sources = profileSources) {
       }
     }
     const target = `${profileDir}/${name}.generated.ts`;
-    if (outputs.has(target)) {
+    if (outputs.has(target) || profileTargets.has(target)) {
       throw new Error(`Duplicate model profile output ${target} from ${source}`);
     }
-    outputs.set(
-      target,
-      [
-        header,
-        'import type { AgentProfileV2Resource } from "agentprofiles";',
-        "",
-        `export const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
-        "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
-        ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
-        "",
-      ].join("\n"),
-    );
+    profileTargets.add(target);
+    const declaration = [
+      `export const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
+      "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
+      ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
+      "",
+    ].join("\n");
+    if (source.startsWith(`${profileDir}/`)) {
+      outputs.set(
+        target,
+        [
+          header,
+          'import type { AgentProfileV2Resource } from "agentprofiles";',
+          "",
+          declaration,
+        ].join("\n"),
+      );
+    } else {
+      providerProfiles.push(declaration);
+    }
     if (!manifestDefault || !("model" in manifestDefault)) {
       continue;
     }
@@ -672,6 +682,18 @@ export async function generateModelProfileModules(sources = profileSources) {
     outputs.set(
       manifestPath,
       changed ? await formatDefaultTable(manifestPath, JSON.stringify(manifest)) : original,
+    );
+  }
+
+  if (providerProfiles.length) {
+    outputs.set(
+      `${profileDir}/providers.generated.ts`,
+      [
+        header,
+        'import type { AgentProfileV2Resource } from "agentprofiles";',
+        "",
+        ...providerProfiles,
+      ].join("\n"),
     );
   }
 
