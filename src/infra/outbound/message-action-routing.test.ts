@@ -196,17 +196,23 @@ describe("runMessageAction plugin dispatch", () => {
       const select = async (
         action:
           | "send"
+          | "poll"
           | "thread-close"
           | "thread-reopen"
           | "sticker"
           | "topic-create"
           | "topic-edit",
         target: string,
-        ids?: number | Record<string, number>,
+        ids?: number | Record<string, number | boolean | null>,
         accountId?: string,
+        currentThreadTs?: string,
       ) => {
         const route = await prepareMessageRoute({
-          input: { cfg, action, params: {}, dryRun: true },
+          input: { cfg, action, params: {}, dryRun: true, toolContext: currentThreadTs ? {
+            currentChannelProvider: "telegram",
+            currentChannelId: "-1001:topic:" + currentThreadTs,
+            currentThreadTs,
+          } : undefined },
           agentId: "alpha",
           actionParams: {
             channel: "telegram",
@@ -218,6 +224,14 @@ describe("runMessageAction plugin dispatch", () => {
         expect(route.params.accountId).toBe(route.accountId);
         return route.accountId;
       };
+      for (const action of ["send", "poll", "sticker"] as const) {
+        expect.soft(await select(action, "-1001", undefined, undefined, "77")).toBe("builds");
+        expect.soft(await select(action, "-1001", {topLevel:true}, undefined, "77")).toBe("parent");
+        expect.soft(await select(action, "-1001", {threadId:null}, undefined, "77")).toBe("parent");
+        expect.soft(await select(action, "-1001", {messageThreadId:88}, undefined, "77")).toBe("releases");
+        expect.soft(await select(action, "-1001:topic:88", undefined, undefined, "77")).toBe("releases");
+      }
+      expect.soft(await select("topic-create", "-1001", undefined, undefined, "77")).toBe("parent");
       expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
       expect.soft(await select("send", "-1001:topic:77")).toBe("builds");
       expect.soft(await select("send", "-1001:77", 88)).toBe("releases");

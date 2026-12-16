@@ -9,6 +9,7 @@ import {
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -29,6 +30,7 @@ import {
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
+import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
 import {
@@ -189,6 +191,17 @@ export async function prepareMessageRoute(params: {
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
+  const { threading } = channelPlugin;
+  if (input.toolContext && threading?.resolveCurrentChannelId &&
+      resolveActionThreadTarget(action, threading) === "delivery") {
+    const to = readToolStringParam(actionParams, "target");
+    if (to) {
+      resolveAndApplyOutboundThreadId(actionParams, {
+        cfg, to, accountId, toolContext: input.toolContext,
+        resolveAutoThreadId: threading.resolveAutoThreadId,
+      });
+    }
+  }
   if (!accountId && agentId) {
     accountId = resolveMessageAgentBinding(
       cfg,
