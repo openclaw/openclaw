@@ -9,6 +9,7 @@ import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createCronTool } from "../agents/tools/cron-tool.js";
 import * as routedReplies from "../auto-reply/reply/route-reply.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
@@ -1182,6 +1183,8 @@ describe("gateway server cron", () => {
         }
         return outcome === "error" ? { error: "The model provider timed out." } : "NO_REPLY";
       });
+      using handoff = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+      const followUp = installCronRepairTurn(async () => "NO_REPLY");
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "scripts/sync.md is missing" });
       const added = await request(
         "cron.add",
@@ -1230,9 +1233,24 @@ describe("gateway server cron", () => {
       } else {
         expect(chatDelivery).not.toHaveBeenCalled();
       }
+      await vi.waitFor(() => expect(handoff).toHaveBeenCalledTimes(2));
+      const receipt = expectDefined(handoff.mock.results[1]?.value, "alert follow-up");
+      expect(await withinTest(receipt.settled, signal)).toMatchObject({
+        status: "completed",
+        executionStarted: true,
+      });
+      expect(followUp.context()).toMatchObject({
+        SessionKey: ownerSessionKey,
+        InputProvenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
+        OriginatingChannel: "telegram",
+        OriginatingTo: group,
+        MessageThreadId: 42,
+        BodyForAgent: expect.stringContaining('Automation "meeting sync" failed 2 times in a row'),
+      });
       await run(jobId);
       expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
-      expect(gatewayReplyMock).toHaveBeenCalledOnce();
+      expect(gatewayReplyMock).toHaveBeenCalledTimes(2);
+      expect(blockDelivery).not.toHaveBeenCalled();
     },
   );
 });
