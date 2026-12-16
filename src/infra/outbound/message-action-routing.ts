@@ -192,12 +192,18 @@ export async function prepareMessageRoute(params: {
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
   const { threading } = channelPlugin;
-  if (input.toolContext && threading?.resolveCurrentChannelId &&
-      resolveActionThreadTarget(action, threading) === "delivery") {
+  if (
+    input.toolContext &&
+    threading?.resolveCurrentChannelId &&
+    resolveActionThreadTarget(action, threading) === "delivery"
+  ) {
     const to = readToolStringParam(actionParams, "target");
     if (to) {
       resolveAndApplyOutboundThreadId(actionParams, {
-        cfg, to, accountId, toolContext: input.toolContext,
+        cfg,
+        to,
+        accountId,
+        toolContext: input.toolContext,
         resolveAutoThreadId: threading.resolveAutoThreadId,
       });
     }

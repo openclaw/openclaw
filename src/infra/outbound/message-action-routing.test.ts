@@ -208,11 +208,19 @@ describe("runMessageAction plugin dispatch", () => {
         currentThreadTs?: string,
       ) => {
         const route = await prepareMessageRoute({
-          input: { cfg, action, params: {}, dryRun: true, toolContext: currentThreadTs ? {
-            currentChannelProvider: "telegram",
-            currentChannelId: "-1001:topic:" + currentThreadTs,
-            currentThreadTs,
-          } : undefined },
+          input: {
+            cfg,
+            action,
+            params: {},
+            dryRun: true,
+            toolContext: currentThreadTs
+              ? {
+                  currentChannelProvider: "telegram",
+                  currentChannelId: "-1001:topic:" + currentThreadTs,
+                  currentThreadTs,
+                }
+              : undefined,
+          },
           agentId: "alpha",
           actionParams: {
             channel: "telegram",
@@ -226,10 +234,18 @@ describe("runMessageAction plugin dispatch", () => {
       };
       for (const action of ["send", "poll", "sticker"] as const) {
         expect.soft(await select(action, "-1001", undefined, undefined, "77")).toBe("builds");
-        expect.soft(await select(action, "-1001", {topLevel:true}, undefined, "77")).toBe("parent");
-        expect.soft(await select(action, "-1001", {threadId:null}, undefined, "77")).toBe("parent");
-        expect.soft(await select(action, "-1001", {messageThreadId:88}, undefined, "77")).toBe("releases");
-        expect.soft(await select(action, "-1001:topic:88", undefined, undefined, "77")).toBe("releases");
+        expect
+          .soft(await select(action, "-1001", { topLevel: true }, undefined, "77"))
+          .toBe("parent");
+        expect
+          .soft(await select(action, "-1001", { threadId: null }, undefined, "77"))
+          .toBe("parent");
+        expect
+          .soft(await select(action, "-1001", { messageThreadId: 88 }, undefined, "77"))
+          .toBe("releases");
+        expect
+          .soft(await select(action, "-1001:topic:88", undefined, undefined, "77"))
+          .toBe("releases");
       }
       expect.soft(await select("topic-create", "-1001", undefined, undefined, "77")).toBe("parent");
       expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
