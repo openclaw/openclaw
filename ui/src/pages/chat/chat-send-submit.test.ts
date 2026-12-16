@@ -198,8 +198,8 @@ it.each(["supported", "unsupported", "quota"])(
   },
 );
 
-it("keeps a reordered recording interrupted until a deliberate retry", async () => {
-  const { host, item, send, release } = await holdDictationPreflight();
+function movePeerAhead(host: ChatHost) {
+  const item = expectDefined(host.chatQueue[0], "pending recording");
   const owner = chatOutboxOwner(host);
   const scope = { sessionKey: host.sessionKey, agentId: item.agentId };
   owner.keep(
@@ -218,6 +218,33 @@ it("keeps a reordered recording interrupted until a deliberate retry", async () 
   expect(moveQueuedChatMessage(host, "peer", item.id)).toBe("moved");
   const position = owner.locate(host, item.id)?.item.orderKey;
   expect(position).not.toBe(item.orderKey);
+  return position;
+}
+
+it.each(["support", "handoff"])(
+  "drains connected dictation in the new order after moving during %s",
+  async (phase) => {
+    const { host, item, send, release } = await holdDictationPreflight(
+      phase === "handoff" ? movePeerAhead : undefined,
+    );
+    if (phase === "support") {
+      movePeerAhead(host);
+    }
+    send.mockResolvedValue({ status: "ok" });
+    await release(true);
+    await resumeStoredChatOutboxes(host);
+    expect(host.chatMessage).toBe("");
+    expect(host.chatError).toBeNull();
+    expect(send.mock.calls.map(([payload]) => payload.message)).toEqual(["Other", item.text]);
+    expect(send.mock.calls.every(([payload]) => !payload.dictationAudio)).toBe(true);
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
+it("keeps a reordered recording interrupted until a deliberate retry", async () => {
+  const { host, item, send, release } = await holdDictationPreflight();
+  const owner = chatOutboxOwner(host);
+  const position = movePeerAhead(host);
   host.chatMessage = "Newer draft";
   host.connected = false;
   host.connectionEpoch++;

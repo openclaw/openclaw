@@ -37,6 +37,7 @@ import {
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage, readQueuedMessageById } from "./chat-queue.ts";
 import {
@@ -818,7 +819,14 @@ export async function handleSendChat(
           return rejectRecording();
         }
         if (dictationAudio.pending && sendResult === "pending") {
-          return !editing() && pendingRecordingRow() ? rejectRecording() : false;
+          const current = pendingRecordingRow();
+          if (!current || editing()) {
+            return false;
+          }
+          if (current.sendState === "waiting-reconnect") {
+            return rejectRecording();
+          }
+          void resumeStoredChatOutboxes(host);
         }
       }
       return sendResult !== "failed";
