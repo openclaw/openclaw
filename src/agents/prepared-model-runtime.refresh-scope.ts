@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { hasPendingGatewayRestart } from "../infra/restart-pending.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -44,7 +45,7 @@ export function refreshCommittedProviderCatalogs(
     if (
       !owner.catalogInventory &&
       !owner.catalogAttempt &&
-      owner.input.config.gateway?.controlUi?.enabled === false
+      (getResourceProfile() === "lean" || owner.input.config.gateway?.controlUi?.enabled === false)
     ) {
       continue;
     }
