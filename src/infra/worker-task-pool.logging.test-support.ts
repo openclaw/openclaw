@@ -25,7 +25,6 @@ if (isMainThread) {
 } else {
   serveWorkerTasks(async () => {
     resolveSqliteInspectionBudget("read-only snapshot", "synthetic.sqlite", 4096n);
-    // The pool may terminate after the reply; prove the diagnostic reached its pipe first.
     await new Promise<void>(drainProcessOutput);
     return { value: "ready" };
   });

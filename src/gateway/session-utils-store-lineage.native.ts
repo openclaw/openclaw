@@ -1,5 +1,3 @@
-// Native lineage for deprecated synchronous SDK compatibility and incognito-only projection.
-
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import { createExistingAgentSessionStoreTargetResolver } from "../config/sessions/targets-discovery.native.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -20,7 +18,6 @@ import {
   type GatewaySessionStoreLookupParams,
 } from "./session-utils-store-lookup.js";
 
-/** Stored-address joins share discovery without passing selected keys through request aliases. */
 export function createGatewaySessionLineageReader(cfg: OpenClawConfig) {
   const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
   const resolveExistingTargets = createExistingAgentSessionStoreTargetResolver(cfg, {
@@ -39,7 +36,6 @@ export function createGatewaySessionLineageReader(cfg: OpenClawConfig) {
     const agentIds = new Set([identity.agentId]);
     const parsed = parseAgentSessionKey(params.key);
     if (!params.preserveQualifiedAddress && parsed) {
-      // Deleted-main lookup runs before request aliases and needs the original owner's stores.
       agentIds.add(normalizeAgentId(parsed.agentId));
     }
     for (const agentId of agentIds) {

@@ -14,6 +14,8 @@ import {
   resolveProviderTextTransforms,
   transformProviderSystemPrompt,
 } from "../../plugins/provider-runtime.js";
+import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
+import { recordAccessProgramFallback } from "../access-program-fallback.js";
 import { resolvePreparedExtraParams } from "../embedded-agent-runner/extra-params.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
 import {
@@ -21,11 +23,14 @@ import {
   normalizeProviderToolSchemas,
 } from "../embedded-agent-runner/tool-schema-runtime.js";
 import { resolveModelCyberAccessProgramDefault } from "../model-catalog-access-programs.js";
+import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "../model-profile-prompt.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { AgentTool } from "../runtime/index.js";
+import { formatNativeModelProfilePrompt } from "../system-prompt-contribution.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
 import type {
+  AgentRuntimeCachePreference,
   AgentRuntimeDeliveryPlan,
   AgentRuntimePlan,
   BuildAgentRuntimeDeliveryPlanParams,
@@ -115,6 +120,10 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   const config = asOpenClawConfig(params.config);
   const model = asProviderRuntimeModel(params.model);
   const modelApi = params.modelApi ?? params.model?.api ?? undefined;
+  // Snapshot the wire route before a retry can retarget the same catalog entry.
+  // Keep the endpoint private to the plan, outside the observable reference.
+  const wireModelId = params.model?.id;
+  const baseUrl = params.model?.baseUrl;
   const transport = params.resolvedTransport;
   const harness = params.harnessRuntime ?? params.harnessId ?? "openclaw";
   const toolPlanningMetadataSnapshot = resolvePreparedMetadataSnapshot(params);
@@ -122,29 +131,78 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
-  // The profile and its lowering policy share one captured owner; absent policy is final too.
   const profilePolicy = params.preparedModelProfile
     ? params.preparedModelProfile.policy
     : resolveProviderModelProfilePolicy({
         provider: params.provider,
         runtimeHandle: providerRuntimeHandleForPlugins,
       });
-  // Native startup may defer its prompt profile; the original selected transport
-  // still needs its own defaults before native prompt selection can change owners.
-  const transportProfile =
-    params.preparedModelProfile?.modelProfile ??
-    params.modelProfile ??
-    prepareCandidateModelProfile({
-      provider: params.provider,
-      modelId: params.modelId,
-      wireModelId: params.model?.id,
-      modelParams: params.model?.params,
-      runtime: harness,
-      policy: profilePolicy,
-    }).modelProfile;
+  // An explicit prompt profile can defer selection until native identity is known.
+  // Transport defaults still resolve once when used for the original selected route.
+  let transportProfile: BuildAgentRuntimePlanParams["modelProfile"];
+  const resolveTransportProfile = () =>
+    (transportProfile ??=
+      !params.preparedModelProfile && params.modelProfile
+        ? params.modelProfile
+        : prepareCandidateModelProfile({
+            config,
+            agentId: params.agentId,
+            provider: params.provider,
+            modelId: params.modelId,
+            wireModelId,
+            selectedModel: model,
+            modelParams: model?.params,
+            runtime: harness,
+            policy: profilePolicy,
+            previous: params.preparedModelProfile,
+          }).modelProfile);
+  let cachePreference: AgentRuntimeCachePreference | undefined;
+  const resolveTransportCachePreference: NonNullable<
+    AgentRuntimePlan["transport"]["resolveCachePreference"]
+  > = (target) => {
+    if (
+      (harness !== "openclaw" && harness !== "embedded") ||
+      target.provider !== params.provider ||
+      target.modelId !== params.modelId ||
+      target.model.provider !== params.provider ||
+      target.model.api !== modelApi ||
+      target.model.id !== wireModelId ||
+      target.model.baseUrl !== baseUrl
+    ) {
+      return undefined;
+    }
+    if (cachePreference) {
+      return cachePreference;
+    }
+    const resolved = resolveTransportProfile()?.resolved;
+    const context = resolved?.context;
+    if (
+      context?.runtime !== "embedded" ||
+      context.task !== "chat" ||
+      context.providerId !== params.provider ||
+      context.canonicalModelId !== params.modelId ||
+      (context.wireModelId !== undefined && context.wireModelId !== wireModelId)
+    ) {
+      return undefined;
+    }
+    const retention = resolved?.common?.behavior?.chat?.defaults?.cache?.retention;
+    if (retention !== "none" && retention !== "short" && retention !== "long") {
+      return undefined;
+    }
+    const origin = resolved?.origins["/behavior/chat/defaults/cache/retention"];
+    cachePreference = Object.freeze({
+      retention,
+      ...(origin ? { origin: Object.freeze({ ...origin }) } : {}),
+    });
+    return cachePreference;
+  };
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : transportProfile;
+    : resolveTransportProfile();
+  // Capture the prompt identity independently. A later transport lookup must
+  // never fill an explicitly deferred native prompt.
+  const promptProfile = modelProfile?.resolved;
+  let nativeContribution: ReturnType<typeof resolveModelProfilePrompt> | null;
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -198,7 +256,6 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       runtimeHandle: providerRuntimeHandleForPlugins,
       modelApi: overrides?.modelApi ?? modelApi,
       model: asProviderRuntimeModel(overrides?.model) ?? model,
-      directApiKey: overrides?.directApiKey,
     });
   const resolveTransportExtraParams = (
     overrides: Parameters<AgentRuntimePlan["transport"]["resolveExtraParams"]>[0] = {},
@@ -216,13 +273,26 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       model: asProviderRuntimeModel(overrides.model) ?? model,
       resolvedTransport: overrides.resolvedTransport ?? transport,
       providerRuntimeHandle: providerRuntimeHandleForPlugins,
-      modelProfile: transportProfile,
+      modelProfile: resolveTransportProfile(),
       profilePolicy,
       auth: auth.selectedAuthMode
         ? { mode: auth.selectedAuthMode, authFlow: auth.selectedAuthFlow }
         : undefined,
     });
     if (Object.hasOwn(extraParams, "accessPrograms")) {
+      const selected = asOptionalRecord(extraParams.accessPrograms)?.cyber;
+      if (selected === "standard" || selected === "daybreak_blue" || selected === "daybreak_red") {
+        const cyber = resolveCompatibleCyberAccessProgram(
+          params.cyberAccessPrograms,
+          selected,
+          params.permittedCyberAccessPrograms,
+        );
+        if (cyber !== undefined && cyber !== selected) {
+          const prepared = { ...extraParams, accessPrograms: { cyber } };
+          recordAccessProgramFallback(prepared, selected, cyber);
+          return prepared;
+        }
+      }
       return extraParams;
     }
     const cyber = resolveModelCyberAccessProgramDefault({
@@ -233,6 +303,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       runtimeId: params.harnessRuntime ?? params.harnessId ?? "openclaw",
       route: auth.modelRoute,
       advertised: params.cyberAccessPrograms,
+      permitted: params.permittedCyberAccessPrograms,
     });
     return cyber === undefined ? extraParams : { ...extraParams, accessPrograms: { cyber } };
   };
@@ -266,6 +337,22 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       provider: params.provider,
       modelId: params.modelId,
       textTransforms: providerTextTransforms,
+      formatModelProfileInstructions(instructions) {
+        if (!promptProfile) {
+          return instructions;
+        }
+        // Prepare only for additive native carriers. Cache absence as well as
+        // filtered guidance without invoking the transport owner's prompt hooks.
+        if (nativeContribution === undefined) {
+          nativeContribution =
+            resolveModelProfilePrompt(
+              prepareModelProfilePrompt(promptProfile),
+              config,
+              promptProfile.context.providerId,
+            ) ?? null;
+        }
+        return formatNativeModelProfilePrompt(nativeContribution ?? undefined, instructions);
+      },
       resolveSystemPromptContribution(context, prepared) {
         return resolveProviderSystemPromptContribution({
           ...systemPromptParams(context),
@@ -295,7 +382,6 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       },
     },
     transcript: {
-      // Default getters memoize; override resolvers intentionally remain fresh.
       get policy() {
         return (memoizedTranscriptPolicy ??= resolveTranscriptRuntimePolicy());
       },
@@ -307,6 +393,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     }),
     outcome: { classifyRunResult: classifyEmbeddedAgentRunResultForModelFallback },
     transport: {
+      resolveCachePreference: resolveTransportCachePreference,
       get extraParams() {
         return (memoizedTransportExtraParams ??= resolveTransportExtraParams());
       },

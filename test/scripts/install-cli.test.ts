@@ -562,7 +562,6 @@ main ${mode === "json" ? "--json" : ""} --onboard --prefix "$ROOT/prefix"
 `,
       );
       const log = join(f.root, "output");
-      // A session can inherit terminal descriptors without owning a controlling terminal.
       const result = spawnSync(
         "python3",
         [
@@ -799,7 +798,6 @@ esac
       );
       symlinkSync("node-v24.22.1", join(f.root, "prefix/tools/node"));
       if (method === "git") {
-        // The real run_pnpm runs this stub as a child process that prints pnpm-style progress.
         f.shell(
           "bin/pnpm",
           `
@@ -844,7 +842,6 @@ esac
           return false;
         }
       };
-      // Strip only the final newline so blank lines still count as stray output.
       const lines = result.stdout.replace(/\n$/, "").split("\n");
       const events = lines
         .filter((line) => isEvent(line))
@@ -889,7 +886,10 @@ esac
       mkdir -p "$target" "$replacement"
       ln -s "$target" "$alias_path"
       PREFIX="$ROOT/prefix"
+      mkdir -p "$PREFIX/tools/node/bin"
+      ln -s "$FIXTURE_NODE" "$PREFIX/tools/node/bin/node"
 
+      install_node() { :; }
       ensure_git() { :; }
       resolve_git_openclaw_ref() { printf 'main\\n'; }
       checkout_git_openclaw_ref() {
@@ -901,6 +901,9 @@ esac
         [[ "$1" == "-C" && "$2" == "$target" ]] || return 1
         if [[ "\${3:-}" == "install" ]]; then
           [[ " $* " == *" --no-frozen-lockfile "* ]]
+        elif [[ "\${3:-}" == "build" ]]; then
+          mkdir -p "$target/dist"
+          printf 'console.log("fixture-version");\\n' > "$target/dist/entry.js"
         fi
       }
       git() {
@@ -920,7 +923,7 @@ esac
       [[ -z "$(ls -A "$replacement")" ]]
       [[ -z "$(find "$target" -maxdepth 1 -name '.openclaw-clone.*' -print -quit)" ]]
     `,
-      { ROOT: root },
+      { ROOT: root, FIXTURE_NODE: nodeExecutable },
     );
 
     expect(result.status, result.stderr || result.stdout).toBe(0);
@@ -1002,6 +1005,7 @@ esac
         resolve_git_openclaw_ref() { printf 'main\\n'; }
         checkout_git_openclaw_ref() { :; }
         git() { return 0; }
+        install_node() { :; }
         ensure_pnpm() { printf 'unexpected mutation' >&2; return 99; }
         install_openclaw_from_git "$ROOT/repo"
       `
@@ -1566,7 +1570,6 @@ esac
     const repair = (truncate = false) => {
       const tar = spawnSync("tar", ["-cf", "-", "-C", f.root, "payload"]);
       expect(tar.status, tar.stderr.toString()).toBe(0);
-      // Keep the gzip stream and checksum valid, but end the tar inside bin/node.
       const offset = tar.stdout.indexOf(readFileSync(candidate));
       expect(offset).toBeGreaterThan(0);
       const archive = gzipSync(truncate ? tar.stdout.subarray(0, offset + 5) : tar.stdout);
@@ -1586,7 +1589,6 @@ esac
       );
     };
     for (const truncated of [true, false]) {
-      // The intact archive can report an npm version but cannot load the install command.
       const failed = repair(truncated);
       expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
       expect(readFileSync(activeNode, "utf8")).toBe(original);

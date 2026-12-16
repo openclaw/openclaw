@@ -241,6 +241,8 @@ Human validation diagnostics quote literal record keys, such as `agents.defaults
 
 Validates the current config against the active schema without starting the gateway. It also checks provider/source compatibility for every registry-declared SecretRef, including disabled plugin or channel configuration. This strict command can report an inactive mismatch that does not block normal Gateway startup, where SecretRef resolution remains limited to effectively active surfaces.
 
+Generated bundled channel schemas are normally checked without loading the channel's plugin runtime, because validation seeds them from generated channel metadata. Schema contributed by plugins for other settings is checked only where it is available to the validating process, and incomplete discovery can defer even the bundled channel schema for a channel whose configured plugin path is missing or unreadable; those configurations are preserved with warnings, and the running Gateway can still reject the keys on hot reload. Validate in an environment with the same plugins available, or re-check the warnings after loading them.
+
 After schema validation, it checks every configured manual exec provider's command path using the same non-executing trust checks as startup: file presence, symlinks, trusted directories, permissions, ownership, and Windows ACL availability. `config set`, `config patch`, and `config unset` apply these checks only to providers changed or referenced by the operation, including during dry runs. Replacing the `secrets` or `secrets.providers` collection checks every remaining provider. An unrelated inactive provider does not block targeted repairs or removal of that provider.
 
 Path validation does not execute providers or verify their output. Passing it does not guarantee successful secret resolution; exec dry runs require `--allow-exec` to test that separately.
@@ -270,7 +272,9 @@ the provider docs and verify behavior on the selected runtime and provider.
 
 ## Values
 
-Values parse as JSON5 when possible; otherwise they are treated as raw strings. Use `--strict-json` to require standard JSON with no string fallback (JSON5-only syntax such as comments, trailing commas, or unquoted keys is then rejected). `--json` is a legacy alias for `--strict-json` on `config set`.
+`config set` parses values as JSON5 when possible and treats other input as a raw string. Use `--strict-json` to require standard JSON. It rejects comments, trailing commas, unquoted keys, and other invalid JSON.
+
+For input parsing, `--json` is a deprecated alias for `--strict-json`. Keep using `--dry-run --json` when a script needs the validation result as JSON. This combination also requires strict JSON for a positional value.
 
 ```bash
 openclaw config set agents.defaults.typingMode "never"

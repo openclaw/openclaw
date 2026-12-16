@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
@@ -141,7 +142,6 @@ export function createMusicGenerateTool(
       status: createMusicGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
-        // Generation may finish in a background task; carry the turn's admitted authority to it.
         const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "music",
@@ -221,6 +221,28 @@ export function createMusicGenerateTool(
                 })
               : undefined;
             const selectedProviderId = selectedProvider?.id ?? selectedModelRef?.provider;
+            signal?.throwIfAborted();
+            acquired?.assertOpen();
+            const remoteMediaSsrfPolicy = effectiveCfg.tools?.web?.fetch?.ssrfPolicy;
+            const loadedReferenceImages = await loadMediaToolReferences({
+              workspaceReadiness: context.workspaceReadiness,
+              inputs: imageInputs,
+              toolName: "music_generate",
+              expectedKind: "image",
+              maxBytes: resolveGeneratedMediaMaxBytes(effectiveCfg, "image"),
+              workspaceDir: options?.workspaceDir,
+              cwd: options?.cwd,
+              fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
+              sandbox: sandboxConfig,
+              ssrfPolicy: remoteMediaSsrfPolicy,
+              signal,
+              mapMedia: (media) => ({
+                buffer: media.buffer,
+                mimeType: "mimeType" in media ? media.mimeType : media.contentType,
+                fileName: "fileName" in media ? media.fileName : undefined,
+              }),
+            });
             const requestKey = buildMediaGenerationRequestKey({
               tool: "music_generate",
               prompt,
@@ -237,6 +259,9 @@ export function createMusicGenerateTool(
               format,
               filename,
               imageInputs,
+              referenceContents: loadedReferenceImages.map(({ source }) =>
+                createHash("sha256").update(source.buffer).digest("hex"),
+              ),
             });
             const duplicateGuardResult = await createMusicGenerateDuplicateGuardResult(
               options?.agentSessionKey,
@@ -247,25 +272,6 @@ export function createMusicGenerateTool(
             }
             signal?.throwIfAborted();
             acquired?.assertOpen();
-            const remoteMediaSsrfPolicy = effectiveCfg.tools?.web?.fetch?.ssrfPolicy;
-            const loadedReferenceImages = await loadMediaToolReferences({
-              workspaceReadiness: context.workspaceReadiness,
-              inputs: imageInputs,
-              toolName: "music_generate",
-              expectedKind: "image",
-              maxBytes: resolveGeneratedMediaMaxBytes(effectiveCfg, "image"),
-              workspaceDir: options?.workspaceDir,
-              cwd: options?.cwd,
-              fsPolicy: options?.fsPolicy,
-              sandbox: sandboxConfig,
-              ssrfPolicy: remoteMediaSsrfPolicy,
-              signal,
-              mapMedia: (media) => ({
-                buffer: media.buffer,
-                mimeType: "mimeType" in media ? media.mimeType : media.contentType,
-                fileName: "fileName" in media ? media.fileName : undefined,
-              }),
-            });
             return {
               kind: "task" as const,
               params: {
@@ -370,7 +376,6 @@ export function createMusicGenerateTool(
                               .map((line) =>
                                 sanitizeGeneratedMediaDisplayText(line)
                                   .replace(/^(\s*)(media):/iu, "$1$2：")
-                                  // An open provider fence would swallow the trusted attachment lines appended below.
                                   .replace(/^( {0,3})(`{3,}|~{3,})/u, "$1\\$2"),
                               ),
                           ),

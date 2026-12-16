@@ -1,5 +1,3 @@
-// Bounds the non-isolated Gateway server project before its shared module graph
-// exhausts memory on Node or Bun.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +6,6 @@ import { matchesVitestCliSelection } from "../../test/vitest/vitest.pattern-file
 import { splitTestTargetChunks } from "./test-target-chunks.mts";
 import { canBatchVitestFileSelection } from "./vitest-cli-mode.mts";
 
-// Two workers with at most 16 files per process peaked at 10.94 GiB on four CPUs.
 const GATEWAY_SERVER_TEST_FILE_LIMIT = 16;
 
 function normalizePath(value: string): string {

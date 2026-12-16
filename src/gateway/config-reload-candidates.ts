@@ -1,9 +1,11 @@
+import { formatErrorMessage as formatRawErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
   RuntimeConfigWriteApplicationClaim,
   RuntimeConfigWriteApplicationStatus,
 } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { formatErrorStackWithMessage, readErrorCause } from "../infra/errors.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
@@ -17,11 +19,7 @@ import type {
 import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
 
-// Write-application receipts travel with config candidates until one settles them.
-
 export function isConfigReloadSuperseded(error: unknown): boolean {
-  // Only completed rollback preserves the direct cause. Cleanup failures and
-  // published replacements must settle instead of transferring the write.
   const cause =
     error instanceof PluginRuntimeApplicationError && !error.details.committed
       ? error.cause
@@ -39,6 +37,21 @@ export function isDeferredPluginApplication(
   );
 }
 
+function readStackFrames(error: unknown): string {
+  const stack = error instanceof Error ? error.stack : undefined;
+  const firstFrame = typeof stack === "string" ? stack.search(/\n\s+at /u) : -1;
+  return firstFrame < 0 || !stack ? "" : stack.slice(firstFrame);
+}
+
+export function formatConfigReloadFailure(error: unknown): string {
+  const cause = readErrorCause(error);
+  const causeText =
+    cause === undefined
+      ? ""
+      : `\nCaused by: ${cause instanceof Error ? formatErrorStackWithMessage(cause) : formatRawErrorMessage(cause)}`;
+  return `config reload failed: ${String(error)}${readStackFrames(error)}${causeText}`;
+}
+
 export async function promoteAcceptedConfigSnapshot(
   snapshot: ConfigFileSnapshot,
   reason: string,
@@ -54,7 +67,6 @@ export async function promoteAcceptedConfigSnapshot(
   }
 }
 
-/** Settle saved-write receipts without keeping their requesting turns alive. */
 export function reportConfigReloadFailure(params: {
   error: unknown;
   candidate: GatewayConfigReloadCandidate | null;
@@ -67,7 +79,7 @@ export function reportConfigReloadFailure(params: {
   const deferred = isDeferredPluginApplication(error) ? error.cause : undefined;
   if (!deferred) {
     settleCandidateApplications(candidate, "failed");
-    log.error(`config reload failed: ${String(error)}`);
+    log.error(formatConfigReloadFailure(error));
     return retry;
   }
   settleCandidateApplications(candidate, {
@@ -92,9 +104,7 @@ export function reportConfigReloadFailure(params: {
         onIdle();
       }
     },
-    () => {
-      // Cancellation ends this observation, not the serving plugin's work.
-    },
+    () => {},
   );
   log.info(
     `config reload deferred: ${String(error)}; retrying automatically after admitted work and cleanup settle`,
@@ -130,7 +140,6 @@ export function settleCandidateApplications(
   status: RuntimeConfigWriteApplicationStatus,
 ) {
   for (const application of candidateApplications(candidate)) {
-    // A canonical reread may already contain an external writer's replacement.
     application.settle(
       status === "applied" &&
         candidate &&

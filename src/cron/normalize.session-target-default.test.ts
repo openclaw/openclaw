@@ -1,4 +1,3 @@
-// Create-time sessionTarget defaulting: agentTurn binds to the creating conversation.
 import { describe, expect, it } from "vitest";
 import { normalizeCronJobCreate } from "./normalize.js";
 

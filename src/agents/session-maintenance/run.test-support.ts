@@ -15,12 +15,10 @@ import { scheduleSessionMaintenance } from "./run.js";
 
 export const memory = {
   runMemoryFlushIfNeeded: vi.fn(async (_params: { replyOperation?: ReplyOperation }) => ({})),
-  runSessionCompactionIfNeeded: vi.fn(async () => {}),
 };
 
 beforeEach(() => {
   memory.runMemoryFlushIfNeeded.mockReset();
-  memory.runSessionCompactionIfNeeded.mockReset();
 });
 
 export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
@@ -76,9 +74,6 @@ export function blockFlush(onStart = () => {}) {
   return { started: started.promise, release: release.resolve };
 }
 
-export function expectEffects(flush: number, compaction = flush) {
-  expect([
-    memory.runMemoryFlushIfNeeded.mock.calls.length,
-    memory.runSessionCompactionIfNeeded.mock.calls.length,
-  ]).toEqual([flush, compaction]);
+export function expectEffects(flush: number) {
+  expect(memory.runMemoryFlushIfNeeded).toHaveBeenCalledTimes(flush);
 }

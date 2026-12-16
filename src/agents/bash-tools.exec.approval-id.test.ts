@@ -54,7 +54,7 @@ vi.mock("../infra/exec-approval-surface.js", () => ({
   }) => {
     const channel = params.channel ?? undefined;
     return {
-      kind: "enabled",
+      kind: channel === "discord-voice" ? "unsupported" : "enabled",
       channel,
       channelLabel:
         channel === "tui" ? "terminal UI" : channel === "webchat" ? "Web UI" : "this platform",
@@ -90,7 +90,6 @@ vi.mock("../process/supervisor/index.js", async () => {
         const inlineOutput = ["delayed-ok", "approval-one", "approval-two", "allow-always"].find(
           (value) => command.includes(value),
         );
-        // Let the real POSIX shell handle executable quoting; Windows keeps the routing fixture.
         if (inlineOutput && process.platform !== "win32") {
           return nativeSupervisor.spawn(input);
         }
@@ -249,7 +248,6 @@ const tempDirs = createTempDirTracker();
 let tempDir = "";
 
 beforeAll(async () => {
-  // Detached assertions exercise delivery, not cold loading of the recovery graph.
   await import("./bash-tools.exec-approval-followup.js");
 });
 
@@ -371,7 +369,6 @@ it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   saveExecApprovals(policy(alwaysFullDefaults, allowlist));
   mockGateway({
     [requestApproval]: () => ({ status: "accepted", id: "approval-id" }),
-    // Detached work must stay pending instead of racing the next policy fixture.
     [waitDecision]: () => new Promise<never>(() => {}),
   });
   const tool = approvalTool({ security: "full", ...agentFollowup, allowBackground: false });
@@ -410,30 +407,69 @@ it("reuses gateway allow-always approvals for repeated exact commands", async ()
   expect(calls).not.toContain(waitDecision);
 });
 
-it("waits inline for native Discord approval and resumes the same session without a second user turn", async () => {
-  const decision = createDeferredCore<{ decision: string }>();
-  mockApproval("allow-once", {
-    [waitDecision]: () => decision.promise,
-    agent: () => ({ status: "ok" }),
-  });
-  const tool = approvalTool(externalRoute("discord"));
-  let settled = false;
-  const resultPromise = tool.execute("discord", {
-    command: "printf delayed-ok",
-    workdir: process.cwd(),
-  });
-  void resultPromise.then(() => {
-    settled = true;
-  });
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  expect(gatewayParams("agent")).toHaveLength(0);
-  decision.resolve({ decision: "allow-once" });
-  const result = await resultPromise;
-  expectCompleted(result, "delayed-ok");
-  expect(gatewayParams("agent")).toHaveLength(0);
-  expect(sendMessage).not.toHaveBeenCalled();
-});
+it.each([
+  { channel: "discord", deliveryRoute: "turn-source" },
+  { channel: "discord-voice", deliveryRoute: "approval-client" },
+  { channel: "discord-voice", deliveryRoute: "forwarder" },
+])(
+  "retains the original $channel turn for a $deliveryRoute approval",
+  async ({ channel, deliveryRoute }) => {
+    const decision = createDeferredCore<{ decision: string }>();
+    const waiting = createDeferredCore();
+    mockApproval("allow-once", {
+      [requestApproval]: (params) => ({
+        status: "accepted",
+        id: requireRecord(params, "request").id,
+        deliveryRoute,
+      }),
+      [waitDecision]: () => {
+        waiting.resolve();
+        return decision.promise;
+      },
+      agent: () => ({ status: "ok" }),
+    });
+    const tool = approvalTool(externalRoute(channel));
+    const controller = new AbortController();
+    const resultPromise = tool.execute(
+      "discord",
+      { command: "printf delayed-ok", workdir: process.cwd() },
+      controller.signal,
+    );
+    await waiting.promise;
+    expect(gatewayParams("agent")).toHaveLength(0);
+    decision.resolve({ decision: "allow-once" });
+    const result = await resultPromise;
+    controller.abort();
+    expectCompleted(result, "delayed-ok");
+    expect(gatewayParams("agent")).toHaveLength(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["allow-once", "deny"] as const)(
+  "retains the original Discord voice turn for a pre-resolved %s decision",
+  async (decision) => {
+    const calls = mockApproval(null, {
+      [requestApproval]: (params) => ({
+        id: requireRecord(params, "request").id,
+        decision,
+      }),
+    });
+    const tool = approvalTool(externalRoute("discord-voice"));
+    const result = await tool.execute("discord-voice", { command: "echo ok" });
+    if (decision === "allow-once") {
+      expect(result.details.status).toBe("completed");
+      expect(localSpawn).toHaveBeenCalledTimes(1);
+    } else {
+      expect(result.details).toMatchObject({ status: "failed", exitCode: null, durationMs: 0 });
+      expectText(result, "Exec denied", "Command did not run:", "an operator declined");
+      expect(localSpawn).not.toHaveBeenCalled();
+    }
+    expect(calls).not.toContain(waitDecision);
+    expect(gatewayParams("agent")).toHaveLength(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+  },
+);
 
 it("requires a separate approval for each elevated command after allow-once", async () => {
   mockApproval("allow-once");

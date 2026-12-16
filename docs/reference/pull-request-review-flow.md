@@ -16,6 +16,22 @@ feedback, and what to check when automation stays quiet.
 Barnacle and ClawSweeper help maintainers keep the review queue usable. They do
 not replace maintainer judgment.
 
+## Simplification before publication
+
+Before opening your own PR or pushing substantial repairs, run
+[pr-simplify](https://github.com/openclaw/openclaw/blob/main/.agents/skills/pr-simplify/SKILL.md)
+against the complete merge-base diff. Record the base and resulting head, what
+unnecessary machinery was removed, and the behavior and distinct regression
+coverage retained. A justified no-change result is valid; explain why the existing
+shape is the smallest complete fix. After later repairs, revisit the changed
+owners and refresh the evidence that those edits affect.
+
+This authoring requirement applies to native and managed publication routes.
+The reviewer inspects the actual candidate and supporting evidence before calling
+it ready. Passing tests, ordinary code review, reading the skill, or repeating an
+author's completion claim does not establish that the pass happened. Review-only
+authority permits inspection and findings, not edits.
+
 ## Local review before a PR
 
 Choose one local review route before asking for review. Complete the change and
@@ -214,6 +230,28 @@ Keep enum values bare, without annotations such as `(allowed: ...)`:
 | `tests.result`                     | `pass`, `fail`, `not_run`                                                       |
 | `docs`                             | `up_to_date`, `missing`, `not_applicable`                                       |
 | `changelog`                        | `required`, `not_required`                                                      |
+
+The `simplification` record contains `performed`, `head`, `summary`, and an
+`evidence` array. New templates start with `performed: false` and no evidence.
+READY requires `performed: true`, the exact reviewed commit in `head`, a nonblank
+summary of the reduction or justified no-change result, and nonblank supporting
+evidence entries. A claimed completed pass must meet those requirements even when
+other findings keep the review at NEEDS WORK. Existing active READY artifacts without
+this record need an actual simplification assessment, not an automatic stamp.
+Authenticated historical baseline reconstruction retains the older validation
+contract when archived records have no simplification field. Their signed,
+hash-bound bytes must not be rewritten. This compatibility path does not make an
+old review a current assessment; fresh READY and proof-publication decisions still
+require current-head simplification evidence.
+Proof-only correction publication also requires completed simplification before
+binding the review bytes. The proof may stay pending; a later acceptance must not
+need to rewrite the simplification assessment in that published review.
+
+The record belongs to the existing review; it is not a second approval service.
+Changing the reviewed head invalidates an older simplification record. Evidence
+for unchanged inputs can be reused after inspecting the current diff and recording
+why it still applies. Validation checks completeness and head identity, not the
+truth or quality of the analysis. The reviewer remains responsible for that judgment.
 
 `nitSweep` is optional and omitted from a fresh template. If supplied, it requires
 `performed: true`, a status consistent with the NIT findings, and a non-empty

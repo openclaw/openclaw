@@ -401,7 +401,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
               type: "response.completed",
               response: { ...response, output: [search, terminalMessage] },
             });
-            // Identical terminal replay must not produce another delta or absolute text_end.
             reply.end(terminal + terminal);
           })().catch((error: unknown) =>
             reply.destroy(error instanceof Error ? error : new Error(String(error))),
@@ -534,7 +533,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
         {
           sessionId: "synthetic-session",
           onPayload: (payload) => {
-            // An explicit caller payload must not gain tools or change its effort in isolation.
             return { ...(payload as Record<string, unknown>), reasoning: { effort: "minimal" } };
           },
           openclawCodeModeAllowedHostedToolTypes: allowed,
@@ -570,7 +568,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       );
       const config: OpenClawConfig = {
         auth: { order: { clawrouter: ids } },
-        // Authored configuration must not pin a discovered key's private route facts.
         models: { providers: { clawrouter: { baseUrl, models: [] } } },
       };
       const registry = createEmptyPluginRegistry();
@@ -619,12 +616,16 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
               apiKey: snapshot.apiKeyInfo?.apiKey,
             });
           };
-          expect(runtime.snapshot().lastProfileId).toBe(ids[0]);
+          const initial = runtime.snapshot();
+          expect(initial.lastProfileId).toBe(ids[0]);
           const failed = await dispatch();
           expect(failed.result.stopReason).toBe("error");
           expect(failed.result.errorMessage).toContain("Synthetic profile rate limit");
           expect(await runtime.advanceAttemptAuthProfile()).toBe(true);
-          expect(runtime.snapshot().lastProfileId).toBe(ids[1]);
+          const retry = runtime.snapshot();
+          expect(retry.lastProfileId).toBe(ids[1]);
+          expect(retry.providerRuntimeHandle).not.toBe(initial.providerRuntimeHandle);
+          expect(runtime.snapshot().providerRuntimeHandle).toBe(retry.providerRuntimeHandle);
           expect((await dispatch()).result.stopReason).toBe("stop");
           const attempts = requests.slice(before);
           expect(attempts.map((request) => request.authorization)).toEqual([
@@ -642,6 +643,7 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
             );
           }
           expect(await runtime.advanceAttemptAuthProfile()).toBe(false);
+          expect(runtime.snapshot().providerRuntimeHandle).toBe(retry.providerRuntimeHandle);
         } finally {
           runtime.stopRuntimeAuthRefreshTimer();
           rejectedRotationKey = undefined;

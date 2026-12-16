@@ -1,4 +1,3 @@
-// Cron service store tests cover persisted service state loading and writes.
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -173,8 +172,6 @@ describe("cron service store seam coverage", () => {
       invalidState,
     ]);
     const db = openOpenClawStateDatabase().db;
-    // Number bindings become SQLite FLOATs; JSON formatting can round max + 1
-    // back into the valid Date domain. Inject exact numeric JSON instead.
     const invalidTimestampJson = JSON.stringify(MAX_DATE_TIMESTAMP_MS + 1);
     const setSchedule = db.prepare(
       "UPDATE cron_jobs SET job_json = json_set(job_json, ?, json(?)) WHERE job_id = ?",

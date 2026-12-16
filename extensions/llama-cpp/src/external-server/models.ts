@@ -20,6 +20,7 @@ type LlamaServerModelWire = Record<string, unknown> & {
   meta?: {
     n_ctx?: unknown;
     n_ctx_train?: unknown;
+    n_params?: unknown;
   };
   status?: {
     value?: unknown;
@@ -87,6 +88,9 @@ function buildCompat(
 ): NonNullable<ModelDefinitionConfig["compat"]> {
   const caps = props?.chat_template_caps;
   return {
+    // Code Mode can add tools after provider normalization. Carry the server's
+    // grammar requirements through to the final request serializer.
+    toolSchemaProfile: "llamacpp",
     supportsStore: false,
     supportsDeveloperRole: false,
     supportsReasoningEffort: caps?.supports_reasoning_effort === true,
@@ -102,8 +106,6 @@ function buildCompat(
   };
 }
 
-// Only infer a binary switch from a direct branch that emits a thinking marker. A variable
-// mentioned in a comment, namespace or prompt isn't evidence of a request control.
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -126,7 +128,6 @@ function hasThinkingSwitch(template: unknown): boolean {
     if (statement === "raw" || statement === "endraw") {
       raw = statement === "raw";
     } else if (!raw) {
-      // Accept a template's default for the incoming value, but not a shadowing local.
       if (
         (/^set\s+enable_thinking\b/u.test(statement) &&
           !/^set\s+enable_thinking\s*=\s*enable_thinking\b/u.test(statement)) ||
@@ -158,22 +159,26 @@ export function mapLlamaServerModel(
   if (!id || (row.object !== undefined && row.object !== "model")) {
     return null;
   }
-  // The router lists unfinished downloads so its UI can resume them. They cannot serve requests.
   if (row.status?.value === "downloading" || row.status?.value === "incomplete") {
     return null;
   }
+  const status = normalizeStatus(row.status?.value);
+  const failed = row.status?.failed === true;
+  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
+  const parameterCount =
+    !failed && hasRuntime
+      ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
+      : undefined;
   const nativeContextWindow =
     asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
   const runtimeContextWindow =
     asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
     asPositiveSafeInteger(props?.n_ctx) ??
     asPositiveSafeInteger(row.meta?.n_ctx);
-  // Setup must not turn an unverified runtime fallback into an authored override.
   const contextWindow =
     nativeContextWindow ??
     runtimeContextWindow ??
     (useRuntimeDefaults ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW : undefined);
-  // Cold router rows report native capacity, not the loaded server's effective cap.
   const contextTokens =
     runtimeContextWindow ?? (nativeContextWindow === undefined ? contextWindow : undefined);
   const compat = buildCompat(props, useRuntimeDefaults);
@@ -192,6 +197,7 @@ export function mapLlamaServerModel(
     config: {
       id,
       name: id,
+      ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: compat.supportsReasoningEffort === true || binaryThinking,
       input: resolveInput(row, props),
       cost: { ...SELF_HOSTED_DEFAULT_COST },
@@ -203,8 +209,8 @@ export function mapLlamaServerModel(
       ),
       compat,
     },
-    status: normalizeStatus(row.status?.value),
-    failed: row.status?.failed === true,
+    status,
+    failed,
   };
 }
 

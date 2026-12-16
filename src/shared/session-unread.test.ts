@@ -1,4 +1,3 @@
-// Unread follows what a run added to the chat, through the real session writers.
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -42,7 +41,6 @@ const assistant = (text: string) => ({
   stopReason: "stop",
 });
 
-/** Runs one turn in a chat the person just read, then lets the run end write the session. */
 async function runTurnAfterRead(messages: Record<string, unknown>[]) {
   setRuntimeConfigSnapshot({});
   const dir = sessionDirs.make("openclaw-unread-");
@@ -102,7 +100,6 @@ describe("deriveSessionUnread", () => {
     },
     { name: "a quiet heartbeat", messages: [user(HEARTBEAT_PROMPT), assistant("HEARTBEAT_OK")] },
     {
-      // The run writer hides a child's sessions_send turn; its plain reply stays private.
       name: "a parent answering its child's sessions_send",
       messages: [user("progress"), assistant("noted")].map((message) =>
         projectAgentHarnessTranscriptMessageForDisplay({

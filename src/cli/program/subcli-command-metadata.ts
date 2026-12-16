@@ -1,4 +1,3 @@
-// Command names and parsing/help facts stay independent of registration implementations.
 import type { NamedCommandDescriptor } from "./command-group-descriptors.js";
 import { isPrivateQaCliEnabled } from "./private-qa-policy.js";
 

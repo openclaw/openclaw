@@ -1,12 +1,13 @@
 import { type Tracer, TraceFlags } from "@opentelemetry/api";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import {
-  BasicTracerProvider,
+  TracerProvider,
   InMemorySpanExporter,
   type ReadableSpan,
   SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+} from "@opentelemetry/sdk-trace";
 import { beforeEach, expect, test } from "vitest";
+import { resolveTraceOptions } from "./service-trace-options.js";
 import { installRealOtelSdkTestHarness } from "./service.real-sdk.test-support.js";
 import { clearOtelGlobals } from "./service.test-helpers.js";
 
@@ -26,11 +27,12 @@ const ENV_KEYS = [
 installRealOtelSdkTestHarness({ env: ENV_KEYS });
 beforeEach(() => clearOtelGlobals());
 
-async function capturePrivateProviderSpans(emit: (tracer: Tracer) => void) {
+async function capturePrivateProviderSpans(emit: (tracer: Tracer) => void, sampleRate?: number) {
   const exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider({
+  const provider = new TracerProvider({
     resource: resourceFromAttributes({}),
-    spanProcessors: [new SimpleSpanProcessor(exporter)],
+    ...resolveTraceOptions(sampleRate),
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
   });
   emit(provider.getTracer("openclaw-private-provider-parity"));
   await provider.forceFlush();
@@ -66,6 +68,25 @@ test.each(SAMPLER_CASES)(
     expect(await capturePrivateProviderSpans(emit)).toHaveLength(expected);
   },
 );
+
+test("a configured rate takes precedence over the process sampler", async () => {
+  process.env.OTEL_TRACES_SAMPLER = "always_on";
+  expect(
+    await capturePrivateProviderSpans((tracer) => tracer.startSpan("override").end(), 0),
+  ).toHaveLength(0);
+});
+
+test("uses general attribute limits until a span-specific value overrides them", async () => {
+  process.env.OTEL_ATTRIBUTE_COUNT_LIMIT = "1";
+  process.env.OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT = "2";
+  const emit = (tracer: Tracer) =>
+    tracer.startSpan("attributes", { attributes: { first: "abcd", second: "efgh" } }).end();
+  expect((await capturePrivateProviderSpans(emit))[0]?.attributes).toEqual({ first: "ab" });
+  process.env.OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT = "3";
+  expect((await capturePrivateProviderSpans(emit))[0]?.attributes).toEqual({ first: "abc" });
+  process.env.OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT = "0";
+  expect((await capturePrivateProviderSpans(emit))[0]?.attributes).toEqual({});
+});
 
 function emitLimitProbe(tracer: Tracer): void {
   const attributes = { first: "abcdef", second: "ghijkl" };

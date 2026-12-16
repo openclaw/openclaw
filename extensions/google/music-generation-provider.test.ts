@@ -101,6 +101,43 @@ it("keeps music format metadata independent between modes and provider instances
   }
 });
 
+it("names returned audio by its bytes when the provider omits a specific type", async () => {
+  const data = "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const buffer = Buffer.from(data, "base64");
+  generateContentMock.mockResolvedValue(
+    googleMusicResponse([
+      { text: "Chorus" },
+      { inlineData: { data } },
+      { inline_data: { data, mime_type: "application/octet-stream; charset=binary" } },
+      { inlineData: { data, mimeType: "binary/octet-stream" } },
+    ]),
+  );
+  const result = await generateMusic({ model: "lyria-3-pro-preview", format: "mp3" });
+  expect(result.lyrics).toEqual(["Chorus"]);
+  expect(result.tracks).toEqual(
+    [1, 2, 3].map((index) => ({
+      buffer,
+      mimeType: "audio/wav",
+      fileName: `track-${index}.wav`,
+    })),
+  );
+});
+
+it("keeps a declared audio type and the MPEG fallback for unrecognized bytes", async () => {
+  const data = Buffer.from("unknown bytes").toString("base64");
+  generateContentMock.mockResolvedValue(
+    googleMusicResponse([
+      { inlineData: { data, mimeType: "audio/mpeg" } },
+      { inline_data: { data } },
+    ]),
+  );
+  const { tracks } = await generateMusic({ model: "lyria-3-pro-preview", format: "wav" });
+  expect(tracks.map(({ mimeType, fileName }) => [mimeType, fileName])).toEqual([
+    ["audio/mpeg", "track-1.mp3"],
+    ["audio/mpeg", "track-2.mp3"],
+  ]);
+});
+
 it.each<{ model: string; format: NonNullable<GenerateMusicRequest["format"]> }>([
   { model: "lyria-3-pro-preview", format: "wav" },
   { model: "unlisted-lyria-model", format: "mp3" },
@@ -241,4 +278,23 @@ it("does not retry request errors", async () => {
 
 it("rejects unsupported wav output on clip model", async () => {
   await expect(generateMusic({ format: "wav" })).rejects.toThrow("supports mp3 output");
+});
+
+it("asks for a credential that may call the music API", async () => {
+  const resolveSpy = vi
+    .spyOn(providerAuthRuntime, "resolveApiKeyForProvider")
+    .mockRejectedValue(new Error("credential lookup stopped"));
+
+  await expect(
+    googleMusicGenerationProvider.generateMusic({
+      provider: "google",
+      model: "lyria-3-clip-preview",
+      prompt: "upbeat synthpop anthem",
+      cfg: {},
+    }),
+  ).rejects.toThrow("credential lookup stopped");
+  expect(resolveSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "google", capability: "music-generation" }),
+  );
+  expect(generateContentMock).not.toHaveBeenCalled();
 });

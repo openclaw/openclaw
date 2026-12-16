@@ -83,8 +83,6 @@ export function createCodexAttemptServerRequestController(
       refreshStopping = true;
       state.pendingTerminalDynamicToolRelease = undefined;
       turnRuntime.steeringQueueRef.current?.cancel();
-      // Replies resume the old model. Persist every admitted result before stopping;
-      // Codex's interrupt completion does not depend on receiving these replies.
       void turnRuntime
         .interruptTurn(turnId, { locallyCompleted: true })
         .then(async (confirmed) => {
@@ -162,6 +160,7 @@ export function createCodexAttemptServerRequestController(
             paramsForRun: params,
             threadId: resourceState.thread.threadId,
             turnId,
+            defaultCwd: resourceState.codexExecutionCwd,
             nativeHookRelay: resourceState.nativeHookRelay,
             autoApprove,
             signal,
@@ -269,8 +268,6 @@ export function createCodexAttemptServerRequestController(
       );
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
-          // Publish the execution claim before persistence yields, so a replay
-          // cannot become another owner of this call's progress or result.
           await projector?.transcriptCheckpoint.flush();
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({

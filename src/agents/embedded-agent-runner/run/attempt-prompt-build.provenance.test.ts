@@ -1,5 +1,3 @@
-// Prompt-build hook context must carry the turn's typed input provenance so
-// plugins can distinguish inter-session deliveries from human messages.
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -102,6 +100,8 @@ async function assembleWithCapturedHookCtx({
     ],
   });
   let systemPrompt = "";
+  let replacesBase: boolean | undefined;
+  let recompose: ((prompt: string) => string) | undefined;
   const priorMessages = structuredClone(session.messages);
   const assembly = await prepareEmbeddedAttemptPromptAssembly({
     attempt,
@@ -118,15 +118,43 @@ async function assembleWithCapturedHookCtx({
     hasBaselineTools: () => session.getActiveToolNames().length > 0,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
     prepareSystemPrompt: promptPolicy.prepareSystemPrompt,
+    registerSystemPromptTransform: (compose, options) => {
+      replacesBase = options.replacesBase;
+      recompose = compose;
+    },
     setActiveSessionSystemPrompt: (prompt) => {
       systemPrompt = prompt;
     },
   });
   expect(session.messages).toEqual(priorMessages);
-  return { attempt, assembly, captured, prompts, continuities, systemPrompt };
+  return {
+    attempt,
+    assembly,
+    captured,
+    prompts,
+    continuities,
+    systemPrompt,
+    recompose,
+    replacesBase,
+  };
 }
 
 describe("prompt-build hook context input provenance", () => {
+  it.each([
+    { hookResult: { systemPrompt: "Standalone instructions" }, replaces: true },
+    {
+      hookResult: { systemPrompt: "   ", appendSystemContext: "Additional instructions" },
+      replaces: false,
+    },
+  ])(
+    "records whether a prompt hook replaces the workspace ($replaces)",
+    async ({ hookResult, replaces }) => {
+      const { replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({ hookResult });
+      expect(replacesBase).toBe(replaces);
+      expect(systemPrompt.includes("Base system prompt")).toBe(!replaces);
+    },
+  );
+
   it("bounds plugin system context using the resolved attempt budget before assembly", async () => {
     const { systemPrompt } = await assembleWithCapturedHookCtx({
       attempt: { contextTokenBudget: 32_000 },
@@ -150,7 +178,7 @@ describe("prompt-build hook context input provenance", () => {
       expect(current).toBe("Base system prompt");
       return "Filtered capability guidance";
     });
-    const { captured, systemPrompt } = await assembleWithCapturedHookCtx({
+    const { captured, systemPrompt, recompose } = await assembleWithCapturedHookCtx({
       hookResult: {
         toolsAllow: ["read"],
         prependSystemContext: "Hook prefix",
@@ -168,6 +196,9 @@ describe("prompt-build hook context input provenance", () => {
     expect(systemPrompt).not.toContain("Base system prompt");
     expect(systemPrompt.match(/Hook prefix/g)).toHaveLength(1);
     expect(systemPrompt.match(/Hook suffix/g)).toHaveLength(1);
+    expect(recompose?.("Updated guidance")).toBe(
+      systemPrompt.replace("Filtered capability guidance", "Updated guidance"),
+    );
   });
 
   it.each([{ requiresToolAuthority: undefined }, { requiresToolAuthority: true }] as const)(
@@ -258,7 +289,6 @@ describe("prompt-build hook context input provenance", () => {
       context,
       prompts,
       runtimeContext,
-      // Worker turns send the boundary prompt plus the same runtime context.
       worker: [context.llmBoundaryPromptForPrecheck, runtimeContext].join("\n"),
     };
   }
@@ -289,7 +319,6 @@ describe("prompt-build hook context input provenance", () => {
         prompt,
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // Embedded: the provider sees the stored user turn (replay restores its envelope).
       const [userTurn] = normalizeMessagesForLlmBoundary([
         {
           role: "user",
@@ -319,7 +348,6 @@ describe("prompt-build hook context input provenance", () => {
         "Reply with RECEIVED.",
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // The stored turn keeps the bare text; the model gets the envelope as runtime context.
       expect(context.promptForSession).toBe("Reply with RECEIVED.");
       expectOneEnvelope([context.promptForModel, runtimeContext].join("\n"));
       expectOneEnvelope(worker);

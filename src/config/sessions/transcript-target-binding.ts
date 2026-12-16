@@ -2,30 +2,21 @@ import path from "node:path";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import type { SqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
-import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
-import { resolveStateDir } from "../state-dir.js";
+import { pickConfigEnvValues } from "../config-env-values.js";
+import { resolveStateDir, stateDirectoryEnvironmentKeys } from "../state-dir.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 
+export const sessionModelContextMemoryOwner = Symbol.for(
+  "openclaw.session-model-context.memory-owner",
+);
+
 type StorageEnvironment = Readonly<SqliteWorkerStateContext["environment"]>;
 
-const storageEnvironmentKeys = new Set([
-  "OPENCLAW_STATE_DIR",
-  "OPENCLAW_PROFILE",
-  "OPENCLAW_SUPERVISOR_MODE",
-  "OPENCLAW_HOME",
-  "HOME",
-  "USERPROFILE",
-  "PREFIX",
-  "ANDROID_DATA",
-  "OPENCLAW_TEST_FAST",
-  "VITEST",
-  "VITEST_POOL_ID",
-  "VITEST_WORKER_ID",
-  "NODE_ENV",
-]);
+const storageEnvironmentKeys = [...stateDirectoryEnvironmentKeys, "OPENCLAW_SUPERVISOR_MODE"];
 
 export type SessionTranscriptTargetBinding = SessionTranscriptRuntimeTarget & {
+  [sessionModelContextMemoryOwner]?: string;
   env?: StorageEnvironment;
 };
 
@@ -33,24 +24,16 @@ export type CapturedSessionTranscriptTargetBinding = SessionTranscriptRuntimeTar
   env: StorageEnvironment;
 };
 
-/** Retain storage routing facts without retaining caller credentials. */
 export function captureSessionTranscriptStorageEnvironment(
   source: NodeJS.ProcessEnv,
 ): StorageEnvironment {
-  const env = cloneEnvWithPlatformSemantics(
-    Object.fromEntries(
-      Object.keys(source)
-        .filter((key) => storageEnvironmentKeys.has(key.toUpperCase()))
-        .map((key) => [key, source[key]]),
-    ),
-  );
+  const env = pickConfigEnvValues(source, storageEnvironmentKeys);
   return {
     OPENCLAW_STATE_DIR: resolveStateDir(env),
     ...(isGatewayExternallySupervised(env) ? { OPENCLAW_SUPERVISOR_MODE: "external" } : {}),
   };
 }
 
-/** Bind the locator and its storage namespace before reads or caller callbacks. */
 export function captureSessionTranscriptTargetBinding<
   T extends { storePath: string; agentId?: string; env?: NodeJS.ProcessEnv },
 >(source: T): Omit<T, "storePath" | "env"> & { storePath: string; env: StorageEnvironment } {

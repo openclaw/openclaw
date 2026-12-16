@@ -56,7 +56,6 @@ openclaw-image-lightbox {
     z-index: 1;
     right: max(16px, calc(12px + var(--safe-area-right, 0px)));
     bottom: max(14px, calc(10px + var(--safe-area-bottom, 0px)));
-    /* Leave the centered zoom chrome unobstructed, including wrapped labels. */
     max-width: max(44px, calc(50vw - 110px));
   }
 
@@ -273,7 +272,6 @@ openclaw-image-lightbox {
   }
 
   .image {
-    /* Panzoom uses resolved margins to locate the pointer's zoom focal point. */
     margin: auto;
     width: auto;
     cursor: zoom-in;

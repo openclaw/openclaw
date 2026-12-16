@@ -16,8 +16,6 @@ const GENERATED_MODEL_FALLBACK = {
   maxTokens: 8192,
   reasoning: false,
 } as const;
-// The old writer persisted this complete generic-default tuple into untouched rows.
-// Requiring every field avoids reclassifying ordinary explicit capability overrides.
 const GENERATED_MODEL_FIELDS = ["cost", "input", "maxTokens", "reasoning"] as const;
 
 type ConfigWriteRecord = Extract<ConfigAuditRecord, { event: "config.write" }>;
@@ -65,7 +63,6 @@ function hasAuditProvenance(params: {
   );
 }
 
-/** Repairs audit-proven model metadata written by the historical runtime-materialization bug. */
 export function repairSnapshotModelMetadata(
   config: OpenClawConfig,
   snapshot: ConfigFileSnapshot,

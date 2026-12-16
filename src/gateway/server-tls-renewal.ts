@@ -5,7 +5,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { loadGatewayTlsServerRuntime, type GatewayTlsRuntime } from "../infra/tls/gateway.js";
 
-/** Renew only the running listener's accepted paths; TLS topology remains startup-owned. */
 export function startGatewayTlsRenewal(params: {
   scheduler: GatewayScheduler;
   runtime: GatewayTlsRuntime;
@@ -66,6 +65,11 @@ export function startGatewayTlsRenewal(params: {
             if (isDeepStrictEqual(options, next.tlsOptions)) {
               return;
             }
+            if (!next.permitsServerAuth) {
+              throw new Error(
+                "certificate chain extended key usage does not allow TLS server authentication",
+              );
+            }
             const now = scheduler.now();
             if (next.validTo.getTime() <= now) {
               throw new Error(`certificate expired at ${next.validTo.toISOString()}`);
@@ -77,8 +81,6 @@ export function startGatewayTlsRenewal(params: {
               scheduleRefresh(next.validFrom);
               return;
             }
-            // No await between ownership validation and publication. Every HTTPS
-            // sibling and future listener must use the same accepted material.
             for (const server of params.servers) {
               if (server instanceof HttpsServer) {
                 server.setSecureContext(next.tlsOptions);
@@ -101,8 +103,6 @@ export function startGatewayTlsRenewal(params: {
     });
   };
   const requestRefresh = () => scheduleRefresh();
-  // Inode watches miss certificate symlinks and projected-secret directory swaps.
-  // Poll only these accepted paths outside request handling, at most once a second.
   for (const path of paths) {
     watchFile(path, { interval: 1000, persistent: false }, requestRefresh);
   }

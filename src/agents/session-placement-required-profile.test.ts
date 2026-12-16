@@ -167,7 +167,6 @@ describe("required worker run admission", () => {
         "required placement authority ended",
       );
       current = true;
-      // Async work can retain the scope after the awaited turn ends; it cannot retain authority.
       const deferred = createDeferredCore();
       retainedUse = () => {
         deferred.resolve();

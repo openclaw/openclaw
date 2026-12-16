@@ -260,10 +260,9 @@ extension GatewayConnectionController {
         let contactsStatus = CNContactStore.authorizationStatus(for: .contacts)
         permissions["contacts"] = contactsStatus == .authorized || contactsStatus == .limited
 
-        let calendarStatus = EKEventStore.authorizationStatus(for: .event)
-        permissions["calendar"] = Self.hasEventKitReadAccess(calendarStatus)
-        let remindersStatus = EKEventStore.authorizationStatus(for: .reminder)
-        permissions["reminders"] = Self.hasEventKitReadAccess(remindersStatus)
+        let eventKit = await Self.eventKitReadPermissions()
+        permissions["calendar"] = eventKit.calendar
+        permissions["reminders"] = eventKit.reminders
 
         let motionStatus = CMMotionActivityManager.authorizationStatus()
         let pedometerStatus = CMPedometer.authorizationStatus()
@@ -287,7 +286,15 @@ extension GatewayConnectionController {
         }
     }
 
-    private static func hasEventKitReadAccess(_ status: EKAuthorizationStatus) -> Bool {
+    /// EventKit can synchronously wait for the calendar daemon, even for a status query.
+    @concurrent
+    private nonisolated static func eventKitReadPermissions() async -> (calendar: Bool, reminders: Bool) {
+        (
+            self.hasEventKitReadAccess(EKEventStore.authorizationStatus(for: .event)),
+            self.hasEventKitReadAccess(EKEventStore.authorizationStatus(for: .reminder)))
+    }
+
+    private nonisolated static func hasEventKitReadAccess(_ status: EKAuthorizationStatus) -> Bool {
         status == .fullAccess
     }
 

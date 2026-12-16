@@ -9,6 +9,46 @@ import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const row = (key: string, extra: Partial<GatewaySessionRow> = {}) =>
   sessionRow(`agent:main:${key}`, { sessionId: `${key}-session`, ...extra });
+it("refreshes Snoozed membership when an off-page session wakes", () => {
+  const held = row("held", { updatedAt: 20, snoozedUntil: 100 });
+  const waking = row("waking", { updatedAt: 10, snoozedUntil: 0 });
+  expect(
+    canApplySessionListSnapshot(
+      { ...sessionsResult([held], 30), hasMore: true, nextOffset: 1, totalCount: 2 },
+      { reason: "patch", sessionKey: waking.key, session: waking, ancestorSessions: [] },
+      { archivedFilter: "snoozed", limit: 1 },
+    ),
+  ).toBe(false);
+});
+
+it("checks complete child membership in one pass on a parent update", () => {
+  const parent = row("parent", { childOwnerSessionKeys: [] });
+  const held = [row("main"), row("matrix:channel:!Room:example.org"), row("subagent:worker")];
+  const result = { ...sessionsResult(held), hasMore: false };
+  const canApply = (childSessions: unknown[]) =>
+    canApplySessionListSnapshot(
+      result,
+      { session: { ...parent, childSessions }, ancestorSessions: [] },
+      { spawnedBy: parent.key },
+    );
+  const first = held[2]!.key;
+  const keys = [first, "Agent:Main:Matrix:Channel:!Room:example.org", " MAIN "];
+  let reads = 0;
+  Object.defineProperty(keys, 0, {
+    get() {
+      reads += 1;
+      return first;
+    },
+  });
+  expect(canApply(keys)).toBe(true);
+  expect(reads).toBe(1);
+  expect(canApply([first, first, "main"])).toBe(false);
+  expect(canApply([first, "agent:main:matrix:channel:!room:example.org", "main"])).toBe(false);
+  expect(canApply([first, null, "main"])).toBe(false);
+  expect(canApply([first, keys[1], " "])).toBe(false);
+  expect(canApply([...keys, "main"])).toBe(false);
+});
+
 it("skips certified unrelated child changes while revalidating working and finished membership", () => {
   const parent = "agent:main:parent";
   const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });
@@ -115,16 +155,21 @@ it.each([
   ["excludeSystem", "system:maintenance", { excludeSystem: true }],
   ["dock-inclusive", "board-agent", { excludeDock: false }],
   ["title-only", "metadata-only", { search: "needle", searchTitlesOnly: true }],
+  ["snoozed", "awake", { archivedFilter: "snoozed" }],
 ] as const)("keeps list and subscription membership scoped for %s", async (name, key, filter) => {
-  const ordinary = row("ordinary", { agentId: "main" });
+  const ordinary = row("ordinary", {
+    agentId: "main",
+    ...(name === "snoozed" ? { snoozedUntil: Date.now() + 60_000 } : {}),
+  });
   const dock = name === "dock-inclusive";
   const excluded = row(key, { isDock: dock });
   const primary = name === "unfiltered";
   let primaryRows = dock ? [ordinary] : [ordinary, excluded];
   const expectedRows = primary ? primaryRows : dock ? [ordinary, excluded] : [ordinary];
   let issued = 0;
+  const wireFilter = name === "snoozed" ? { snoozedOnly: true } : filter;
   const read = (params?: unknown) => {
-    const scoped = Object.entries(filter).every(
+    const scoped = Object.entries(wireFilter).every(
       ([field, value]) => asOptionalRecord(params)?.[field] === value,
     );
     return sessionsResult(!primary && scoped ? expectedRows : primaryRows, ++issued);
@@ -241,7 +286,7 @@ it.each([
         return sessionsResult([]);
       }
       reads.push(params.limit!);
-      const now = 10_000 + Math.floor(performance.now()); // Independent of the client's wall clock.
+      const now = 10_000 + Math.floor(performance.now());
       return {
         ...sessionsResult(now > 10_100 ? [saved, returning] : [saved, active], now),
         hasMore: true,
@@ -253,7 +298,7 @@ it.each([
     await sessions.refreshList(query);
     expect(listRows(query)).toEqual([saved, active]);
     await vi.advanceTimersByTimeAsync(100);
-    expect(reads).toEqual([2]); // Still valid at the inclusive boundary.
+    expect(reads).toEqual([2]);
     await vi.advanceTimersByTimeAsync(2);
     expect(listRows(query)).toEqual([saved, returning]);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -364,7 +409,6 @@ it.each([
         key === previous.key ? previous : undefined,
       ),
     ).toBe(false);
-    // A separate descriptor may have observed the running worker before the badge refresh.
     expect(
       canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
         key === next.key ? next : undefined,

@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -433,11 +432,9 @@ it.each([
         !observedTarget
       ) {
         observedTarget = true;
-        // Replace during the real awaited scope handoff, before synchronous publication.
         queueMicrotask(() => {
           void admission
             .run(async () => {
-              // Follow-up admission authorizes the same asynchronous row owner as reactivation.
               expect(
                 await replaceSubagentRunAfterSteerCore({
                   previousRunId: b0.runId,
@@ -462,7 +459,6 @@ it.each([
       return result;
     });
     const originalEndedAt = Date.now();
-    // The earlier producer result arrives only after cancellation enters descendant drain.
     const cancellationClock = completeDuringDrain
       ? vi.spyOn(Date, "now").mockReturnValue(originalEndedAt + 1)
       : undefined;
@@ -486,7 +482,6 @@ it.each([
           endedAt: originalEndedAt,
           terminalReply: { disposition: "visible", text: "original completed during cancellation" },
         });
-        // Completion timing clears the abort marker after its registry outcome is durable.
         await originalTimingCompleted.promise;
         expect(subagentRuns.get(b0.runId)?.killReconciliation).toBeUndefined();
         childAdmission.release();
@@ -498,7 +493,6 @@ it.each([
         );
         expect(readSession(storePath)?.entry.abortedLastRun).toBe(false);
       }
-      // The root lifecycle lock and any marker write have finished before follow-up admission.
       followup = await beginControlAdmission(
         storePath,
         rootKey,
@@ -687,7 +681,6 @@ describe("metadata publication", () => {
       signal,
       consumerScope: completionScope,
       afterReleased: () => {
-        // The waiting commit keeps its staged terminal row off-registry.
         statusWhileJoined = subagentRuns.get(runId)?.execution.status;
       },
     });
@@ -699,12 +692,9 @@ describe("metadata publication", () => {
       if (!completionScope.getStore() || args[1] !== childKey || producer.outcome) {
         return session;
       }
-      // Completion retained generation facts; a child metadata writer now reaches its
-      // native commit before the terminal registry commit.
       await producer.start();
       return {
         ...session,
-        // A failed commit still releases its session; never strand the held producer.
         release: async () => {
           release();
           await session.release();
@@ -740,7 +730,6 @@ describe("metadata publication", () => {
   });
 });
 
-// A woken session that later spawns its own child; the reported Stop ran after the wake ended.
 it("keeps a requester-less plugin wake out of main's Stop while its own Stop cascades", async () => {
   const main = "agent:main:main";
   const woken = "agent:main:dashboard:plugin-woken";
@@ -782,7 +771,6 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
   });
   await fixture.settle();
   expect(subagentRuns.get("plugin-wake")?.execution.status).toBe("terminal");
-  // The woken session's own later spawn.
   await registerSubagentRun({
     runId: "woken-child",
     childSessionKey: childKey,
@@ -795,15 +783,41 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
     cleanup: "keep",
     expectsCompletionMessage: false,
   });
-  const stop = (sessionKey: string) =>
-    abortControlledSubagents({ cfg: getRuntimeConfig(), sessionKey, agentId: "main" });
+  const stop = (sessionKey: string, agentId = "main") =>
+    abortControlledSubagents({ cfg: getRuntimeConfig(), sessionKey, agentId });
 
   await stop(main);
   await fixture.settle();
   expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("running");
 
-  // The self-rooted row is selected once; descent through its own controller terminates.
   await stop(woken);
   await fixture.settle();
   expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("killed");
+
+  const globalKey = "global";
+  const globalStore = await writeSubagentSessionEntry({
+    stateDir: fixture.stateDir,
+    agentId: "work",
+    sessionKey: globalKey,
+    defaultSessionId: "work-global-session",
+  });
+  await registerPluginSubagentRunFromGateway({
+    runId: "plugin-global-wake",
+    childSessionKey: globalKey,
+    childAgentId: "work",
+    agentDir: path.join(fixture.stateDir, "agents", "work", "agent"),
+    workspaceDir: fixture.stateDir,
+    task: "global wake",
+    pluginId: "wake-proof",
+    assertCurrent: () => expectDefined(readSession(globalStore, globalKey), globalKey).entry,
+  });
+  expect(subagentRuns.get("plugin-global-wake")).toMatchObject({ requesterAgentId: "work" });
+
+  await stop(globalKey);
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("plugin-global-wake"))).toBe("running");
+
+  await stop(globalKey, "work");
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("plugin-global-wake"))).toBe("killed");
 });

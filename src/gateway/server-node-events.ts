@@ -1,4 +1,3 @@
-// Handles device/node-originated events and routes them to sessions/channels.
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Value } from "typebox/value";
@@ -118,8 +117,6 @@ function shouldDropDuplicateVoiceTranscript(params: {
   fingerprint: string;
   now: number;
 }): boolean {
-  // Voice providers can replay identical transcript fragments during reconnect.
-  // Keep only a bounded last fingerprint per session to avoid duplicate sends.
   const previous = recentVoiceTranscripts.get(params.sessionKey);
   if (
     previous &&
@@ -181,8 +178,6 @@ function queueSessionStoreTouch(
     isConnectionCurrent?: () => boolean | Promise<boolean>;
   },
 ): Promise<void> {
-  // Voice dispatch intentionally does not wait for persistence, but a host
-  // snapshot must not race the accepted write after its node RPC returns.
   return runWithGatewayIndependentRootWorkContinuation(async () => {
     if (params.isConnectionCurrent && !(await params.isConnectionCurrent())) {
       return;
@@ -265,8 +260,6 @@ async function handlePreparedNodeEvent(
       const sessionId = entry?.sessionId ?? randomUUID();
       const runId = randomUUID();
       source?.assertCurrent();
-      // Resolve reservations in receipt order so delayed currentness checks cannot
-      // change the dedupe window, while rejected connections leave no committed state.
       const decision = createDeferredCore<VoiceTranscriptReservationAdmission>();
       const reservation: VoiceTranscriptReservation = {
         fingerprint,
@@ -344,8 +337,6 @@ async function handlePreparedNodeEvent(
 
           source?.pending.push(touch);
 
-          // Voice now has a unique per-turn run id, so it is also the stable
-          // client identity for chat streaming and abort lifecycle ownership.
           ctx.addChatRun(runId, {
             sessionKey: canonicalKey,
             clientRunId: runId,
@@ -400,9 +391,6 @@ async function handlePreparedNodeEvent(
           content?: unknown;
         }> | null;
         receipt?: boolean;
-        receiptText?: string | null;
-        to?: string | null;
-        channel?: string | null;
         timeoutSeconds?: number | null;
         key?: string | null;
       };
@@ -445,14 +433,8 @@ async function handlePreparedNodeEvent(
       }
       const { agentContent, images, offloadedRefs } = prepared;
 
-      const channelRaw = normalizeOptionalString(link?.channel) ?? "";
-      let channel = normalizeChannelId(channelRaw) ?? undefined;
-      let to = normalizeOptionalString(link?.to);
       const deliverRequested = Boolean(link?.deliver);
       const wantsReceipt = Boolean(link?.receipt);
-      const receiptText =
-        normalizeOptionalString(link?.receiptText) ||
-        "Just received your iOS share + request, working on it.";
 
       const now = Date.now();
       const sessionId = entry?.sessionId ?? randomUUID();
@@ -472,22 +454,16 @@ async function handlePreparedNodeEvent(
         return pairingChangedResult(evt.event);
       }
 
-      if (deliverRequested && (!channel || !to)) {
-        const entryContext = deliveryContextFromSession(entry);
-        const entryChannel = entryContext?.channel
-          ? normalizeChannelId(entryContext.channel)
-          : undefined;
-        const entryTo = normalizeOptionalString(entryContext?.to) ?? "";
-        if (!channel && entryChannel) {
-          channel = entryChannel;
-        }
-        if (!to && entryTo) {
-          to = entryTo;
-        }
-      }
+      const entryContext = deliverRequested ? deliveryContextFromSession(entry) : undefined;
+      const channel = entryContext?.channel
+        ? (normalizeChannelId(entryContext.channel) ?? undefined)
+        : undefined;
+      const to = normalizeOptionalString(entryContext?.to);
       const deliver = deliverRequested && Boolean(channel && to);
       const deliveryChannel = deliver ? channel : undefined;
       const deliveryTo = deliver ? to : undefined;
+      const deliveryAccountId = deliver ? entryContext?.accountId : undefined;
+      const deliveryThreadId = deliver ? entryContext?.threadId : undefined;
       if (deliverRequested && !deliver) {
         ctx.logGateway.warn(
           `agent delivery disabled node=${nodeId}: missing session delivery route (channel=${channel ?? "-"} to=${to ?? "-"})`,
@@ -516,8 +492,6 @@ async function handlePreparedNodeEvent(
       const transcriptMedia = persistedTranscriptMedia.entries.map((media) => media.fact);
 
       if (wantsReceipt && deliveryChannel && deliveryTo) {
-        // Delivery stays detached from agent startup, but remains part of the
-        // accepted node request until the durable send settles.
         const receipt = runWithGatewayIndependentRootWorkContinuation(async () => {
           if (!(await isNodeEventConnectionCurrent(opts))) {
             return;
@@ -527,6 +501,7 @@ async function handlePreparedNodeEvent(
             channel: deliveryChannel,
             to: deliveryTo,
             cfg,
+            accountId: deliveryAccountId,
             mode: "explicit",
           });
           if (!resolved.ok) {
@@ -540,7 +515,9 @@ async function handlePreparedNodeEvent(
             cfg,
             channel: deliveryChannel,
             to: resolved.to,
-            payloads: [{ text: receiptText }],
+            accountId: deliveryAccountId,
+            threadId: deliveryThreadId,
+            payloads: [{ text: "Just received your iOS share + request, working on it." }],
             session,
             bestEffort: true,
             durability: "best_effort",
@@ -574,6 +551,8 @@ async function handlePreparedNodeEvent(
         deliver,
         to: deliveryTo,
         channel: deliveryChannel,
+        accountId: deliveryAccountId,
+        threadId: deliveryThreadId,
         timeout:
           typeof link?.timeoutSeconds === "number" ? link.timeoutSeconds.toString() : undefined,
         messageChannel: "node",
@@ -599,12 +578,16 @@ async function handlePreparedNodeEvent(
         return undefined;
       }
       const { canonicalKey } = resolveSessionStoreIdentity({ cfg: getRuntimeConfig(), sessionKey });
-      // Fanout is keyed by the canonical session; retain the connection owner for safe reconnect.
       if (evt.event === "chat.subscribe") {
-        await ctx.nodeSubscribe(nodeId, canonicalKey, opts?.connId);
-      } else {
-        await ctx.nodeUnsubscribe(nodeId, canonicalKey, opts?.connId);
+        const subscribed = await ctx.nodeSubscribe(nodeId, canonicalKey, opts?.connId);
+        return {
+          ok: true,
+          event: evt.event,
+          handled: subscribed,
+          reason: subscribed ? "subscribed" : "operator_read_required",
+        };
       }
+      await ctx.nodeUnsubscribe(nodeId, canonicalKey, opts?.connId);
       return undefined;
     }
     case "exec.started":
@@ -614,10 +597,17 @@ async function handlePreparedNodeEvent(
     case "push.apns.register": {
       const obj = parseNodeEventPayload(evt.payloadJSON);
       if (!obj) {
-        return undefined;
+        return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
       }
       const result = await registerNodeApnsEvent(ctx, nodeId, obj, opts);
-      return result === "pairing-changed" ? pairingChangedResult(evt.event) : undefined;
+      return result === "pairing-changed"
+        ? pairingChangedResult(evt.event)
+        : {
+            ok: true,
+            event: evt.event,
+            handled: result === "registered" || result === "revoked",
+            reason: result,
+          };
     }
     case NODE_HOST_STATS_EVENT: {
       const obj = parseNodeEventPayload(evt.payloadJSON);
@@ -691,8 +681,6 @@ async function handlePreparedNodeEvent(
 
       const lastSeenReason = normalizeNodePresenceAliveReason(obj.trigger);
       try {
-        // Node last-seen lives on the device record; node.pair.list projects
-        // it from there, so one write covers both surfaces.
         const deviceUpdated = await updatePairedDevicePresence(
           deviceId,
           {

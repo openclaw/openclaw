@@ -16,6 +16,10 @@ import { resolveMemorySessionTargetsInWorker } from "../config/sessions/session-
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import {
+  createUsageCostPublicationDeadline,
+  loadCostUsageSummary,
+} from "./session-cost-usage-cache-runtime.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { loadSessionLogs, loadSessionUsageTimeSeries } from "./session-cost-usage-reporting.js";
@@ -197,6 +201,35 @@ function sessionReport(sessionFiles: string[], pricingFingerprint = "fixture") {
 }
 
 describe("actor memory usage", () => {
+  it("includes an appended charge in the first deadline-bound private aggregate", async () => {
+    const { binding, append } = await fixture();
+    await runWithSessionActorStorage(binding, async () => {
+      const agentId = "main";
+      await append(5);
+      await runUsageCostWorker(prepareUsageCostWorker({ agentId }), { kind: "refresh" });
+      await append(7);
+      const report = () =>
+        loadCostUsageSummary({
+          agentId,
+          startMs: Date.UTC(2026, 9, 1),
+          endMs: Date.UTC(2026, 9, 2),
+          publicationDeadline: createUsageCostPublicationDeadline(),
+        });
+      await expect(report()).resolves.toMatchObject({
+        totals: { totalCost: 0.06 },
+        cacheStatus: { status: "fresh" },
+      });
+
+      await append(9);
+      const restore = failSessionActorMemoryPublication(sessionKey);
+      try {
+        await expect(report()).rejects.toMatchObject({ name: "SessionActorStorageCommittedError" });
+      } finally {
+        restore();
+      }
+    });
+  });
+
   it.each(["valid", "missing", "corrupt", "oversized-header"] as const)(
     "defers an oversized current body or repairs %s cache data through the actor owner",
     async (mode) => {
@@ -390,7 +423,7 @@ describe("actor memory usage", () => {
     await expectRefresh(refresh(), false);
   });
 
-  it("refreshes and reports every selected memory session through the worker adapter", async () => {
+  it("refreshes surviving selected memory sessions through the worker adapter", async () => {
     const first = await fixture();
     const second = await fixture({}, anotherSession("usage-2"));
     const cost = { input: 0.8, output: 0.2, cacheRead: 0, cacheWrite: 0, total: 1 };
@@ -402,11 +435,22 @@ describe("actor memory usage", () => {
       env,
     });
     const sessionFiles = [first.sessionFile, second.sessionFile];
+    const missingFile = formatSqliteSessionFileMarker({
+      agentId: "main",
+      storePath: first.binding.path,
+      sessionId: "removed",
+    });
     const pricingFingerprint = await resolveUsageCostPricingFingerprint(
       prepared.config,
       prepared.agentDir,
     );
-    await expectRefresh(runUsageCostWorker(prepared, { kind: "refresh", sessionFiles }), true);
+    await expectRefresh(
+      runUsageCostWorker(prepared, {
+        kind: "refresh",
+        sessionFiles: [missingFile, ...sessionFiles],
+      }),
+      true,
+    );
     const cached = await runUsageCostWorker(
       prepared,
       sessionReport(sessionFiles, pricingFingerprint),
@@ -415,6 +459,19 @@ describe("actor memory usage", () => {
       cacheStatus: { status: "fresh", cachedFiles: 2 },
       summaries: Array.from({ length: 2 }, () => ({ totalTokens: 10, totalCost: 1 })),
     });
+    await expectRefresh(
+      runUsageCostWorker(prepared, { kind: "refresh", sessionFiles: [missingFile] }),
+      false,
+    );
+    expectReport(
+      await runUsageCostWorker(
+        prepared,
+        sessionReport([missingFile, ...sessionFiles], pricingFingerprint),
+      ),
+      {
+        summaries: [null, { totalTokens: 10 }, { totalTokens: 10 }],
+      },
+    );
   });
 
   it("returns empty usage for an absent private owner without creating storage or borrowing a database worker", async () => {

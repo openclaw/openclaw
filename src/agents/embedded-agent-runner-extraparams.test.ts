@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-// Covers extra-params stream wrapper composition across provider families.
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
@@ -56,8 +55,6 @@ import {
 import { log } from "./embedded-agent-runner/logger.js";
 
 function installFullProviderRuntimeDepsForTest() {
-  // Install a test-only provider runtime that composes the same wrapper families
-  // the production provider hook layer owns.
   extraParamsTesting.setProviderRuntimeDepsForTest({
     prepareProviderExtraParams: (params) => {
       if (params.provider !== "openai") {
@@ -172,7 +169,7 @@ describe("applyExtraParamsToAgent", () => {
       capturedOptions = options;
       return createAssistantMessageEventStream();
     };
-    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn, undefined);
+    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn);
 
     void streamFn(params.model, { messages: [] }, params.options);
 
@@ -246,8 +243,6 @@ describe("applyExtraParamsToAgent", () => {
     payload?: Record<string, unknown>;
     thinkingLevel?: Parameters<typeof applyExtraParamsToAgent>[5];
   }) {
-    // Mutates a caller-owned payload through onPayload, matching how the runtime
-    // finalizes provider request bodies.
     const payload = params.payload ?? { store: false };
     let calls = 0;
     const baseStreamFn: StreamFn = (model, _context, options) => {
@@ -383,7 +378,6 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload).toStrictEqual({
-      context_management: [{ type: "compaction", compact_threshold: 80000 }],
       parallel_tool_calls: true,
       store: true,
       text: { verbosity: "low" },
@@ -474,6 +468,90 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload.store).toBe(false);
+  });
+
+  it.each([false, true, undefined])(
+    "keeps configured tool fields consistent with supportsTools=%s",
+    (supportsTools) => {
+      const controls = {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+        tool_stream: true,
+        functions: [{ name: "read" }],
+        function_call: "auto",
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg: buildModelConfig("google/gemini-2.5-pro", {
+          extraBody: { ...controls, temperature: 0.2 },
+          parallelToolCalls: true,
+        }),
+        model: { ...createGoogleCompletionsModel(), compat: { supportsTools } },
+        payload: { messages: [] },
+      });
+      expect(payload.temperature).toBe(0.2);
+      if (supportsTools === false) {
+        for (const key of [...Object.keys(controls), "parallel_tool_calls"]) {
+          expect(payload).not.toHaveProperty(key);
+        }
+      } else {
+        expect(payload).toMatchObject({ ...controls, parallel_tool_calls: true });
+      }
+    },
+  );
+
+  it.each([
+    ["chat_template_kwargs", "chatTemplateKwargs", "extra_body", "extraBody"],
+    ["chatTemplateKwargs", "chat_template_kwargs", "extraBody", "extra_body"],
+  ] as const)(
+    "uses the narrower setting when %s precedes %s",
+    (outerTemplate, innerTemplate, outerBody, innerBody) => {
+      const model = createGoogleCompletionsModel();
+      const cfg = {
+        agents: {
+          defaults: {
+            params: { [outerTemplate]: { enable_thinking: true }, [outerBody]: { temperature: 1 } },
+            models: {
+              [`${model.provider}/${model.id}`]: {
+                params: {
+                  [innerTemplate]: { enable_thinking: false },
+                  [innerBody]: { temperature: 0 },
+                },
+              },
+            },
+          },
+        },
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg,
+        model,
+        payload: { chat_template_kwargs: { preserve_thinking: true } },
+      });
+      expect(payload.chat_template_kwargs).toEqual({
+        preserve_thinking: true,
+        enable_thinking: false,
+      });
+      expect(payload.temperature).toBe(0);
+    },
+  );
+
+  it("resolves request body aliases before provider preparation", () => {
+    const model = createGoogleCompletionsModel();
+    const prepared = resolvePreparedExtraParams({
+      cfg: buildModelConfig(`${model.provider}/${model.id}`, {
+        chat_template_kwargs: { enable_thinking: true },
+        extra_body: { temperature: 1 },
+      }),
+      provider: model.provider,
+      modelId: model.id,
+      extraParamsOverride: {
+        chatTemplateKwargs: { enable_thinking: false },
+        extraBody: { temperature: 0 },
+      },
+    });
+    expect(prepared.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(prepared.extra_body).toEqual({ temperature: 0 });
+    expect(prepared).not.toHaveProperty("extraBody");
+    expect(prepared).not.toHaveProperty("chatTemplateKwargs");
   });
 
   it("merges extra_body into openai-completions payloads before proxy store stripping", () => {

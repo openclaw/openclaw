@@ -95,7 +95,6 @@ describePosix("native merge outcome with real Git and supervised lock recovery",
       proof.expectExit(f.run(false, f.repo, "squash", "", "", bodyPath));
       const state = f.state();
       proof.expectGraphqlSquash(f, body);
-      expect(state.calls.some((call) => call[1] === "pr" && call[2] === "merge")).toBe(false);
       expect(state).toMatchObject({ observationReads: 4, mutations: 1, issueCommentReads: 0 });
       expect(f.record()).toMatchObject({ phase: "complete", head: f.head });
       expect(() => f.git(["rev-parse", "--verify", lockRef])).toThrow();

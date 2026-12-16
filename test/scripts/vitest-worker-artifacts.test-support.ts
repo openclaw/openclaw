@@ -65,8 +65,6 @@ function createWorkerArtifactFixtures(
     const commandSignal = AbortSignal.any([signal, finished.signal]);
     const commands: Promise<unknown>[] = [];
     commandSignal.throwIfAborted();
-    // All commands retain this body's authority, including native IPC borrowers.
-    // Finishing stops child work; whole-body finally still owns generation disposal.
     onTestFinished(async () => {
       finished.abort();
       await Promise.allSettled(commands);
@@ -197,8 +195,6 @@ export function createWorkerArtifactTest(compilerEnv: CompilerEnv = (env) => env
       await use(createWorkerArtifactFixtures({ signal, onTestFinished }, compilerEnv));
     },
   });
-  // Resolve the case's lifetime before runTest so cleanup follows onTestFinished.
-  // Ordinary fixture teardown runs earlier and can wait on children not yet aborted.
   test.aroundEach(async (runTest, { workerArtifacts }) => {
     try {
       await runTest();
@@ -249,7 +245,6 @@ export function inWorkerArtifactFixture(
   );
 }
 
-/** Reuse the shutdown fixture's executable boundary, keeping real owners and IPC. */
 export function createControlledWorkerCompiler(
   directory: string,
   env: NodeJS.ProcessEnv,
@@ -308,7 +303,6 @@ export function writeFixture(directory: string, name: string, source: string) {
 const ownerPath = "scripts/lib/vitest-worker-run.mts";
 let ownerInputs: string[] | undefined;
 
-/** Copy the real owner and its imports; each subprocess still gets isolated state. */
 export function copyWorkerRunFixture(directory: string) {
   const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
   ownerInputs ??= collectRuntimeImportClosure(repoRoot, [ownerPath], {
@@ -327,7 +321,6 @@ export function copyWorkerRunFixture(directory: string) {
   return pathToFileURL(path.join(directory, ownerPath)).href;
 }
 
-// Fixture records precede receipts and child completion; separate pipes can deliver them out of order.
 export function fixtureFileBeforeSettlement(
   receipts: FixtureReceiptChannel,
   filename: string,

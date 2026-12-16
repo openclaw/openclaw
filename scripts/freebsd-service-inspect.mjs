@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Validate the standalone import boundary before loading code as root.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,8 +26,6 @@ function readStat(filename) {
 }
 
 function inspectPath(filename) {
-  // A trusted leaf below a writable directory can be replaced before import.
-  // Validate the complete path before loading the shared discovery helper.
   const parts = filename.split("/").filter(Boolean);
   let current = "/";
   let result;
@@ -60,8 +57,6 @@ function registerExitCleanup(cleanup) {
   const onSignal = (signal) => {
     unregister();
     cleanup();
-    // This standalone entry point owns its exit policy; preserve signal exit
-    // after reclaiming the query instead of continuing with an unknown result.
     process.kill(process.pid, signal);
   };
   const onSigint = () => onSignal("SIGINT");
@@ -83,8 +78,6 @@ try {
     fail("root-required");
   }
   const discoveryUrl = new URL("./lib/freebsd-service-discovery.mjs", import.meta.url);
-  // This small bootstrap cannot import the shared path checker before proving
-  // that the helper and every ancestor are root-owned and not writable by others.
   for (const filename of [
     process.execPath,
     path.resolve(process.argv[1]),

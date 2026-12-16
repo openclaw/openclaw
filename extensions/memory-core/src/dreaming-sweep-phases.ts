@@ -28,7 +28,6 @@ import {
 export async function runDreamingSweepPhases(
   params: DreamingSweepParams,
 ): Promise<{ narratives: PreparedDreamNarrative[]; failed: boolean }> {
-  // All phases in one sweep share the same observation and report timestamp.
   const sweepNowMs =
     typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
   const admissionPolicy = resolveAdmissionPolicy(params.pluginConfig);
@@ -47,10 +46,9 @@ export async function runDreamingSweepPhases(
       const phaseParams = { ...params, config, nowMs: sweepNowMs, admissionPolicy };
       if (!prepare) {
         await ingestDreamingPhaseSignals(phaseParams);
+        params.reportProgress?.(`dreaming:${phase}:ingest`);
         return true;
       }
-      // Keep source selection and report publication inside the forget boundary;
-      // model work runs outside it and revalidates its inputs before publication.
       const data = await withMemoryWorkspaceLock(params.workspaceDir, async () => {
         operation = "preparing phase results";
         const prepared = await prepare(phaseParams);
@@ -78,6 +76,7 @@ export async function runDreamingSweepPhases(
       if (data) {
         narratives.push({ data, timezone: config.timezone, model: config.execution?.model });
       }
+      params.reportProgress?.(`dreaming:${phase}:prepare`);
       return true;
     } catch (err) {
       const error = `${formatErrorMessage(err)} (while ${operation})`;
@@ -96,8 +95,6 @@ export async function runDreamingSweepPhases(
   }
   const light = resolveMemoryLightDreamingConfig(params);
   const rem = resolveMemoryRemDreamingConfig(params);
-  // Both phases ingest before either selects inputs, so a later ingestion cannot
-  // evict recall entries an earlier phase already staged for the diary.
   const lightIngested = await runPhase("light", light);
   const remIngested = lightIngested && (await runPhase("rem", rem));
   if (lightIngested && (await runPhase("light", light, prepareLightDreaming)) && remIngested) {

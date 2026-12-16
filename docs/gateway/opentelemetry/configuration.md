@@ -102,6 +102,19 @@ propagator through the public OpenTelemetry APIs, and removes registrations it
 installed when the service stops. Stop the service before replacing these globals
 with another host SDK; replacing them while it is running is best effort.
 
+### Migrate from Jaeger propagation
+
+If you set `OTEL_PROPAGATORS=jaeger`, coordinate the change with the services
+that send and receive your requests. A W3C-only receiver cannot read the
+Jaeger `uber-trace-id` or `uberctx-*` headers. A partial switch can break trace
+continuity and drop baggage.
+
+For a staged migration, set `OTEL_PROPAGATORS=jaeger,tracecontext,baggage` on
+the services that need to handle both formats. Check that a request keeps the
+same trace ID and expected baggage across each hop. Once every peer understands
+the W3C headers, switch to `tracecontext,baggage`. If a preload owns
+propagation, change its configuration instead.
+
 ## Sampling and flushing
 
 - **Traces:** `diagnostics.otel.sampleRate` sets a `TraceIdRatioBasedSampler`
@@ -109,6 +122,11 @@ with another host SDK; replacing them while it is running is best effort.
   OpenTelemetry SDK default (always-on).
 - **Metrics:** `diagnostics.otel.flushIntervalMs` (clamped to a minimum of
   `1000`); unset uses the SDK's periodic-export default.
+- **Shutdown:** when the Gateway stops, a hot reload replaces the exporter, or
+  a one-shot run ends, the plugin flushes buffered signals and waits at most 3
+  seconds for the collector. A collector that is down or slow can't hold
+  shutdown longer than that; the plugin logs a warning that unsent telemetry
+  may be lost and lets shutdown continue.
 - **Logs:** OTLP logs respect `logging.level` (file log level) and use the
   diagnostic log-record redaction path, not console formatting. High-volume
   installs should prefer OTLP collector sampling/filtering over local
