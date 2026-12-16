@@ -216,10 +216,10 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
           });
           return buildThreadAwareOutboundSessionRoute({
             route: baseRoute,
+            precedence:["threadId","replyToId","currentSession"],
             replyToId,
             threadId,
             currentSessionKey,
-            canRecoverCurrentThread: () => true,
           });
         },
         resolveSessionConversation: ({ rawId }) => {

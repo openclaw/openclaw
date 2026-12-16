@@ -73,6 +73,18 @@ describe("Buzz channel guidance", () => {
     expect(buzzPlugin.messaging?.targetResolver?.hint).toBe("<room UUID|configured room name>");
   });
 
+  it("routes a nested reply by the same root as its native tags",async()=>{
+    const target="64f4debf-e7af-438c-8dcd-d6fbbe77405d";
+    const replyToId="b".repeat(64);
+    const threadId="a".repeat(64);
+    const route=buzzPlugin.messaging!.resolveOutboundSessionRoute!;
+    const args={cfg:{},agentId:"main",target,replyToId};
+    const nested=await route({...args,threadId});
+    expect(nested?.threadId).toBe(threadId);
+    expect(nested?.sessionKey).toContain(`:thread:${threadId}`);
+    expect((await route(args))?.threadId).toBe(replyToId);
+  });
+
   it("resolves Buzz reply sessions without treating the thread as part of the room UUID", () => {
     const roomId = "64f4debf-e7af-438c-8dcd-d6fbbe77405d";
     const threadId = "584e8d00bab48310ea80ff5f62550f824242bbc333fc4c259d7ae80be025c8aa";
