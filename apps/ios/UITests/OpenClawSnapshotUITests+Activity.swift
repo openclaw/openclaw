@@ -1019,16 +1019,24 @@ extension OpenClawSnapshotUITests {
             "--openclaw-activity-fixture-bulk-prs",
         ]
         for style in ["light", "dark"] {
-            func launch(overrides: [String] = []) throws -> XCUIApplication {
-                self.launchApp(for: Self.activityTarget, appearance: style, additionalArguments: fixture + overrides)
+            func launch() throws -> XCUIApplication {
+                self.launchApp(for: Self.activityTarget, appearance: style, additionalArguments: fixture)
                 return try XCTUnwrap(self.app)
             }
-            var app = try launch(overrides: ["-openclaw.chat.hiddenPullRequests", "{}"])
+            var app = try launch()
             func pill(_ number: Int) -> XCUIElement {
                 self
                     .activityPill("pr-paper-trail/review-notes#\(number)", in: app)
             }
             XCTAssertTrue(pill(11).waitForExistence(timeout: 8))
+            let stale = [13, 14].filter { !pill($0).exists }
+            if let first = stale.first {
+                app.buttons["Chat actions"].tap()
+                app.buttons["Hidden Pull Requests"].tap()
+                app.buttons[stale.count == 2 ? "Show all" : "Show #\(first)"].tap()
+                app = try launch()
+                XCTAssertTrue(pill(11).waitForExistence(timeout: 8))
+            }
             for number in 12...15 {
                 XCTAssertTrue(pill(number).exists, "Missing initial PR #\(number)")
             }
