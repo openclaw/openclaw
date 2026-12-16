@@ -10,6 +10,7 @@ import {
   ensureApiKeyFromEnvOrPrompt,
   normalizeOptionalSecretInput,
   type OpenClawConfig,
+  ProviderAuthFailure,
   type SecretInput,
 } from "openclaw/plugin-sdk/provider-auth";
 import { upsertAuthProfileWithLockOrThrow } from "openclaw/plugin-sdk/provider-auth-api-key";
@@ -76,6 +77,22 @@ function describeDiscoveryFailure(
     default:
       throw new Error("Unexpected llama-server discovery result");
   }
+}
+
+function interactiveDiscoveryError(
+  result: Exclude<LlamaServerDiscoveryResult, { kind: "success" }>,
+  server: LlamaServerIdentity,
+): Error {
+  const providerDetail = describeDiscoveryFailure(result, server);
+  if (server.id === LLAMA_APP_SERVER.id) {
+    if (result.kind === "http-error" && (result.status === 401 || result.status === 403)) {
+      return new ProviderAuthFailure("grant_rejected", { providerDetail });
+    }
+    if (result.kind === "unreachable") {
+      return new ProviderAuthFailure("network", { providerDetail });
+    }
+  }
+  return new Error(providerDetail);
 }
 
 function stripAuthOverrides(
@@ -383,7 +400,7 @@ function llamaModelGuidance(app: LlamaServerDiscoveryResult) {
     if (app.kind === "http-error" && app.status === 503) {
       return "Llama is temporarily unavailable. Wait for it to be ready, then check for models.";
     }
-    throw new Error(describeDiscoveryFailure(app, LLAMA_APP_SERVER));
+    throw interactiveDiscoveryError(app, LLAMA_APP_SERVER);
   }
   if (app.appLoading) {
     return "Llama is starting. Wait for it to finish, then check for models.";
@@ -565,7 +582,7 @@ export async function runLlamaServerSetup(
     });
   let discovery = await discover();
   if (discovery.kind !== "success") {
-    throw new Error(describeDiscoveryFailure(discovery, server));
+    throw interactiveDiscoveryError(discovery, server);
   }
   let modelId = selectSetupModelId(discovery);
   if (!modelId && server.id === LLAMA_APP_SERVER.id) {

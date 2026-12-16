@@ -742,11 +742,33 @@ it.each([
       .mockResolvedValueOnce(idleApp)
       .mockResolvedValueOnce({ ...failure, endpoint: idleApp.endpoint });
     prompter.select.mockResolvedValueOnce("retry");
-    await expect(run(ctx, LLAMA_APP_SERVER)).rejects.toThrow(hint);
+    const setup = run(ctx, LLAMA_APP_SERVER);
+    await expect(setup).rejects.toThrow(hint);
+    if (failure.kind === "http-error") {
+      await expect(setup).rejects.toMatchObject({ reason: "grant_rejected" });
+    } else {
+      await expect(setup).rejects.not.toHaveProperty("reason");
+    }
     expect(prompter.select).toHaveBeenCalledTimes(1);
     expectAuthUnchanged();
   },
 );
+
+it("reports an initial access failure without prompting for a model or changing auth", async () => {
+  const { ctx, prompter } = appSetupContext();
+  discoverMock.mockResolvedValueOnce({
+    kind: "http-error",
+    status: 401,
+    path: "/models",
+    endpoint: idleApp.endpoint,
+  });
+  await expect(run(ctx, LLAMA_APP_SERVER)).rejects.toMatchObject({
+    reason: "grant_rejected",
+    message: expect.stringContaining("API key"),
+  });
+  expect(prompter.select).not.toHaveBeenCalled();
+  expectAuthUnchanged();
+});
 
 it("does not infer an installed app from an empty compatible server", async () => {
   const { ctx, prompter } = appSetupContext();

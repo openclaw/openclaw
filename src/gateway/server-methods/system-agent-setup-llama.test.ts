@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import * as http from "../../infra/net/fetch-guard.js";
 import * as ports from "../../infra/ports-inspect.js";
+import * as loggingConfig from "../../logging/config.js";
 import { capturePluginRegistration } from "../../plugins/captured-registration.js";
 import * as registry from "../../plugins/setup-registry.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -15,7 +16,7 @@ import {
   makeContext,
 } from "./system-agent-setup.test-support.js";
 
-it("guides the Llama prepare wizard through a user-owned download before model consent", async () => {
+async function runLlamaPrepare(scenario: "download" | "network" | "denied") {
   const home = await createTempHomeEnv("llama-prepare-");
   const { context, wizardSessions } = makeContext();
   const sessionId = randomUUID();
@@ -44,7 +45,18 @@ it("guides the Llama prepare wizard through a user-owned download before model c
     expect(frame.step?.type).toBe("text");
     frame = await answerWizard(context, sessionId, frame, "");
     expect(frame.step?.type).toBe("confirm");
+    if (scenario === "network") {
+      fetch.mockRejectedValueOnce(new Error("connection refused"));
+      expect(await answerWizard(context, sessionId, frame, false)).toMatchObject({
+        done: true,
+        status: "error",
+        reason: "network",
+        error: expect.stringContaining("could not be reached"),
+      });
+      return;
+    }
     frame = await answerWizard(context, sessionId, frame, false);
+    expect(frame).not.toHaveProperty("reason");
     expect(frame).toMatchObject({
       step: {
         type: "select",
@@ -63,6 +75,29 @@ it("guides the Llama prepare wizard through a user-owned download before model c
       expect.objectContaining({ flag: "--models-preset" }),
       expect.anything(),
     );
+    if (scenario === "denied") {
+      listener.mockResolvedValueOnce(false);
+      frame = await answerWizard(context, sessionId, frame, "retry");
+      expect(frame.step?.message).toContain("lost its connection");
+      using redaction = vi.spyOn(loggingConfig, "readLoggingConfig");
+      redaction.mockReturnValue({
+        redactPatterns: ["127\\.0\\.0\\.1:9931"],
+      });
+      fetch.mockImplementationOnce(async ({ url }) => ({
+        finalUrl: url,
+        release: async () => {},
+        response: new Response(null, { status: 401 }),
+      }));
+      const denied = await answerWizard(context, sessionId, frame, "retry");
+      expect(denied.error).not.toContain("127.0.0.1:9931");
+      expect(denied).toMatchObject({
+        done: true,
+        status: "error",
+        reason: "grant_rejected",
+        error: expect.stringContaining("API key"),
+      });
+      return;
+    }
     const id = "Qwen/Qwen3-4B-GGUF:Q8_0";
     const status = { value: "downloading" };
     data.push({ id, status, architecture: { output_modalities: ["text"] } });
@@ -104,4 +139,20 @@ it("guides the Llama prepare wizard through a user-owned download before model c
     }
     await home.restore();
   }
-}, 30000);
+}
+
+it(
+  "guides the Llama prepare wizard through a user-owned download before model consent",
+  () => runLlamaPrepare("download"),
+  30000,
+);
+it(
+  "distinguishes an unreachable Llama server from a missing model",
+  () => runLlamaPrepare("network"),
+  30000,
+);
+it(
+  "reports rejected Llama access after losing and rechecking the listener",
+  () => runLlamaPrepare("denied"),
+  30000,
+);
