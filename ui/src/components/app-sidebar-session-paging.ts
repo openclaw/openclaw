@@ -110,10 +110,7 @@ export function pageSidebarSessions(
   intent: "append" | "scan" | "restore" = "append",
 ) {
   const { gateway } = owner.context;
-  if (
-    owner.inputs.sidebarSessionOwnerFilter().involvingMe ||
-    !supportsWorkerKeyFilter(gateway.snapshot)
-  ) {
+  if (!supportsWorkerKeyFilter(gateway.snapshot)) {
     return intent === "restore" ? undefined : appendDisplayedRoster(owner);
   }
   const previous = owner.sidebarContinuation;
@@ -138,7 +135,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   const canonical = isPrimarySessionListQuery(query);
   let scope = {
     ...query,
-    excludeSubagentKeys: true,
+    excludeSubagentKeys: !query.involvingMe,
     excludeCronKeys: !inputs.sessionsShowCron,
   };
   let snapshot = sessions.listSnapshot(scope);
@@ -389,7 +386,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     return lookup.row;
   }
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
-    if (query.archivedFilter === "archived") {
+    if (query.involvingMe || query.archivedFilter === "archived") {
       return held;
     }
     const { isSessionHidden } = sidebarSessionFilter(inputs, query.agentId, query.archivedFilter);
