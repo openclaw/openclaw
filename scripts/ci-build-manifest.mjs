@@ -653,7 +653,7 @@ const nodeVolumeContext =
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
-        fullPlan: () => createFullNodeTestPlan(),
+        fullPlan: (requestedConfig) => createFullNodeTestPlan({ requestedConfig }),
         environment: Object.freeze({ ...process.env }),
         eligibility: Object.freeze({
           changedPaths: Object.freeze([...changedPaths]),
@@ -944,8 +944,9 @@ const compactPlanMode = !isCanonicalRepository
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
-function createFullNodeTestPlan(workerShardCount = 0) {
+function createFullNodeTestPlan({ workerShardCount = 0, requestedConfig } = {}) {
   return createNodeTestPlan({
+    ...(requestedConfig ? { requestedConfig } : {}),
     includeProofTests: runProofTier,
     includeReleaseOnlyPluginShards: false,
     includeReleaseOnlyToolingShards:
@@ -1379,7 +1380,10 @@ const nodeWorkerE2eShards =
 const rawNodeTestShards = runNodeFull
   ? changedNodeTestShards
     ? changedNodeTestShards
-    : [...createFullNodeTestPlan(nodeWorkerE2eShards.length), ...nodeWorkerE2eShards]
+    : [
+        ...createFullNodeTestPlan({ workerShardCount: nodeWorkerE2eShards.length }),
+        ...nodeWorkerE2eShards,
+      ]
   : [];
 if (
   ciQualification &&
