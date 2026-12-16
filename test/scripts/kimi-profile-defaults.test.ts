@@ -51,7 +51,8 @@ it("publishes and installs the K3 YAML default without private origins or change
     profileFile: "model-profiles/k3.yml",
     modelId: "k3",
     providerCatalogEntry: null,
-    installedProfile: { id: "openclaw/kimi-k3", alternate: "off" },
+    installedProfiles: { k3: "openclaw/kimi-k3" },
+    alternate: "off",
     expectedDefaults,
   });
 });
