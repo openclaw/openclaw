@@ -600,8 +600,12 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   register(thread, "reopen", "Reopen a thread", "thread-reopen", ["target"]);
   register(thread, "hide", "Hide a thread", "thread-hide", ["target"]);
   register(thread, "unhide", "Unhide a thread", "thread-unhide", ["target"]);
-  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", ["target"])
-    .option("--confirm-delete <address>", "Confirm permanent deletion, including every message, using the account and exact thread address");
+  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", [
+    "target",
+  ]).option(
+    "--confirm-delete <address>",
+    "Confirm permanent deletion, including every message, using the account and exact thread address",
+  );
 
   register(thread, "import", "Preview known thread addresses or add them to the directory", "thread-import", ["target"])
     .option("--topic <id-or-link>", "Thread ID or topic link (repeatable)", collectOption, [])

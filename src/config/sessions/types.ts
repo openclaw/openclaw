@@ -457,6 +457,7 @@ type SessionEntryCore = SessionEntryProvenance &
     groupId?: string;
     subject?: string;
     topicName?: string;
+    topicNameSource?: "automatic" | "explicit";
     groupChannel?: string;
     space?: string;
     ambientTranscriptWatermarks?: Record<string, AmbientTranscriptWatermark>;

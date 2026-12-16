@@ -37,6 +37,7 @@ export function resolveReplySessionRolloverState(
     autoLabel: entry.autoLabel,
     displayName: entry.displayName,
     topicName: entry.topicName,
+    topicNameSource: entry.topicNameSource,
     icon: entry.icon,
     color: entry.color,
     category: entry.category,

@@ -313,7 +313,10 @@ export async function channelsCapabilitiesCommand(
           includeActions: true,
         })
       ).actions;
-      const available = [...discoveredActions, ...(plugin.actions?.describeOperatorThreadActions?.({cfg, accountId}) ?? [])];
+      const available = [
+        ...discoveredActions,
+        ...(plugin.actions?.describeOperatorThreadActions?.({ cfg, accountId }) ?? []),
+      ];
       if (!plugin.actions && hasChannelMessageSender(plugin)) {
         available.push("send");
       }

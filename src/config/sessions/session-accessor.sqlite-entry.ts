@@ -629,7 +629,7 @@ export async function recordInboundSessionMeta(
     {
       preserveActivity: true,
       workerGuard: { assertMutationAllowed: input.assertCommitAllowed },
-      onCommittedSource: metadata.privateTelegramTopicName
+      onCommittedSource: metadata.privateThreadTitle
         ? (source) =>
             emitSessionLifecycleEvent({
               agentId: source.agentId,

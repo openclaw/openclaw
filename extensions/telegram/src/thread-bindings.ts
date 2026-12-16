@@ -533,7 +533,10 @@ export async function unbindDeletedTelegramTopic(accountId: string, conversation
     return manager;
   });
   await active?.unbindConversation({
-    conversationId, reason: "topic-deleted", sendFarewell: false, throwOnPersistError: true,
+    conversationId,
+    reason: "topic-deleted",
+    sendFarewell: false,
+    throwOnPersistError: true,
   });
 }
 
