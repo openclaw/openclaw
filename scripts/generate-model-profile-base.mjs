@@ -495,6 +495,11 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: "mimo-v2.6-pro" } },
   ],
   [
+    "XIAOMI_MIMO_2_6_PRO_ULTRASPEED",
+    "extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml",
+    { selector: { canonicalModelId: "mimo-v2.6-pro-ultraspeed" } },
+  ],
+  [
     "XIAOMI_MIMO_2_6_FLASH",
     "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml",
     { selector: { canonicalModelId: "mimo-v2.6-flash" } },

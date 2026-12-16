@@ -53,6 +53,7 @@ import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.gen
 import { XIAOMI_MIMO_2_5_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-5-pro.generated.js";
 import { XIAOMI_MIMO_2_5_MODEL_PROFILE } from "./xiaomi-mimo-2-5.generated.js";
 import { XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE } from "./xiaomi-mimo-2-6-flash.generated.js";
+import { XIAOMI_MIMO_2_6_PRO_ULTRASPEED_MODEL_PROFILE } from "./xiaomi-mimo-2-6-pro-ultraspeed.generated.js";
 import { XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-6-pro.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
@@ -105,6 +106,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],
   [XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-pro" }],
+  [XIAOMI_MIMO_2_6_PRO_ULTRASPEED_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-pro-ultraspeed" }],
   [XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-flash" }],
   [XIAOMI_MIMO_2_5_MODEL_PROFILE, { canonicalModelId: "mimo-v2.5" }],
   [XIAOMI_MIMO_2_5_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.5-pro" }],
