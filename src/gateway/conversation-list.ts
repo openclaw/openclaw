@@ -46,21 +46,28 @@ function projectThreadPage(
       continue;
     }
     const previous = byTarget.get(entry.target)?.row;
-    if (previous && (previous.observedFromSession === row.observedFromSession
-      ? previous.lastSeenAt >= row.lastSeenAt
-      : previous.observedFromSession)) {
+    if (
+      previous &&
+      (previous.observedFromSession === row.observedFromSession
+        ? previous.lastSeenAt >= row.lastSeenAt
+        : previous.observedFromSession)
+    ) {
       continue;
     }
     byTarget.set(entry.target, { row, entry });
   }
-  const sorted = [...byTarget.values()].toSorted(({entry: a}, {entry: b}) =>
+  const sorted = [...byTarget.values()].toSorted(({ entry: a }, { entry: b }) =>
     a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
   );
-  const start = pageToken ? sorted.findIndex(({ row }) => row.conversationRef === pageToken) + 1 : 0;
+  const start = pageToken
+    ? sorted.findIndex(({ row }) => row.conversationRef === pageToken) + 1
+    : 0;
   if (pageToken && start === 0) {
     throw new Error("This thread page token is no longer valid here. Start a new thread listing.");
   }
-  const conversations = sorted.slice(start, start + limit).map<ConversationListResult["conversations"][number]>(({ row, entry }) => ({
+  const conversations = sorted
+    .slice(start, start + limit)
+    .map<ConversationListResult["conversations"][number]>(({ row, entry }) => ({
       conversationRef: row.conversationRef,
       channel: row.channel,
       accountId: row.accountId,
@@ -76,7 +83,7 @@ function projectThreadPage(
         closed: entry.closed,
         hidden: entry.hidden,
       },
-  }));
+    }));
   const hasMore = start + limit < sorted.length;
   return {
     conversations,
