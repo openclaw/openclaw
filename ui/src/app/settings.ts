@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { gatewayCredentialScope, gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
@@ -509,13 +511,17 @@ let dictationConsent: { scope: string; controller: AbortController } | undefined
 
 function dictationAudioProfile(gatewayUrl: string): string {
   const id = resolveProfileAppearanceProfileId(gatewayUrl);
-  return id ? `profile:${id}` : "local";
+  const profile = id ? `profile:${id}` : "local";
+  const logical = gatewayCredentialScope(gatewayUrl);
+  return logical === gatewayOriginScope(gatewayUrl)
+    ? profile
+    : `${bytesToHex(sha256(new TextEncoder().encode(logical)))}:${profile}`;
 }
 
 function dictationPreference(gatewayUrl: string, profiles?: string[]) {
   const profile = dictationAudioProfile(gatewayUrl);
   const pending = pendingDictationAudio.size
-    ? pendingDictationAudio.get(gatewayOriginScope(gatewayUrl))?.get(profile)
+    ? pendingDictationAudio.get(gatewayCredentialScope(gatewayUrl))?.get(profile)
     : undefined;
   return {
     dictationAudioEnabled:
@@ -526,7 +532,7 @@ function dictationPreference(gatewayUrl: string, profiles?: string[]) {
 }
 
 export function reconcileStoredDictationChoice(gatewayUrl: string) {
-  const scope = gatewayOriginScope(gatewayUrl);
+  const scope = gatewayCredentialScope(gatewayUrl);
   const changes = pendingDictationAudio.get(scope);
   if (!changes) {
     return;
@@ -565,7 +571,7 @@ export function setDictationAudioEnabled(enabled: boolean) {
   if (!enabled) {
     revokeDictationConsent();
   }
-  const scope = gatewayOriginScope(settings.gatewayUrl);
+  const scope = gatewayCredentialScope(settings.gatewayUrl);
   const changes = pendingDictationAudio.get(scope) ?? new Map<string, boolean>();
   changes.set(dictationAudioProfile(settings.gatewayUrl), enabled);
   pendingDictationAudio.set(scope, changes);
@@ -654,8 +660,9 @@ export function saveSettings(
       ],
     ].slice(-MAX_SCOPED_SESSION_ENTRIES),
   );
+  const audioScope = gatewayCredentialScope(next.gatewayUrl);
   const profiles = new Set(normalizeUniqueTrimmedStringList(source?.parsed.dictationAudioProfiles));
-  for (const [profile, enabled] of pendingDictationAudio.get(scope) ?? []) {
+  for (const [profile, enabled] of pendingDictationAudio.get(audioScope) ?? []) {
     if (!enabled) {
       profiles.delete(profile);
     } else if (options.enableDictationAudio && profile === dictationAudioProfile(next.gatewayUrl)) {
@@ -753,7 +760,7 @@ export function saveSettings(
     const selectionKey = currentGatewaySelectionKeyForPage(pageUrl);
     if (available && storage) {
       storage.setItem(scopedKey, serialized);
-      pendingDictationAudio.delete(scope);
+      pendingDictationAudio.delete(audioScope);
       if (options.selectGateway || storage.getItem(selectionKey) == null) {
         storage.setItem(selectionKey, next.gatewayUrl);
       }

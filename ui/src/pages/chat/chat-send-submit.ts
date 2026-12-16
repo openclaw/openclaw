@@ -833,9 +833,9 @@ export async function handleSendChat(
       if (release) {
         release();
         if (
-          recordingOwnerIsCurrent() &&
-          !hasDirectSessionRun(host) &&
-          host.chatQueue.some((row) => row.sendState === "waiting-idle")
+          submittedOwnerIsCurrent() &&
+          submittedConnectionIsCurrent() &&
+          outbox.snapshot(host, admission.scope).some((row) => row.sendState === "waiting-idle")
         ) {
           void scheduleStoredChatOutboxDrain(host, admission.scope, chatOutboxDrainDependencies);
         }

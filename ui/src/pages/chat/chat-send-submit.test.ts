@@ -216,6 +216,24 @@ it.each(["error", "ok"])(
   },
 );
 
+it("resumes the original chat's text successor after leaving during dictation preflight", async () => {
+  const { host, send, release } = await holdDictationPreflight();
+  const sessionKey = host.sessionKey;
+  send.mockResolvedValue({ status: "ok" });
+  host.chatMessage = "Follow-up";
+  await handleSendChat(host);
+  expect(send).not.toHaveBeenCalled();
+  host.sessionKey = "agent:main:elsewhere";
+  host.currentSessionId = "other";
+  host.chatMessage = "Different draft";
+  chatOutboxOwner(host).syncHost(host);
+  await release(true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0]?.[0]).toMatchObject({ sessionKey, message: "Follow-up" });
+  expect(send.mock.calls[0]?.[0]).not.toHaveProperty("dictationAudio");
+  expect(host.chatMessage).toBe("Different draft");
+});
+
 function movePeerAhead(host: ChatHost) {
   const item = expectDefined(host.chatQueue[0], "pending recording");
   const owner = chatOutboxOwner(host);

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_SIDEBAR_ENTRIES } from "../app-navigation.ts";
 import { installSettingsStorageLifecycle, setTestLocation } from "../test-helpers/settings-node.ts";
 import { rememberProfileAppearanceIdentity } from "./server-prefs-profile.ts";
@@ -55,9 +55,7 @@ afterEach(async () => {
   await vi.dynamicImportSettled();
 });
 
-it("scopes microphone audio opt-in to one Gateway and profile and revokes old clips", ({
-  onTestFinished,
-}) => {
+it("scopes microphone audio opt-in to one Gateway and profile and revokes old clips", () => {
   let gateway = scope;
   onTestFinished(bindUiPreferences({ gatewayUrl: () => gateway, refresh: vi.fn() }));
   rememberProfileAppearanceIdentity(scope, "first");
@@ -107,6 +105,46 @@ it("scopes microphone audio opt-in to one Gateway and profile and revokes old cl
   });
 });
 
+it.each(["local", "signed-in"])(
+  "isolates saved and pending audio choices across Gateway queries for %s profiles",
+  (profile) => {
+    const work = `${scope}/rpc?account=work`;
+    const personal = `${scope}/rpc?account=personal`;
+    let gateway = work;
+    const select = (url: string) => {
+      gateway = url;
+      if (profile === "signed-in") {
+        rememberProfileAppearanceIdentity(url, "first");
+      }
+    };
+    onTestFinished(bindUiPreferences({ gatewayUrl: () => gateway, refresh: vi.fn() }));
+    select(work);
+    expect(setDictationAudioEnabled(true).dictationAudioEnabled).toBe(true);
+    select(personal);
+    expect(dictationAudioConsent()).toBeUndefined();
+    setDictationAudioEnabled(true);
+    select(work);
+    const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("Storage full");
+    });
+    try {
+      expect(setDictationAudioEnabled(false).dictationAudioSavePending).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
+    select(personal);
+    expect(loadSettings()).toMatchObject({
+      dictationAudioEnabled: true,
+      dictationAudioSavePending: false,
+    });
+    patchSettings({ navWidth: 336 });
+    select(work);
+    expect(dictationAudioConsent()).toBeUndefined();
+    setDictationAudioEnabled(false);
+    select(personal);
+    expect(loadSettings().dictationAudioEnabled).toBe(true);
+  },
+);
 it("never grants or persists a failed opt-in through an unrelated save", () => {
   rememberProfileAppearanceIdentity(scope, "first");
   const write = localStorage.setItem.bind(localStorage);
