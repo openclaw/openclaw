@@ -106,11 +106,11 @@ investigating an unsuccessful import.
 
 Choose **Create template** from an agent’s sidebar menu, or ask the agent to save itself as a template. OpenClaw prepares a private draft in the same conversation. Review requires an administrator connection and a workspace on the Gateway host.
 
-The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files and script execute permissions. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files. The agent’s portrait goes through the existing image review described below. Check the copied text for personal details before publishing.
+The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files. Public templates list scripts separately under **Optional scripts**. Recipients review and turn on each script in Agent Files. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files. The agent’s portrait goes through the existing image review described below. Check the copied text for personal details before publishing.
 
 Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries carry names for the recipient to fill in. Connections that require HTTP headers are skipped with a warning. OpenClaw omits host paths and tells you when it skips a connection that requires a local path, a package without an exact version, or plain HTTP outside the local computer.
 
-**Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it can’t preserve a schedule, a run condition or a specific chat. For example, it skips routines with active hours, an idle-only requirement, an empty-scratch check or a custom delay.
+**Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it leaves out delivery or can’t preserve a schedule, a run condition or a specific chat. For example, it skips routines with active hours, an idle-only requirement, an empty-scratch check or a custom delay.
 
 Templates use five-field cron schedules. A leading seconds field of `0` can be removed without changing the clock time. The draft records the schedule’s time zone, falling back to the source host’s zone. **Add** uses the adding device’s time zone when available. A 9 a.m. routine runs at 9 a.m. there.
 
@@ -318,15 +318,22 @@ automations:
     message: Summarize active incidents.
 ```
 
-A `workspace.files` entry can mark a script executable on the new agent. Older strict readers reject templates that use this optional field.
+### Optional scripts in public Templates
 
-```yaml
-workspace:
-  files:
-    - source: workspace/scripts/brief.sh
-      path: scripts/brief.sh
-      executable: true
-```
+When you publish a draft, OpenClaw moves workspace and bundled skill scripts
+to `template-scripts/` in the package. The rest of each path is where the
+script belongs in the new workspace. For example, `template-scripts/scripts/brief.py`
+becomes `scripts/brief.py` only after the recipient turns it on. Keep these
+files outside the folders and workspace files declared in `CLAW.md`. Older
+clients can add the agent and ignore the optional scripts.
+
+**Add** leaves the scripts out. In **Settings → Agents**, choose the new
+agent and open **Files → Optional scripts**. Select **Review script** to
+read the code. Choose **Turn on script** only if you trust it. This copies
+the file without running it or replacing an existing file. Private drafts
+and local projects keep their original files.
+
+### Bundled skills
 
 A bundled skill folder must contain a valid root `SKILL.md`. Add installs that
 folder under the new agent's ordinary workspace `skills/` directory, using its

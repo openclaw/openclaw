@@ -9,6 +9,7 @@ import {
   cronRunRecordToScriptEvidence,
 } from "../run-history-detail.js";
 import { selectCronRunHistoryPage } from "../run-history.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { compareCronJobWithScript, MAX_COMPARED_RUNS } from "../script-offer.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
@@ -36,7 +37,6 @@ import type {
 } from "./runtime-worker.types.js";
 import { settleCronStartupBatchInWorker } from "./scheduler-actor.worker.js";
 
-/** Execution, primary delivery, job state, and history finish in one worker transaction. */
 export function finalizeCronRunsInWorker(
   database: OpenClawStateDatabase,
   input: CronRuntimeWorkerOperations["cron.finalizeRuns"]["input"],
@@ -68,7 +68,6 @@ export function finalizeCronRunsInWorker(
           };
           for (const [outcomeIndex, completed] of policy.outcomes.entries()) {
             const receipt = completed.runReceipt;
-            // A timeout is accounted once while its active receipt still fences execution.
             if (
               receipt &&
               completed.executionPending &&
@@ -91,16 +90,12 @@ export function finalizeCronRunsInWorker(
               storedJob !== undefined &&
               receipt.configRevision === resolveCronJobConfigRevision(storedJob) &&
               !hasCronRunDeliveryStartedInDatabase(db, receipt);
-            // Retention protects the marker still in storage until this mutation flushes.
             const pendingReceiptId =
               storedJob?.state.runningAtMs === undefined
                 ? undefined
                 : storedJob.state.runningReceiptId;
-            // Finishing may prune a removed job's old receipt and its trigger marker.
             const triggerStateRetired =
               receipt && isCronRunTriggerStateRetiredInDatabase({ database: db, handle: receipt });
-            // The conditional write owns terminal idempotency; history and job state
-            // commit with it, or all roll back together.
             if (
               receipt &&
               !finishCronRunReceiptInDatabase({
@@ -175,7 +170,6 @@ export function finalizeCronRunsInWorker(
                 outcome.upsertedJobs.push(currentJob);
               }
               if (completed.request?.runId) {
-                // The manual request finished even though its scheduled occurrence is still pending.
                 recordCronRunInDatabase(
                   db,
                   cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
@@ -196,6 +190,15 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
+            const eventPlan = { outcomeIndex, job };
+            const checkAt = job.state.nextRunAtMs;
+            const expiredSlot =
+              completed.activeJobMarker?.scheduleMutated === true &&
+              completed.job.trigger?.once === true &&
+              checkAt !== undefined &&
+              checkAt <= policy.nowMs &&
+              checkAt === completed.job.state.nextRunAtMs &&
+              cronSchedulingInputsEqual(completed.job, job);
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -204,6 +207,7 @@ export function finalizeCronRunsInWorker(
                 interruptedByRestart: retryAfterRestart,
               },
               {
+                eventPlan,
                 request: completed.request,
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
@@ -215,12 +219,15 @@ export function finalizeCronRunsInWorker(
                 outcome.removedJobs.push(job);
               } else {
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
+                  if (expiredSlot) {
+                    delete job.state.runningScheduleChangeId;
+                  }
                   recomputeSingleJobForMaintenance(
                     state,
                     job,
                     {
                       nowMs: policy.nowMs,
-                      recomputeExpired: Boolean(completed.request),
+                      recomputeExpired: Boolean(completed.request) || expiredSlot,
                       deferredNotifications: outcome.notifications,
                     },
                     { reservations: new Map(), isJobActive: () => false },
@@ -245,7 +252,6 @@ export function finalizeCronRunsInWorker(
               );
             }
             if (currentJob && ownsRunningMarker && job.payload.kind === "agentTurn") {
-              // The newest runs, this one included, decide whether the Inbox offers a script.
               const recent = selectCronRunHistoryPage(
                 readNewestCronRunRecordsInDatabase(db, input.storeKey, job.id, MAX_COMPARED_RUNS),
                 { storeKey: input.storeKey, jobId: job.id, limit: MAX_COMPARED_RUNS },
@@ -269,7 +275,7 @@ export function finalizeCronRunsInWorker(
                     : {}
                   : undefined;
             }
-            outcome.eventPlans.push({ outcomeIndex, job });
+            outcome.eventPlans.push(eventPlan);
           }
           outcome.changed = outcome.upsertedJobs.length > 0 || outcome.removedJobs.length > 0;
           return {

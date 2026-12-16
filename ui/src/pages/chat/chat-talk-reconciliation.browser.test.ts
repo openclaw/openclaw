@@ -61,7 +61,6 @@ it("reconciles persisted voice while preserving the live tail", async () => {
     },
   ];
   renderChatPropsInto(fixture, props);
-  // Inspect the mounted history as well as the live tail after reconciliation.
   transcript.scrollToEnd();
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
   expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
@@ -90,7 +89,6 @@ it("keeps an unsaved voice caption above messages typed after it", async () => {
     assistantName: "Assistant",
     realtimeTalkActive: true,
     messages: typedExchange,
-    // The spoken question never received a saved history row.
     readRealtimeTalkConversation: () => [
       {
         id: "rt-1",

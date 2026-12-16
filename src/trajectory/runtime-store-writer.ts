@@ -160,8 +160,6 @@ function buildSqliteTrajectoryRuntimeSink(
           storePath: target.storePath,
         })
       : undefined;
-  // A prepared runtime target may precede its metadata row. Treat an absent
-  // row as uncommitted, while rejecting an existing conflicting mapping.
   if (
     completeTarget &&
     ((requestedSessionKey && target?.sessionKey !== requestedSessionKey) ||
@@ -239,7 +237,6 @@ function buildSqliteTrajectoryRuntimeSink(
         `Trajectory archive capture queue exceeded its byte limit; uncommitted events will be discarded (queuedBytes=${queuedBytes}, maxBytes=${params.maxRuntimeFileBytes}).`,
       );
     }
-    // Keep an oversized newest event so its append still expires the disk window.
     while (queuedBytes > params.maxRuntimeFileBytes && pendingEvents.size > 1) {
       const [oldest, oldestBytes] = pendingEvents.entries().next().value!;
       pendingEvents.delete(oldest);
@@ -263,7 +260,6 @@ function buildSqliteTrajectoryRuntimeSink(
         if (pendingEvents.size === 0) {
           return;
         }
-        // Admission transfers the batch; later arrivals cannot evict accepted rows.
         const batch = { events: pendingEvents, bytes: queuedBytes, discardPrevious };
         inFlight = batch;
         pendingEvents = new Map();
@@ -295,8 +291,6 @@ function buildSqliteTrajectoryRuntimeSink(
         } finally {
           if (inFlight === batch && !unsettledAppend) {
             inFlight = undefined;
-            // A newer overflow already expires this failed prefix. Otherwise put
-            // it back before the newer queue and apply the same rolling window.
             if (!discardPrevious) {
               for (const [event, bytes] of pendingEvents) {
                 batch.events.set(event, bytes);
@@ -412,7 +406,6 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
           completed = true;
         } finally {
           if (transaction) {
-            // Join native settlement before releasing the writer or replaying pending events.
             const outcome = await transaction.retained.settled;
             const receipt = transaction.admission.committed?.facts;
             if (completed || (isRecord(receipt) && receipt.kind === "trajectory-runtime-append")) {

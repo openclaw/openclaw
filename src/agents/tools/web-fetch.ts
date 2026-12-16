@@ -95,20 +95,14 @@ const WEB_FETCH_PROGRESS_TEXT = "Fetching page content...";
 const DEFAULT_ERROR_MAX_CHARS = 4_000;
 const DEFAULT_ERROR_MAX_BYTES = 64_000;
 const WEB_FETCH_SPILL_MAX_CHARS = 2_000_000;
-// Titles and warnings are display metadata: 256 chars each is ample. Their
-// shared wrapped allowance leaves at least half of maxChars for page content.
 const WEB_FETCH_FIELD_MAX_CHARS = 256;
 const WEB_FETCH_METADATA_MAX_CHARS = 512;
-// Keep URLs whole for tool chaining, matching the fetch-provider URL bound.
 const WEB_FETCH_RESULT_URL_MAX_CHARS = 2_048;
 const DEFAULT_FETCH_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
 const FETCH_CACHE = new Map<string, CacheEntry<Record<string, unknown>>>();
 
-// Accept and Accept-Language are part of the fetch/readability contract,
-// User-Agent has its own tools.web.fetch.userAgent key, and Undici owns
-// Sec-Fetch-Mode.
 const FETCH_BLOCKED_HEADER_NAMES = new Set([
   "accept",
   "accept-language",
@@ -191,11 +185,6 @@ function resolveFetchConfig(cfg?: OpenClawConfig): WebFetchConfig {
   return resolveWebProviderConfig(cfg, "fetch") as NonNullable<WebFetchConfig> | undefined;
 }
 
-/**
- * Operator headers web_fetch may actually send. Every dropped entry gets its own
- * warning: a silently ignored routing header looks exactly like working egress.
- * Header names are safe to log; values are not.
- */
 function resolveFetchHeaders(fetch?: WebFetchConfig): Record<string, string> | undefined {
   const configured = fetch?.headers;
   if (!configured) {
@@ -279,8 +268,6 @@ function wrapWebFetchContent(value: string, maxChars: number): WebFetchWrappedCo
   if (maxChars <= 0) {
     return { text: "", truncated: true, rawLength: value.length, length: 0 };
   }
-  // Keep framing from outweighing source content in truncated previews. Short
-  // sources can still retain the warning when both fit in full.
   const includeWarning =
     maxChars >=
     WEB_FETCH_WRAPPER_WITH_WARNING_OVERHEAD +
@@ -289,10 +276,7 @@ function wrapWebFetchContent(value: string, maxChars: number): WebFetchWrappedCo
     ? WEB_FETCH_WRAPPER_WITH_WARNING_OVERHEAD
     : WEB_FETCH_WRAPPER_NO_WARNING_OVERHEAD;
   const maxInner = Math.max(0, maxChars - wrapperOverhead);
-  // Charge sanitizer expansion before wrapping; clipping a later marker can
-  // increase output size, so a second raw-length adjustment is not sufficient.
   const truncated = truncateSanitizedExternalContent(value, maxInner);
-  // Tiny budgets may be shorter than the boundary markers themselves.
   const wrapped = truncateWebFetchText(
     wrapExternalContent(truncated.text, { source: "web_fetch", includeWarning }),
     maxChars,
@@ -330,8 +314,6 @@ function throwIfFetchAborted(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) {
     return;
   }
-  // Async fetch, provider, and payload work can finish after an abort. Recheck
-  // before wrapping, caching, or returning content from a canceled tool call.
   throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
 }
 
@@ -349,8 +331,6 @@ async function buildWebFetchPayload(params: {
   const boundProtocolField = (value: string, limit: number): string => {
     const bounded = truncateWebFetchText(value, limit);
     metadataTruncated ||= bounded.truncated;
-    // The cache outlives the provider payload. Even an in-budget value can be a
-    // slice of a discarded response; copy its UTF-16 units, including lone surrogates.
     return Buffer.from(bounded.text, "utf16le").toString("utf16le");
   };
   let remainingMetadataChars = Math.min(
@@ -377,7 +357,6 @@ async function buildWebFetchPayload(params: {
     remainingMetadataChars -= wrapped.length;
     return wrapped;
   };
-  // Preserve the incomplete-response warning before spending the allowance on a title.
   const warning = wrapMetadata(payload.warning);
   const title = wrapMetadata(payload.title);
   const bodyMaxChars = params.maxChars - (title?.length ?? 0) - (warning?.length ?? 0);
@@ -389,8 +368,6 @@ async function buildWebFetchPayload(params: {
     if (!initialWrapped.truncated) {
       return spillSourceTruncated ? { ...initialWrapped, truncated: true } : initialWrapped;
     }
-    // maxChars/maxCharsCap bound the model-visible return text. Recoverable spill
-    // uses this fixed file cap so vanished pages can still be read after truncation.
     const content = truncateUtf16Safe(rawText, WEB_FETCH_SPILL_MAX_CHARS);
     const spillChars = content.length;
     let spillPath: string;
@@ -448,8 +425,6 @@ async function buildWebFetchPayload(params: {
   const resolvedFinalUrl = normalizeProviderFinalUrl(payload.finalUrl) ?? url;
   const oversizedFinalUrl =
     resolvedFinalUrl !== url && resolvedFinalUrl.length > WEB_FETCH_RESULT_URL_MAX_CHARS;
-  // As with invalid provider URLs, retain the requested URL rather than invent
-  // a different destination by clipping a redirect's path or query.
   const finalUrl = oversizedFinalUrl ? url : resolvedFinalUrl;
   metadataTruncated ||= oversizedFinalUrl;
   const status = resolveIntegerOption(payload.status, 200, { min: 0 });
@@ -459,8 +434,6 @@ async function buildWebFetchPayload(params: {
     typeof payload.extractor === "string" && payload.extractor.trim()
       ? payload.extractor
       : (params.providerId ?? "raw");
-  // These protocol fields are not prose and stay unwrapped, but provider or
-  // response-controlled strings must not bypass the display-content budget.
   const boundedContentType = contentType ? boundProtocolField(contentType, 256) : undefined;
   const boundedExtractor = boundProtocolField(extractor, 128);
   const fetchedAt = boundProtocolField(
@@ -511,8 +484,6 @@ export function createWebFetchTool(options?: {
   if (fetch?.enabled === false) {
     return null;
   }
-  // Saved locations belong to the requesting session and filesystem, even when
-  // another caller fetches the same URL with identical network settings.
   const cacheScope = options?.sandboxed
     ? sha256Hex(JSON.stringify([options.agentSessionKey ?? randomUUID(), options.sandboxRoot]))
     : options?.spillOwner
@@ -580,8 +551,6 @@ export function createWebFetchTool(options?: {
         { min: 100 },
       );
       const hostnameAllowlist = options?.hostnameAllowlistRef?.value;
-      // The progress line is emitted only if the fetch is still pending after
-      // the threshold; fast cache/network hits clear the timer before it fires.
       const clearProgressTimer = scheduleToolProgress(
         onUpdate,
         { text: WEB_FETCH_PROGRESS_TEXT, id: "web_fetch:fetching" },
@@ -625,7 +594,6 @@ export function createWebFetchTool(options?: {
             urlToFetch: string,
             accept?: (providerText: string) => boolean,
           ): Promise<Record<string, unknown> | null> {
-            // Providers follow redirects outside the guard, where a host policy cannot see each hop.
             if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
               return null;
             }
@@ -642,7 +610,6 @@ export function createWebFetchTool(options?: {
                 { signal, sourceMaxChars: Math.max(fetchMaxChars, WEB_FETCH_SPILL_MAX_CHARS) },
               );
             } catch (error) {
-              // Cancellation wins over a provider failure arriving after the caller abandoned it.
               throwIfFetchAborted(signal);
               throw error;
             }
@@ -688,7 +655,6 @@ export function createWebFetchTool(options?: {
               policy: ssrfPolicy,
               capture: headers ? { sensitiveRequestHeaderNames: Object.keys(headers) } : undefined,
               init: {
-                // Preserve casing and order on the wire; operator headers are already collision-free.
                 headers: {
                   Accept: "text/markdown, text/html;q=0.9, */*;q=0.1",
                   "User-Agent": userAgent,
@@ -758,8 +724,6 @@ export function createWebFetchTool(options?: {
                 resolvedMime = await detectMime({ buffer: Buffer.from(prefix.bytes) });
               }
             } else if (contentType === "application/vnd.ms-excel") {
-              // CSV exports share this MIME type. BIFF and OLE workbook headers contain
-              // non-whitespace controls, even if the download is named .csv.
               const { text } = await readResponseText(res.clone(), { maxBytes: 512 });
               if (!containsAsciiControlCharacter(text.replace(/[\t\r\n]/g, ""))) {
                 resolvedMime = undefined;
@@ -865,10 +829,7 @@ export function createWebFetchTool(options?: {
               normalizedContentType === "application/json" ||
               normalizedContentType.endsWith("+json")
             ) {
-              // Structured +json subtypes are single JSON documents; sequence formats are not.
               try {
-                // Keep pretty-printing without rounding or normalizing numeric source tokens.
-                // Numeric reviver calls always include source context on supported runtimes.
                 text = JSON.stringify(
                   JSON.parse(body, (_key, value: unknown, context?: { source: string }) =>
                     typeof value === "number" ? JSON.rawJSON(context!.source) : value,
@@ -904,8 +865,6 @@ export function createWebFetchTool(options?: {
             });
           } finally {
             if (!res.bodyUsed) {
-              // Fallbacks and provider failures can abandon the upstream stream. Cancel
-              // without awaiting so a stalled cancellation cannot block guard release.
               void res.body?.cancel().catch(() => undefined);
             }
             await release();
@@ -917,15 +876,13 @@ export function createWebFetchTool(options?: {
           if (!parsedUrl || !["http:", "https:"].includes(parsedUrl.protocol)) {
             throw new Error("Invalid URL: must be http or https");
           }
-          // Routing headers partition the process-wide cache without retaining their secrets.
           const headersCacheKey = headers
             ? sha256Hex(JSON.stringify(Object.entries(headers)))
             : undefined;
-          // Append the operator header set after the existing cache discriminators so
-          // requests without custom headers keep their current cache key.
           const cacheDiscriminators = [
             cacheScope ? `sandbox:${cacheScope}` : "",
             `user-agent:${sha256Hex(userAgent)}`,
+            `readability:${readabilityEnabled}`,
             providerCacheKey ? `provider:${providerCacheKey}` : "",
             ssrfPolicy ? `ssrf-policy:${sha256Hex(JSON.stringify(ssrfPolicy))}` : "",
             useTrustedEnvProxy ? "trusted-env-proxy" : "",
@@ -959,13 +916,8 @@ export function createWebFetchTool(options?: {
             }
           }
 
-          // Preserve the direct fetch's rejection; replacing it with signal.reason would
-          // discard the transport's own error detail.
           const payload = await fetchWebPayload();
-          // Publish only after guard release: cancellation or cleanup failure must not
-          // leave a successful cache entry for a call that never returned its content.
           throwIfFetchAborted(signal);
-          // Retry a failed sandbox save on the next call; never cache an unavailable spill.
           if (!fetchOutput.sandbox || !payload.truncated || payload.spill) {
             writeCache(FETCH_CACHE, cacheKey, payload, cacheTtlMs);
           }

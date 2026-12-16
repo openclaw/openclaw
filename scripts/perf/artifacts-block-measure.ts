@@ -1,14 +1,3 @@
-/**
- * Artifact-list payload selection owner benchmark (synthetic, no Gateway/state).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/artifacts-block-measure.ts \
- *   --iterations 3000 --mode timing [--baseline-dir /absolute/source-overlay]
- * Repeat with --mode allocation; alternate baseline/candidate processes. An overlay
- * holds only src/gateway/artifacts-content.ts from the baseline; unchanged dependencies
- * remain in this checkout. Each list contains 64 artifacts with 16-KiB payload aliases,
- * including data-URL precedence, direct data, invalid-first fallback, and URL-only data.
- * Acceptance: identical response hash, less CPU/allocation, no material latency rise.
- * Sampling includes collected objects; only the untraced pass supplies timing evidence.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

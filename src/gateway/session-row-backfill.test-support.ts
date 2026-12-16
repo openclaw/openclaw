@@ -11,10 +11,6 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 
 type SessionRowCapture = Pick<SessionRowProjection, "capture">;
 
-/**
- * Observe accepted publications so warm-read fixtures do not measure startup enrichment.
- * Pass a pending projection when creating it can publish rows before callers hold it.
- */
 export function observeSessionRowBackfill(
   identities: string[],
   projection?: SessionRowCapture | Promise<SessionRowCapture>,
@@ -23,7 +19,6 @@ export function observeSessionRowBackfill(
   const remaining = new Set(identities);
   const completed = createDeferredCore();
   let owner: SessionRowCapture | undefined;
-  // Durable facts, including another projection's backfill, publish during materialization.
   let early: records.MaterializedRow[] | undefined = [];
   const accept = (row: records.MaterializedRow) => {
     if (
@@ -66,7 +61,6 @@ export function observeSessionRowBackfill(
   return completed.promise.finally(() => spy.mockRestore());
 }
 
-/** Emulate a session last written by a build without durable transcript-row facts. */
 export function clearStoredSessionRowTranscriptForTest(scope: SessionTranscriptReadScope) {
   const options = toDatabaseOptions(resolveSqliteTranscriptReadScope(scope));
   openOpenClawAgentDatabase(options)

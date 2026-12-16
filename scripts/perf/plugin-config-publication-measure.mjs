@@ -1,13 +1,3 @@
-// Capture and first-read runtime/source plugin policy with 40 plugins per snapshot.
-// Build each reviewed revision: node scripts/perf/plugin-config-publication-measure.mjs --build ROOT BUNDLE
-// Measure: node --expose-gc scripts/perf/plugin-config-publication-measure.mjs BUNDLE timing|allocation [2000] [capture|sdk|mixed|frozen-source]
-// Without a build: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-config-publication-measure.mjs --source ROOT timing 2000 frozen-source
-// Each operation includes capture/cloning, then the selected core and SDK reads
-// for both frozen revisions (default mixed). Compare alternating baseline/candidate
-// runs, separating allocation instrumentation from timing; this is owner-level proof,
-// not a whole-Gateway latency measurement. Keep HOME/state isolated on benchmark hosts.
-// frozen-source repeatedly captures one already-frozen authored source; publication
-// and the first capture run before measurement, as they do before warm loader reads.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

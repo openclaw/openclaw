@@ -110,7 +110,6 @@ describe("preflightCronModelProvider", () => {
       });
       expect(connectMock).toHaveBeenCalledOnce();
 
-      // Enabling on-demand startup must bypass the same endpoint's cached failure.
       expect(await preflightCronModelProvider(managedParams)).toEqual({ status: "available" });
       expect(connectMock).toHaveBeenCalledOnce();
     },

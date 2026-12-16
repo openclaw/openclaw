@@ -42,7 +42,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}debug`, { waitUntil: "domcontentloaded" });
         await page.getByRole("button", { name: /^Open overlay/u }).waitFor();
-        // Hold only the tray's next list read, after the route has settled.
         await gateway.deferNext("sessions.list", { activeOnly: true });
         const listsBefore = (await gateway.getRequests("sessions.list", { activeOnly: true }))
           .length;

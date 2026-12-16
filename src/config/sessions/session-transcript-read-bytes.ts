@@ -9,7 +9,6 @@ import { transcriptEventUtf8BytesSql, type TranscriptPayloadAlias } from "./tran
 export const POSTGRES_TRANSCRIPT_SLICE_ROWS = 256;
 export const TRANSCRIPT_PAYLOAD_SLICE_BYTES = 2 * 1024 * 1024;
 
-/** Preserve native identity accounting where a legacy row has no exact UTF-8 size. */
 export function transcriptEventReadBytesSql(
   alias: TranscriptPayloadAlias = "transcript_events",
 ): RawBuilder<number> {

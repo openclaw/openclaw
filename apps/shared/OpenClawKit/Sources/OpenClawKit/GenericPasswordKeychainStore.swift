@@ -144,8 +144,6 @@ public enum GenericPasswordKeychainStore {
             return .failure(MutationError(operation: .add, status: addStatus))
         }
 
-        // Another writer can create the item between update and add. Retry the
-        // canonical update so the replacement stays atomic and no value is deleted.
         let retryStatus = updateItem(query as CFDictionary, updates as CFDictionary)
         guard retryStatus == errSecSuccess else {
             return .failure(MutationError(operation: .updateAfterAddConflict, status: retryStatus))

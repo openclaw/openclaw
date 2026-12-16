@@ -9,18 +9,13 @@ import type { PluginCandidate } from "./discovery.js";
 import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore, type PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir as mkdirSafe,
-} from "./test-helpers/fs-fixtures.js";
+import { mkdirSafeDir as mkdirSafe, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
 vi.unmock("../version.js");
 
-const tempDirs: string[] = [];
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-manifest-registry", tempDirs);
-}
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-manifest-registry", () => {
+  vi.restoreAllMocks();
+});
 
 function makeOpenClawDevSourceRoot() {
   const root = makeTempDir();
@@ -233,11 +228,6 @@ function compatibilityCandidate({
     },
   });
 }
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanupTrackedTempDirs(tempDirs);
-});
 
 describe("loadPluginManifestRegistry", () => {
   it("keeps manifest and artwork facts stable until a fresh operation reads changes", () => {

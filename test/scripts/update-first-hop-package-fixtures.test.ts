@@ -454,7 +454,6 @@ it.each([
 ])(
   "stamps a future plugin with the core target it is served beside: $target",
   ({ target, expected }) => {
-    // A plugin released with 2026.11.5 beside a core cut from a newer candidate.
     const root = tempDirs.make("openclaw-future-plugin-");
     writeJson(path.join(root, "package/package.json"), {
       name: "@openclaw/zalo",

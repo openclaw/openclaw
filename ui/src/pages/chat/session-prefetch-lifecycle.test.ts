@@ -140,7 +140,6 @@ it.each(["commit", "remove"])(
   async (completion) => {
     const home = mountPane();
     intend("agent:main:recent");
-    // Home hydrates in its own update, without re-rendering the chat page.
     home.transcriptLoading = true;
     home.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed", { bubbles: true }));
     await advance();

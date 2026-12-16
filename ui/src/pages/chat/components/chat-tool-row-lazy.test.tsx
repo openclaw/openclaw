@@ -113,7 +113,6 @@ it("keeps card chrome through import recovery and retains the current resolved r
       />
     </>
   ));
-  onTestFinished(root.unmount);
   flush();
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
   await waitForSolid(() =>
@@ -212,7 +211,6 @@ it("keeps card chrome through import recovery and retains the current resolved r
   await vi.waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(failedCalls));
   readyLoad.resolve();
   await vi.dynamicImportSettled();
-  // The card and grouped message retry independently; either can render first.
   await waitForSolid(() => {
     expect(root.container.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo after");
     expect(root.container.querySelector(".chat-tool-msg-summary__names")?.textContent).toBe("tool");

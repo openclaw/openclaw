@@ -1,4 +1,3 @@
-/** Tests configured MCP tools survive policy/splitting to the outbound request boundary. */
 import { GetPromptResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +15,6 @@ import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-// Configured MCP tools must survive materialization, policy, and SDK splitting.
 function makeConfiguredRuntime(
   params: {
     serverName?: string;

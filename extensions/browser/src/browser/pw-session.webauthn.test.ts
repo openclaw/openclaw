@@ -29,8 +29,6 @@ const { connectOverCdpSpy, getChromeWebSocketUrlSpy, pwAi } = setupPwSessionConn
 const { createPageViaPlaywright, getPageForTargetId, listPagesViaPlaywright } = pwAi;
 
 const cdpUrl = "http://127.0.0.1:18899";
-// SystemInfo.getInfo command lines as Chrome 155 reports them. The headless one
-// overrides the user agent, so only the launch flag tells the modes apart.
 const headlessCommandLine =
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=18899 " +
   "--headless=new --disable-gpu --user-agent=Mozilla/5.0 (Macintosh) Chrome/155.0.0.0 Safari/537.36";
@@ -349,7 +347,6 @@ describe("headless passkey page script", () => {
     await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     const { script, arg } = chromium.scripts[0]!;
     expect(script).toBeTypeOf("function");
-    // Playwright sends the function source and calls it in the page.
     return `(${String(script)})(${JSON.stringify(arg)})`;
   }
 

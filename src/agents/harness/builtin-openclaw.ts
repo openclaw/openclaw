@@ -20,8 +20,6 @@ function buildRestrictedFinalizationAttempt(
       Pick<EmbeddedRunAttemptParams, "admittedRunContext" | "replyOperation">;
   return {
     admittedRunContext: internalAttempt.admittedRunContext,
-    // Finalization is another backend attempt of the same admitted turn, so its
-    // native registration borrows that turn instead of needing a second admission.
     replyOperation: internalAttempt.replyOperation,
     toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
     sessionId: attempt.sessionId,
@@ -44,7 +42,6 @@ function buildRestrictedFinalizationAttempt(
     onExecutionPhase: attempt.onExecutionPhase,
     onLaneWait: attempt.onLaneWait,
     onRunProgress: attempt.onRunProgress,
-    // The caller owns terminal publication across the failed and finalizing attempts.
     onAgentEvent: attempt.onAgentEvent,
     deferTerminalLifecycle: attempt.deferTerminalLifecycle,
     onAttemptTimeoutArmed: attempt.onAttemptTimeoutArmed,
@@ -53,7 +50,6 @@ function buildRestrictedFinalizationAttempt(
     onAttemptAbort: attempt.onAttemptAbort,
     preparedModelRuntime: attempt.preparedModelRuntime,
     sessionFile: attempt.sessionFile,
-    // Host-owned transcript custody: detached runs keep the receipt-bearing manager.
     sessionManager: attempt.sessionManager,
     sessionPersistence: attempt.sessionPersistence,
     prepareAssistantTranscriptMessage: attempt.prepareAssistantTranscriptMessage,
@@ -94,7 +90,6 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
         ...(params as EmbeddedRunAttemptParams),
         supportsTurnScopedToolRestrictions: harnessSupportsTurnScopedToolRestrictions(harness),
       };
-      // Isolated completions never need the full runner. Capture invocation state before loading it.
       const { runEmbeddedAttempt } = await import("../embedded-agent-runner/run/attempt.js");
       return runEmbeddedAttempt(attempt);
     },
@@ -110,8 +105,6 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
       if (!messages) {
         throw new Error("OpenClaw finalization requires the settled attempt transcript view");
       }
-      // Preserve only transcript/model transport state. The operation-specific
-      // runner path suppresses every ambient prompt and capability contributor.
       const restrictedAttempt = {
         ...buildRestrictedFinalizationAttempt(attempt),
         settledTurnFinalizationMessages: Object.freeze([...messages]),
@@ -125,7 +118,6 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
   return harness;
 }
 
-/** Distinguishes the internal runtime from an untrusted harness that copies its public id. */
 export function isBuiltInOpenClawAgentHarness(harness: object): boolean {
   return builtInOpenClawHarnesses.has(harness);
 }

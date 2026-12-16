@@ -27,7 +27,6 @@ afterEach(() => {
 async function fixture() {
   const root = tempDirs.make("copilot-runtime-artifact-");
   const sdkRoot = path.join(root, "sdk");
-  // Public platform package names published by @github/copilot-sdk.
   const report = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
   const os =
     process.platform === "linux" && !report.header.glibcVersionRuntime

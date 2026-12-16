@@ -14,7 +14,6 @@ import {
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
-/** Correction owns the full tail; stream decoded bodies because replacement needs every event. */
 export function loadTranscriptCorrectionEventRowsAfterSeqSync(
   scope: SessionTranscriptWriteScope,
   afterSeq: number,

@@ -3,6 +3,7 @@ import type { Worker } from "node:worker_threads";
 import { listAgentIds, tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   maintenancePrincipal,
   pinPrincipal,
@@ -41,7 +42,6 @@ const reassigned = () =>
   new Error("This agent's knowledge store assignment changed; retry the original request.");
 const denied = () =>
   new Error("Knowledge access unavailable: trusted agent/session authority is required.");
-/** A store resolved for use, or the reason it cannot be used yet. */
 export type Opened =
   | { kind: "ready"; runtime: StoreRuntime; access: VaultAccess; binding: string }
   | (Principal & {
@@ -59,12 +59,8 @@ type RecallOperation =
   | "search";
 type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>[2];
 
-/** Main-thread owner of store resolution (spec §5, §6). Membership comes from
- * the registry's reconciled copy of configuration; physical stores come from
- * registry bindings; each physical store gets one lazily started runtime. */
 export class Stores {
   readonly registry: RegistryClient;
-  /** One activation per service lifetime, including use of cached registry facts. */
   onFirstUse?: () => void;
   private readonly runtimes = new Map<string, StoreRuntime>();
   private preparedWorker?: Worker;
@@ -72,14 +68,12 @@ export class Stores {
   private readonly fenced = new Set<string>();
   private memo?: Membership;
   private grantsMemo?: { revision: string; section: ConversationGrants };
+  private loading?: Promise<RegistrySnapshot>;
   private syncing?: Promise<void>;
-  // Revisions config.current() may report until the host publishes our write.
   private readonly lagging = new Set<string>();
-  /** Request ID of an assignment change this process is applying right now. */
   activeChange?: string;
   private epoch = 0;
   private current = true;
-  // Stops whose workers may still be exiting; disposal waits for all of them.
   private readonly stopping = new Set<Promise<void>>();
   constructor(
     readonly api: Host,
@@ -120,11 +114,9 @@ export class Stores {
   hostConfig() {
     return this.api.runtime.config.current();
   }
-  /** Host agents, as configured. Knowledge binds only IDs it can represent. */
   agents(): string[] {
     return listAgentIds(this.hostConfig());
   }
-  /** Operators must choose an agent when the roster has no default. */
   defaultAgent(): string | undefined {
     const config = this.hostConfig();
     const systemAgent = config.agents?.defaults?.systemAgent?.agentId;
@@ -136,7 +128,6 @@ export class Stores {
     }
     return tryResolveDefaultAgentId(config);
   }
-  /** The membership Knowledge enforces: the registry's reconciled section. */
   membership(): Membership {
     const reconciled = this.registry.current?.reconciled;
     const revision = reconciled?.revision ?? storesRevision({});
@@ -145,11 +136,6 @@ export class Stores {
     }
     return this.memo;
   }
-  /** Owner conversation grants, as the registry last published them. A grant
-   * selects a partition of an agent's own store, never a physical store, and
-   * every principal re-resolves it at each live check, so a change applies as
-   * soon as its registry write returns. Empty until the registry first loads;
-   * every store resolution awaits that load first. */
   grants(): { revision: string; section: ConversationGrants } {
     const section = this.registry.current?.grants ?? NO_GRANTS;
     if (this.grantsMemo?.section !== section) {
@@ -157,10 +143,8 @@ export class Stores {
     }
     return this.grantsMemo;
   }
-  /** The grant covering a conversation session key (bound for passing as a lookup). */
   readonly grantFor = (sessionKey: string): GrantAccess | undefined =>
     coveringGrant(this.grants().section, sessionKey);
-  /** Physical store currently serving an agent, if any. */
   vaultFor(agentId: string): string | undefined {
     const binding = effectiveBinding(this.membership(), agentId);
     return binding && this.registry.current?.bindings[binding];
@@ -169,16 +153,20 @@ export class Stores {
     return this.fenced.has(agentId);
   }
 
-  /** Load the registry and apply any configuration it has not reconciled.
-   * Callers await this before resolving; affected agents wait, then resolve
-   * against the new assignment. */
-  async ensure(): Promise<RegistrySnapshot> {
-    this.assertLive(this.epoch);
+  async ensure(signal?: AbortSignal): Promise<RegistrySnapshot> {
+    const epoch = this.epoch;
+    this.assertLive(epoch);
+    signal?.throwIfAborted();
     const firstUse = this.onFirstUse;
     this.onFirstUse = undefined;
     firstUse?.();
     if (!this.registry.current) {
-      await this.registry.load();
+      this.loading ??= this.registry.load().finally(() => {
+        this.loading = undefined;
+      });
+      await racePromiseWithAbortSignal(this.loading, signal, (aborted) => aborted.reason);
+      signal?.throwIfAborted();
+      this.assertLive(epoch);
     }
     if (this.activeChange) {
       return this.registry.current!;
@@ -193,7 +181,8 @@ export class Stores {
     this.syncing ??= this.reconcile(raw, revision).finally(() => {
       this.syncing = undefined;
     });
-    await this.syncing;
+    await racePromiseWithAbortSignal(this.syncing, signal, (aborted) => aborted.reason);
+    this.assertLive(epoch);
     return this.registry.current!;
   }
 
@@ -206,8 +195,6 @@ export class Stores {
       snapshot.reconciled?.revision === storesRevision(readStoresSection(this.hostConfig())),
     );
   }
-  // Settle a crashed change, then adopt external edits (spec §7). The
-  // persisted file is the witness: config.current() can lag a write.
   private async reconcile(raw: unknown, revision: string) {
     const pending = this.registry.current!.pending;
     if (pending) {
@@ -219,7 +206,6 @@ export class Stores {
           : persistedRevision === pending.expectedRevision
             ? "not-applied"
             : "conflict";
-      // A shared store keeps its data whenever the persisted config names it with its sharer.
       const rebind = pending.rebind !== null && namesSharer(persisted, pending.rebind);
       const before = this.membership();
       const settle = () =>
@@ -244,8 +230,6 @@ export class Stores {
         return;
       }
     }
-    // Right after this plugin's own write, config.current() still reports the
-    // previous revision; ignore it only while the file confirms the write.
     if (
       this.lagging.has(revision) &&
       storesRevision(await this.persistedSection()) === this.registry.current!.reconciled?.revision
@@ -259,13 +243,10 @@ export class Stores {
       this.registry.call("reconcile", canonicalJson(raw), revision),
     );
   }
-  /** Record that config.current() may briefly report `revision` after a write. */
   expectLag(revision: string) {
     this.lagging.add(revision);
   }
 
-  /** The stores section of the persisted config file. Reads it under the
-   * host's config write lock and aborts before anything is written. */
   async persistedSection(): Promise<unknown> {
     let section: unknown,
       read = false;
@@ -290,9 +271,6 @@ export class Stores {
     return section;
   }
 
-  /** Fence agents, drain their stores' lanes, apply, then release (spec §6).
-   * Once `apply` resolves, no invocation bound to the old assignment can
-   * release data or begin a publication: its next live check fails. */
   async cutover(agents: Iterable<string>, apply: () => Promise<unknown>) {
     const affected = [...agents];
     for (const agent of affected) {
@@ -313,7 +291,6 @@ export class Stores {
     }
     await this.retireUnused();
   }
-  // Assignment retirement releases runtimes whose stores serve no agent (spec §5.3).
   private async retireUnused() {
     const inUse = new Set(this.agents().map((agent) => this.vaultFor(agent)));
     await Promise.all(
@@ -326,16 +303,11 @@ export class Stores {
     );
   }
 
-  /** Resolve a caller to its effective store. Only `provision` callers (agent
-   * knowledge operations, provider reads/search) may create a never-provisioned
-   * store; inspection reports its state instead (spec §5.1). */
   async open(
     resolvePrincipal: () => Principal,
     options: { provision: boolean; cacheOnly?: boolean },
     epoch = this.epoch,
   ): Promise<Opened> {
-    // The service incarnation is captured before any await: a reload while
-    // this call waits must fail it rather than let it adopt the new epoch.
     if (options.cacheOnly) {
       if (!this.hasCurrentRegistry()) {
         throw new Error("Knowledge registry requires reconciliation.");
@@ -363,7 +335,6 @@ export class Stores {
     }
     let snapshot = this.registry.current!,
       state = bindingState(snapshot, binding, false);
-    // Only a host agent's own first use creates storage.
     if (
       (state === "unprovisioned" || state === "initializing") &&
       options.provision &&
@@ -391,11 +362,6 @@ export class Stores {
     access.assertCurrent();
     return { kind: "ready", runtime, access, binding };
   }
-  /**
-   * Every store the operator has defined that maintenance may visit: each
-   * configured agent's effective store and every named store, deduplicated by
-   * physical store. Stores that are not ready are reported, never created.
-   */
   async maintenanceTargets(): Promise<
     {
       binding: string;
@@ -432,8 +398,6 @@ export class Stores {
     }
     return targets;
   }
-  /** Maintenance access to one partition of a ready store. Never provisions.
-   * Fails once the service reloads, the store is reassigned or retired. */
   openMaintenance(
     vaultId: string,
     scope: Partition,
@@ -483,7 +447,6 @@ export class Stores {
       caller.signal,
     );
   }
-  // Concurrent first uses of one binding share one provisioning attempt.
   private provision(binding: string): Promise<RegistrySnapshot> {
     let attempt = this.provisioning.get(binding);
     if (!attempt) {
@@ -514,20 +477,16 @@ export class Stores {
     }
     return runtime;
   }
-  /** Stop runtimes that only maintenance started; stores serving agents keep running. */
   releaseIdle() {
     return this.retireUnused();
   }
-  /** Running runtime for a store, without starting one. */
   running(vaultId: string) {
     return this.runtimes.get(vaultId);
   }
-  /** Wait for every running store's queued work (memory-provider reload drain). */
   async drainAll() {
     await Promise.all([...this.runtimes.values()].map((runtime) => runtime.drain()));
   }
 
-  /** Current service incarnation; leases compare against it. */
   get incarnation() {
     return this.epoch;
   }
@@ -536,11 +495,6 @@ export class Stores {
       throw reloaded();
     }
   }
-  /** Plugin service lifecycle. Stopping fences the current incarnation at once,
-   * retires every runtime after queued work settles, waits for `settled` (work
-   * outside the lanes that still writes through the registry), then closes the
-   * registry unless the service restarted meanwhile. Resolves once those workers
-   * have exited. */
   start() {
     ++this.epoch;
     this.current = true;
@@ -563,15 +517,12 @@ export class Stores {
     stopped.then(forget, forget);
     return stopped;
   }
-  /** Plugin instance disposal: stop for good once every earlier stop has
-   * finished. No worker starts afterwards; resolves once all have exited. */
   async dispose(settled?: Promise<unknown>): Promise<void> {
     await Promise.all([this.stop(settled), ...this.stopping]);
     await this.registry.dispose();
   }
 }
 
-// Whether a persisted section assigns a share's originating agent to the new store.
 function namesSharer(section: unknown, rebind: { from: string; to: string }) {
   const key = rebind.to.slice("named:".length),
     agent = rebind.from.slice("agent:".length);
@@ -582,7 +533,6 @@ function namesSharer(section: unknown, rebind: { from: string; to: string }) {
   return Array.isArray(store?.agents) && store.agents.includes(agent);
 }
 
-/** Agents whose effective binding differs between two memberships. */
 export function changedAgents(before: Membership, after: Membership, known: string[]): Set<string> {
   const agents = new Set([
     ...known,

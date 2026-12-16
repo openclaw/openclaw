@@ -4,11 +4,9 @@ import { createDeferredCore, type Deferred } from "./deferred.js";
 
 type AsyncWorkResources = {
   release: () => void | Promise<void>;
-  /** Preserve synchronous operation settlement unless admitted work still owns it. */
   releaseBeforeResultWhenIdle?: true;
 };
 
-// The retained release callback must not capture the foreground producer or result.
 function createContextualCancellationRelay(signal: AbortSignal) {
   const controller = new AbortController();
   const context = AsyncLocalStorage.snapshot();
@@ -23,7 +21,6 @@ function createContextualCancellationRelay(signal: AbortSignal) {
   };
 }
 
-/** Preserves cancellation context until cooperating work ends, without delaying its result. */
 export async function runWithTrackedCancellation<T>(
   signal: AbortSignal,
   run: (signal: AbortSignal) => T | Promise<T>,
@@ -38,7 +35,6 @@ export async function runWithTrackedCancellation<T>(
   });
 }
 
-/** Returns the logical result while retaining resources through owned cleanup. */
 export async function runWithAsyncWorkResources<T>(
   run: (
     onAcquired: (resources: AsyncWorkResources) => void,
@@ -46,7 +42,6 @@ export async function runWithAsyncWorkResources<T>(
   ) => Promise<T>,
   options?: { cancelOnError: boolean },
 ): Promise<T> {
-  // Cleanup owns resources, not the settled foreground promise or its producer.
   let settlement: Deferred<T> | undefined = createDeferredCore<T>();
   const result = settlement.promise;
   let foreground: typeof run | undefined = run;
@@ -84,7 +79,6 @@ export async function runWithAsyncWorkResources<T>(
       settlement = undefined;
       value = undefined;
     } catch (error) {
-      // Callers abandoning work on failure must join its cleanup before retrying.
       if (options?.cancelOnError) {
         runInContext(() => work.beginClose(error));
         await runInContext(() => work.drain());

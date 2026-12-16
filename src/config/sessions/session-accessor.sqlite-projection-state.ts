@@ -4,6 +4,7 @@ import {
   deferOpenClawAgentPostCommitPublication,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-read.js";
 import {
@@ -79,7 +80,6 @@ function readProjectedRemovalEntry(
   return { entry: projected.expectedEntry };
 }
 
-/** The native and worker paths execute the same exact-row batch in their admitted transaction. */
 export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   database: OpenClawAgentDatabase,
   options: ProjectedLifecycleCommitOptions,
@@ -196,16 +196,13 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         ? [removal.sessionKey]
         : [];
     });
-    // A manual context clear ends publication even when the transcript id stays.
     const nextEntry = resetBoundary?.context === "clear" ? clearSessionPublicShare(entry) : entry;
     writeSessionEntry(database, sessionKey, nextEntry, {
-      // Inbound initialization observes activity even without authoritative route facts.
       observeConversation: true,
       publishConversationBinding: relatedRemovalKeys.length > 0,
       allowStoredAliases: options.allowCanonicalRepair === true,
       preserveNodeSuggestions: options.allowCanonicalRepair === true,
       previousEntry: expectedCurrentEntry ?? null,
-      // Reset appends can change entry metadata after the authoritative read above.
       ...(!resetBoundary
         ? {
             canonicalPreviousEntry: currentEntry ?? null,
@@ -261,6 +258,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     }
   }
   const upsertedKeys = new Set(projected.upsertedEntries.map((upsert) => upsert.sessionKey));
+  let transcriptInventoryUnchanged = false;
   for (const removal of validatedRemovals) {
     if (upsertedKeys.has(removal.sessionKey)) {
       continue;
@@ -274,20 +272,27 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         postimages: options.postimages,
       });
     } else {
-      deleteSessionEntryRows(database, removal.sessionKey, {
+      const preserved = deleteSessionEntryRows(database, removal.sessionKey, {
         deleteOwnedWindows: removal.removal.deleteOwnedWindows === true,
         deliveryCleanupKeys: removal.removal.deliveryCleanupKeys,
         validatedEntry: entry,
         postimages: options.postimages,
       });
+      transcriptInventoryUnchanged =
+        preserved &&
+        validatedRemovals.length === 1 &&
+        upsertedKeys.size === 0 &&
+        isInternalSessionEffectsKey(removal.sessionKey) &&
+        !removal.archiveTranscript &&
+        removalPlans.every((plan) => plan.snapshot.sessionKey === removal.sessionKey);
     }
     removedSessionKeys.push(removal.sessionKey);
     afterCount -= 1;
   }
   return {
     archivedTranscripts,
+    ...(transcriptInventoryUnchanged ? { transcriptInventoryUnchanged: true } : {}),
     beforeCount,
-    // Offline repair and native callbacks can change rows outside the ordinary lifecycle delta.
     afterCount:
       options.allowCanonicalRepair ||
       projected.removals.some(({ removal }) => removal.expectedRawEntryJson !== undefined) ||
@@ -301,7 +306,6 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   };
 }
 
-/** Adapt prepared lifecycle inputs to the shared transaction kernel. */
 export function commitPreparedSessionEntryLifecycleMutationInDatabase(
   database: OpenClawAgentDatabase,
   input: ProjectedLifecycleCommitInput,

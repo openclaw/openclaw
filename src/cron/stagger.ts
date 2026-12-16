@@ -8,7 +8,6 @@ import type { CronSchedule } from "./types.js";
 
 export { resolveDefaultCronStaggerMs };
 
-/** Normalizes explicit stagger values from config, preserving zero as "run exactly on schedule". */
 export function normalizeCronStaggerMs(raw: unknown): number | undefined {
   const numeric =
     typeof raw === "number"
@@ -23,7 +22,6 @@ export function normalizeCronStaggerMs(raw: unknown): number | undefined {
   return asSafeIntegerInRange(normalized, { max: MAX_DATE_TIMESTAMP_MS });
 }
 
-/** Resolves the effective stagger for a cron schedule, preferring explicit values over defaults. */
 export function resolveCronStaggerMs(schedule: Extract<CronSchedule, { kind: "cron" }>): number {
   const explicit = normalizeCronStaggerMs(schedule.staggerMs);
   if (explicit !== undefined) {

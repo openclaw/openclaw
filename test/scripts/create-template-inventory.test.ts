@@ -104,9 +104,17 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     })),
     "cron list": {
       jobs: [
-        routine("Brief", "0 0 */3 * * *", 300000),
+        {
+          ...routine("Brief", "0 0 */3 * * *", 300000),
+          delivery: { mode: "announce", channel: "telegram", to: "PRIVATE-SENTINEL" },
+        },
+        { ...routine("Interval"), schedule: { kind: "every", everyMs: 900_000 } },
         routine("Seconds", "15 0 */3 * * *"),
-        { ...routine("Weekdays", "0 9 * * 1-5"), declarationKey: "template:demo:weekly" },
+        {
+          ...routine("Weekdays", "0 9 * * 1-5"),
+          declarationKey: "template:demo:weekly",
+          sessionTarget: "session:agent:demo:main",
+        },
         { ...routine("Quiet"), idleOnly: true },
         { ...routine("Named"), sessionTarget: "session:notes" },
         { ...guarded, payload: { ...guarded.payload, skipIfScratchEmpty: true } },
@@ -134,6 +142,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       relative: { command: "node", args: ["server.js"], cwd: "/opt/notes" },
       script: { command: "node", args: ["./server.js"] },
       bare: { command: "node", args: ["server.js"] },
+      nested: { command: "bin/notes" },
       configfile: { command: "notes", args: ["--config=/opt/notes/config.json"] },
       local: { command: "/home/author/only-on-this-machine" },
       loose: { command: "npx", args: ["-y", "@example/notes", "."] },
@@ -195,6 +204,8 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   const soul = "\uFEFFKeep both spaces.  \r\nKeep this last line.";
   writeFileSync(join(workspace, "SOUL.md"), soul);
   writeFileSync(join(workspace, "HEARTBEAT.md"), "Inactive checklist.");
+  mkdirSync(join(workspace, "scripts"));
+  writeFileSync(join(workspace, "scripts", "brief"), "printf brief", { mode: 0o700 });
   const skill = join(workspace, "skills", "actual-dir");
   mkdirSync(skill, { recursive: true });
   writeFileSync(
@@ -217,9 +228,13 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       ...["Quiet", "Business", "Exact", "Named", "Guarded"].map((name) =>
         expect.stringContaining(name),
       ),
-      ...["relative", "configfile", "script", "bare"].map((name) => expect.stringContaining(name)),
+      ...["relative", "configfile", "script", "bare", "nested"].map((name) =>
+        expect.stringContaining(name),
+      ),
       expect.stringMatching(/protected.*headers/),
       expect.stringMatching(/office.*HTTPS/),
+      expect.stringMatching(/Brief.*without delivery/),
+      expect.stringMatching(/Interval.*schedule/),
       expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),
     ]),
@@ -234,7 +249,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       agent: { tools: { allow: ["read"], deny: ["exec"], fs: { workspaceOnly: true } } },
       automations: [
         { name: "Brief", schedule: { cron: "0 */3 * * *", timezone: "Europe/Paris" } },
-        { name: "Weekdays", schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Paris" } },
+        {
+          name: "Weekdays",
+          session: "main",
+          schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Paris" },
+        },
       ],
     },
   });
@@ -258,9 +277,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   );
   await using archive = await extractBuiltTemplateArtifact(review.artifact);
   if (process.platform !== "win32") {
-    expect(statSync(join(archive.packageRoot, "skills/actual-dir/collect.sh")).mode & 0o100).toBe(
-      0o100,
-    );
+    for (const script of ["scripts/brief", "skills/local/collect.sh"]) {
+      expect(statSync(join(archive.packageRoot, "template-scripts", script)).mode & 0o100).toBe(
+        0o100,
+      );
+    }
   }
   cliResults["config get"].tools.profile = "full";
   writeFileSync(join(workspace, "fixture.json"), JSON.stringify(cliResults));

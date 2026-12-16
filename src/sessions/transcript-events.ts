@@ -5,7 +5,6 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSet, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 
-/** Storage-neutral identity for the session transcript that changed. */
 type SessionTranscriptUpdateTarget = {
   agentId: string;
   sessionId: string;
@@ -13,20 +12,17 @@ type SessionTranscriptUpdateTarget = {
   storePath?: string;
 };
 
-/** Internal transcript update that may identify a transcript without a file path. */
 export type InternalSessionTranscriptUpdate = {
   sessionFile?: string;
   target?: SessionTranscriptUpdateTarget;
   sessionKey?: string;
   agentId?: string;
   sessionId?: string;
-  /** Committed lifecycle owner; internal delivery must not expose it publicly. */
   lifecycleRevision?: string;
   message?: unknown;
   messageId?: string;
   messageSeq?: number;
   runId?: string;
-  /** Exact native display occurrences retired by this commit; never run authority. */
   assistantItemIds?: readonly string[];
 };
 
@@ -37,7 +33,6 @@ export type SessionTranscriptUpdate = Omit<
   target: Omit<SessionTranscriptUpdateTarget, "storePath">;
 };
 
-/** Persists authoritative run ownership on assistant and tool-result rows. */
 export function attachSessionTranscriptRunId<T>(message: T, runId: string | null | undefined): T {
   const normalizedRunId = normalizeOptionalString(runId);
   if (
@@ -63,7 +58,6 @@ export function readSessionTranscriptRunId(message: unknown): string | undefined
     : undefined;
 }
 
-/** Failure receipts precede assistant rows and carry their run identity in report details. */
 export function readSessionTranscriptFailureRunId(entry: unknown): string | undefined {
   if (
     !isRecord(entry) ||
@@ -76,7 +70,6 @@ export function readSessionTranscriptFailureRunId(entry: unknown): string | unde
   return normalizeOptionalString(entry.details.runId);
 }
 
-/** Correlates only terminal assistant rows with the run that actually produced them. */
 export function resolveTerminalAssistantTranscriptRunId(
   message: unknown,
   runId: string | null | undefined,
@@ -116,7 +109,6 @@ const SESSION_TRANSCRIPT_UPDATE_STATE = resolveGlobalSingleton(
   () => ({ version: 0 }),
 );
 
-/** Monotonic fence for projections that embed transcript-derived fields (previews, titles). */
 export function readSessionTranscriptUpdateVersion(): number {
   return SESSION_TRANSCRIPT_UPDATE_STATE.version;
 }
@@ -131,7 +123,6 @@ export function onInternalSessionTranscriptUpdate(
   return registerListener(INTERNAL_SESSION_TRANSCRIPT_LISTENERS, listener);
 }
 
-/** Advance committed transcript freshness without adding a presentation notification. */
 export function advanceSessionTranscriptUpdateVersion(): void {
   SESSION_TRANSCRIPT_UPDATE_STATE.version += 1;
 }
@@ -141,8 +132,6 @@ export function emitSessionTranscriptUpdate(update: InternalSessionTranscriptUpd
   if (!nextUpdate) {
     return;
   }
-  // Commit-then-broadcast: a subscriber's refetch races the sessions.list
-  // cache, so the fence must advance before any listener can observe the write.
   advanceSessionTranscriptUpdateVersion();
   const publicUpdate = projectPublicSessionTranscriptUpdate(nextUpdate);
   if (publicUpdate) {

@@ -4,8 +4,6 @@ import { createOAuthRefreshCredential } from "./credential-fixtures.test-support
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "./external-cli-auth-selection.js";
 import type { AuthProfileStore } from "./types.js";
 
-// CLI backend discovery has its own contract tests; this suite owns only auth-overlay selection
-// and must not cold-load every registered backend just to project one configured runtime id.
 vi.mock("../model-runtime-aliases.js", () => ({
   resolveCliRuntimeExecutionProvider: vi.fn(
     (params: { cfg?: OpenClawConfig; provider?: string; modelId?: string }) => {

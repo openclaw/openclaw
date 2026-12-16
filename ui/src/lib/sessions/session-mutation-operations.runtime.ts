@@ -43,7 +43,6 @@ import type {
   SessionRequestClient,
 } from "./session-types.ts";
 
-/** Only definitive protocol rejection proves that the requested mutation did not commit. */
 export function isRejectedSessionMutation(error: unknown): boolean {
   return (
     error instanceof GatewayProtocolRequestError &&
@@ -53,7 +52,6 @@ export function isRejectedSessionMutation(error: unknown): boolean {
   );
 }
 
-/** Reconcile committed mutations without confusing refresh failures with failed writes. */
 export async function reconcileConfirmedSessionConnection(
   host: SessionMutationsHost,
   scope: SessionConnectionScope,
@@ -176,10 +174,7 @@ export async function runSessionPatch(
     canDispatchSettings,
     patchRowLocal,
   } = owner;
-  // Placement receipts complete immediately; the roster owner reconciles asynchronously.
   const refreshCategory = (refreshScope: SessionConnectionScope, agentId?: string | null): void => {
-    // A scoped read cannot acquire error ownership by later selecting its agent.
-    // A replacement foreground snapshot retires this warning, not row reconciliation.
     const foreground = host.readState();
     const ownsForeground = sessionListAgentMatcher(agentId)(foreground.agentId);
     const isErrorCurrent = () => {
@@ -209,7 +204,6 @@ export async function runSessionPatch(
       })
       .catch((error: unknown) => report(formatUiError(error)));
   };
-  // Reconcile the original owner after transport loss without retrying its write.
   const reportUncertainPlacement = (error: unknown, agentId?: string | null): Error => {
     void host.reconcileMutation(agentId).catch(() => undefined);
     const uncertainty = new Error(
@@ -283,7 +277,6 @@ export async function runSessionPatch(
         : null;
     }
     options.onConfirmed?.(result);
-    // The receipt can bind a previously unbound settings target synchronously.
     pendingTarget = owner.pendingTarget();
     rowPatchConfirmed =
       pendingTarget !== null &&
@@ -318,8 +311,6 @@ export async function runSessionPatch(
         settleOptimisticPatch(true);
         return result;
       }
-      // The successful RPC is the first durable acknowledgement; events may
-      // drop and the follow-up list may fail, so record its fenced fact now.
       const confirmedTarget = resolvePendingConversation(patchSnapshot, key, options.agentId);
       if (confirmation === "confirmed" && confirmedTarget && result.entry?.sessionId) {
         patchRowLocal(
@@ -332,8 +323,6 @@ export async function runSessionPatch(
         );
       }
     }
-    // Placement is settled by its durable receipt, not a roster round trip.
-    // The existing refresh owner still reconciles membership in the background.
     if (
       patchParams.category !== undefined &&
       Object.keys(patchParams).every((name) => name === "category" || name === "pinned")
@@ -344,10 +333,7 @@ export async function runSessionPatch(
       }
       return result;
     }
-    // Commit and list reconciliation are separate outcomes. Callers must not
-    // turn a failed refresh into an apparent rollback of the committed patch.
     let refreshOutcome: SessionRefreshOutcome = { status: "refreshed" };
-    // Read receipts settle their row fields; events still invalidate roster membership.
     const confirmedRead =
       rowPatchConfirmed && patchParams.unread === false && Object.keys(patchParams).length === 1;
     if (!options.deferListRefresh && !confirmedRead) {
@@ -375,8 +361,6 @@ export async function runSessionPatch(
       ? { ...result, listRefreshError: refreshOutcome.error }
       : result;
   } catch (error) {
-    // Transport loss is not evidence of rollback. Release the tentative value
-    // without restoring its predecessor, then reconcile the original owner.
     const uncertainPlacement =
       (patchParams.category !== undefined || options.previewSidebarRoot === true) &&
       !writeConfirmed &&
@@ -426,7 +410,6 @@ export async function runSessionDeferredPatch(
       ...options,
       agentId: target.agentId,
       expectedSessionId: target.sessionId,
-      // The initiating dialog or batch has completed; replay owns refresh.
       deferListRefresh: false,
     });
     const error = host.readState().error;
@@ -483,8 +466,6 @@ export async function createSessionResult(
   if (!host.connection.isCurrent(scope)) {
     return (await reconcileConfirmedSessionConnection(host, scope, params.agentId)) ? result : null;
   }
-  // Creation precedes canonical rows; claim placement before any event or
-  // list publication can assign this key an ordinary roster position.
   host.notifyCreated(result.key, result.entry, requestParams.agentId);
   if (requestParams.worktree === true || Boolean(requestParams.execNode?.trim())) {
     owner.preparedWorkSessionKeys.add(result.key.trim());
@@ -519,7 +500,6 @@ export async function patchSessionBatch(
     return null;
   }
   const { archived, pinned } = patchParams;
-  // Batch outcomes confirm pin intent without returning the Gateway's pin timestamp.
   const pin: SessionPinFields | { pinned: true } | undefined =
     pinned === true
       ? { pinned: true }

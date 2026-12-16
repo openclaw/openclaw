@@ -86,6 +86,32 @@ it.each([
   },
 );
 
+it.each([
+  ["an ordinary conversation", {}, true],
+  ["a conversation-wide deny", { config: denyExec }, true],
+  ["a wildcard request allowlist", { toolsAllow: ["*"] }, true],
+  ["a finite request allowlist", { toolsAllow: ["read"] }, false],
+  ["disabled tools", { disableTools: true }, false],
+  ["a scheduled wildcard turn", scheduled(["*"]), false],
+  ["a plugin grant", { runtimePluginToolGrant: grant }, false],
+  ["a swarm collector", { swarmCollector: true }, false],
+  ["a group restriction", { conversationToolPolicy: { deny: ["exec"] } }, false],
+  [
+    "a restricted sender",
+    {
+      config: { tools: { toolsBySender: { "*": { deny: ["browser"] } } } },
+      messageProvider: "webchat",
+      senderIsOwner: false,
+    },
+    false,
+  ],
+] satisfies Array<[string, PolicyParams, boolean]>)(
+  "classifies wake steering eligibility for %s",
+  async (_name, params, eligible) => {
+    expect((await prepare(params)).sessionEventSteerEligible).toBe(eligible);
+  },
+);
+
 it.each([true, false])("uses the current delegated grant lifetime (active: %s)", async (active) => {
   const requester = "agent:front:main";
   const child = "agent:worker:dashboard:task";
@@ -124,6 +150,9 @@ it.each([true, false])("uses the current delegated grant lifetime (active: %s)",
     requiresLiveToolAuthority: active,
     toolPolicyRestricted: true,
   });
+  if (active) {
+    expect(policies.sessionEventSteerEligible).toBe(false);
+  }
 });
 
 it.each([true, false])(
@@ -146,7 +175,6 @@ it.each([true, false])(
 it.each([
   ["an owner chat with unset modes", {}, true, true],
   ["a guest chat with unset modes", {}, false, false],
-  // A stored spawn receipt is not current owner authority.
   ["a subagent with only an owner spawn receipt", { spawnedBySenderIsOwner: true }, false, false],
   ["an explicit Full Access chat", { permissionMode: "full", sandboxMode: "off" }, false, true],
   ["an owner chat with explicit workspace mode", { permissionMode: "workspace" }, true, "refused"],
@@ -183,8 +211,7 @@ it.each([
       await expect(preflight).rejects.toThrow("requires Full access");
       return;
     }
-    await expect(preflight).resolves.toBe(expected);
-    // Admission (chat.send) classifies the stored chat with the same owner rule.
+    await expect(preflight).resolves.toMatchObject({ consented: expected });
     const restriction = resolveAgentHarnessSessionExecutionRestriction({
       harness,
       cfg: config,

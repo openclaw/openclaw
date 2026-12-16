@@ -31,7 +31,6 @@
   border-bottom: 0;
 }
 
-/* The shared picker grows below the launcher instead of floating above a chat. */
 .cmd-palette > .mention-menu {
   position: static;
   display: flex;

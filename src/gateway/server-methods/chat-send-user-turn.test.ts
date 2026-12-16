@@ -227,7 +227,6 @@ describe("prepareChatSendUserTurn", () => {
         undefined,
         expect.objectContaining({ code: "FORBIDDEN" }),
       );
-      // A verified rename is read from the owner, not cached in the prepared message.
       syncGitHubIdentity({
         identity: { accountId: 101, login: "renamed-guest" },
         authenticationAlias: { kind: "email", email },
@@ -237,7 +236,6 @@ describe("prepareChatSendUserTurn", () => {
       });
       client.invalidated = true;
       expect(render()).not.toContain("requester_profile");
-      // JSON or sender labels cannot recreate the host-only requester binding.
       const serializedContext = JSON.stringify(ctx);
       expect(
         buildInboundUserContext(
@@ -403,7 +401,6 @@ describe("prepareChatSendUserTurn", () => {
           sessionKey: scope.sessionKey,
           storePath: state.statePath("agents", "main", "agent", "openclaw-agent.sqlite"),
         };
-        // Sender labels do not grant eligibility; internal turns use the session's selection.
         prepared.ctx.SenderId = profile.id;
         prepared.ctx.SenderName = profile.id;
         expect(isSessionPersonalBootstrapTurn({ ...prepared.ctx })).toBe(

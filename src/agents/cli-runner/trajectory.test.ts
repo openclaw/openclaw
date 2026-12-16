@@ -1,11 +1,10 @@
-/** CLI trajectory proof uses a real child process and the canonical SQLite store. */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as trajectoryMetadata from "../../trajectory/metadata.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
@@ -99,7 +98,7 @@ async function fixture(
     context.reusableCliSession = { mode: "reuse", sessionId: "stale-session" };
     context.openClawHistoryPrompt = "Earlier history\nExplain the fixture";
   }
-  const execute: CliBackendExecute = async function* (execution) {
+  const execute: CliBackendExecuteV2 = async function* (execution) {
     const child = spawn(execution.command, execution.args, {
       cwd: execution.cwd,
       env: { FIXTURE_SESSION: execution.sessionId ?? "" },
@@ -239,7 +238,6 @@ it("flushes a terminal CLI process failure without reporting completion", async 
 
 it.each([
   { abortKind: "manual" as const, timedOut: false, rejection: "AbortError" },
-  // The run rethrows the caller's own abort reason.
   { abortKind: "timeout" as const, timedOut: true, rejection: "TimeoutError" },
 ])("distinguishes $abortKind cancellation in the final trajectory event", async (testCase) => {
   const { context, events } = await fixture({ abortKind: testCase.abortKind });

@@ -587,7 +587,6 @@ describe("saved message attachment response authority", () => {
     for (const [imageSource, ticketStatus] of [
       [query.source, 404],
       ["/workspace/.artifacts/proof/screenshot.png", 404],
-      // A virtual-path ticket cannot authenticate a host-path request.
       [path.join(workspaceDir, ".artifacts", "proof", "screenshot.png"), 401],
     ] as const) {
       const imageQuery = { ...query, source: imageSource };

@@ -1,4 +1,3 @@
-// Delivery target validation tests cover cron input field blank-check guards.
 import { describe, expect, it } from "vitest";
 import { assertCronDeliveryInputNonBlankFields } from "./delivery-target-validation.js";
 

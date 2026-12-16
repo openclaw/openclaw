@@ -1,37 +1,13 @@
 #!/usr/bin/env node
 
-// Guards gateway -> mobile-client event coverage drift.
-//
-// Source of truth for server->client event names is GATEWAY_EVENTS in
-// src/gateway/events.ts (the catalog advertised to clients in
-// hello-ok `features.events`). packages/gateway-protocol only types the event
-// frame envelope (`event: NonEmptyString`), so the gateway catalog is the most
-// canonical single list of wire event names.
-//
-// Client "handled" sets are extracted with deliberately simple parsing over
-// the mobile app sources: Swift `switch <x>.event { case "..." }` blocks plus
-// `.event == "..."` comparisons, and Kotlin `when (event) { "..." -> }` blocks
-// plus `event == "..."` comparisons scoped to `fun handle*Event(...)` bodies.
-// Swift case labels may use qualified static string constants; those are
-// resolved across the scanned source tree. Local String enums bound from .event
-// and dispatched in the same block are also recognized. Kotlin labels and comparisons may
-// likewise use generated enum `rawValue` constants. Events a client
-// intentionally does not consume live in scripts/protocol-event-coverage.allowlist.json.
 import fs from "node:fs";
 import path from "node:path";
 import { upperCamel } from "./lib/protocol-codegen-names.mts";
-// Dependency-light seam by design: security-fast runs this script without
-// installed dependencies on current targets, so the
-// canonical @openclaw/normalization-core import cannot resolve here.
 import { isRecord } from "./lib/record-shared.mjs";
 
 const GATEWAY_EVENTS_FILE = "src/gateway/events.ts";
 const ALLOWLIST_FILE = "scripts/protocol-event-coverage.allowlist.json";
 
-// Scan roots per client. The sentinel files are the primary event dispatch
-// surfaces; if one moves, the check must fail loudly instead of silently
-// passing with an empty handled set. Apple event mapping is shared by iOS and
-// macOS, so the iOS coverage owner lives in OpenClawChatUI.
 const IOS_SCAN_ROOTS = ["apps/ios/Sources", "apps/shared/OpenClawKit/Sources"];
 const IOS_SENTINEL_FILE =
   "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatGatewayPayloadCodec.swift";
@@ -41,8 +17,6 @@ const ANDROID_SENTINEL_FILES = [
   "apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt",
 ];
 
-// Minimum plausible catalog size; a partial parse below this means the
-// GATEWAY_EVENTS array changed shape and the extractor needs updating.
 const MIN_EXPECTED_GATEWAY_EVENTS = 10;
 
 const GATEWAY_EVENTS_BLOCK_RE = /export const GATEWAY_EVENTS = \[([\s\S]*?)\];/u;
@@ -60,10 +34,6 @@ const SWIFT_TYPE_DECLARATION_RE =
 const SWIFT_STATIC_STRING_CONSTANT_RE = /^\s*static\s+let\s+([A-Za-z_]\w*)\s*=\s*"([^"]+)"/u;
 const SWIFT_QUALIFIED_CONSTANT_RE = /\b([A-Za-z_]\w*\.[A-Za-z_]\w*)\b/gu;
 const KOTLIN_EVENT_WHEN_RE = /\bwhen\s*\(\s*event\s*\)\s*\{/u;
-// Kotlin gateway handlers follow the `handle*Event` naming convention
-// (handleEvent, handleGatewayEvent, handleExecApprovalGatewayEvent, ...).
-// Handlers named differently surface as loud "unhandled" failures, which is
-// the safe direction for a coverage gate.
 const KOTLIN_HANDLER_FUN_RE = /\bfun\s+handle\w*Event\s*\(/u;
 const KOTLIN_CASE_SEGMENT_RE = /^\s*(.+?)\s*->/u;
 const KOTLIN_ENUM_DECLARATION_RE = /^\s*enum\s+class\s+([A-Za-z_]\w*)\s*\(/u;
@@ -105,11 +75,6 @@ function requiredCapture(match: RegExpMatchArray, index: number): string {
   return value;
 }
 
-/**
- * Extracts the gateway event name list from events.ts source.
- * Bare identifiers in the array (e.g. GATEWAY_EVENT_UPDATE_AVAILABLE) are
- * resolved against constants in the same source.
- */
 export function extractGatewayEventNames(source: string): string[] {
   const block = GATEWAY_EVENTS_BLOCK_RE.exec(source);
   if (!block) {
@@ -145,8 +110,6 @@ export function extractGatewayEventNames(source: string): string[] {
   return names;
 }
 
-// Neutralizes string literals and line comments so brace counting cannot be
-// confused by braces inside strings or comments.
 function sanitizeLineForBraces(line: string): string {
   return line
     .replace(/\\"/gu, "")
@@ -154,9 +117,6 @@ function sanitizeLineForBraces(line: string): string {
     .replace(/\/\/.*$/u, "");
 }
 
-// Collects case-label lines at depth 1 of blocks whose header matches
-// headerRe, feeding each into extractLabels. Line-based on purpose: this is a
-// drift check, not a parser; sources keep one case label per line.
 function collectBlockCaseLabels(
   source: string,
   headerRe: RegExp,
@@ -328,11 +288,6 @@ function stripKotlinComments(source: string): string {
   return output;
 }
 
-/**
- * Extracts qualified static string constants declared at Swift type scope.
- * Type qualification avoids resolving unrelated constants that share a short
- * member name elsewhere in the app.
- */
 export function extractSwiftStaticStringConstants(source: string): Map<string, string> {
   const constants = new Map<string, string>();
   const lines = source.split("\n");
@@ -377,7 +332,6 @@ export function extractSwiftStaticStringConstants(source: string): Map<string, s
   return constants;
 }
 
-/** Extracts generated Kotlin enum entries whose constructor stores a wire string. */
 export function extractKotlinEnumStringConstants(source: string): Map<string, string> {
   const constants = new Map<string, string>();
   const lines = stripKotlinComments(source).split("\n");
@@ -425,7 +379,6 @@ function extractSwiftStringEnums(source: string): Map<string, StringConstants | 
   const enums = new Map<string, StringConstants | undefined>();
   for (const declaration of source.matchAll(SWIFT_STRING_ENUM_RE)) {
     const name = requiredCapture(declaration, 1);
-    // Short names that denote multiple local types cannot establish a binding.
     if (enums.has(name)) {
       enums.set(name, undefined);
       continue;
@@ -448,8 +401,6 @@ function extractSwiftStringEnums(source: string): Map<string, StringConstants | 
   return enums;
 }
 
-// A raw-value declaration is not evidence of handling. Bind the event conversion
-// to a switch in the same lexical block, and count only its explicit cases.
 function extractSwiftEnumHandledEvents(source: string): string[] {
   const enums = extractSwiftStringEnums(source);
   const names: string[] = [];
@@ -493,7 +444,6 @@ function extractSwiftEnumHandledEvents(source: string): string[] {
   return names;
 }
 
-/** Extracts Swift gateway-event case labels, including qualified constants. */
 export function extractSwiftHandledEvents(
   source: string,
   constants: StringConstants = new Map(),
@@ -519,9 +469,6 @@ export function extractSwiftHandledEvents(
   return new Set(names);
 }
 
-// Collects the bodies of Kotlin gateway event handler functions
-// (`fun handle*Event(...)`). Signatures may span multiple lines, so scan
-// forward from the declaration to the first `{` before brace counting.
 function extractKotlinHandlerBodies(source: string): string[] {
   const bodies: string[] = [];
   const lines = source.split("\n");
@@ -563,16 +510,6 @@ function extractKotlinHandlerBodies(source: string): string[] {
   return bodies;
 }
 
-/**
- * Extracts event names a Kotlin source handles: string-literal case labels of
- * `when (event)` blocks plus `event == "..."` comparisons, both scoped to
- * `fun handle*Event(...)` bodies. Scoping matters: bare `event == "..."`
- * literals also appear in predicate helpers that are not called from the
- * dispatch path (e.g. gatewayEventInvalidatesNodesDevices in NodeRuntime.kt),
- * and counting those would silently mark events as covered. Swift extraction
- * stays tree-wide because Swift consumption always reads `.event` off a
- * received EventFrame, which does not have that false-positive shape.
- */
 export function extractKotlinHandledEvents(
   source: string,
   constants: StringConstants = new Map(),
@@ -613,12 +550,6 @@ export function extractKotlinHandledEvents(
   return new Set(names);
 }
 
-/**
- * Compares a client's handled events against the gateway catalog and its
- * allowlist. Returns human-readable error strings. Client-only names (e.g. the
- * client-synthesized "seqGap" pseudo-event) are intentionally ignored; this
- * check only guards the server->client direction.
- */
 export function compareEventCoverage(params: CoverageParams): string[] {
   const { client, serverEvents, handledEvents, allowlist } = params;
   const errors: string[] = [];
@@ -666,8 +597,6 @@ function listFilesRecursive(rootDir: string, extension: string): string[] {
     for (const entry of entries) {
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        // Test sources match the same event literals but are not product
-        // handlers; including them would mask real coverage gaps.
         if (entry.name === "Tests" || entry.name === ".build" || entry.name === "build") {
           continue;
         }
@@ -764,10 +693,6 @@ function collectStringConstants(sources: Iterable<string>, language: "Swift" | "
   return constants;
 }
 
-/**
- * Runs the full coverage check against a repo checkout and returns error
- * strings plus a summary for logging.
- */
 function collectProtocolEventCoverageErrors() {
   const rootDir = process.cwd();
 
@@ -792,8 +717,6 @@ function collectProtocolEventCoverageErrors() {
         roots: [ANDROID_SCAN_ROOT],
         extension: ".kt",
         extract: extractKotlinHandledEvents,
-        // GatewayEvent is generated in Gradle's build directory. Source-only
-        // coverage uses the same catalog/name owner without requiring a build.
         buildExtractContext: (sources) =>
           new Map([
             ...collectStringConstants(sources, "Kotlin"),
@@ -829,7 +752,6 @@ function collectProtocolEventCoverageErrors() {
   };
 }
 
-// Node owns entrypoint identity; comparing argv paths silently skips symlinked invocations.
 if (import.meta.main) {
   let result;
   try {

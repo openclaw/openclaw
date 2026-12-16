@@ -328,8 +328,6 @@ describe("runBrowserProxyCommand", () => {
       vi.useRealTimers();
     }
 
-    // The timeout fallback re-dispatches a status probe, so "the dispatcher ran" alone
-    // would pass without the real request; assert the first dispatch target instead.
     expect(firstBrowserDispatchRequest(routes.dispatch.mock.calls).path).toBe(
       "/hooks/file-chooser",
     );

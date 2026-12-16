@@ -99,7 +99,6 @@ export function initializeBrowserSidebarWidth(
     return layout;
   }
   const nextColumn = { ...column };
-  // Reclaim the centered chat's spare margins; share tighter panes evenly.
   const contentWidth = availableWidth - SIDEBAR_DIVIDER_WIDTH_PX;
   nextColumn.width = Math.max(column.width, contentWidth - Math.min(chatWidth, contentWidth / 2));
   delete nextColumn.browserWidthPending;

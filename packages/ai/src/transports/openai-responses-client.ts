@@ -6,6 +6,7 @@ import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
+import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
@@ -13,7 +14,7 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -34,16 +35,21 @@ import {
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  isTimingItem,
+  preserveCompactedTransition,
+  recordResponsesInputReplay,
+} from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
+import { projectJsonValue } from "./openai-responses-json-projection.js";
 import {
   buildOpenAIResponsesParams,
   sanitizeOpenAICodexResponsesParams,
 } from "./openai-responses-params-internal.js";
 import {
-  normalizeOpenAIServiceTier,
   readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
+  resolveOpenAIRequestTierForPricing,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import {
@@ -142,7 +148,11 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        const encodeBody = prepareModelRequestBody(websocketMode ? undefined : options);
+        const encodeBody = prepareModelRequestBody(
+          websocketMode ? undefined : options,
+          undefined,
+          "service_tier",
+        );
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
           turnId: randomUUID(),
@@ -160,6 +170,7 @@ function createResponsesTransportExecutor(config: {
           options,
           websocketSessionPolicy?.headers,
         );
+        const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options);
         const websocketHeaders = websocketMode
           ? buildOpenAIClientHeaders(
               model,
@@ -167,7 +178,7 @@ function createResponsesTransportExecutor(config: {
               options?.headers,
               websocketTurnHeaders,
               options?.sessionId,
-              options?.cacheRetention,
+              cacheRetention,
             )
           : undefined;
         const httpHeaders = buildOpenAIClientHeaders(
@@ -176,13 +187,12 @@ function createResponsesTransportExecutor(config: {
           options?.headers,
           httpTurnHeaders,
           options?.sessionId,
-          options?.cacheRetention,
+          cacheRetention,
         );
         const fetchOverride = withOpenAIErrorResponseHook(
           createResponsesRequestFetch(model, {
             stream: config.streamRequest,
             lifecycle: requestLifecycle,
-            // The SDK replaces the fetch signal; retain the watchdog caller signal.
             onSseComment: () =>
               notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
           }),
@@ -198,6 +208,10 @@ function createResponsesTransportExecutor(config: {
           !responsesOptions?.openclawCodeModeToolSurface;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
+          const validatePayload =
+            persistent && responsesOptions?.missingCompactedDeadline && options?.onPayload
+              ? preserveCompactedTransition(params, "hook")
+              : undefined;
           const nextParams = await awaitProviderLifecycleCallback(
             options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
             options?.signal,
@@ -205,6 +219,7 @@ function createResponsesTransportExecutor(config: {
           if (nextParams !== undefined) {
             params = nextParams as typeof params;
           }
+          validatePayload?.(params);
           params = sanitizeOpenAICodexResponsesParams(
             model,
             params as Record<string, unknown>,
@@ -221,6 +236,14 @@ function createResponsesTransportExecutor(config: {
             delete params.top_p;
           }
           params = sanitizeResponsesImagePayload(params);
+          if (
+            !persistent &&
+            nativeEndpoint &&
+            Array.isArray(params.input) &&
+            params.input.some(isTimingItem)
+          ) {
+            params.input = params.input.filter((item) => !isTimingItem(item));
+          }
           if (persistent) {
             if (
               !nativeEndpoint ||
@@ -236,7 +259,7 @@ function createResponsesTransportExecutor(config: {
               );
             }
             Object.assign(params, {
-              reasoning: { experimental: { persistent: { deadline: "24h" } } },
+              reasoning: persistent.reasoning,
               tools: [...(params.tools ?? []), { type: "clock" }],
             });
             if (!params.include?.includes("reasoning.encrypted_content")) {
@@ -291,8 +314,6 @@ function createResponsesTransportExecutor(config: {
           params.model === "gpt-6-astra" &&
           params.multi_agent?.enabled !== true;
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
-        // Custom routes require an explicit capability; native routes retain
-        // their existing eligibility and final request storage checks below.
         const httpContinuationEligible =
           config.httpContinuation &&
           !websocketMode &&
@@ -304,6 +325,7 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
+          missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
         if (
@@ -367,7 +389,7 @@ function createResponsesTransportExecutor(config: {
         const responseModelTracker = createResponseModelTracker(isOpenAICodexResponsesModel(model));
         let continuationBaseline: ResponsesContinuationRequest | undefined;
         let dispatchedPreviousResponseId: string | undefined;
-        let requestedTier: unknown;
+        let getRequestedTier: () => string | undefined = () => undefined;
         let responseHeaders: Headers | undefined;
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??
@@ -376,12 +398,29 @@ function createResponsesTransportExecutor(config: {
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
+          const missingDeadline = responsesOptions?.missingCompactedDeadline;
+          const request = persistent
+            ? persistent.wireRequest(initialRequest, missingDeadline)
+            : initialRequest;
+          const encodeCompactedBody =
+            persistent &&
+            missingDeadline &&
+            options &&
+            modelRequestBodyState(options).hasFinalPolicy
+              ? prepareModelRequestBody(
+                  options,
+                  preserveCompactedTransition(request, "wire"),
+                  "service_tier",
+                )
+              : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
-            request: initialRequest,
+            request,
             requestOptions,
             model,
-            encodeBody,
+            encodeBody: encodeCompactedBody
+              ? (payload) => encodeCompactedBody(projectJsonValue(payload, "", new Map()))
+              : encodeBody,
             observePrompt,
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),
@@ -389,13 +428,14 @@ function createResponsesTransportExecutor(config: {
             buildItemConflictRequest,
             canRetryStream: () => !persistentClaim && output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-            async wrapStream({ stream: rawResponseStream, response, attempt }) {
+            async wrapStream({ stream: rawResponseStream, response, attempt, requestServiceTier }) {
               responseHeaders = response.headers;
-              requestedTier = attempt.request.service_tier;
+              getRequestedTier = () => requestServiceTier;
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
-              continuationBaseline = attempt.request.previous_response_id
-                ? (params as ResponsesContinuationRequest)
-                : (attempt.request as ResponsesContinuationRequest);
+              continuationBaseline =
+                persistent || attempt.request.previous_response_id
+                  ? (params as ResponsesContinuationRequest)
+                  : (attempt.request as ResponsesContinuationRequest);
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
               const observedResponseStream = observeResponsesStream(
                 trackedResponseStream,
@@ -472,7 +512,7 @@ function createResponsesTransportExecutor(config: {
                 ),
             });
             finishWebSocket = websocket.finish;
-            requestedTier = websocket.request.service_tier;
+            getRequestedTier = () => websocket.requestServiceTier;
             websocketBaseline = websocket.fullRequest;
             recordResponsesInputReplay(output, websocket.inputReplay);
             observePrompt?.(websocket.request, {
@@ -541,9 +581,10 @@ function createResponsesTransportExecutor(config: {
               ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
               resolveServiceTier: (responseTier) =>
-                responseTier ?? normalizeOpenAIServiceTier(requestedTier),
+                responseTier ??
+                resolveOpenAIRequestTierForPricing(getRequestedTier(), model, client.baseURL),
               onServiceTier: (tier, response) =>
-                responsesServiceTierObserver.observe(options, requestedTier, tier, response),
+                responsesServiceTierObserver.observe(options, getRequestedTier(), tier, response),
               firstEventTimeoutMs:
                 getFirstStreamEventTimeoutMs(options) ?? config.firstEventTimeoutMs,
               abortFirstEventStream: firstEvent.abort,
@@ -563,7 +604,6 @@ function createResponsesTransportExecutor(config: {
             throw transportAbortError(options.signal);
           }
           if (output.stopReason === "aborted" || output.stopReason === "error") {
-            // Keep the provider's terminal fact; the catch-side projection would overwrite it.
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
@@ -636,8 +676,6 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
     buildRequest: buildOpenAIResponsesParams,
     pricingOptions: (options, model, baseUrl) => ({
       serviceTier: options?.serviceTier,
-      // One canonical service-tier pricing table; a transport-local copy drifted
-      // from provider pricing (gpt-5.5 priority 2.5x) and understated costs.
       applyServiceTierPricing: (usage, serviceTier) =>
         applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),

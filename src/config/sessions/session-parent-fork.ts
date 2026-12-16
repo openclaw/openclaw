@@ -165,9 +165,7 @@ async function withForkWorkers<T>(
         "Session fork completed before owner cleanup failed",
         { errors: [formatErrorMessage(error)] },
       );
-    } catch {
-      // Diagnostics cannot make an acknowledged mutation appear replayable.
-    }
+    } catch {}
     return completed.value;
   });
 }

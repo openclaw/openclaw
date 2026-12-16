@@ -183,7 +183,6 @@ describe("handleAbortChat", () => {
           ...(mainSessionKey === "global" ? { agentId: "work" } : {}),
           runId: "finished-run",
         });
-        // Only route spelling changes; the captured Gateway defaults stay fixed.
         host.sessionKey = resolveSessionKey(host.sessionKey, host.hello);
         expect(host.sessionKey).toBe(mainSessionKey);
         if (outcome === "failure") {

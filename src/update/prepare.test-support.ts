@@ -47,7 +47,6 @@ beforeEach(async () => {
   for (const key of ["container", "DOCKER_CONTAINER", "OPENCLAW_CONTAINER", "IN_NIX_SHELL"]) {
     vi.stubEnv(key, "");
   }
-  // Lease coordination stays inside this fixture, away from other local updates.
   const tmp = path.join(root, "tmp");
   await fs.mkdir(tmp);
   for (const key of ["TMPDIR", "TMP", "TEMP"]) {
@@ -312,7 +311,6 @@ ${pnpmSource}
       } else {
         await expect(fs.access(ownership)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      // Published drivers without an explicit decision must still inspect the installed checkout.
       await expect(
         exec(
           node,

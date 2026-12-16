@@ -25,7 +25,6 @@ export async function patchSession(
     previewSidebarRoot?: boolean;
     onConfirmed?: SessionPatchOptions["onConfirmed"];
     onDeferredSettled?: SessionPatchOptions["onDeferredSettled"];
-    /** Return true when the caller presents this attempt's rejection locally. */
     handleError?: (error: unknown) => boolean;
   } = {},
 ): Promise<SidebarSessionMutationResult> {

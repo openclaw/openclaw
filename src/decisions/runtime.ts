@@ -26,7 +26,7 @@ import { logDecisionEvaluation } from "./diagnostics.js";
 import type {
   DecisionEvaluateOptions,
   DecisionEvaluateOptionsV2,
-  PrepareDecisionState,
+  DecisionPreparation,
 } from "./execution-types.js";
 import type { PreparedDecisionBillingFacts } from "./host-billing.js";
 import type { DecisionOutcome, DecisionOutcomeV2 } from "./host-outcomes.js";
@@ -35,11 +35,10 @@ import type { DecisionBatchV2 } from "./types-v2.js";
 import type { DecisionBatch } from "./types.js";
 import { validateDecisionBatch } from "./validation.js";
 
-/** Core calls carry their owner's abort signal; plugin callers additionally bind their exact instance. */
 export async function evaluateDecision(
   batch: DecisionBatch,
   options: DecisionEvaluateOptions,
-  prepareState?: PrepareDecisionState,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionOutcome> {
   return evaluateDecisionInRegistry(
     batch,
@@ -49,7 +48,7 @@ export async function evaluateDecision(
     undefined,
     undefined,
     undefined,
-    prepareState,
+    preparation,
   );
 }
 
@@ -85,7 +84,6 @@ export async function evaluateDecisionV2InRegistry(
   return completeDecisionEvaluation(evaluation);
 }
 
-/** Internal callers with outer lifecycle checks retain completion until those checks pass. */
 export function evaluateDecisionOperation(
   batch: DecisionBatch,
   options: DecisionEvaluateOptions,
@@ -94,7 +92,7 @@ export function evaluateDecisionOperation(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
-  prepareState?: PrepareDecisionState,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation<DecisionOutcome>> {
   return evaluateVersion(
     batch,
@@ -105,7 +103,7 @@ export function evaluateDecisionOperation(
     consumerId,
     isAdmissible,
     canDispatch,
-    prepareState,
+    preparation,
   ) as Promise<DecisionEvaluation<DecisionOutcome>>; // SAFETY: V1 dispatch validates and returns the paired V1 outcome.
 }
 
@@ -117,6 +115,7 @@ export function evaluateDecisionV2Operation(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation<DecisionOutcomeV2>> {
   return evaluateVersion(
     batch,
@@ -127,6 +126,7 @@ export function evaluateDecisionV2Operation(
     consumerId,
     isAdmissible,
     canDispatch,
+    preparation,
   ) as Promise<DecisionEvaluation<DecisionOutcomeV2>>; // SAFETY: V2 dispatch validates and returns the paired V2 outcome.
 }
 
@@ -139,7 +139,7 @@ async function evaluateVersion(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
-  prepareState?: PrepareDecisionState,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation> {
   const options = { ...inputOptions };
   if (
@@ -166,8 +166,6 @@ async function evaluateVersion(
   options.signal.throwIfAborted();
   const callerAuthority = options.assertCurrent;
   callerAuthority?.();
-  // Caller authority rides the host admission predicate to physical dispatch;
-  // a throw there stays terminal rather than becoming an unavailable outcome.
   const admissible = callerAuthority
     ? () => {
         callerAuthority();
@@ -182,11 +180,7 @@ async function evaluateVersion(
   if (!(version === 1 ? validateDecisionBatch(batch) : validateDecisionBatchV2(batch))) {
     return skipped({ status: "unavailable", reason: "unsupported-input" });
   }
-  // Registration supplies consumer identity; request fields cannot select another plugin's policy.
   const pluginPolicy = resolvePluginLlmPolicy(config, consumerId);
-  // The public Decision contract takes the operation owner explicitly. This runtime
-  // is consumer-bound, not agent-bound; LLM override policy would reject owner calls.
-  // Omission still selects the global role.
   const selected = resolveDecisionModelSetting(config, options.agentId);
   if (!selected) {
     return skipped({ status: "unavailable", reason: "disabled" });
@@ -209,7 +203,6 @@ async function evaluateVersion(
   } catch {
     throw new DecisionContractError();
   }
-  // Credential profiles select auth, not a different model policy identity.
   const model = normalizeModelRef(
     selected.provider,
     splitTrailingAuthProfile(selected.model).model,
@@ -218,7 +211,6 @@ async function evaluateVersion(
       manifestPlugins: getProcessGatewayPluginMetadataSnapshot() ?? [],
     },
   );
-  // Bind the registry lifetime before operator preparation yields.
   const rootCaller =
     getPluginRegistryResourceOwner(registry) === getPluginRegistryState()?.activeRegistry;
   const authority = rootCaller
@@ -241,7 +233,6 @@ async function evaluateVersion(
         new Error("Decision evaluation requires its current Gateway binding."),
     });
     modelExecution = bindOperatorModelExecution(capturedOperator.authority, model);
-    // A configured role is not a caller model override; only all-completion policy applies.
     assertAllowedCompletionModel({
       resolvedModelRef: modelKey(model.provider, model.model),
       pluginPolicyId: consumerId,
@@ -257,8 +248,6 @@ async function evaluateVersion(
       modelSignal.throwIfAborted();
     };
     assertCurrent();
-    // Root callers carry their own work signal: provider replacement may still allow fallback.
-    // Prepared views additionally lose consumer authority when their finite view is released.
     let signal = modelSignal;
     if (!rootCaller) {
       if (!authority?.() || !lifetime) {
@@ -267,13 +256,9 @@ async function evaluateVersion(
       signal = AbortSignal.any([modelSignal, lifetime]);
       signal.throwIfAborted();
     }
-    // Admission-only preferences stop new evaluations after preparation. Do not
-    // pass them to the provider: admitted work retains independent live guards.
     if ((canDispatch && !canDispatch()) || (admissible && !admissible())) {
       return skipped({ status: "unavailable", reason: "disabled" });
     }
-    // Preparation consumes the caller's budget. The host still owns provider
-    // cancellation and waits for physical settlement after its deadline.
     const timeoutMs = options.timeoutMs - (performance.now() - started);
     if (timeoutMs <= 0) {
       return skipped(entry.host.unavailable("deadline"));
@@ -292,7 +277,7 @@ async function evaluateVersion(
       consumerId,
       admissible,
       onPreparedBilling,
-      prepareState,
+      preparation,
     );
     if (!rootCaller) {
       signal.throwIfAborted();

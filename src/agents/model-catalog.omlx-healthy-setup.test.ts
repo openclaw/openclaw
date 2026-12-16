@@ -183,7 +183,6 @@ it.each([
           expect.soft(row?.reasoning, `${label} reasoning`).toBe(expected.reasoning);
           expect.soft(row?.maxTokens, `${label} output limit`).toBe(expected.maxTokens);
         }
-        // CLI inspect projects capabilities, not the inference model's output limit.
         expect
           .soft([inspected.input, inspected.reasoning], `inspected omlx/${id}`)
           .toEqual([expected.input, expected.reasoning]);

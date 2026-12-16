@@ -5,7 +5,6 @@ import { expect } from "vitest";
 import { listDirectoryTreeStrict } from "../src/infra/directory-walk.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
-// Literal commands have no shell quoting; retain argv arrays for empty or spaced values.
 export function cliCase<T extends object>(command: string | string[], details: T) {
   const args = typeof command === "string" ? command.split(" ") : command;
   return { name: args.join(" "), args, ...details };
@@ -48,7 +47,6 @@ export async function expectOnlyLoggingState(stateDir: string) {
   }
   expect(root.isDirectory(), stateDir).toBe(true);
 
-  // Validation errors may log, but must not bootstrap config or operational state.
   const uid = process.getuid?.();
   const fallback = path.join("tmp", `openclaw${uid === undefined ? "" : `-${uid}`}`);
   const logRoots = new Set(["logs", fallback]);

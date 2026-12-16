@@ -84,7 +84,6 @@ export function shouldAllowSilentLocalPairing(params: {
         params.locality === "shared_secret_loopback_local")
     );
   }
-  // Operators can require explicit approval for pairing and access upgrades.
   if (params.autoApproveLocal === false) {
     return false;
   }
@@ -141,8 +140,6 @@ export function resolvePairingLocality(params: {
     isLoopbackAddress(params.remoteAddress) &&
     isPrivateOrLoopbackHost(resolveHostName(params.requestHost))
   ) {
-    // The CLI container lane shares the shared-secret loopback predicate; only
-    // the client class distinguishes it for scope-preservation policy.
     return isCliCliClient(params.connectParams.client)
       ? "cli_container_local"
       : "shared_secret_loopback_local";
@@ -165,8 +162,6 @@ export function shouldSkipLocalBackendSelfPairing(params: {
   if (!isBackendClient || !isLocal || params.hasBrowserOriginHeader) {
     return false;
   }
-  // No-auth local backend: scoped bypass — not shared secret, but local-only
-  // device-less operation is safe when auth.mode is explicitly "none".
   return (
     params.authMethod === "none" ||
     params.authMethod === "device-token" ||

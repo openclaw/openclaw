@@ -1,6 +1,5 @@
 import type { Stats } from "node:fs";
 
-/** Codex opens plain rollouts in append mode. A replacement or observed shrink starts over. */
 export function canResumeCodexRollout(previous: Stats, current: Stats): boolean {
   return (
     previous.dev === current.dev &&

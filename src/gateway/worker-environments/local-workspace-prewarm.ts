@@ -78,12 +78,14 @@ export async function prewarmLocalWorkspaceTemplates(params: {
     { withWorktreeSources },
     { prepareLocalWorkspaceTemplate },
     { resolveSandboxDependencyTemplateIdentity },
+    { isSandboxWritableWorktreeSource },
   ] = await Promise.all([
     import("../../agents/worktrees/allocation.js"),
     import("../../agents/worktrees/repository-paths.js"),
     import("../../agents/worktrees/service-preparation.js"),
     import("./local-workspace-template.js"),
     import("../../agents/sandbox/dependency-template.js"),
+    import("../../agents/worktrees/checkout-policy.js"),
   ]);
   const attempted = new Map<string, boolean>();
   for (const agentId of new Set([
@@ -112,6 +114,10 @@ export async function prewarmLocalWorkspaceTemplates(params: {
         }
         attempted.set(key, false);
         try {
+          if (await isSandboxWritableWorktreeSource({ repoRoot }, config, env)) {
+            commitGuard();
+            return false;
+          }
           const repository = await resolveRepository(repoRoot);
           const ready = await withWorktreeRunEnd(env, () =>
             withWorktreeMutationLease(

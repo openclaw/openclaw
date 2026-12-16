@@ -6,7 +6,6 @@ import type { TypingController } from "./typing.js";
 
 const typingByReplyOperation = new WeakMap<ReplyOperation, TypingController>();
 
-/** Keep one feedback controller attached to the task that owns a reply run. */
 export function bindReplyOperationTyping(
   operation: ReplyOperation,
   typing: TypingController,
@@ -21,7 +20,6 @@ export function bindReplyOperationTyping(
   });
 }
 
-/** Refresh the continuing task's feedback after it adopts another inbound turn. */
 export async function refreshReplyOperationTyping(
   operation: ReplyOperation,
   options: { startIfIdle: boolean },

@@ -165,7 +165,6 @@ it("preserves confirmed overload rejection when the response beats an expired ti
   await acquire();
   const startup = harness.pending("thread/start", {}, { timeoutMs: 1_000 });
   const frame = await harness.frame("thread/start");
-  // Advance elapsed time past the deadline without running the timer callback.
   const now = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 2_000);
   harness.send({ id: frame.id, error: { code: -32001, message: "Server overloaded" } });
   expect(await startup).toMatchObject({ reason: "timed out", mayHaveWritten: false });

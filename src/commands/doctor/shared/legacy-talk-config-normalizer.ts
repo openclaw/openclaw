@@ -5,7 +5,6 @@ import { getRecord, type LegacyConfigMigrationSpec } from "../../../config/legac
 import { normalizeTalkRealtimeConfig, normalizeTalkSection } from "../../../config/talk.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 
-/** Preserve flat speech fields for their plugin-owned migration. */
 export function normalizeLegacyTalkConfig(cfg: OpenClawConfig, changes: string[]): OpenClawConfig {
   const rawTalk: unknown = cfg.talk;
   if (!isRecord(rawTalk)) {
@@ -57,7 +56,6 @@ function prepareVoiceCallTalkInheritance(raw: Record<string, unknown>) {
     }
   }
   const providerIds = Object.keys(providers);
-  // Preserve a sole Talk provider before adding independently configured telephony providers.
   const provider =
     current?.provider ??
     (currentProviders.length === 1 ? currentProviders[0] : inherited.provider) ??

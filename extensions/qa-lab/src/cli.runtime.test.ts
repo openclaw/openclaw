@@ -3,7 +3,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isCrablineServerChannel, OPENCLAW_CRABLINE_DEFAULT_CHANNEL } from "@openclaw/crabline";
 import { Command } from "commander";
-import type { QaRunnerCliContribution } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSingleRuntimeParitySummary as runtimeSummary } from "./agentic-parity-report-test-helpers.js";
 import type { QaScenarioPack } from "./scenario-catalog.js";
@@ -36,26 +35,9 @@ const {
   readQaScenarioPack: vi.fn<() => QaScenarioPack>(),
 }));
 
-const {
-  listQaRunnerCliContributions,
-  runMantisBeforeAfterCommand,
-  runMantisDesktopBrowserSmokeCommand,
-  runMantisSlackDesktopSmokeCommand,
-} = vi.hoisted(() => ({
-  listQaRunnerCliContributions: vi.fn<() => QaRunnerCliContribution[]>(),
-  runMantisBeforeAfterCommand: vi.fn(),
-  runMantisDesktopBrowserSmokeCommand: vi.fn(),
-  runMantisSlackDesktopSmokeCommand: vi.fn(),
-}));
 vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/qa-runner-runtime")>()),
-  listQaRunnerCliContributions,
-}));
-
-vi.mock("./mantis/cli.runtime.js", () => ({
-  runMantisBeforeAfterCommand,
-  runMantisDesktopBrowserSmokeCommand,
-  runMantisSlackDesktopSmokeCommand,
+  listQaRunnerCliContributions: () => [],
 }));
 
 vi.mock("./manual-lane.runtime.js", () => ({
@@ -122,7 +104,7 @@ import { QaSuiteInfraError } from "./errors.js";
 import type { QaEvidenceSummaryJson } from "./evidence-summary.js";
 import { runQaTelegramCommand } from "./live-transports/telegram/cli.runtime.js";
 import type { QaTransportAdapterFactory } from "./qa-transport-registry.js";
-import { expandQaScenarioExecutionCells, type QaScenarioExecutionCell } from "./scenario-lane.js";
+import { expandQaScenarioExecutionCells } from "./scenario-lane.js";
 import type { QaSuiteRunParams } from "./suite.js";
 
 const LEGACY_TEST_REPO_ROOT = path.resolve("/tmp/openclaw-repo");
@@ -271,28 +253,22 @@ describe("qa cli", () => {
     return { entryPath, repoRoot };
   }
 
-  function mockSuiteRuntimeResult(
-    executionKind: "flow" | "suite" = "flow",
-    params: {
-      evidencePath?: string;
-      expectedCells?: QaScenarioExecutionCell[];
-      observedCells?: QaScenarioExecutionCell[];
-      scenarios?: unknown[];
-    } = {},
-  ) {
+  function flowResult() {
     return {
-      executionKind,
-      expectedCells: params.expectedCells ?? params.observedCells ?? [],
-      observedCells: params.observedCells ?? [],
-      result: {
-        outputDir: suiteArtifactsDir,
-        evidencePath: params.evidencePath ?? suiteEvidencePath,
-        reportPath: suiteReportPath,
-        summaryPath: suiteSummaryPath,
-        report: "# QA Suite Report\n",
-        scenarios: params.scenarios ?? [QA_PASSING_SUITE_SCENARIO],
-        ...(executionKind === "flow" ? { watchUrl: "http://127.0.0.1:43124" } : {}),
-      },
+      evidencePath: suiteEvidencePath,
+      reportPath: suiteReportPath,
+      summaryPath: suiteSummaryPath,
+      watchUrl: "http://127.0.0.1:43124",
+    };
+  }
+
+  async function runPassingSuite(params: QaSuiteRunParams) {
+    const cells = executionCellsForSuiteParams(params);
+    return {
+      executionKind: "flow",
+      expectedCells: cells,
+      observedCells: cells,
+      result: flowResult(),
     };
   }
 
@@ -329,19 +305,6 @@ describe("qa cli", () => {
   }
 
   beforeEach(async () => {
-    listQaRunnerCliContributions.mockReturnValue([
-      {
-        pluginId: "qa-runner-test",
-        commandName: "runner-test",
-        status: "available",
-        registration: {
-          commandName: "runner-test",
-          register(qa) {
-            qa.command("runner-test");
-          },
-        },
-      },
-    ]);
     program = new Command().exitOverride().configureOutput({ writeErr() {}, writeOut() {} });
     registerQaLabCli(program);
     priorExitCode = process.exitCode;
@@ -355,7 +318,6 @@ describe("qa cli", () => {
     suiteReportPath = path.join(suiteArtifactsDir, "qa-suite-report.md");
     suiteSummaryPath = path.join(suiteArtifactsDir, "qa-suite-summary.json");
     telegramArtifactsDir = await tempDirs.makeTempDir("qa-telegram-runtime-");
-    await fs.writeFile(suiteReportPath, "# QA Suite Report\n", "utf8");
     await writeJson(
       suiteEvidencePath,
       makeQaEvidence([makeEvidenceEntry("channel-chat-baseline", "Channel chat baseline")]),
@@ -388,13 +350,8 @@ describe("qa cli", () => {
       mock.mockReset();
     }
     readQaScenarioPack.mockClear();
-    runQaSuite.mockImplementation(async (params) => {
-      const observedCells = executionCellsForSuiteParams(params);
-      return mockSuiteRuntimeResult("flow", {
-        observedCells,
-      });
-    });
-    runQaFlowSuiteFromRuntime.mockResolvedValue(mockSuiteRuntimeResult().result);
+    runQaSuite.mockImplementation(runPassingSuite);
+    runQaFlowSuiteFromRuntime.mockResolvedValue(flowResult());
     runQaCharacterEval.mockResolvedValue({
       reportPath: "/tmp/character-report.md",
       summaryPath: "/tmp/character-summary.json",
@@ -516,9 +473,7 @@ describe("qa cli", () => {
             ),
           ]),
         );
-        return mockSuiteRuntimeResult("flow", {
-          observedCells: executionCellsForSuiteParams(params),
-        });
+        return runPassingSuite(params);
       });
 
       await parseQa(["run"], {
@@ -579,13 +534,6 @@ describe("qa cli", () => {
       counts: { total: 2, passed: 1, failed: 0, skipped: 1 },
       scenarios: [QA_PASSING_SUITE_SCENARIO, optionalScenario],
     });
-    runQaSuite.mockImplementationOnce(async (params) =>
-      mockSuiteRuntimeResult("flow", {
-        observedCells: executionCellsForSuiteParams(params),
-        scenarios: [QA_PASSING_SUITE_SCENARIO, optionalScenario],
-      }),
-    );
-
     await runProfile({
       profile: "all",
       surface: "media",
@@ -599,13 +547,7 @@ describe("qa cli", () => {
   });
 
   it("filters QA-channel-pinned scenarios from an implicit Crabline driver profile", async () => {
-    runQaSuite.mockImplementationOnce(async (params) => {
-      await fs.writeFile(suiteEvidencePath, JSON.stringify(makeQaEvidence()), "utf8");
-      return mockSuiteRuntimeResult("flow", {
-        observedCells: executionCellsForSuiteParams(params),
-      });
-    });
-
+    await writeJson(suiteEvidencePath, makeQaEvidence());
     await runProfile({
       profile: "smoke-ci",
     });
@@ -848,14 +790,12 @@ describe("qa cli", () => {
   });
 
   it("retries host parity preflight once for qa-channel readiness timeouts", async () => {
-    runQaFlowSuiteFromRuntime
-      .mockRejectedValueOnce(
-        new QaSuiteInfraError(
-          "transport_ready_timeout",
-          "timed out after 180000ms waiting for qa-channel ready; last status: no qa-channel accounts reported",
-        ),
-      )
-      .mockResolvedValueOnce(mockSuiteRuntimeResult("flow", { scenarios: [] }).result);
+    runQaFlowSuiteFromRuntime.mockRejectedValueOnce(
+      new QaSuiteInfraError(
+        "transport_ready_timeout",
+        "timed out after 180000ms waiting for qa-channel ready; last status: no qa-channel accounts reported",
+      ),
+    );
 
     await runSuite({ preflight: true });
 
@@ -875,9 +815,6 @@ describe("qa cli", () => {
         counts: { total: 1, passed: 0, failed: 1 },
         scenarios: [scenario],
       });
-      runQaFlowSuiteFromRuntime.mockResolvedValueOnce(
-        mockSuiteRuntimeResult("flow", { scenarios: [scenario] }).result,
-      );
       const run = runSuite({ preflight: true, allowFailures });
       if (allowFailures) {
         await run;

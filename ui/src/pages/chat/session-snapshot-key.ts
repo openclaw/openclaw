@@ -62,8 +62,6 @@ export function resolveChatSnapshotKey(
 ): string {
   const sessionKey = resolveChatSnapshotSessionKey(host, target);
   const gateway = host.settings?.gatewayUrl;
-  // Transcript identity is descriptive: recovery readiness gates sends, not the
-  // same account’s already-owned cursor while hello finishes local migration.
   const account = readOfflineStorageScope({ client: host.client });
   if (gateway && account) {
     return `scope:${JSON.stringify([gatewayCredentialScope(gateway), account])}\u0000${sessionKey}`;

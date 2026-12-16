@@ -1,4 +1,3 @@
-// Skill loading tests cover bundled, plugin, and workspace skill resolution.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -175,8 +174,6 @@ describe("buildWorkspaceSkillCommandSpecs", () => {
       plugins: { entries: { "compound-bundle": { enabled: true } } },
     } satisfies OpenClawConfig;
 
-    // Prime plugin discovery before the bundle exists; clear the lifecycle cache
-    // below to model the install/reload boundary that exposes new plugin files.
     buildWorkspaceSkillCommandSpecs(workspaceDir, {
       ...resolveTestSkillDirs(workspaceDir),
       config,

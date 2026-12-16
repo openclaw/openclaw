@@ -1,4 +1,3 @@
-// Unmocked auth-policy coverage for the shared Gateway client bootstrap owner.
 import path from "node:path";
 import { expect, it } from "vitest";
 import { createConfigIoContext } from "../config/io.context.js";

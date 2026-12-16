@@ -1,15 +1,3 @@
-/**
- * SessionManager load boundary: 32 retained, owner-frozen histories exceed the
- * generic freezer's admission memo. Each has 512 tool results x 16 4-KiB blocks.
- * node --import ./scripts/tsx.mjs scripts/perf/session-load-inspect-measure.ts \
- *   --mode timing --iterations 3000
- * Repeat with --mode allocation (16 KiB sampling), --mode counts, and --sessions 1
- * for the warm control. Alternate revisions; --codec-file accepts a saved base
- * codec at its original module URL. --profile writes the sampling heap profile;
- * --sampling-interval 1024 gives fine leaf attribution in a shorter pass.
- * Counts instrument fixture own-key/descriptor reads only; timing is untraced.
- * Fixture creation/freezing and warmup are outside measurement. No Gateway/DB IO.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

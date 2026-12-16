@@ -1,17 +1,3 @@
-/**
- * Warm patch-result decode, 10,000 Team-shaped entries per arm, five AB/BA pairs.
- * node --expose-gc scripts/perf/session-patch-result-measure.mjs \
- *   --base-source <base-session-entry-patch.ts> [--iterations 10000]
- * Uses the exact decodeCandidate body and (when present) copy helper from each
- * source, stripped with Node's TypeScript parser, plus the real snapshot/freezing
- * owners. Source hashes pin the extracted workload. No test-only production export.
- * Timing and sampled allocation (including collected objects) are separate passes.
- * Includes delta reconstruction, list/full/actor publication and result isolation;
- * excludes worker SQL/transport/admission and Gateway traffic. Reports SDK egress
- * separately because its mutable public contract still requires a deep copy.
- * Tiny remote capsule: this script, both patch source files, shared/immutable-data.ts,
- * config/sessions/session-entry-snapshot-values.ts, and plugin-sdk/session-store-runtime-internal.ts at their repository paths.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

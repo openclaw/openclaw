@@ -77,11 +77,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       }
       return undefined;
     }
-    // A connected row can precede control admission; retain its geometry until replacement.
     return saved.headerSharing ?? undefined;
   }
 
-  /** Shared presentation facts; loading and mutations remain with this pane's native owner. */
   protected prepareSessionSharing(
     row: GatewaySessionRow | undefined,
     presentation: Pick<
@@ -121,7 +119,6 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       !row.sessionId || isIncognitoSessionKey(row.key)
         ? t("chat.sessionSharing.publicUnavailable")
         : writeReason("session.publicShare.set");
-    // Membership and Public need the evidence read; visibility can operate from the session row.
     const openDisabledReason =
       readAccess.allowed || visibilityDisabledReason === undefined ? undefined : readAccess.reason;
     const state = this.collaboration.sharingStates.get(this.sessionSharingCacheKey(row.key));
@@ -199,7 +196,6 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
           }),
         agentId,
       );
-      // A tab close may follow only the confirmed reset of its initiating session.
       return (
         this.isConnectionScopeCurrent(scope) &&
         scope.state.sessionKey === key &&
@@ -295,14 +291,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     if (cached?.loading && !force) {
       return;
     }
-    // Another session generation under this key never seeds this read.
     const current = cached?.sessionId === currentRow.sessionId ? cached : undefined;
-    // Sharing data (membership + paired identities) is connection-scoped. A
-    // gateway/account change bumps the generation and clears this cache, so a
-    // request that resolves after the switch must be dropped rather than
-    // overwrite the new connection's menu with the previous account's data.
-    // Object identity also owns this key's request slot: same-key session
-    // replacement or a forced reload must not let an older request win.
     const completion = Promise.withResolvers<void>();
     const loadingState = { ...current, loading: true, error: undefined, read: completion.promise };
     const ownsLoadingState = () => this.collaboration.sharingStates.get(cacheKey) === loadingState;
@@ -357,7 +346,6 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       loading: false,
       error: formatUiError(error),
     });
-    // Sharing errors stay with their session; the visible slot belongs only to the selected session.
     if (areUiSessionKeysEquivalent(this.state?.sessionKey, session)) {
       this.publishHeaderError(error, scope.headerOutcomeOwner);
     }

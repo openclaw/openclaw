@@ -9,12 +9,8 @@ import { sanitizeTriageUpdateFailure, type TriageUpdateFailure } from "./triage-
 
 const TRIAGE_PROMPT_MAX_BYTES = 8 * 1024;
 const TRIAGE_FINDINGS_MAX_COUNT = 10;
-// Per-field caps keep one noisy finding from crowding the prompt; the whole-prompt
-// byte cap below is the real bound, so these stay generous enough to keep fix hints usable.
 const TRIAGE_FINDING_MAX_LENGTHS = { id: 100, message: 320, hint: 180 };
 
-// Worst-case bytes for the "N more findings omitted" notice, reserved up front so the
-// notice always fits once at least one finding has been rendered.
 const OMISSION_RESERVE = 96;
 
 export type TriageBundle =
@@ -105,8 +101,6 @@ export function renderTriagePrompt(params: {
         : "No advisory doctor findings were reported.",
     );
   }
-  // Reserve the recorded failure and trailing sections before fitting advisory findings,
-  // so a noisy Doctor check cannot erase the original failed attempt or handoff details.
   const tail = ["", "## Diagnostics bundle", ""];
   if (bundle.kind === "available") {
     tail.push(
@@ -152,8 +146,6 @@ export function renderTriagePrompt(params: {
       0,
     );
     let available = Math.max(0, failureBudget - promptByteLength(failureLines) - labelsBytes);
-    // Preserve short facts such as the version before sharing the remaining bytes
-    // among noisy fields. Recorded update JSON and diagnostics already own their bytes.
     const byLength = evidence.toSorted(
       (left, right) => Buffer.byteLength(left.value) - Buffer.byteLength(right.value),
     );
@@ -201,7 +193,6 @@ export function renderTriagePrompt(params: {
   if (Buffer.byteLength(prompt, "utf8") <= TRIAGE_PROMPT_MAX_BYTES) {
     return prompt;
   }
-  // Keep the model-visible artifact bounded even if a plugin emits unusually large metadata.
   const suffix = "\n[Prompt truncated to the 8 KiB safety limit.]\n";
   return `${truncateUtf8Prefix(prompt, TRIAGE_PROMPT_MAX_BYTES - Buffer.byteLength(suffix))}${suffix}`;
 }

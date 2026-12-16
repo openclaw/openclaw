@@ -3,7 +3,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerSessionNavigationEnglish } from "./en-session-navigation.ts";
 import { en } from "./en.ts";
 
-// This copy follows its lazy rendering consumers; shared labels stay in en.ts.
 const enChatSession = {
   chat: {
     settingErrors: {
@@ -218,9 +217,8 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steering: "Steering…",
-      steerBlocked: "Steering — sends when the current step finishes.",
-      steerUnavailable: "Steering — sends on the next model turn.",
+      steerBlocked: "Waiting for the current step to finish",
+      steerUnavailable: "The agent will see this before its next reply.",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },

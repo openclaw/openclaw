@@ -144,8 +144,6 @@ function failedLaunchResult(
     escapedCommand: "synthetic-missing",
     cwd: "/synthetic",
     durationMs: 0,
-    stdout: "",
-    stderr: "",
     error: serializeExecaError(error),
   };
 }
@@ -203,12 +201,10 @@ describe("broker host scope settlement", () => {
       }
       if (failure.disconnect) {
         fixture.worker.emit("disconnect");
-        // Cancel the restart timer; native cleanup is mocked.
         await fixture.host.close();
       } else {
         const refusal = new SpawnBrokerError("Spawn broker request capacity exceeded");
         if (failure.result) {
-          // Failed admission sends a result before the error, without ownership.
           fixture.receive({
             type: "execa-result",
             id,

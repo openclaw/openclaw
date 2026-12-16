@@ -41,7 +41,6 @@ function memoryCliNumberOption(
             ? Number(value.trim())
             : undefined;
     if (parsed === undefined || !Number.isFinite(parsed)) {
-      // Commander recognizes parser failures by code; keep its import type-only.
       throw Object.assign(new Error(`${flag} must be a ${kind}.`), {
         name: "InvalidArgumentError",
         code: "commander.invalidArgument",
@@ -57,7 +56,6 @@ function collectMemoryCliValues(value: string, previous: string[]): string[] {
 }
 
 function runMemoryCliCommand(run: () => Promise<void>): Promise<void> {
-  // Search and diagnostics can initialize stores or record recalls too.
   return runWithLocalStateOwner({
     method: "memory.cli",
     params: {},

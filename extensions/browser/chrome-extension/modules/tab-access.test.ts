@@ -258,8 +258,6 @@ describe("tab access policy", () => {
     );
     await h.policy.pause(1);
 
-    // Reload, update, and re-enable clear chrome.storage.session. The pairing in
-    // chrome.storage.local and the open tab ids survive in the same browser session.
     vi.stubGlobal("chrome", {
       ...h.chromeApi,
       storage: { local: h.local, session: storageArea() },

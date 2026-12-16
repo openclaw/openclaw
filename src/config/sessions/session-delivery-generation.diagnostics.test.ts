@@ -279,8 +279,6 @@ it.each([false, true])(
       : undefined;
     await closeOpenClawAgentDatabaseByPathAsync(database.path, "agent-canary");
     const callsAfterClose = callback.mock.calls.length;
-    // The existing close owner invokes revoke, then close (which invokes revoke again).
-    // Diagnostics must preserve both notifications, not impose once-only authority callbacks.
     expect(callsAfterClose).toBe(2);
     expect(seen).toHaveLength(0);
     if (log) {

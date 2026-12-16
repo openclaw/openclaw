@@ -29,7 +29,6 @@ function wrapLine(line: string, maxWidth: number): string[] {
   const firstWidth = Math.max(10, maxWidth - visibleWidth(firstPrefix));
   const nextWidth = Math.max(10, maxWidth - visibleWidth(nextPrefix));
 
-  // Printable ASCII width equals length; reuse that fact for every word and candidate.
   const isPrintableAscii = /^[\u0020-\u007E]*$/.test(content);
   let wordEnd = 0;
   const lines: string[] = [];
@@ -54,15 +53,12 @@ function wrapLine(line: string, maxWidth: number): string[] {
       available = nextWidth;
     }
 
-    // Preserve common file-like tokens (for example administrators_authorized_keys).
     if (
       (isPrintableAscii ? word.length : visibleWidth(word)) > available &&
       !word.includes("/") &&
       !word.includes("\\") &&
       !(word.includes("_") && FILE_LIKE_RE.test(word))
     ) {
-      // Measure whole graphemes in visible columns so CJK/emoji do not overflow.
-      // Keep this word's initial budget for all fragments, even when the next prefix differs.
       let currentWidth = 0;
       for (const grapheme of iterateGraphemes(word)) {
         const width = visibleWidth(grapheme);
@@ -148,7 +144,6 @@ function shouldSuppressNotes(): boolean {
   return areNotesSuppressedInScope() || isSuppressedByEnv(process.env.OPENCLAW_SUPPRESS_NOTES);
 }
 
-/** Preserve shell syntax and here-document delimiters when the operator copies a command. */
 export function noteCommandBlock(commands: string) {
   if (!shouldSuppressNotes()) {
     resolveNoteOutput().write(`\n${commands}\n\n`);

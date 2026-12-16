@@ -136,7 +136,6 @@ export async function executeNodeMediaAction(input: {
             `photos.latest returned ${payload.photos.length} photos; requested at most ${limit}`,
           );
         }
-        // Validate the complete native batch before the shared owner writes private artifacts.
         photos = payload.photos.map((photoRaw) => {
           const photo = parseCameraSnapPayload(photoRaw, { expectedHost: resolvedNode.remoteIp });
           return Object.assign(validateNodePhoto(photo, "photos.latest"), {
@@ -153,7 +152,6 @@ export async function executeNodeMediaAction(input: {
           ext: isJpeg ? "jpg" : "png",
         }),
       );
-      // The batch owns every written photo until the final sanitized result is published.
       return await withCameraArtifactBatch(generatedPaths, async (filePaths) => {
         const content: AgentToolResult<unknown>["content"] = [];
         const details: Array<Record<string, unknown> & { path: string }> = [];
@@ -205,10 +203,6 @@ export async function executeNodeMediaAction(input: {
           kind === "snaps" ? "nodes:camera_snap" : "nodes:photos_latest",
           imageSanitization,
         );
-        // When vision attempted to supply inline image blocks, the per-photo saved-path
-        // text was skipped; append an accurate summary based on whether images survived
-        // sanitization so the model always receives the private saved file path(s)
-        // without claiming images were loaded when none entered context.
         const attemptedVisionImages = content.some((block) => block.type === "image");
         if (attemptedVisionImages && details.length > 0) {
           const retainedImageCount = sanitized.content.filter(
@@ -303,8 +297,6 @@ export async function executeNodeMediaAction(input: {
       const screenIndex = readNonNegativeIntegerParam(params, "screenIndex") ?? 0;
       const maxWidth = readPositiveIntegerParam(params, "maxWidth");
       const outPath = normalizeOptionalString(params.outPath);
-      // The node owns the encoding choice, so ask for the one the caller's filename
-      // already promises instead of letting the default contradict it.
       const requestedFormat = outPath ? screenSnapshotFormatForPath(outPath) : undefined;
       const payload = parseScreenSnapshotResult(
         await invoke("screen.snapshot", {
@@ -326,8 +318,6 @@ export async function executeNodeMediaAction(input: {
         height: payload.height,
         media: {
           mediaUrl: written.path,
-          // Inspected screenshots stay private; the FILE: path in the result
-          // text supports explicit sharing when the user asks.
           outbound: false,
         },
       });
@@ -353,13 +343,6 @@ type ValidatedNodePhoto = ReturnType<typeof validateNodePhoto> & {
   createdAt?: unknown;
 };
 
-/**
- * Refuses to write media whose bytes contradict the caller's filename.
- *
- * `outPath` is workspace-guarded before this tool runs and that guard
- * alias-checks the exact final segment, so the extension cannot be corrected
- * here; the caller has to name the artifact for what it is.
- */
 function assertMediaOutPathFormat(params: {
   command: string;
   outPath?: string;

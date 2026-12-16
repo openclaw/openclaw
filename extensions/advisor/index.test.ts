@@ -94,7 +94,6 @@ async function startAdvisor(
   const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
     | Hook
     | undefined;
-  // CLI runtimes show plugins lifecycle start before this admission, or never.
   const admit = (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") =>
     beforeReply?.({}, { sessionKey, runId, trigger });
   const startRun = async (runId?: string, trigger?: string) => {
@@ -145,7 +144,6 @@ it("reviews complete tools at the threshold, rechecking queued and native calls"
   await run.tool(1);
   await run.send("tool", "result", native, 1);
   await run.send("codex_app_server.item", "completed", native, 2);
-  // The same run's next review is told the delivered advice so it does not repeat it.
   expect(run.forkSession.mock.calls[1]?.[0].message).toContain('"Stop polling." Do not repeat it.');
   await run.admit("run-2");
   await run.tool(2, "run-2");
@@ -190,7 +188,6 @@ it.each([
   ["an unexpected failure occurred", undefined],
 ])("records an advisor outcome when the fork refuses: %s", async (cause, reason) => {
   const run = await startAdvisor();
-  // The fork boundary returns plain Errors; Codex's side-question suite pins these sentences.
   run.forkSession.mockRejectedValue(
     new Error(`Codex-native /btw side-question mode is unavailable because ${cause}.`),
   );
@@ -227,7 +224,6 @@ it.each(["run_end", "run_aborted"])("cancels in-flight reviews at run end (%s)",
   await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
   await run.send("lifecycle", "end", { aborted: reason === "run_aborted" });
   await review;
-  // The reason proves the run end aborted it; the cancelled path returns before any steer.
   const cancelled = `review cancelled for session agent:main:main: reason=${reason} runningMs=`;
   expect(run.info).toHaveBeenLastCalledWith(expect.stringMatching(`^advisor: ${cancelled}\\d+$`));
   expect(run.warn).not.toHaveBeenCalled();

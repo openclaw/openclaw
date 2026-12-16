@@ -221,17 +221,21 @@ function summarizeAutomations(result, agentId, warnings) {
     ) {
       continue;
     }
-    // Templates declare cron schedules; one-shot reminders and intervals are not automations to share.
-    if (job.schedule?.kind !== "cron" || typeof job.schedule.expr !== "string") {
+    const session =
+      job.sessionTarget === `session:agent:${agentId}:main` ? "main" : job.sessionTarget;
+    const { kind, expr, staggerMs, tz } = job.schedule ?? {};
+    const schedule = kind === "cron" && typeof expr === "string" ? expr.trim() : "";
+    const cron = hasFiveCronFields(schedule) ? schedule : schedule.replace(/^0\s+/, "");
+    if (!hasFiveCronFields(cron)) {
+      warnings.push(`Skipped “${job.name}” because templates don’t support its schedule.`);
       continue;
     }
-    const { expr, staggerMs, tz } = job.schedule;
     if (
       job.payload.skipIfScratchEmpty ||
       job.trigger ||
       job.pacing ||
       job.deleteAfterRun ||
-      !["main", "isolated"].includes(job.sessionTarget)
+      !["main", "isolated"].includes(session)
     ) {
       warnings.push(
         `Skipped “${job.name}” because a template can’t keep its run conditions or chat.`,
@@ -246,20 +250,17 @@ function summarizeAutomations(result, agentId, warnings) {
       warnings.push(`Skipped “${job.name}” because a template can’t keep its timing restrictions.`);
       continue;
     }
-    let cron = expr.trim();
-    if (!hasFiveCronFields(cron)) {
-      cron = cron.replace(/^0\s+/, "");
-      if (!hasFiveCronFields(cron)) {
-        warnings.push(`Skipped “${job.name}” because templates don’t support its schedule.`);
-        continue;
-      }
+    if (job.delivery && job.delivery.mode !== "none") {
+      warnings.push(
+        `Copied “${job.name}” without delivery. Choose where to send its results after adding the agent.`,
+      );
     }
     automations.push({
       id: `routine-${automations.length + 1}`,
       name: job.name,
       enabled: true,
       schedule: { cron, timezone: tz?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone },
-      session: job.sessionTarget,
+      session,
       message,
     });
   }
@@ -337,7 +338,7 @@ function copyConnection(name, server) {
       server.connectionTimeoutMs === undefined ? undefined : server.connectionTimeoutMs / 1000,
   };
   if (server.command) {
-    if (server.cwd || localPath(server.command)) {
+    if (server.cwd || /[/\\]/.test(server.command) || localPath(server.command)) {
       return localWarning;
     }
     const interpreter =
@@ -447,10 +448,10 @@ async function saveAgentDraft(
       throw new Error("The files exceed the size of a private template draft.");
     }
     const source = kind === "skill" || path === "BOOTSTRAP.md" ? path : "workspace/" + path;
-    const executable = file.stat.mode & 0o111 ? { executable: true } : {};
-    files.push({ path: source, content, ...(kind === "skill" ? executable : {}) });
+    const executable = kind !== "bootstrap" && (file.stat.mode & 0o111) !== 0;
+    files.push({ path: source, content, ...(executable ? { executable: true } : {}) });
     if (kind === "script") {
-      workspaceFiles.push({ source, path, ...executable });
+      workspaceFiles.push({ source, path });
     }
     if (kind === "bootstrap" && path !== "BOOTSTRAP.md") {
       bootstrapFiles[path] = { source };

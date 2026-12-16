@@ -35,7 +35,6 @@ const validatedSchemas = resolveGlobalSingleton(
   Symbol.for("openclaw.agentCanonicalValidationSchemas"),
   () => new WeakMap<DatabaseSync, { cookie: number; schema?: SqliteSchemaFacts }>(),
 );
-// Canonical writers no longer install validation triggers; only the pending table is expected.
 const expectedDefinitions = new Map([
   [
     "session_canonical_validation_pending",
@@ -68,7 +67,6 @@ function readDefinitions(
     if (typeof row.name !== "string" || typeof row.sql !== "string") {
       throw new Error("Session canonical validation schema has an unreadable definition");
     }
-    // A trigger may share the table's name; it must never qualify as an additive table.
     if (row.name === pending && row.type !== "table") {
       definitions.set(row.name, null);
     } else if (definitions.get(row.name) !== null) {
@@ -78,7 +76,6 @@ function readDefinitions(
   return definitions;
 }
 
-/** Require the canonical admission schema before consuming its pending work. */
 export function assertCanonicalSessionValidationSchema(database: EngineConnection): void {
   if (isPostgresSqlConnection(database)) {
     const facts = getPostgresPhysicalFacts(database);
@@ -130,13 +127,11 @@ export function assertCanonicalSessionValidationSchema(database: EngineConnectio
       );
     }
   }
-  // Admitted handles own DDL/rollback invalidation; unmanaged readers only retain committed cookies.
   if (schema || !database.isTransaction) {
     validatedSchemas.set(database, { cookie, schema });
   }
 }
 
-/** Writable admission may carry this assertion from its validated physical sibling. */
 export function adoptCanonicalSessionValidationSchema(database: EngineConnection): void {
   if (isPostgresSqlConnection(database)) {
     assertCanonicalSessionValidationSchema(database);

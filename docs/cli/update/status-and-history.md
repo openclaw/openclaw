@@ -42,6 +42,15 @@ run asynchronously so a blocked snapshot does not freeze the command.
 Channel connectivity and account warnings belong to `openclaw channels status`,
 not update inspection. A fresh profile does not need Gateway credentials to check updates.
 
+Status also reports policy drift in the Gateway service definition. The
+definition comparison covers only units at the managed user-unit path. For a
+unit selected elsewhere, such as a system unit under `/etc/systemd/system`,
+status, `openclaw gateway status`, and Doctor do not warn that the comparison was
+skipped. Installer repairs still leave such a unit unchanged. Other service
+configuration findings are still reported.
+When the service command cannot be read, for example when root inspects a system
+unit that runs as another account, status reports that once, under `inspectionErrors`.
+
 Status does not acquire the managed handoff file lock. A live holder of
 `managed-update-handoffs.sqlite.lock` therefore does not prevent read-only status.
 When an updater times out acquiring that lock, its error includes
@@ -275,6 +284,13 @@ keep a finished campaign busy or clear a different active campaign.
 
 Retained dry-run previews remain available through history queries but do not
 replace `lastRun`, so a preview cannot hide the last real update failure.
+Requests that end before the update starts without a failure also stay in
+history but do not replace `lastRun`: a request refused because another update
+is already running (`update-running`), and a request skipped before it started,
+such as a refused preview, a cancelled confirmation or an installation that
+must be updated another way. The update that actually ran remains the last
+recorded result. Failures before the update starts, such as a missing tool or an
+unreachable registry, still replace it.
 If history cannot be read or classified, status still shows update availability
 and runtime findings. Human output explains that run status is unavailable;
 JSON includes `runStatusError` and omits the run fields. This does not mean
@@ -570,7 +586,13 @@ records its first staging step. Stop an unrecorded old updater before explicitly
 recovering its stale row. See [Database schemas](/reference/database-schemas#update-run-ledger).
 
 The run records `downtimeMs` from the service stop request until a Gateway is
-verified running. Staging, candidate validation, and pre-activation repair are excluded. Verification
+verified running. Staging, candidate validation, and pre-activation repair are excluded.
+When the old Gateway restarts for an update, it records when it closed admission. The
+`waiting-for-active-work` step ends at that fence, and `downtimeMs` runs from the fence to the
+end of the `restarting` phase, when the new Gateway is ready, whichever updater finishes the
+run. Restarts without a fence, such as a service stop by an older updater, keep the updater's
+own measurement. An update restart waits at most one minute for active work, then interrupts it;
+[restart recovery](/gateway/restart-recovery) resumes interrupted turns. Verification
 records include service PID/port, version/build identity, settled health,
 plugin activation errors, channel readiness, and `/readyz`.
 

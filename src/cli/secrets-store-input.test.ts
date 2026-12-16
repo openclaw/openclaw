@@ -25,7 +25,6 @@ describe("secret store file input", () => {
             () => false,
           )
         ) {
-          // Release a regressed blocking open after the test's own deadline, without a writer race.
           const release = await fs.open(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
           try {
             await reading.catch(() => undefined);

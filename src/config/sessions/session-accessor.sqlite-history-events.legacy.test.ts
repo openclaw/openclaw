@@ -102,7 +102,6 @@ it("resolves large anchor sets without parsing unrelated non-object legacy rows"
     1,
   );
   const { db } = openDatabase();
-  // The retained projection predates these SQLite-valid, JS-invalid raw bytes.
   for (let seq = 0; seq < ignored.length; seq++) {
     const eventJson = `${events[seq]!.event_json}\0`;
     expect(db.prepare("SELECT json_valid(?) AS valid").get(eventJson)).toEqual({ valid: 1 });

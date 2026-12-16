@@ -1,4 +1,4 @@
-// Allocates available local ports for tests that start servers.
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { platform } from "node:os";
@@ -12,8 +12,6 @@ type PortProbe = { free: boolean; error?: NodeJS.ErrnoException };
 type PortRange = { start: number; end: number };
 type PortPool = { ranges: PortRange[]; excludesEphemeral: boolean };
 
-// Nonprivileged ports blocked by Fetch; Gateway callers use HTTP and WebSockets.
-// https://fetch.spec.whatwg.org/#port-blocking
 const httpBlockedPorts = new Set([
   1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
   6679, 6697, 10080,
@@ -28,7 +26,8 @@ function getPortPool(): PortPool {
   if (hostPortPool.value) {
     return hostPortPool.value;
   }
-  if (platform() !== "linux") {
+  const host = platform();
+  if (host !== "linux" && host !== "win32") {
     return (hostPortPool.value = {
       ranges: [{ start: 30_000, end: 64_999 }],
       excludesEphemeral: false,
@@ -36,19 +35,32 @@ function getPortPool(): PortPool {
   }
   let raw: string;
   try {
-    raw = readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
+    raw =
+      host === "win32"
+        ? execFileSync("netsh.exe", ["int", "ipv4", "show", "dynamicport", "tcp"], {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 5_000,
+          })
+        : readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
   } catch (cause) {
-    throw new Error("failed to read Linux ephemeral TCP port range", { cause });
+    throw new Error(
+      `failed to read ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`,
+      {
+        cause,
+      },
+    );
   }
-  const match = /^\s*(\d+)\s+(\d+)\s*$/u.exec(raw);
-  const low = Number(match?.[1]);
-  const high = Number(match?.[2]);
-  if (!match || low < 1 || high > 65535 || low > high) {
-    throw new Error("invalid Linux ephemeral TCP port range");
+  const values =
+    host === "win32"
+      ? [...raw.matchAll(/:\s*(\d+)\s*$/gmu)].map((match) => Number(match[1]))
+      : /^\s*(\d+)\s+(\d+)\s*$/u.exec(raw)?.slice(1).map(Number);
+  const low = values?.[0] ?? Number.NaN;
+  const high =
+    host === "win32" ? low + (values?.[1] ?? Number.NaN) - 1 : (values?.[1] ?? Number.NaN);
+  if (values?.length !== 2 || low < 1 || high > 65535 || low > high) {
+    throw new Error(`invalid ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`);
   }
-  // A probe is not a lease: startup's outbound sockets can claim its port and
-  // leave TIME_WAIT behind before the listener binds. Keep test listeners out
-  // of the kernel's client-port pool, including derived ports and fallback.
   return (hostPortPool.value = {
     ranges: [
       { start: 1024, end: low - 1 },
@@ -79,8 +91,6 @@ async function isPortBlockFree(start: number, offsets: number[]): Promise<boolea
   if (offsets.some((offset) => httpBlockedPorts.has(start + offset))) {
     return false;
   }
-  // Probes bind real sockets too. Share the fixture's claim before probing so a
-  // contender cannot occupy a port during its owner's socket handoff.
   let claim;
   try {
     claim = await claimTestPortBlock(start, offsets);
@@ -93,7 +103,6 @@ async function isPortBlockFree(start: number, offsets: number[]): Promise<boolea
   try {
     const probes = await Promise.all(offsets.map((offset) => probeTestPort(start + offset)));
     for (const probe of probes) {
-      // Windows can deny individual candidates; port-zero allocation still surfaces global failures.
       if (
         probe.error?.code === "EPERM" ||
         (probe.error?.code === "EACCES" && platform() !== "win32")
@@ -126,13 +135,6 @@ export async function getFreePort(host = "127.0.0.1"): Promise<number> {
 
 let nextTestPortOffset = 0;
 
-/**
- * Allocate a deterministic per-worker port block.
- *
- * Motivation: many tests spin up gateway + related services that use derived ports
- * (e.g. +1/+2/+3/+4). If each test just grabs an OS free port, parallel test runs
- * can collide on derived ports and get flaky EADDRINUSE.
- */
 export async function getDeterministicFreePortBlock(params?: {
   offsets?: number[];
 }): Promise<number> {
@@ -170,11 +172,10 @@ async function allocateDeterministicPortBlock(
       const code = (err as NodeJS.ErrnoException | undefined)?.code;
       if (
         allowPermissionFallback &&
+        platform() === "linux" &&
         pool.excludesEphemeral &&
         (code === "EPERM" || code === "EACCES")
       ) {
-        // Socket-denied callers still need the same safe pool and HTTP checks.
-        // Retain this candidate without attempting another denied probe.
         return true;
       }
       throw err;
@@ -198,11 +199,8 @@ async function allocateDeterministicPortBlock(
   }
   const usable = primary.end - primary.start + 1 - maxOffset;
 
-  // Allocate in blocks to avoid derived-port overlaps (e.g. port+3).
   const blockSize = Math.max(maxOffset + 1, 8);
 
-  // Scan in block-size steps. Tests consume neighboring derived ports (+1/+2/...),
-  // so probing every single offset is wasted work and slows large suites.
   for (let attempt = 0; attempt < usable; attempt += blockSize) {
     const start = primary.start + ((nextTestPortOffset + attempt) % usable);
     const ok = await canUseBlock(start);
@@ -213,8 +211,6 @@ async function allocateDeterministicPortBlock(
     return start;
   }
 
-  // Try other safe worker shards on Linux. Asking its kernel for port zero
-  // would put the fallback straight back into the excluded ephemeral range.
   for (let attempt = 0; attempt < 25; attempt += 1) {
     const alternative = shards[(shardIndex + attempt + 1) % shards.length];
     if (!alternative) {
@@ -230,6 +226,9 @@ async function allocateDeterministicPortBlock(
     }
   }
 
+  if (platform() === "win32") {
+    await getFreePort();
+  }
   throw new Error("failed to acquire a free port block");
 }
 

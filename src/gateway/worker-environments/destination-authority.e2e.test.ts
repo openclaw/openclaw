@@ -108,7 +108,6 @@ it.for(authorityCases)("enforces $contract", async ({ modes }, { signal }) => {
       await fs.mkdir(remotes);
       const gitBin = state.path("git-transport");
       await fs.mkdir(gitBin);
-      // Model a signed-out native CLI without inheriting the host's GitHub accounts.
       await fs.writeFile(
         path.join(gitBin, "gh"),
         `#!${process.execPath}
@@ -119,8 +118,6 @@ process.stdout.write('{"hosts":{}}');
 `,
         { mode: 0o700 },
       );
-      // Git itself handles the fixture transport; production clone/ls-remote commands
-      // and guards are unchanged, and never contact public GitHub or use credentials.
       await withEnvAsync(
         {
           PATH: `${gitBin}${path.delimiter}${state.env.PATH}`,
@@ -143,8 +140,6 @@ process.stdout.write('{"hosts":{}}');
               const store = await createWorkerEnvironmentStore({ database });
               const scheduler = createTestGatewayScheduler();
               const realGit = (await exec("which", ["git"])).stdout.trim();
-              // Node workers intentionally discard GIT_CONFIG_*; this executable adapter
-              // changes only transport and delegates every operation to the real Git owner.
               await fs.writeFile(
                 path.join(gitBin, "git"),
                 `#!${process.execPath}
@@ -606,8 +601,6 @@ process.stdin.pipe(child.stdin);
                   manifestHash: current.manifestRef,
                 });
                 if (mode === "policy-activated") {
-                  // Retire the synthetic operation after asserting its retained rejection;
-                  // later controls must not resume it when their policy is intentionally off.
                   await placements.cancelPlacementMove(begun.intent);
                   await placements.fail({
                     sessionId: identity.sessionId,

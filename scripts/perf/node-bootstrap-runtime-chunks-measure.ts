@@ -1,12 +1,3 @@
-/**
- * Bootstrap chunk selection over 40 synthetic plugins (30 omitted), four chunks each.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/node-bootstrap-runtime-chunks-measure.ts \
- *   --output "$PWD/.local/bootstrap-chunks-base" --module /absolute/base/node-bootstrap-runtime-chunks.ts
- * Repeat on the candidate, then repeat both with --allocations (ignore traced timings).
- * Default 20 preparations process 3,220 input files. --iterations changes this count.
- * Acceptance: identical selected bytes/import facts, less allocation/CPU; this is owner proof,
- * not a whole-Gateway claim. Output owns synthetic fixtures and removes them after the run.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -66,7 +57,6 @@ try {
     hashes.set(`dist/${name}`, digest(source));
     await fs.writeFile(path.join(packageRoot, "dist", name), source);
   };
-  // An aliased native require retains an otherwise omitted chunk and its transitive import.
   await write(
     "entry.mjs",
     'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("./plugin-0-0.mjs");\n',

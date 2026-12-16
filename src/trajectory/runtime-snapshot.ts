@@ -10,7 +10,6 @@ export const TRAJECTORY_SNAPSHOT_FRAGMENT = "model.snapshot.fragment";
 
 type SerializedEvent = { event: TrajectoryEvent; line: string };
 
-/** Split only the prepared diagnostic snapshot; individual values keep their existing bounds. */
 export function fragmentTrajectorySnapshot(
   event: TrajectoryEvent,
   originalBytes: number,
@@ -33,7 +32,6 @@ export function fragmentTrajectorySnapshot(
     const json = JSON.stringify(value) ?? "null";
     return { value, json, bytes: Buffer.byteLength(json) };
   });
-  // Older exporters omit credential-classified fields, including this private content checksum.
   let integrityToken = "0".repeat(64);
   const fragment = (chunk: unknown[], index: number, count: number): TrajectoryEvent => ({
     ...event,
@@ -53,7 +51,6 @@ export function fragmentTrajectorySnapshot(
   const groups: (typeof messages)[] = [];
   let group: typeof messages = [];
   let groupBytes = 0;
-  // Reserve the longest numeric header while choosing groups; final headers are smaller.
   const overhead = Buffer.byteLength(
     JSON.stringify(fragment([], Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)),
   );
@@ -117,7 +114,6 @@ export function fragmentTrajectorySnapshot(
     });
     return {
       event: entry,
-      // The header ends with the data and event braces; append the already encoded array once.
       line: `${header.slice(0, -2)},"messagesSnapshot":[${chunk.map(({ json }) => json).join(",")}]}}`,
     };
   });
@@ -125,7 +121,6 @@ export function fragmentTrajectorySnapshot(
   return records;
 }
 
-/** Restore only complete groups. Lost/evicted fragments keep their explicit partial markers. */
 export function restoreTrajectorySnapshots(events: TrajectoryEvent[]): TrajectoryEvent[] {
   const groups = new Map<string, TrajectoryEvent[]>();
   for (const event of events) {
@@ -139,7 +134,6 @@ export function restoreTrajectorySnapshots(events: TrajectoryEvent[]): Trajector
   const consumed = new Set<TrajectoryEvent>();
   const replacements = new Map<TrajectoryEvent, TrajectoryEvent>();
   const parents = new Set<unknown>();
-  // The store scopes the rows; the snapshot UUID and sequence bind each fragment group.
   const sameContext = (left: TrajectoryEvent, right: TrajectoryEvent) =>
     left.source === "runtime" &&
     right.source === "runtime" &&

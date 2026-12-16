@@ -1,4 +1,3 @@
-// Load the mock-bearing owner before production imports (Vitest module initialization).
 // oxfmt-ignore
 import {
   createFixture,
@@ -24,7 +23,6 @@ it("native read-only edit retains the linked-account refusal for a source-less s
     placements: createWorkerSessionPlacementStore(),
     getCommittedRuntimeConfig: fixture.creator.context.getRuntimeConfig,
   });
-  // Control: bypass only the new observer; invoke the existing native tool from the actual due model turn.
   await fixture.execution.update(fixture.selected.id, {
     trigger: { script: "return { fire: true };" },
     enabled: true,
@@ -189,7 +187,6 @@ it.each([false, true])(
     const archiveUpdate = !replaced
       ? vi.spyOn(cron, "updateWithPrecondition").mockImplementation(async (...args) => {
           const result = await updateWithPrecondition(...args);
-          // Hold the archive handler after the real worker commit and cancellation.
           await releaseArchiveEffects.promise;
           return result;
         })
@@ -218,7 +215,6 @@ it.each([false, true])(
       await fixture.execution.update(fixture.selected.id, { enabled: true });
       const event = await fixture.tick(false);
       releaseArchiveEffects.resolve();
-      // Archive commits before cancellation settles the occurrence and RPC.
       expect(event).toMatchObject({
         jobId: fixture.selected.id,
         ...(replaced
@@ -241,7 +237,6 @@ it.each([false, true])(
         expect(stored).toMatchObject({ sessionId: SESSION_ID, archivedAt: expect.any(Number) });
         const stopped = vi.fn();
         const teardown = fixture.stop().then(stopped);
-        // Keep the core held across a worker round-trip before checking teardown.
         expect((await fixture.creator.read()).every((job) => !job.enabled)).toBe(true);
         expect(stopped).not.toHaveBeenCalled();
         releaseCore.resolve();

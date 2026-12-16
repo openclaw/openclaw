@@ -11,16 +11,13 @@ import {
   createDelegatedToolExecutionAssertion,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
+import { holdParticipationTool } from "../participation-access-hold.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "../tool-policy-pipeline.js";
 import { collectExplicitDenylist } from "../tool-policy.js";
 import type { AnyAgentTool } from "../tools/common.js";
 
-// Reuse core tool construction's server-verified capability profile: group/sender
-// policy can widen access, so model-controlled input must never supply it.
 type FinalEffectiveToolPolicyParams = {
-  // Filter only added MCP/LSP tools; core wrapping has already lost the WeakMap
-  // metadata needed to safely rerun its policy pipeline.
   bundledTools: AnyAgentTool[];
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -28,10 +25,6 @@ type FinalEffectiveToolPolicyParams = {
   conversationCapabilityProfile: ResolvedConversationCapabilityProfile;
   warn: (message: string) => void;
   onFilter?: (event: ToolPolicyFilterEvent) => void;
-  /**
-   * A session lists one tool set: a tool only sender or group policy denies stays
-   * listed and refuses its calls, so every sender of a shared session sends one list.
-   */
   fixedListing?: boolean;
 };
 
@@ -43,17 +36,18 @@ export function applyFinalEffectiveToolPolicy(
   }
   const capabilityProfile = params.conversationCapabilityProfile;
   const policies = resolveConversationToolPolicies({ capabilityProfile });
+  const participationCeiling = capabilityProfile.policy.operatorAuthority?.participationCeiling;
   const applyPolicies = (
     pipelinePolicies: typeof policies,
     warn: (message: string) => void,
     onFilter?: (event: ToolPolicyFilterEvent) => void,
+    includeParticipation = true,
   ) => {
-    // Core tools are absent from this subset but already validated. Suppress only
-    // their unavailable warnings; the pipeline still reports unknown entries.
     const pipelineSteps = buildConversationToolPolicyPipelineSteps({
       capabilityProfile,
       policies: pipelinePolicies,
       includeRuntimeToolPolicy: false,
+      includeParticipation,
     }).map((step) => Object.assign({}, step, { suppressUnavailableCoreToolWarning: true }));
     return applyToolPolicyPipeline({
       tools: params.bundledTools,
@@ -70,30 +64,14 @@ export function applyFinalEffectiveToolPolicy(
     });
   };
   const turnTools = applyPolicies(policies, params.warn, params.onFilter);
-  const selected = params.fixedListing
-    ? resolveTurnToolSurface({
-        turnTools,
-        // The listing drops only the turn's sender and group steps, so it adds no warnings.
-        sessionTools: applyPolicies(
-          { ...policies, groupPolicy: undefined, senderPolicy: undefined },
-          () => {},
-        ),
-        outsideTurnReason: (name) =>
-          `${name} is outside the tools this run allows. Do not retry ${name}.`,
-        ownerOnlyDenied: new Set(),
-      }).tools
-    : turnTools;
   const assertionFor =
     capabilityProfile.policy.delegatedToolPolicy?.allow &&
     createDelegatedToolExecutionAssertion({
       config: params.config,
       capabilityProfile,
     });
-  if (!assertionFor) {
-    return selected;
-  }
-  return selected.map((tool) => {
-    const assertCurrent = assertionFor(tool);
+  const delegate = (tool: AnyAgentTool): AnyAgentTool => {
+    const assertCurrent = assertionFor && assertionFor(tool);
     if (!assertCurrent || !isAgentToolExecutionAvailable(tool)) {
       return tool;
     }
@@ -109,5 +87,27 @@ export function applyFinalEffectiveToolPolicy(
         wrap,
       );
     return wrap(tool);
-  });
+  };
+  const selected = params.fixedListing
+    ? resolveTurnToolSurface({
+        turnTools,
+        sessionTools: applyPolicies(
+          { ...policies, groupPolicy: undefined, senderPolicy: undefined },
+          () => {},
+          undefined,
+          false,
+        ),
+        outsideTurnReason: (name) =>
+          `${name} is outside the tools this run allows. Do not retry ${name}.`,
+        participation: participationCeiling
+          ? {
+              toolsBeforeParticipation: applyPolicies(policies, () => {}, undefined, false),
+              gate: (tool, admitted) =>
+                holdParticipationTool(tool, participationCeiling, delegate(admitted)),
+            }
+          : undefined,
+        ownerOnlyDenied: new Set(),
+      }).tools
+    : turnTools;
+  return assertionFor ? selected.map(delegate) : selected;
 }
