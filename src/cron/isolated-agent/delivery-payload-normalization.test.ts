@@ -100,13 +100,26 @@ it.each(["whatsapp", "telegram", "slack"] as const)(
   },
 );
 
+const labelsOn = { cron: { labelResults: true } };
+
+it.each([undefined, {}, { cron: {} }, { cron: { labelResults: false } }])(
+  "leaves results unlabeled unless cron.labelResults is on (%j)",
+  (cfg) => {
+    const payloads = [{ text: "tick" }];
+    expect(labelCronDeliveryPayloads(payloads, { id: "job-1", name: "nightly" }, cfg)).toBe(
+      payloads,
+    );
+  },
+);
+
 it("heads the first text payload with the job name and keeps its metadata", () => {
   const metadata = { channelReplyTransformOwner: {} };
   const source = setReplyPayloadMetadata({ text: "tick" }, metadata);
-  const labeled = labelCronDeliveryPayloads([source, { text: "more" }], {
-    id: "job-1",
-    name: " nightly ",
-  });
+  const labeled = labelCronDeliveryPayloads(
+    [source, { text: "more" }],
+    { id: "job-1", name: " nightly " },
+    labelsOn,
+  );
 
   expect(labeled).toEqual([{ text: "[nightly]\ntick" }, { text: "more" }]);
   expect(getReplyPayloadMetadata(labeled[0]!)).toEqual(metadata);
@@ -114,28 +127,29 @@ it("heads the first text payload with the job name and keeps its metadata", () =
 });
 
 it("labels with the job id when the job has no name", () => {
-  expect(labelCronDeliveryPayloads([{ text: "tick" }], { id: "job-1" })).toEqual([
+  expect(labelCronDeliveryPayloads([{ text: "tick" }], { id: "job-1" }, labelsOn)).toEqual([
     { text: "[job-1]\ntick" },
   ]);
 });
 
 it("leaves payloads without text unlabeled so a label never stands in for the report", () => {
   const media = [{ mediaUrl: "https://example.test/report.png" }];
-  expect(labelCronDeliveryPayloads(media, { id: "job-1", name: "nightly" })).toBe(media);
+  expect(labelCronDeliveryPayloads(media, { id: "job-1", name: "nightly" }, labelsOn)).toBe(media);
 });
 
 it("keeps a fallback text in step with the labeled payload", () => {
   const labeled = labelCronDeliveryPayloads(
     [{ text: "tick" }, { text: "tick", fallbackText: { text: "tick", replacesPayloadIndex: 0 } }],
     { id: "job-1", name: "nightly" },
+    labelsOn,
   );
   expect(labeled[1]?.fallbackText?.text).toBe("[nightly]\ntick");
 });
 
 it("drops the whitespace a stripped directive leaves before the labeled text", () => {
-  expect(labelCronDeliveryPayloads([{ text: " tick" }], { id: "job-1", name: "nightly" })).toEqual([
-    { text: "[nightly]\ntick" },
-  ]);
+  expect(
+    labelCronDeliveryPayloads([{ text: " tick" }], { id: "job-1", name: "nightly" }, labelsOn),
+  ).toEqual([{ text: "[nightly]\ntick" }]);
 });
 
 it("keeps a raw MEDIA-only result deliverable and unlabeled", () => {
@@ -147,9 +161,9 @@ it("keeps a raw MEDIA-only result deliverable and unlabeled", () => {
 
   assert(normalized.kind === "deliver", "expected media-only result to be delivered");
   expect(normalized.payload).toEqual([source]);
-  expect(labelCronDeliveryPayloads(normalized.payload, { id: "job-1", name: "nightly" })).toBe(
-    normalized.payload,
-  );
+  expect(
+    labelCronDeliveryPayloads(normalized.payload, { id: "job-1", name: "nightly" }, labelsOn),
+  ).toBe(normalized.payload);
 });
 
 it("still suppresses a reply-directive-only result", () => {

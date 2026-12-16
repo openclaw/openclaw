@@ -604,6 +604,40 @@ describe("workboard gateway methods", () => {
     );
   });
 
+  it("returns the persisted card separately from the accepted worker on a recording failure", async () => {
+    let refused = false;
+    const store = createWorkboardSqliteTestStore({
+      beforeCardWrite: (_id, { card }) => {
+        if (!refused && card.metadata?.automation?.launch?.phase === "accepted") {
+          refused = true;
+          throw new Error("fixture acknowledgement write refused");
+        }
+      },
+    });
+    const sessionKey = "agent:main:subagent:accepted-worker";
+    const run = vi.fn<SubagentRun>().mockResolvedValue({ sessionKey, runId: "accepted-run" });
+    const { invoke } = createGateway({ store, run });
+    const card = await store.create({
+      title: "Accepted worker",
+      status: "ready",
+      workspaceAccess: { unrestricted: true },
+    });
+
+    const { ok, data } = await invoke("cards.start", { id: card.id });
+    expect(refused).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(ok).toBe(true);
+    expect(data).toMatchObject({ cardId: card.id, runId: "accepted-run", sessionKey });
+    const persisted = await store.get(card.id);
+    expect(persisted?.metadata?.automation?.launch?.phase).toBe("prepared");
+    expect(data.card).toMatchObject({
+      sessionKey: persisted?.sessionKey,
+      runId: persisted?.runId,
+      execution: persisted?.execution,
+      metadata: { attempts: persisted?.metadata?.attempts },
+    });
+  });
+
   it("returns an actionable exact-card admission failure", async () => {
     const run = vi.fn();
     const { invoke, store } = createGateway({ run });

@@ -5,6 +5,10 @@ import {
   type Model,
   type StreamFn,
 } from "@openclaw/llm-core";
+import {
+  CHARS_PER_TOKEN_ESTIMATE,
+  estimateStringTokenPressure,
+} from "@openclaw/normalization-core/cjk-chars";
 import { describe, expect, it, vi } from "vitest";
 import { parseCompactionDetails } from "../../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import {
@@ -266,6 +270,34 @@ describe("checkpoint compaction", () => {
     expect(summary).toContain(`  > [m:3 User] ${asks[2]!.slice(0, 300)}…\n`);
     expect(summary).not.toContain(asks[2]!.slice(0, 301));
   });
+
+  // The rendered summary reserves a heading and a five-digit omission count outside the reply.
+  const recentMessageOverhead = estimateStringTokenPressure(
+    "## Recent messages (verbatim)\n\n(99999 more messages not quoted.)",
+  );
+  it.each([
+    { summaryTokenBudget: undefined, target: 6_000, limit: 9_000 },
+    { summaryTokenBudget: recentMessageOverhead + 4_500, target: 3_000, limit: 4_500 },
+  ])(
+    "requests $target tokens and accepts a rewrite at exactly $limit tokens",
+    async ({ summaryTokenBudget, target, limit }) => {
+      const atLimit = checkpointText().padEnd(limit * CHARS_PER_TOKEN_ESTIMATE, ".");
+      const overLimit = atLimit + ".";
+      expect(estimateStringTokenPressure(atLimit)).toBe(limit);
+      expect(estimateStringTokenPressure(overLimit)).toBe(limit + 1);
+      const warm = vi
+        .fn<CheckpointRequest>()
+        .mockResolvedValueOnce(reply(overLimit))
+        .mockResolvedValueOnce(reply(atLimit));
+
+      const { summary } = await run({ warm, summaryTokenBudget });
+
+      expect(warm.mock.calls[0]?.[0]).toContain(`Budget: ${target} tokens.`);
+      expect(warm).toHaveBeenCalledTimes(2);
+      expect(summary).toContain(atLimit);
+      expect(summary).not.toContain(overLimit);
+    },
+  );
 
   it("asks for a checkpoint that fits a smaller request and regenerates one that does not", async () => {
     const oversized = checkpointText({ Done: "x".repeat(8_000) });

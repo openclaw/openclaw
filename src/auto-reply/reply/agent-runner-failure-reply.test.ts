@@ -324,7 +324,10 @@ it("puts sanitized HTTP 400 prompt-size guidance in the terminal reply payload",
 
   const payload = knownReply(error);
 
-  expect(payload).toMatchObject({ isError: true, text: promptSizeGuidance });
+  expect(payload).toMatchObject({
+    isError: true,
+    text: `${promptSizeGuidance}\n\nError details: This prompt is longer than the free tier allows for a single request. Shorten it, or add credits to use this model without the free-tier cap.`,
+  });
 });
 
 it("preserves local capacity guidance through provider-looking wrappers without leaking detail", () => {
