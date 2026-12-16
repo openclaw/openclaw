@@ -479,6 +479,40 @@ it.each([
   },
 );
 
+it("reflects local plugin settings on the first read even when speech is blocked", async () => {
+  const configFor = (installed: boolean): OpenClawConfig => ({
+    talk: { transcription: { provider: "local" } },
+    plugins: { entries: { local: { enabled: true, config: { installed } } } },
+  });
+  let cfg = configFor(false);
+  const context = { getRuntimeConfig: () => cfg };
+  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const pending = createDeferred<boolean>();
+  const speech = vi.fn(async () => true);
+  registry.providers = [speechProvider(speech)];
+  registry.transcription = [
+    {
+      id: "local",
+      label: "Local",
+      local: true,
+      isConfigured: ({ cfg: current }) =>
+        current?.plugins?.entries?.local?.config?.installed === true,
+      createSession: unexpectedSession,
+    },
+  ];
+  expectCatalog(await read(), "transcription", { ready: false });
+  speech.mockReturnValueOnce(pending.promise);
+  cfg = configFor(true);
+  try {
+    const next = read();
+    await vi.advanceTimersByTimeAsync(5001);
+    expectCatalog(await next, "transcription", { ready: true, activeProvider: "local" });
+  } finally {
+    pending.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+});
+
 it.each(["settled", "pending", "rejected"])(
   "refreshes changed dictation during a stalled warm voice refresh (old probe %s)",
   async (state) => {
@@ -530,7 +564,11 @@ it.each(["settled", "pending", "rejected"])(
       pending.resolve(false);
       await vi.advanceTimersByTimeAsync(0);
     }
-    expectCatalog(await read(), "transcription", { activeProvider: "first", ready: true });
+    const settled = await read();
+    expectCatalog(settled, "transcription", { activeProvider: "first", ready: true });
+    expectCatalog(settled, "speech", { providers: [{ configured: false }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(speech).toHaveBeenCalledTimes(2);
   },
 );
 

@@ -92,6 +92,7 @@ type TalkCatalogEntry = {
   snapshot?: TalkCatalogSnapshot;
   siblings?: TalkCatalogSnapshot;
   revision?: readonly unknown[];
+  voiceInputs?: readonly unknown[];
   refreshAfter: number;
   pending?: Promise<void>;
   voicePending?: Promise<void>;
@@ -266,7 +267,7 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
       cfg.plugins?.enabled,
       allow?.length ? allow.filter(relevantPlugin).toSorted() : undefined,
       (cfg.plugins?.deny ?? []).filter(relevantPlugin).toSorted(),
-      [...pluginIds].map((id) => cfg.plugins?.entries?.[id]?.enabled),
+      [...pluginIds].map((id) => cfg.plugins?.entries?.[id]),
       Object.entries(cfg.auth?.order ?? {}).filter(([id]) => relevant(id)),
       Object.entries(cfg.auth?.profiles ?? {}).filter(([, profile]) =>
         relevant(profile.provider, true),
@@ -338,7 +339,9 @@ function readTalkCatalog(
         const current = entries.get(key);
         if (current?.voicePending === voice) {
           current.voicePending = undefined;
-          current.refreshAfter = 0;
+          if (!current.snapshot) {
+            current.refreshAfter = 0;
+          }
         }
       });
     }
@@ -373,16 +376,19 @@ function readTalkCatalog(
     config,
     allowSynchronousPolicyRead: false,
   });
-  const revision = [
-    config,
-    getRuntimeConfigSnapshotMetadata()?.revision,
+  const voiceInputs = [
     registry,
     getPluginRegistryVersion(registry),
-    metadataSnapshot,
     getRuntimeAuthProfileStoreCredentialsRevision(),
     getActiveSecretsRuntimeSnapshotRevisionState(),
     isSecretOwnerAvailable("capability", "talk:speech"),
     isSecretOwnerAvailable("capability", "talk:realtime"),
+  ];
+  const revision = [
+    config,
+    getRuntimeConfigSnapshotMetadata()?.revision,
+    metadataSnapshot,
+    ...voiceInputs,
   ];
   if (
     !entry.pending &&
@@ -405,6 +411,7 @@ function readTalkCatalog(
       }
     };
     retained.revision = revision;
+    retained.voiceInputs = voiceInputs;
     retained.refreshAfter = started + CATALOG_REFRESH_MS;
     let reachDeadline = () => {};
     const deadlineReached = new Promise<void>((resolve) => {
@@ -435,6 +442,9 @@ function readTalkCatalog(
       deadline.unref();
       try {
         const baseline = captureDictationProfiles(owners);
+        const dictationOnly = retained.voicePending
+          ? (retained.siblings ?? retained.snapshot)
+          : undefined;
         const publish = (snapshot: TalkCatalogSnapshot) => {
           if (lifetime?.aborted || retained.superseded || entries.get(key) !== retained) {
             return;
@@ -447,8 +457,12 @@ function readTalkCatalog(
             return;
           }
           retained.profileChange = changed;
-          if (!isDeepStrictEqual(retained.snapshot, snapshot)) {
-            retained.snapshot = snapshot;
+          const next =
+            dictationOnly && retained.snapshot
+              ? { ...retained.snapshot, transcription: snapshot.transcription }
+              : snapshot;
+          if (!isDeepStrictEqual(retained.snapshot, next)) {
+            retained.snapshot = next;
           }
           retained.snapshotConfig = config;
           retained.siblings = undefined;
@@ -476,7 +490,7 @@ function readTalkCatalog(
               }
               reachDeadline();
             },
-            retained.voicePending ? (retained.siblings ?? retained.snapshot) : undefined,
+            dictationOnly,
             Boolean(retained.siblings),
           );
         const snapshot = await admission.run(() =>
@@ -492,7 +506,39 @@ function readTalkCatalog(
             { inheritRequestScope: false },
           ),
         );
-        publish(snapshot);
+        const latest = entries.get(key);
+        if (
+          latest &&
+          latest !== retained &&
+          retained.voicePending &&
+          latest.voicePending === retained.voicePending &&
+          !lifetime?.aborted
+        ) {
+          const withoutDictation = (cfg: OpenClawConfig) => ({
+            ...cfg,
+            talk: { ...cfg.talk, transcription: undefined },
+          });
+          if (
+            isDeepStrictEqual(withoutDictation(config), withoutDictation(latest.ownerConfig)) &&
+            voiceInputs.every((value, index) => value === latest.voiceInputs?.[index])
+          ) {
+            const merge = (previous: TalkCatalogSnapshot) => ({
+              ...previous,
+              speech: snapshot.speech,
+              realtime: snapshot.realtime,
+            });
+            if (latest.snapshot) {
+              latest.snapshot = merge(latest.snapshot);
+            }
+            if (latest.siblings) {
+              latest.siblings = merge(latest.siblings);
+            }
+          } else {
+            latest.refreshAfter = 0;
+          }
+        } else {
+          publish(snapshot);
+        }
         if (!expired) {
           logSlow("completed");
         }
