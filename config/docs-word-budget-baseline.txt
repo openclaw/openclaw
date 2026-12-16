@@ -56,9 +56,9 @@ docs/cli/path.md	35
 docs/cli/plugins/install.md	43
 docs/cli/plugins/uninstall-and-update.md	42
 docs/cli/sessions.md	43
-docs/cli/skills.md	34
+docs/cli/skills.md	35
 docs/cli/status.md	33
-docs/cli/templates.md	60
+docs/cli/templates.md	61
 docs/cli/transcripts.md	42
 docs/cli/triage.md	33
 docs/cli/update.md	122
@@ -103,7 +103,7 @@ docs/gateway/cloud-workers/warm-images.md	47
 docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
-docs/gateway/config-extensions.md	32
+docs/gateway/config-extensions.md	33
 docs/gateway/config-gateway.md	77
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
@@ -118,7 +118,7 @@ docs/gateway/local-models.md	44
 docs/gateway/logging.md	53
 docs/gateway/openshell.md	39
 docs/gateway/opentelemetry/model-calls-and-metrics.md	33
-docs/gateway/operator-scopes.md	130
+docs/gateway/operator-scopes.md	132
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
 docs/gateway/postgresql.md	125
@@ -242,7 +242,7 @@ docs/reference/database-schemas/state-schema-history.md	73
 docs/reference/database-schemas/versioning.md	101
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
-docs/reference/prompt-caching.md	135
+docs/reference/prompt-caching.md	137
 docs/reference/scripts/merge-recovery.md	38
 docs/reference/scripts/pr-preparation.md	45
 docs/reference/scripts/pr-tooling.md	83
