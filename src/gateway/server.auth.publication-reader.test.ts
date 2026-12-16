@@ -8,7 +8,7 @@ import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { readConfigFileSnapshot, writeConfigFile } from "../config/config.js";
 import { readRuntimeConfig, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadDeviceIdentityIfPresent } from "../infra/device-identity.js";
+import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
 import {
   prepareGatewayPublicationReaderV1,

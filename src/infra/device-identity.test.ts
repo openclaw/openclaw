@@ -6,13 +6,13 @@ import { withClientCredentialStore } from "./client-credential-store.test-suppor
 import { normalizeLegacyDeviceIdentity } from "./device-identity-legacy.js";
 import {
   deriveDeviceIdFromPublicKey,
-  loadDeviceIdentityIfPresent,
   loadOrCreateDeviceIdentity,
   normalizeDevicePublicKeyBase64Url,
   publicKeyRawBase64UrlFromPem,
   signDevicePayload,
   verifyDeviceSignature,
 } from "./device-identity.js";
+import { loadDeviceIdentityIfPresent } from "./device-identity.test-support.js";
 import { repairInvalidCanonicalIdentity } from "./state-migrations.device-identity-repair.js";
 
 const SWIFT_RAW_DEVICE_ID = "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c";

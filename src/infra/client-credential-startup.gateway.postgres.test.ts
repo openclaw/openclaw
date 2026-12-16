@@ -15,7 +15,8 @@ import {
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { withPostgresConnection } from "./database-engine/postgres-store-metadata.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
-import { loadDeviceIdentityIfPresent, loadOrCreateDeviceIdentity } from "./device-identity.js";
+import { loadOrCreateDeviceIdentity } from "./device-identity.js";
+import { loadDeviceIdentityIfPresent } from "./device-identity.test-support.js";
 import { dropPostgresTestSchemas } from "./postgres-sync/schema-cleanup.test-support.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");

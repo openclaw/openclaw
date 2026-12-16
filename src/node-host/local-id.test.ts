@@ -1,10 +1,8 @@
 import fs from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import * as identityReader from "../infra/device-identity-async.js";
-import {
-  loadDeviceIdentityIfPresent,
-  loadOrCreateDeviceIdentity,
-} from "../infra/device-identity.js";
+import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,

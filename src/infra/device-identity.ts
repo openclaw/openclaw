@@ -7,7 +7,6 @@ import {
   generateStoredDeviceIdentity,
   insertStoredDeviceIdentityIfAbsent,
   readStoredDeviceIdentity,
-  readStoredDeviceIdentityReadOnly,
   type DeviceIdentity,
   type StoredDeviceIdentity,
 } from "./device-identity-store.js";
@@ -47,16 +46,6 @@ export function loadOrCreateDeviceIdentity(
 
   const candidate = generateStoredDeviceIdentity();
   return toDeviceIdentity(insertStoredDeviceIdentityIfAbsent(candidate, resolvedOptions));
-}
-
-export function loadDeviceIdentityIfPresent(
-  options: DeviceIdentityStoreOptions = {},
-): DeviceIdentity | null {
-  const stored = readStoredDeviceIdentityReadOnly(options);
-  if (stored) {
-    return toDeviceIdentity(stored);
-  }
-  return null;
 }
 
 export function deriveDeviceIdFromPublicKey(publicKey: string): string | null {

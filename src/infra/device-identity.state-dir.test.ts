@@ -3,7 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import { loadDeviceIdentityIfPresent, loadOrCreateDeviceIdentity } from "./device-identity.js";
+import { loadOrCreateDeviceIdentity } from "./device-identity.js";
+import { loadDeviceIdentityIfPresent } from "./device-identity.test-support.js";
 
 afterEach(() => {
   vi.restoreAllMocks();

@@ -11,6 +11,7 @@ import {
 import { loadDeviceAuthToken as readDeviceAuthTokenForTest } from "../infra/device-auth-store.js";
 import { generateStoredDeviceIdentity } from "../infra/device-identity-store.js";
 import * as identityStore from "../infra/device-identity.js";
+import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import {
   ExecApprovalsMigrationRequiredError,
   resetExecApprovalsMigrationGateForTest,
@@ -70,7 +71,7 @@ describe("node-host state readiness", () => {
   let stateDir: string;
   let env: NodeJS.ProcessEnv;
   const databasePath = () => path.join(stateDir, "state", "openclaw.sqlite");
-  const identity = () => identityStore.loadDeviceIdentityIfPresent({ env });
+  const identity = () => loadDeviceIdentityIfPresent({ env });
   const expectAdmission = (start = run) => expect(start()).rejects.toBe(fixture.admitted);
   const expectUnprepared = () => {
     expect(fixture.configure).not.toHaveBeenCalled();
