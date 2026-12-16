@@ -16,9 +16,13 @@ internal enum class ActiveTalkState(
 internal sealed interface WearRealtimeReply {
   val turnId: String?
 
-  data class Transcript(override val turnId: String?) : WearRealtimeReply
+  data class Transcript(
+    override val turnId: String?,
+  ) : WearRealtimeReply
 
-  data class Admitted(override val turnId: String?) : WearRealtimeReply
+  data class Admitted(
+    override val turnId: String?,
+  ) : WearRealtimeReply
 }
 
 internal enum class WearRealtimeOutputState {
