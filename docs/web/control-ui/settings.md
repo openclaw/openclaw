@@ -42,6 +42,9 @@ you can try again). The plugin may name the disconnect action and add a link to
 the provider's connected-apps page. Removing a provider
 also removes its saved accounts and may stop active replies; the confirmation
 explains whether shared accounts and other agents are affected.
+Administrators also see each account’s saved subscription plan beside its name,
+including plans introduced after their OpenClaw version was released. Accounts
+without a saved plan show no plan label.
 
 Model menus with more than eight choices include search. Filter by model name or provider/model reference, then choose a result to apply it. Typing or dismissing the menu leaves the current selection unchanged. Short menus stay compact. Where custom entry is supported, choose **Custom model…** to enter a provider/model reference.
 

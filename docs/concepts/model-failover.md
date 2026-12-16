@@ -156,7 +156,7 @@ policy. OpenClaw does not retry them with thinking disabled.
   </Step>
 </Steps>
 
-Fallback execution does not change the session's selected model. Most fallbacks apply only to the current turn; eligible rate-limit fallbacks can stay first for later turns through in-memory [session stickiness](#rate-limit-fallback-stickiness). The reply runner persists only fallback notice state so `/status` and transition notices can distinguish the selected model from the model that answered. It does not persist the fallback as the next turn's model selection.
+Fallback execution does not change the session's selected model. Most fallbacks apply only to the current turn; eligible rate-limit and safety-refusal fallbacks can stay first for later turns through in-memory [session stickiness](#session-fallback-stickiness). The reply runner persists only fallback notice state so `/status` and transition notices can distinguish the selected model from the model that answered. It does not persist the fallback as the next turn's model selection.
 
 A fallback that only relays a completed task result cannot start new delegated work.
 A verified requester continuation after its child tasks settle is different: on
@@ -211,30 +211,16 @@ user turn and the prompt prefix already sent to the primary model.
 
 ## Automatic cyber-policy escalation
 
-A structured OpenAI cyber-policy refusal can trigger one **Access configuration retry**:
-OpenClaw keeps the same model, provider, runtime, account, effort, and speed, and retries
-with `access_programs: { cyber: "daybreak_blue" }`. This is not model failover and does
-not require a different model or a nonempty model fallback list. An exact model pin
-therefore remains in force.
+When no configured fallback answers a structured OpenAI cyber-policy refusal ([safety refusal failover](#safety-refusal-failover)), OpenClaw can make one **Access configuration retry** on the same model, provider, runtime, account, effort, and speed with `access_programs: { cyber: "daybreak_blue" }`. This is not model failover, so an exact model pin stays in force.
 
-The default `cyberFailover.mode: "auto"` applies only to a replay-safe refusal from the
-current attempt. Generic refusal text, other policy categories, cancellation, and
-attempts with committed side effects do not qualify. The selected account must advertise
-Blue for this model and runtime on its current route; an unknown or missing grant does
-not authorize a request. A turn already using Blue or Red is never retried or downgraded.
-Model names and deprecated aliases are not evidence of entitlement.
+The default `cyberFailover.mode: "auto"` applies only to a replay-safe cyber refusal from the current attempt without committed side effects. The selected account must advertise Blue for this model, runtime, and route; an unknown grant, a model name, or an alias does not authorize a request. A turn already using Blue or Red is never retried, downgraded, or sent to a fallback.
 
 The embedded Responses transport recognizes structured cyber refusals from HTTP error
 bodies, streamed `error` events, and `response.failed` events. Native Codex uses its
 [plugin-owned retry](/plugins/codex-harness/runtime-behavior#automatic-daybreak-escalation)
 and validates the same account's native capabilities before `turn/start`.
 
-The retry is turn-local and does not save a new session model or Access setting. If it
-fails without committing work, the original refusal is preserved. If the retry commits
-work or is cancelled, its own result and receipts are retained. Recorded terminal stops
-and unclassified errors are not swallowed. An authorization denial temporarily suppresses
-further Blue attempts for that session/model/account without cooling down ordinary
-Standard requests.
+The retry is turn-local and saves no session model or Access setting. If it fails without committing work, the original refusal is preserved; if it commits work or is cancelled, its own result and receipts are kept. Terminal stops and unclassified errors still surface. An authorization denial briefly suppresses Blue for that session, model, and account without cooling down Standard requests.
 
 To disable automatic Access escalation:
 
@@ -461,11 +447,13 @@ State is stored in the per-agent SQLite auth state under `usageStats`:
 }
 ```
 
-### Rate-limit fallback stickiness
+<a id="rate-limit-fallback-stickiness" />
 
-Switching models mid-session discards the provider prompt cache, so bouncing between the selected model and its fallback on every turn re-sends the whole prompt uncached each time. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first. Each successful use extends a 10-minute idle window, up to a 30-minute cap from the first fallback; after that, turns start from the selected model again. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
+### Session fallback stickiness
 
-This preference is per session and in memory. Restarting, a fallback failure, changing the selected model, or removing the fallback from the allowed chain clears it. It never applies to strict selections with no fallbacks, turns whose model a `before_model_resolve` hook rerouted, or other sessions, and it adds no auth-profile cooldown. Compaction and other internal model calls keep turn-local fallback. Sticky turns are still fallback turns: `/status` shows the active fallback, and completion reports on them follow the fallback delegation rule above.
+Switching models mid-session discards the provider prompt cache. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first; each use extends a 10-minute idle window, capped at 30 minutes from the first fallback. After a [safety refusal failover](#safety-refusal-failover), the answering model stays first with no window or cap until `/new` or `/reset`. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
+
+This preference is per session and in memory. Restarting, a fallback failure, changing the selected model, or removing the fallback from the allowed chain clears it. It never applies to strict selections with no fallbacks, turns whose model a `before_model_resolve` hook rerouted, or other sessions, and it adds no auth-profile cooldown. Internal model calls keep turn-local fallback. Sticky turns remain fallback turns for `/status` and the fallback delegation rule above.
 
 ## Auth failure skip cache
 
@@ -576,6 +564,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - model context overflow after active-model compaction and oversized-tool-result recovery cannot make the request fit, including a single message that compaction cannot shrink. The turn must still be safe to replay. Existing model locks, explicit empty fallback overrides, and operator restrictions continue to apply
     - `LiveSessionModelSwitchError` for a stale current or earlier candidate. Later configured targets redirect directly, while targets outside the chain return to the bounded session-model retry owner
     - a provider request-size ceiling reaching the fallback boundary, which happens when a transport-owning plugin harness bypasses embedded recovery. The ceiling belongs to the refusing provider's quota rather than to any model's context window, so a differently provisioned candidate may still admit the request
+    - a replay-safe [safety refusal](#safety-refusal-failover)
     - other unrecognized errors when there are still remaining candidates
 
   </Tab>
@@ -585,14 +574,18 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - context overflow after committed tool effects or delivered replies that cannot safely be replayed
     - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting. Chat shows how many tokens the request needs and how many the provider allows. In an established chat, `/new` or `/reset` clears the accumulated conversation from the next request. If the first turn already exceeds the limit, choose a model or provider with a higher limit instead
     - a final unknown error when there are no candidates left
-    - final provider refusals. Eligible Anthropic direct API-key requests handle refusal fallback within the provider request instead (see [Anthropic](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5))
+    - provider refusals excluded from [safety refusal failover](#safety-refusal-failover)
 
   </Tab>
 </Tabs>
 
 Successful context-overflow fallback records the answering model and the overflow reason in fallback diagnostics and emits a visible warning. If no candidate succeeds, the original overflow guidance is preserved.
 
-A final provider refusal ends the current turn. OpenClaw surfaces it without automatic recovery turns, compaction retries, or switching to an unrelated model. Except for a misalignment precaution, a queued or later user message still starts its own turn.
+### Safety refusal failover
+
+By the project owner's decision, a structured provider safety-classifier refusal, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal, moves to the next configured fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). The turn must be replay-safe on the OpenClaw runtime: no non-replayable tool call and nothing delivered. The fallback gets the bounded [context handoff](#history-after-a-switch) plus the declined request, and the session then starts on the model that answered ([stickiness](#session-fallback-stickiness)). If none answers, the refusal ends the turn.
+
+These stay terminal: `reasoning_extraction`, misalignment precautions, a refusal the model wrote itself, and every refusal when `agents.defaults.embeddedAgent.cyberFailover.mode` is `"off"`. An unanswered OpenAI cyber refusal can still use [Access escalation](#automatic-cyber-policy-escalation). Anthropic direct API-key requests first try Anthropic's [in-request fallback](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5).
 
 ### Misalignment precautions
 

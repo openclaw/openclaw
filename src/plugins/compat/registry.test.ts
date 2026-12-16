@@ -15,6 +15,30 @@ function expectNonEmptyStringList(values: readonly string[], label: string) {
 }
 
 describe("plugin compatibility registry", () => {
+  it("assigns each GitHub publication method to one compatibility record", () => {
+    const prefix = "GatewayRequestHandlerOptions.context.githubPublicationService.";
+    const actual = listPluginCompatRecords().flatMap(({ code, surfaces }) =>
+      surfaces
+        .filter((surface) => surface.startsWith(prefix))
+        .map((surface) => `${code}:${surface.slice(prefix.length)}`),
+    );
+    const methods = [
+      "requestForSession",
+      "requestForClaim",
+      "requestPersonalForSession",
+      "confirmPersonal",
+      "deferClaimPreparation",
+      "deferOrphanedRequests",
+      "listUnreportedResults",
+      "markReported",
+      "read",
+      "personalStatus",
+    ];
+    expect(actual.toSorted()).toEqual(
+      methods.map((method) => `github-publication-native-callbacks:${method}`).toSorted(),
+    );
+  });
+
   it("keeps every record actionable", () => {
     for (const record of listPluginCompatRecords()) {
       expect(record.docsPath, record.code).toMatch(/^\//u);

@@ -348,6 +348,6 @@ export async function prepareWorkerTurnPrompt(params: {
       context.promptForModel === context.promptForSession ? undefined : context.promptForModel,
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
-    runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
+    runtimeContextForHistory: isRawModelRun ? undefined : context.runtimeContextForHistory,
   };
 }

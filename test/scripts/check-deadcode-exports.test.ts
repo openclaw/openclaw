@@ -963,6 +963,13 @@ function other(lineageCompletion: typeof lineageWriter) {
     const compiled = compile(manifest, "package.json");
     expect(compiled).not.toContain("import { isImmutableManagedServiceUpdateHandoffProcess");
     expect(compiled).toMatch(
+      /import \{ isPathInside as __updateCompatibilityConsumer\d+ \} from "@openclaw\/fs-safe\/path";/u,
+    );
+    expect(compiled).not.toContain('from "./@openclaw/fs-safe/path"');
+    expect(compiled).toMatch(
+      /import \{ resolvePathViaExistingAncestorSync as __updateCompatibilityConsumer\d+ \} from "\.\/src\/infra\/boundary-path\.ts";/u,
+    );
+    expect(compiled).toMatch(
       /import \{ isPackageManagerUpdateMode as __updateCompatibilityConsumer\d+ \} from "\.\/src\/cli\/update-cli\/update-command-service-recovery\.ts";/u,
     );
     for (const [module, symbol] of [

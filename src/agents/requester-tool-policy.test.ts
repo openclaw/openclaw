@@ -2,7 +2,7 @@ import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   consumeSubagentCompletionToolHandoff,
@@ -403,6 +403,44 @@ describe("resolveRequesterToolPolicies", () => {
         config: { tools: { deny: ["web_search"] } },
       }).allowed,
     ).toBe(false);
+  });
+
+  it("runs a scheduled turn owned by a forked room session under that room's policy", async () => {
+    const room = { channel: "telegram", kind: "group" as const, id: "dev" };
+    const forkOf = (sessionKey: string) => ({
+      forkSource: { sessionKey, sessionId: `${sessionKey}-session`, conversationScope: room },
+    });
+    await writeSession("agent:main:fork:room", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:of-fork", forkOf("agent:main:fork:room"));
+    await writeSession("agent:main:project:weekly", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:before-upgrade", {
+      forkSource: { sessionKey: "agent:main:telegram:group:dev", sessionId: "room-session" },
+    });
+    // A plugin projection may use the same name; it is never read as a room.
+    await writeSession("agent:main:fork:plugin-projection", {
+      conversationScope: room,
+    } as Partial<SessionEntry>);
+    const cfg = config({
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+    });
+    const scheduled = (ownerSessionKey: string) =>
+      resolvePolicy({
+        config: cfg,
+        sessionKey: "agent:main:cron:job",
+        groupPolicySessionKey: ownerSessionKey,
+        senderPolicyMode: "never",
+      });
+
+    expect((await scheduled("agent:main:telegram:group:dev")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
+    expect((await scheduled("agent:main:fork:room")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:fork:of-fork")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:project:weekly")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
+    expect((await scheduled("agent:main:fork:before-upgrade")).groupPolicy).toBeUndefined();
+    expect((await scheduled("agent:main:fork:plugin-projection")).groupPolicy).toBeUndefined();
   });
 
   it("does not re-resolve group sender policy for a verified child", async () => {

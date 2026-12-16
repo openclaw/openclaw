@@ -557,6 +557,7 @@ describe("initSessionState thread forking", () => {
     expect(result.sessionEntry.forkSource).toEqual({
       sessionKey: parentSessionKey,
       sessionId: parentSessionId,
+      conversationScope: { channel: "slack", kind: "channel", id: "c1" },
     });
     expect(result.sessionEntry).not.toHaveProperty("sessionFile");
     expect(result.sessionEntry.permissionMode).toBeUndefined();
@@ -630,6 +631,7 @@ describe("initSessionState thread forking", () => {
     expect(first.sessionEntry.forkSource).toEqual({
       sessionKey: parentSessionKey,
       sessionId: parentSessionId,
+      conversationScope: { channel: "slack", kind: "channel", id: "c1" },
     });
     expect(first.sessionEntry.totalTokens).toBeUndefined();
     expect(first.sessionEntry.totalTokensFresh).toBe(false);
