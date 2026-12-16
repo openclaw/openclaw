@@ -16,13 +16,6 @@ import {
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { PrepareResult } from "./prepare-git.js";
 
-const PROJECT_ONLY_INSTALL_SCRIPTS = [
-  "prepublish",
-  "preprepare",
-  "prepare",
-  "postprepare",
-] as const;
-
 export async function preparePackage(params: {
   spec: string;
   archivePath?: string;
@@ -142,7 +135,8 @@ export async function preparePackage(params: {
         Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
       delete manifest.devDependencies;
       delete manifest.workspaces;
-      for (const name of PROJECT_ONLY_INSTALL_SCRIPTS) {
+      const projectOnlyScripts = ["prepublish", "preprepare", "prepare", "postprepare"];
+      for (const name of projectOnlyScripts) {
         if (manifest.scripts && Object.hasOwn(manifest.scripts, name)) {
           delete manifest.scripts[name];
           changed = true;
@@ -165,9 +159,9 @@ export async function preparePackage(params: {
     } else {
       const prefix = path.join(params.staging, "npm-prefix");
       await fs.mkdir(prefix);
-      const npmVersion = readPackageManagerProbeValue(
-        await run([...params.npm, "--version"], prefix),
-      );
+      const probe = async (...args: string[]) =>
+        readPackageManagerProbeValue(await run([...params.npm, ...args], prefix));
+      const npmVersion = await probe("--version");
       const policy = resolveNpmLifecyclePolicy(npmVersion);
       if (!policy) {
         throw new Error("Unable to determine the npm version for package installation.");
@@ -181,24 +175,15 @@ export async function preparePackage(params: {
         path.parse(path.resolve(prefix)).root,
         "openclaw-npm-config-probe",
       );
-      const globalConfigAt = async (location: string) =>
-        readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", location],
-            prefix,
-          ),
-        );
+      const globalConfigAt = (location: string) =>
+        probe("config", "get", "globalconfig", "--global", "--prefix", location);
       let globalConfig = await globalConfigAt(probePrefix);
       if (
         globalConfig === path.join(probePrefix, "etc", "npmrc") &&
         (await globalConfigAt(path.join(probePrefix, "other"))) !== globalConfig
       ) {
-        const ownerPrefix = readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "prefix", "--global", "--globalconfig", path.join(prefix, "no-npmrc")],
-            prefix,
-          ),
-        );
+        const noConfig = path.join(prefix, "no-npmrc");
+        const ownerPrefix = await probe("prefix", "--global", "--globalconfig", noConfig);
         globalConfig = path.join(ownerPrefix, "etc", "npmrc");
       }
       const spec = path.resolve(archivePath);
