@@ -192,6 +192,24 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
+  it.each([{ topLevel:true },{threadId:null}])(
+    "does not recover a suppressed thread from the source session for %j", async (selection)=>{
+      const route = vi.fn(()=>null);
+      const sendText = vi.fn().mockResolvedValue(receipt("testchat","m1","C1"));
+      registerTestChatPlugin({deliveryMode:"direct",sendText},{
+        messaging:{resolveOutboundSessionRoute:route},
+        threading:{resolveAutoThreadId:()=>"current"},
+      });
+      const base = "agent:main:testchat:channel:c1";
+      await runMessageAction({
+        agentId:"main",sourceReplySessionKey: `${base}:thread:current`,
+        params:{target:"channel:C1",message:"at the root",...selection},
+      });
+      expect(route).toHaveBeenCalledWith(expect.objectContaining({currentSessionKey:base,threadId:undefined}));
+      expect(mockFirstRecordArg(sendText,"send text").threadId).toBeUndefined();
+    }
+  );
+
   it("delivers the numeric thread selected by policy instead of inheriting the current thread", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
     registerTestChatPlugin(

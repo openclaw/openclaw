@@ -35,6 +35,7 @@ import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capabili
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
+import { parseThreadSessionSuffix } from "../../sessions/session-key-utils.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
@@ -73,6 +74,7 @@ import {
 import {
   resolveAndApplyOutboundReplyToId,
   resolveAndApplyOutboundThreadId,
+  suppressesImplicitThreading,
 } from "./message-action-threading.js";
 import {
   executeSendAction,
@@ -448,7 +450,9 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sourceReplySessionKey,
+          currentSessionKey: suppressesImplicitThreading(params)
+            ? parseThreadSessionSuffix(input.sourceReplySessionKey).baseSessionKey
+            : input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
