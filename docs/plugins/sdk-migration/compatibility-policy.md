@@ -143,15 +143,12 @@ incognito owner during its separate migration.
 
 ### Retained helper contracts
 
-For a user message that carries runtime context, replace `runtimeContextCarrier: true`
-with `runtimeContext: {}`. Move `runtimeContextCarrierRetained` to
-`runtimeContext.retained`. When both formats are present, the entire
-`runtimeContext` object wins, even when it omits `retained`. The old retention
-flag alone does not mark a message as runtime context.
+Replace `runtimeContextCarrier: true` with `runtimeContext: {}` and
+`runtimeContextCarrierRetained` with `runtimeContext.retained`. `runtimeContext` wins even
+without `retained`. The old retention flag alone doesn't mark a carrier.
 
-Keep both deprecated fields together until the minimum supported plugin API
-excludes 2026.9.7. Check the [plugin API range](/plugins/manifest/package-json)
-before removing either field.
+Keep both flags until the [plugin API floor](/plugins/manifest/package-json)
+excludes 2026.9.7.
 
 The question-reaction helpers in `openclaw/plugin-sdk/question-gateway-runtime`
 remain available for existing third-party plugins without a contract change. Bundled
