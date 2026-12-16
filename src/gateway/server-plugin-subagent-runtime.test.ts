@@ -1,3 +1,8 @@
+import { withReleasableExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
+import { runBeforeAgentReplyForTurn } from "../plugins/before-agent-reply.js";
+import { initializeGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
+import { createDreamingHookFixture, prepareDreamingCronRun, DREAMING_TEST_PROMPT } from "../test-utils/dreaming-hook.test-support.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
@@ -130,6 +135,70 @@ afterEach(() => {
 });
 
 describe("plugin background completions", () => {
+  it("owns queued Dreaming work through parent Stop without a late fallback", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const parentLane = "dreaming-parent-capacity";
+      const fixture = await createDreamingHookFixture(state.workspaceDir, (request) => createRuntime().complete(request));
+      config = fixture.config;
+      setRuntimeConfigSnapshot(config);
+      initializeGlobalHookRunner(fixture.registry);
+      const controller = new AbortController();
+      const assertCurrent = () => controller.signal.throwIfAborted();
+      const admission = await prepareDreamingCronRun(config, "dreaming-stop");
+      const started = createDeferred();
+      const queued = createDeferred();
+      const finish = createDeferred();
+      let completionSignal: AbortSignal | undefined;
+      isolated.mockImplementation(async (params) => {
+        completionSignal = params.abortSignal;
+        started.resolve();
+        await finish.promise;
+        throw new Error("late provider failure must not publish a fallback");
+      });
+      const blockers = blockSubagentSlots(3);
+      const enqueue = commandQueue.enqueueCommandInLane;
+      vi.spyOn(commandQueue, "enqueueCommandInLane").mockImplementation((lane, task, options) =>
+        enqueue(lane, task, { ...options, onQueued: () => { options?.onQueued?.(); if (lane === "subagent") queued.resolve(); } }),
+      );
+      const watchdog = createSessionControllerWatchdog({
+        startedAtMs: Date.now(), isCurrent: () => !controller.signal.aborted,
+        readPhase: () => controller.signal.aborted ? "terminal" : "active",
+        requestStop: (effect) => { controller.abort(new Error(effect.reason)); return "settled"; },
+        expireCleanup: () => "settled",
+      });
+      const pending = withReleasableExecutionCapacity(
+        (task) => commandQueue.enqueueCommandInLane(parentLane, task),
+        () => withPluginRuntimePluginScope({ pluginId: "memory-core" }, () => runBeforeAgentReplyForTurn({
+          runId: "dreaming-stop", trigger: "cron", assertCurrent, signal: controller.signal,
+          operationalRunInstance: admission.preparedRunAdmission.operationalRunInstance, watchdog,
+          event: { cleanedBody: DREAMING_TEST_PROMPT },
+          context: { agentId: "main", workspaceDir: state.workspaceDir, sessionId: "dreaming-stop" },
+        })),
+      );
+      const settlement = pending.catch((error: unknown) => error);
+      try {
+        await awaitGateBeforeSettlement(queued.promise, pending, "diary did not reach the completion queue");
+        expect(commandQueue.getCommandLaneSnapshot(parentLane).activeCount).toBe(0);
+        const now = Date.now();
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now + 370_000);
+        expect(watchdog.decide(Date.now()).action).not.toBe("stop");
+        blockers.release();
+        await awaitGateBeforeSettlement(started.promise, pending, "diary did not begin inference");
+        controller.abort(new Error("user Stop"));
+        expect(completionSignal?.aborted).toBe(true);
+        finish.resolve();
+        expect(await settlement).toMatchObject({ message: "user Stop" });
+        await blockers.settled();
+        expect(await fixture.readDreams()).not.toContain("openclaw:dreaming:diary:start");
+      } finally {
+        controller.abort(); blockers.release(); finish.resolve();
+        await settlement; await blockers.settled();
+        vi.useRealTimers(); watchdog.close(); admission.release(); resetGlobalHookRunner();
+      }
+    });
+  });
+
   it("isolates completion from its caller transcript writer", async () => {
     isolated.mockImplementationOnce(async (params) => {
       expect(getOwnedSessionTranscriptWriterFence()).toBeUndefined();

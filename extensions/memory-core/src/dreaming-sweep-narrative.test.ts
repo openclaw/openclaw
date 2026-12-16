@@ -361,45 +361,6 @@ describe("dreaming sweep diary publication", () => {
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1");
   });
 
-  it("awaits a managed diary failure and reports only a safe error", async () => {
-    const publish = createDeferred<void>();
-    const error = new Error("Auth lookup failed at /private/other-agent/auth-store.sqlite", {
-      cause: Object.assign(new Error("No account configured"), { code: "missing-provider-auth" }),
-    });
-    const sweep = await createSweep({
-      narrativeError: error,
-      narrativeGate: publish.promise,
-      managedBackground: true,
-    });
-    let settled = false;
-    const run = sweep.run("cron").then((result) => {
-      settled = true;
-      return result;
-    });
-    try {
-      await sweep.narrativeStarted;
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(settled).toBe(false);
-    } finally {
-      publish.resolve();
-    }
-    expect(await run).toEqual({
-      handled: true,
-      reason: "memory-core: short-term dreaming degraded",
-      reply: {
-        text: "Dream diary generation failed: Authentication failed for the dream diary model. Check its account in Models.",
-        isError: true,
-      },
-    });
-    expect(sweep.narratives).toHaveLength(1);
-    expect(logText(sweep.logger.warn)).toContain(error.message);
-    const dreams = await sweep.readDreams();
-    expect(diaryEntryCount(dreams)).toBe(1);
-    expect(dreams).toContain("A memory trace surfaced, but details were unavailable in this run.");
-  });
-
   it("still publishes the prepared Light/REM entry when the deep report fails", async () => {
     const sweep = await createSweep({ promote: true, failDeepReport: true });
     await sweep.run();

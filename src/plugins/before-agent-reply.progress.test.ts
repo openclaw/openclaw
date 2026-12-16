@@ -148,7 +148,7 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
           handler: (_event, ctx) => {
             firstContext = ctx as PluginHookAgentContext;
             firstReportProgress = firstContext.reportProgress;
-            return firstWork;
+            return firstContext.hookInvocation?.waitFor?.(() => firstWork) ?? firstWork;
           },
         },
         {
@@ -181,8 +181,6 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
       expect(secondEntered).toBe(true);
       expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
       await vi.advanceTimersByTimeAsync(350_000 - 5);
-      firstGate.resolve();
-      await firstWork;
       await vi.advanceTimersByTimeAsync(20_000);
       expect(stoppedReason).toBe("semantic_stall");
       expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
