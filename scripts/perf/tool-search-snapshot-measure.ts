@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { snapshotToolSearchTargetTranscriptResult } from "../../src/agents/tool-search-transcript.js";
 import { jsonResult } from "../../src/agents/tools/tool-results.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", workload = "table", count = "2000"] = process.argv.slice(2);
 const iterations = Number(count);
@@ -60,9 +59,7 @@ const cpu = process.threadCpuUsage(cpuStart);
 let sampledBytes: number | undefined;
 if (mode === "allocation") {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  sampledBytes = sum(profile.head);
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 assert.equal(checksum, iterations);

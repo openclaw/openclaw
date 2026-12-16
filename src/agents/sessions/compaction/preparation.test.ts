@@ -137,6 +137,20 @@ describe("prepareAgentCompactionWork", () => {
     expect(planned.preparation.summaryTokenBudget).toBe(
       Math.floor((9_000 - retainedTokens) / 1.2) - 1,
     );
+    // Three tokens past the retained tail leave one before checkpoint rendering overhead.
+    const { contextWindow, reserveTokens, fixedTokens } = input.requestBudget;
+    const tight = prepareAgentCompactionWork(entries, {
+      ...input,
+      requestBudget: {
+        ...input.requestBudget,
+        fixedTokens: fixedTokens + (contextWindow - reserveTokens - retainedTokens) - 3,
+      },
+    });
+    expect(tight).toMatchObject({
+      status: "prepared",
+      pendingEntryId: pending.id,
+      preparation: { firstKeptEntryId: pending.id, summaryTokenBudget: 1 },
+    });
     expect(
       prepareAgentCompactionWork(entries, { ...input, pendingUserEntryId: pending.id }),
     ).toMatchObject({ pendingEntryId: pending.id, preparation: { firstKeptEntryId: pending.id } });

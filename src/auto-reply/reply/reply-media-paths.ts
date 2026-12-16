@@ -1,5 +1,4 @@
 import path from "node:path";
-import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
@@ -66,10 +65,10 @@ function resolveReplyMediaFailureLabel(media: string, index: number): string {
       source = new URL(trimmed).pathname;
     } catch {}
   }
-  return truncateUtf16Safe(
-    sanitizeUntrustedFileName(basenameFromAnyPath(source), `Attachment ${index + 1}`),
-    MAX_FAILURE_LABEL_LENGTH,
-  );
+  const label = basenameFromAnyPath(source)
+    .replace(/\p{Cc}/gu, "")
+    .trim();
+  return truncateUtf16Safe(label || `Attachment ${index + 1}`, MAX_FAILURE_LABEL_LENGTH);
 }
 
 function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"] {

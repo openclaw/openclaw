@@ -562,6 +562,12 @@ on their maintenance tick. If the running and installed builds differ, the
 Gateway records the replacement, stops accepting new work, and gives active work
 its existing bounded shutdown window before handing over to its service manager.
 A foreground Gateway exits with instructions to run `openclaw gateway run` again.
+The Gateway does not record a replacement while the package's
+`.openclaw-lifecycle-pending` marker exists; postinstall removes it once the
+package manager has written the whole package. Until then, requests that need a
+file not yet written get the installation-changed error. A package installed with
+`--ignore-scripts` keeps the marker until the next `openclaw` command completes
+it; restart the Gateway afterward.
 Status and Doctor report the replacement while the Gateway drains. Afterward,
 `openclaw gateway status --deep`, `openclaw update status`, and Doctor show the
 recorded replacement as historical information until the next Gateway shutdown.
@@ -627,8 +633,9 @@ directory must be comma-free. See [Installer path requirements](/install/install
 
 OpenClaw-managed npm update and plugin-update commands also clear npm's
 `min-release-age` supply-chain quarantine (or the older `before` config key)
-for the child npm process. That policy exists for general protection, but an
-explicit OpenClaw update means "install the selected release now."
+for the child npm process. This includes the `npm pack` and `npm install` that
+prepare a channel update's release. That policy exists for general protection,
+but an explicit OpenClaw update means "install the selected release now."
 
 ```bash
 pnpm add -g --allow-build=openclaw openclaw@latest

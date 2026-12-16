@@ -10,7 +10,7 @@ import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-export type VideoPreviewProps = {
+type VideoPreviewProps = {
   key: string;
   src: string;
   native: boolean;
