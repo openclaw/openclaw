@@ -64,10 +64,12 @@ export function createChatFixture(
   });
   let home: Awaited<ReturnType<typeof setupGatewayTempHome>> | undefined;
   let gateway: Gateway | undefined;
-  let startup: Pick<
-    Parameters<typeof startGatewayWithClient>[0],
-    "cfg" | "configPath" | "token" | "clientDisplayName"
-  >;
+  let startup: {
+    cfg: OpenClawConfig;
+    configPath: string;
+    token: string;
+    clientDisplayName: string;
+  };
   const launch = async () => {
     const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     gateway = await startGatewayWithClient({
