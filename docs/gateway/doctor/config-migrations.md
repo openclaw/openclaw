@@ -1524,7 +1524,7 @@ against the current SQLite owners before the import can rename profiles.
     | `plugins.openai-codex` policy ids                                                                | `plugins.openai`                                                             |
     | `tools.web.x_search.apiKey`                                                                      | `plugins.entries.xai.config.webSearch.apiKey`                               |
     | `tools.web.x_search` settings (`enabled`, `model`, `inlineCitations`, `maxTurns`, `timeoutSeconds`, `cacheTtlMinutes`) | `plugins.entries.xai.config.xSearch` (existing plugin settings win) |
-    | `session.maintenance.rotateBytes`                                 | removed (deprecated)                                                        |
+    | `session.maintenance.rotateBytes` | The current schema rejects this setting. `openclaw doctor --fix` removes it without replacement and keeps other valid [session maintenance settings](/gateway/config-agents/sessions#session), including `pruneAfter` and `maxEntries`. |
     | Runtime and channel tuning knobs retired in 2026.7                                               | removed (built-in production defaults apply)                               |
     | `diagnostics.memoryPressureSnapshot`, legacy `diagnostics.memoryPressureBundle`                  | removed (automatic critical-memory snapshots were retired; no replacement automatic capture) |
     | `skills.workshop.autonomous.enabled`, `skills.workshop.approvalPolicy`, `skills.workshop.maxPending` | `autonomous.mode` (`true` → `"propose"`, `false` → `"off"`); proposal queue settings removed |
