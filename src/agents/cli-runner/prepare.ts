@@ -970,15 +970,16 @@ async function prepareCliRunContextWithinReadFence(
     params,
     promptBuildToolsAllow,
   );
-  const { mcpGrant, projectNativeToolAuthority, exclusiveTools } = mcp.prepareCliMcpGrant(params, {
-    context: mcpContextBase,
-    tools: projectedTools,
-    runtimeToolsAllowPolicy,
-    promptBuildRestrictsTools,
-    hostOwnedTools,
-    nativeAuthorityAllowed: localTurnPrefix,
-    projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
-  });
+  const { mcpGrant, projectNativeToolAuthority, resolveAdmittedReadAllowed, exclusiveTools } =
+    mcp.prepareCliMcpGrant(params, {
+      context: mcpContextBase,
+      tools: projectedTools,
+      runtimeToolsAllowPolicy,
+      promptBuildRestrictsTools,
+      hostOwnedTools,
+      nativeAuthorityAllowed: localTurnPrefix,
+      projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
+    });
   if (params.cliToolAvailability && projectedTools.some((tool) => boundToolOperations(tool))) {
     params = {
       ...params,
@@ -1065,9 +1066,12 @@ async function prepareCliRunContextWithinReadFence(
     };
     let activeToken = mcpClientGrant.token;
     let activeCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
-    const captureNativeAuthority = (names: readonly string[] | null) => {
+    const captureNativeAuthority = (
+      names: readonly string[] | null,
+      options?: { admittedReadAllowed?: boolean },
+    ) => {
       capturedNativeWorktreeWrite = false;
-      if (!activeCapture || !activeCapture.captureNativeToolAuthority(names)) {
+      if (!activeCapture || !activeCapture.captureNativeToolAuthority(names, options)) {
         throw new Error("Native tool authority capture is no longer active.");
       }
       capturedNativeWorktreeWrite = names !== null && hasFileWriteAuthority(names);
@@ -1127,7 +1131,7 @@ async function prepareCliRunContextWithinReadFence(
             captureNativeTools: (tools: unknown) => {
               params.assertCurrent?.();
               params.abortSignal?.throwIfAborted();
-              captureNativeAuthority(null);
+              captureNativeAuthority(null, { admittedReadAllowed: false });
               if (
                 !Array.isArray(tools) ||
                 !tools.every((name): name is string => typeof name === "string")
@@ -1144,7 +1148,9 @@ async function prepareCliRunContextWithinReadFence(
               const allowed = nativeWebSearchEnabled
                 ? capabilities
                 : capabilities.filter((name) => name !== "web_search");
-              captureNativeAuthority(allowed);
+              captureNativeAuthority(allowed, {
+                admittedReadAllowed: resolveAdmittedReadAllowed(allowed),
+              });
             },
           }
         : {}),

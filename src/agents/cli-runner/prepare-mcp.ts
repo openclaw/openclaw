@@ -226,10 +226,21 @@ export function prepareCliMcpGrant(
     (exclusiveTools || options.hostOwnedTools !== undefined
       ? options.tools.flatMap(toolPolicyNames)
       : undefined);
-  const projectNativeToolAuthority =
-    options.nativeAuthorityAllowed && run.disableTools !== true
-      ? options.projectNativeToolAuthority
-      : undefined;
+  const nativeAuthorityAllowed = options.nativeAuthorityAllowed && run.disableTools !== true;
+  const projectNativeToolAuthority = nativeAuthorityAllowed
+    ? options.projectNativeToolAuthority
+    : undefined;
+  const mediatedReadAllowed = options.tools.some((tool) => toolPolicyNames(tool).includes("read"));
+  const resolveAdmittedReadAllowed = (nativeCapabilities: readonly string[] | undefined) =>
+    run.disableTools !== true &&
+    ((nativeAuthorityAllowed &&
+      (nativeCapabilities === undefined || nativeCapabilities.includes("read"))) ||
+      mediatedReadAllowed);
+  const selectedNativeCapabilities =
+    run.cliToolAvailability === undefined
+      ? undefined
+      : (projectNativeToolAuthority?.(run.cliToolAvailability.native) ?? []);
+  const admittedReadAllowed = resolveAdmittedReadAllowed(selectedNativeCapabilities);
   const toolsAllowCatalogOnly =
     toolsAllow !== undefined &&
     run.disableTools !== true &&
@@ -240,14 +251,17 @@ export function prepareCliMcpGrant(
       ? run.cliToolAvailability === undefined || run.cliMcpStartup?.implicit === true
       : options.runtimeToolsAllowPolicy.some((name) => normalizeToolPolicyName(name) === "*") &&
         !hasRestrictiveAllowPolicy({ allow: options.runtimeToolsAllowPolicy }));
+  const grantContext = options.context && {
+    ...options.context,
+    admittedReadAllowed,
+    toolsAllowCatalogOnly: toolsAllowCatalogOnly || undefined,
+  };
   return {
     exclusiveTools,
     projectNativeToolAuthority,
+    resolveAdmittedReadAllowed,
     mcpGrant: finalizeCliMcpGrant(
-      options.context && {
-        ...options.context,
-        toolsAllowCatalogOnly: toolsAllowCatalogOnly || undefined,
-      },
+      grantContext,
       toolsAllow,
       Boolean(projectNativeToolAuthority),
       run,

@@ -547,6 +547,7 @@ export function registerCliMcpPreparationTests({
         accountId: undefined,
         inboundEventKind: "room_event",
         senderIsOwner: false,
+        admittedReadAllowed: true,
         nodeExecAllowed: true,
         execSession: sessionEntry,
         channelContext: { sender: { id: senderId }, chat: { id: "chat-1" } },

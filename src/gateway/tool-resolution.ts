@@ -43,6 +43,7 @@ import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
 import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
+import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
@@ -298,6 +299,23 @@ export async function resolveGatewayScopedTools(
     defaultGatewayDeny.length > 0 ? { deny: defaultGatewayDeny } : undefined,
     Array.isArray(gatewayToolsCfg?.deny) ? { deny: gatewayToolsCfg.deny } : undefined,
   ];
+  const mediaHostReadAllowed =
+    params.admittedReadAllowed === true &&
+    !sandboxed &&
+    isToolAllowedByPolicies("read", [
+      configuredToolPolicies.profilePolicyWithAlsoAllow,
+      configuredToolPolicies.providerProfilePolicyWithAlsoAllow,
+      globalPolicy,
+      globalProviderPolicy,
+      agentPolicy,
+      agentProviderPolicy,
+      groupPolicy,
+      senderPolicy,
+      sandboxPolicy,
+      subagentPolicy,
+      inheritedToolPolicy,
+      ...gatewayDenyPolicies,
+    ]);
   const explicitDenylist = collectExplicitDenylist([
     ...basePolicies,
     ...gatewayDenyPolicies,
@@ -374,6 +392,7 @@ export async function resolveGatewayScopedTools(
       sessionAgentId,
     ),
     retainUnavailableMessageTool: true,
+    mediaHostReadAllowed,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
     },

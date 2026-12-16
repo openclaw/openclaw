@@ -91,6 +91,7 @@ export type McpLoopbackRequestContext = {
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];
+  admittedReadAllowed?: boolean;
   toolsAllowCatalogOnly?: true;
   /** Present only for native agent runs. Empty still opts into the agent's Lean policy. */
   localModelLeanPreserveToolNames?: string[];
@@ -382,7 +383,10 @@ export function activateMcpLoopbackClientGrantCapture(params: {
 }):
   | false
   | {
-      captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean;
+      captureNativeToolAuthority: (
+        toolNames: readonly string[] | null,
+        options?: { admittedReadAllowed?: boolean },
+      ) => boolean;
       prepareWorkspaceBinding: () => (workspace: McpWorkspace) => McpWorkspaceBindingOwner;
     } {
   const captureKey = params.captureKey.trim();
@@ -431,7 +435,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
         return { binding, revoke: () => activeGrant.workspaceBindings.delete(binding) };
       };
     },
-    captureNativeToolAuthority: (toolNames) => {
+    captureNativeToolAuthority: (toolNames, options) => {
       if (
         !authority ||
         !admission ||
@@ -445,6 +449,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
         context: {
           ...activeGrant.context,
           nativeCronCreatorToolAllowlist: toolNames === null ? null : [...toolNames],
+          admittedReadAllowed: options?.admittedReadAllowed === true,
         },
       };
       replaceMcpLoopbackClientGrant(activeGrant);

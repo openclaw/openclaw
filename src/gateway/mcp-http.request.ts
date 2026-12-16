@@ -256,10 +256,11 @@ export function resolveMcpRequestContext(
   req: IncomingMessage,
   cfg: OpenClawConfig,
   auth: McpLoopbackRequestAuth,
-): McpLoopbackRequestContext {
+): McpLoopbackRequestContext & { admittedReadAllowed: boolean } {
   if (auth.boundClientGrant) {
     return {
       ...structuredClone(auth.boundClientGrant.context),
+      admittedReadAllowed: auth.boundClientGrant.context.admittedReadAllowed === true,
       currentConversationOrigin: "run-bound-grant",
     };
   }
@@ -267,6 +268,7 @@ export function resolveMcpRequestContext(
     return {
       sessionKey: auth.boundSessionKey,
       agentId: auth.boundAgentId,
+      admittedReadAllowed: false,
       sessionId: undefined,
       messageProvider: undefined,
       clientCaps: undefined,
@@ -285,6 +287,7 @@ export function resolveMcpRequestContext(
   }
   return {
     sessionKey: resolveScopedSessionKey(cfg, getHeader(req, "x-session-key")),
+    admittedReadAllowed: false,
     sessionId: normalizeOptionalString(getHeader(req, "x-openclaw-session-id")),
     messageProvider:
       normalizeMessageChannel(getHeader(req, "x-openclaw-message-channel")) ?? undefined,
