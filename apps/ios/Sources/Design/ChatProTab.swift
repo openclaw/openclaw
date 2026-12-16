@@ -773,7 +773,7 @@ struct ChatProTab: View {
     }
 
     static func talkControl(appModel: NodeAppModel) -> OpenClawChatTalkControl {
-        OpenClawChatTalkControl(
+        var control = OpenClawChatTalkControl(
             isEnabled: appModel.talkMode.isEnabled,
             isListening: appModel.talkMode.isListening,
             isSpeaking: appModel.talkMode.isSpeaking,
@@ -803,10 +803,6 @@ struct ChatProTab: View {
             selectInputDevice: { deviceID in
                 appModel.talkMode.selectInputDevice(deviceID)
             },
-            cameraFacing: appModel.preferredCameraFacing == .front ? .front : .back,
-            flipCamera: {
-                appModel.flipPreferredCameraFacing()
-            },
             openSettings: {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
@@ -818,6 +814,11 @@ struct ChatProTab: View {
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
+        if UIDevice.current.userInterfaceIdiom != .phone {
+            control.cameraFacing = appModel.preferredCameraFacing == .front ? .front : .back
+            control.flipCamera = { appModel.flipPreferredCameraFacing() }
+        }
+        return control
     }
 
     private static var talkInputDevices: [OpenClawChatAudioInputDevice] {
