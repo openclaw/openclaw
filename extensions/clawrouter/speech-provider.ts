@@ -242,7 +242,12 @@ export function buildClawRouterSpeechProvider(
     headers.set("Accept", "audio/*, application/octet-stream");
     const responseFormat = telephony
       ? "pcm"
-      : (config.responseFormat ?? (req.target === "voice-note" ? "opus" : gradium ? "wav" : "mp3"));
+      : (config.responseFormat ??
+        (req.target === "voice-note"
+          ? "opus"
+          : gradium
+            ? "wav"
+            : CLAWROUTER_OPENAI_SPEECH_DEFAULTS.outputFormat));
     const body = gradium
       ? buildGradiumSpeechRequestBody({
           text: req.text,

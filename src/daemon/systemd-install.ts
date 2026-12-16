@@ -43,6 +43,7 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
+  expandSystemdSpecifier,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -78,6 +79,7 @@ import {
   preserveSystemdUnitPolicy,
   parseSystemdEnvAssignments,
   renderSystemdEnvAssignment,
+  replaceSystemdServiceExecStart,
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
 
@@ -347,7 +349,21 @@ async function writeSystemdUnit(
         await recovery?.restore();
         return restored;
       };
+      const publishUnit = async (unit: string) => {
+        await assertSystemdInstallAllowed(env);
+        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
+        await assertSystemdInstallAllowed(env);
+      };
       const publish = async () => {
+        if (definitionTransaction?.execStartOnly) {
+          return await publishUnit(
+            replaceSystemdServiceExecStart(
+              existingUnit?.contents.toString("utf8") ?? "",
+              programArguments,
+              (word) => expandSystemdSpecifier(word, env),
+            ),
+          );
+        }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
         );
@@ -473,9 +489,7 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertSystemdInstallAllowed(env);
-        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertSystemdInstallAllowed(env);
+        await publishUnit(unit);
       };
       if (definitionTransaction) {
         await publish();

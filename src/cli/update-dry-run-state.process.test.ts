@@ -160,6 +160,22 @@ async function expectImmutableRefusal(
 }
 
 describe("update process state", () => {
+  it("completes startup plugin maintenance on a fresh default configuration", async () => {
+    const { root } = await createStateFixture("openclaw-startup-plugin-maintenance-");
+    const result = await runUpdateProcess(root, [
+      "update",
+      "plugins",
+      "--json",
+      "--channel",
+      "stable",
+      "--timeout",
+      "5",
+    ]);
+    const failure = formatCliProcessFailure({ reason: "startup plugin maintenance", ...result });
+    expect(result, failure).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
+  });
+
   it("keeps registry timeout status byte-identical, including file logs", async () => {
     const { root } = await createStateFixture("openclaw-status-timeout-");
     const preload = path.join(root, "registry.mjs");
