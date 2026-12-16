@@ -553,7 +553,11 @@ describe("IMAP watcher protocol boundary", () => {
   it("reports oversized mail and keeps later mail flowing within the source limit", async () => {
     const { server, context, dispatch, waitForCursor } = await startWatcher();
     server.append(mailText("Oversized").padEnd(4_819_758, "x"));
-    server.append(mailText("Later"));
+    server.messages.push({
+      uid: 3,
+      raw: mailText("Later"),
+      bodyReportedSize: 1_048_577,
+    });
     server.append(mailText("Just over").padEnd(1_048_577, "x"));
     server.append(mailText("At limit").padEnd(1_048_576, "x"));
     server.messages.push({
@@ -561,13 +565,24 @@ describe("IMAP watcher protocol boundary", () => {
       raw: mailText("Unexpected overflow").padEnd(1_048_577, "x"),
       reportedSize: 1_048_576,
     });
-    server.append(mailText("After overflow"));
+    server.messages.push({
+      uid: 7,
+      raw: mailText("After overflow"),
+      reportedSize: "invalid",
+    });
+    server.announce();
     await waitForCursor(7, 5_000);
     expect(dispatch.mock.calls.map(([call]) => call.sessionKey)).toEqual([
       "hook:imap:inbox:17:3",
       "hook:imap:inbox:17:5",
       "hook:imap:inbox:17:7",
     ]);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: "hook:imap:inbox:17:7",
+        message: expect.stringContaining("Subject: After overflow"),
+      }),
+    );
     for (const [uid, size] of [
       [2, 4_819_758],
       [4, 1_048_577],

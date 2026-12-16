@@ -24,7 +24,8 @@ vi.mock("mailauth", async (importOriginal) => {
 type MailFixture = {
   uid: number;
   raw: string;
-  reportedSize?: number;
+  reportedSize?: number | string;
+  bodyReportedSize?: number;
   duplicateReportedSize?: number;
   internalDate?: Date;
 };
@@ -179,7 +180,7 @@ export class ScriptedImapServer {
                     ? source.subarray(0, Number(partial[1]))
                     : source;
                 socket.write(
-                  `* ${mail.sequence} FETCH (UID ${mail.uid} INTERNALDATE "${date}" RFC822.SIZE ${mail.reportedSize ?? source.length} BODY[]${partial ? "<0>" : ""} {${body.length}}\r\n`,
+                  `* ${mail.sequence} FETCH (UID ${mail.uid} INTERNALDATE "${date}" RFC822.SIZE ${mail.bodyReportedSize ?? mail.reportedSize ?? source.length} BODY[]${partial ? "<0>" : ""} {${body.length}}\r\n`,
                 );
                 socket.write(body);
                 socket.write(")\r\n");

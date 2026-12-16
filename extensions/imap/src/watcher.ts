@@ -333,7 +333,6 @@ export class ImapAccountWatcher {
             {
               uid: true,
               internalDate: true,
-              size: true,
               source: true,
             },
             { uid: true },
@@ -348,7 +347,9 @@ export class ImapAccountWatcher {
         if (this.scheduler.signal.aborted || this.client !== client) {
           return;
         }
-        const size = Math.max(message.size ?? 0, message.source?.length ?? 0);
+        const size = oversized.includes(message)
+          ? (message.size ?? 0)
+          : (message.source?.length ?? 0);
         if (size > MAX_SOURCE_BYTES) {
           this.options.context.logger.warn(
             `imap: account=${this.options.accountId} uid=${message.uid} gate=message-too-large skipped email: ${size} bytes exceeds the ${MAX_SOURCE_BYTES}-byte source limit; original remains in mailbox`,
