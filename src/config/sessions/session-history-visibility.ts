@@ -17,6 +17,7 @@ import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
+  hasLiteralAssistantMentionText,
   projectAssistantDisplayContent,
 } from "../../shared/assistant-display-content.js";
 import {
@@ -87,6 +88,7 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
     entry?.role !== "assistant" ||
     entry.display === true ||
     entry.display === false ||
+    hasLiteralAssistantMentionText(entry) ||
     readTerminalSourceReplyDeliveryMirror(entry) ||
     isProjectedForwardedMessage(entry)
   ) {
@@ -225,7 +227,11 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
   if (entry.display === false) {
     return true;
   }
-  if (entry.display === true || readTerminalSourceReplyDeliveryMirror(entry)) {
+  if (
+    entry.display === true ||
+    hasLiteralAssistantMentionText(entry) ||
+    readTerminalSourceReplyDeliveryMirror(entry)
+  ) {
     return false;
   }
   if (isProjectedForwardedMessage(entry)) {
@@ -369,6 +375,7 @@ export function isHeartbeatHistoryReply(
     prompt &&
     roleContent &&
     isHeartbeatUserMessage(prompt, HEARTBEAT_PROMPT) &&
+    !hasLiteralAssistantMentionText(reply) &&
     !isProjectedForwardedMessage(reply) &&
     isDisplayHeartbeatAcknowledgement(
       roleContent,

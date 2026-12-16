@@ -113,8 +113,6 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
     }
     if (message) {
       if (isDroppedAssistantHistoryMessage(message)) {
-        // History hides these assistant rows; they must neither become the duplicate
-        // baseline nor count as visible activity.
         continue;
       }
       if (

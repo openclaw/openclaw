@@ -92,24 +92,20 @@ it("keeps size recovery in text fallback without adding prose to the rich card",
   expect(projectChatDisplayMessage(unrelated)).not.toHaveProperty("text");
 });
 
-it("projects visible history without changing stored input", () => {
-  const messages = [
-    { role: "user", content: "Show the report" },
-    {
-      role: "assistant",
-      content: [text("model-only")],
-      openclawDisplayContent: [text("Visible report")],
-      providerReplay: { private: "replay" },
-    },
-    { role: "toolResult", toolCallId: "read-1", content: [text("Tool output")] },
-  ];
-  expect(JSON.stringify(projectStable([null, ...messages, "invalid"]))).toBe(
-    JSON.stringify([
-      messages[0],
-      { role: "assistant", content: [text("Visible report")] },
-      messages[2],
-    ]),
-  );
+it("projects literal assistant posts with their mention ranges without changing stored input", () => {
+  const prefix = "[Tue 2026-12-15 10:00 UTC] NO_REPLY\n";
+  const display = [text(prefix + "@Ada, the report is ready.")];
+  const humanMentions = [{ profileId: "ada", start: prefix.length, end: prefix.length + 4 }];
+  const expected = { role: "assistant", content: display, __openclaw: { humanMentions } };
+  const user = { role: "user", content: "Show the report" };
+  const tool = { role: "toolResult", toolCallId: "read-1", content: [text("Tool output")] };
+  const saved = {
+    ...expected,
+    content: [text("model-only")],
+    openclawDisplayContent: display,
+    providerReplay: { private: "replay" },
+  };
+  expect(projectStable([null, user, saved, tool, "invalid"])).toEqual([user, expected, tool]);
 });
 
 it("preserves model-change labels without exposing other custom-message details", () => {

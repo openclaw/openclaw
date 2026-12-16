@@ -2,7 +2,10 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
 import { extractInboundSenderLabel } from "../auto-reply/reply/strip-inbound-meta.js";
 import { stripUserEnvelopeForDisplay } from "../auto-reply/reply/user-envelope-display.js";
-import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  hasLiteralAssistantMentionText,
+} from "../shared/assistant-display-content.js";
 import { mapChatDisplayMessages } from "./display-map.js";
 import { projectChatWorkContextForDisplay } from "./work-context.js";
 
@@ -61,6 +64,9 @@ export function stripEnvelopeFromMessage(message: unknown): unknown {
   }
   const projected = projectChatWorkContextForDisplay(message);
   const entry = projected as Record<string, unknown>;
+  if (hasLiteralAssistantMentionText(entry)) {
+    return projected;
+  }
   const role = typeof entry.role === "string" ? normalizeLowercaseStringOrEmpty(entry.role) : "";
   const stripUserEnvelope = role === "user";
 
