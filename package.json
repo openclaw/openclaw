@@ -67,6 +67,7 @@
     "node-runtime-update.mjs",
     "node-runtime-env.mjs",
     "node-runtime-recovery.mjs",
+    "systemd-unit-path.mjs",
     "runtime-process-scripts.generated.mjs",
     "runtime-process-scripts.generated.d.mts",
     "node-host-launcher.mjs",
