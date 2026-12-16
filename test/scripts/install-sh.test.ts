@@ -4631,6 +4631,38 @@ SH
     expect(result.stdout).toContain("beta-explicit=v2026.5.12-beta.3");
   });
 
+  it("does not let --beta override an explicit --version latest request", () => {
+    const result = runInstallShell(`
+      set -euo pipefail
+      source "${SCRIPT_PATH}"
+      npm() {
+        if [[ "$1" == "view" && "$2" == "openclaw" ]]; then
+          case "$3" in
+            dist-tags.beta) printf '2026.5.12-beta.3\\n' ;;
+            dist-tags.latest) printf '2026.5.12\\n' ;;
+          esac
+          return 0
+        fi
+        return 1
+      }
+      # Omitted version: --beta selects the beta channel.
+      OPENCLAW_VERSION= OPENCLAW_VERSION_EXPLICIT= USE_BETA=0
+      parse_args --git --beta
+      printf 'omitted=%s\\n' "$(resolve_git_openclaw_ref)"
+      # Explicit --version latest: the deliberate stable request wins over --beta.
+      OPENCLAW_VERSION= OPENCLAW_VERSION_EXPLICIT= USE_BETA=0
+      parse_args --git --beta --version latest
+      printf 'explicit-latest=%s\\n' "$(resolve_git_openclaw_ref)"
+    `);
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    // Omitted --beta still steers to the beta tag.
+    expect(result.stdout).toContain("omitted=v2026.5.12-beta.3\n");
+    // Explicit latest is preserved as the stable tag, not rewritten to beta.
+    // Match the full line so the beta tag's shared prefix does not pass it.
+    expect(result.stdout).toContain("explicit-latest=v2026.5.12\n");
+  });
+
   it("falls back to the latest release when the beta tag cannot be resolved", () => {
     const result = runInstallShell(`
       set -euo pipefail
@@ -4705,6 +4737,12 @@ SH
       expectKind: "moving",
     },
     {
+      name: "cold host without npm and without --beta warns about latest and falls back to main",
+      scenario: "cold-host-default",
+      expectRef: "main",
+      expectKind: "moving",
+    },
+    {
       name: "explicit version pin wins over --beta on an existing checkout",
       scenario: "explicit-pin",
       expectRef: "v2026.5.12",
@@ -4772,6 +4810,22 @@ SH
           unset OPENCLAW_VERSION
           expected_head="$main_head"
           ;;
+        cold-host-default)
+          # Same cold host, but the default channel (no --beta): the resolver
+          # must warn that the latest tag is unreachable and fall back to main,
+          # not silently pick a branch. Guards the silent-main regression.
+          coldbin="$tmp/cold-bin"
+          mkdir -p "$coldbin"
+          for tool in git awk sed cat mktemp sleep rm; do
+            ln -sf "$(command -v "$tool")" "$coldbin/$tool"
+          done
+          export PATH="$coldbin"
+          command -v npm >/dev/null && { echo "cold-host-default PATH unexpectedly has npm" >&2; exit 1; }
+          USE_BETA=0
+          OPENCLAW_VERSION=latest
+          unset OPENCLAW_VERSION_EXPLICIT
+          expected_head="$main_head"
+          ;;
         explicit-pin)
           npm() {
             if [[ "$1" == "view" && "$2" == "openclaw" && "$3" == "dist-tags.beta" ]]; then
@@ -4807,6 +4861,13 @@ SH
     if (scenario === "cold-host") {
       // The resolver warning is captured to resolve.err and catted to stdout above.
       expect(result.stdout).toContain("falling back to the main branch");
+      expect(result.stdout).toContain("could not resolve the beta release tag");
+    } else if (scenario === "cold-host-default") {
+      // Default channel, no npm: warn about the latest tag (not the beta tag)
+      // and fall back to main instead of silently selecting a branch.
+      expect(result.stdout).toContain("could not resolve the latest release tag");
+      expect(result.stdout).toContain("falling back to the main branch");
+      expect(result.stdout).not.toContain("could not resolve the beta release tag");
     } else {
       expect(result.stdout).not.toContain("falling back to the main branch");
     }

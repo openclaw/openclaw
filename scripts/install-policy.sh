@@ -340,8 +340,10 @@ resolve_git_openclaw_ref() {
     # channels, or a git install silently builds the stable release (or main)
     # despite the user asking for the beta channel. Only the implicit --beta flag
     # falls back to latest/main on a miss; an explicit OPENCLAW_VERSION=beta is a
-    # pinned channel ref the user chose and must pass through unchanged.
-    if [[ "${USE_BETA:-0}" == "1" && ( -z "$requested" || "$requested" == "latest" ) ]]; then
+    # pinned channel ref the user chose and must pass through unchanged. An
+    # explicit `--version latest` is a deliberate stable request and is likewise
+    # not rewritten to beta (OPENCLAW_VERSION_EXPLICIT set by install.sh).
+    if [[ "${USE_BETA:-0}" == "1" && -z "${OPENCLAW_VERSION_EXPLICIT:-}" && ( -z "$requested" || "$requested" == "latest" ) ]]; then
         requested=beta
         beta_channel=1
     fi
