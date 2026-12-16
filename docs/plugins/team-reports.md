@@ -83,8 +83,9 @@ openclaw dashboard
 ```
 
 Startup does not trigger a report job. The first scheduled run collects
-yesterday's closed report and today's partial report, and catches up on missed
-closed days. Week and month reports use stored daily activity. Status shows the
+yesterday's closed report and today's partial report, plus the day before
+startup when that run falls after the next UTC midnight. Healthy closed daily
+reports are reused rather than recollected. Week and month reports use stored daily activity. Status shows the
 run, stored periods, next scheduled times, and source warnings. To request a
 report immediately, use:
 
@@ -302,8 +303,8 @@ several minutes after collection.
 With `schedule.enabled: false`, status reports `scheduleEnabled: false` and an
 empty `nextDue` object; manual `generate` still works.
 
-Only one run executes at a time; manual generation is rejected while another
-run is active. Runs have a 45-minute deadline. Automatic collection waits at
+Only one run executes at a time. Scheduled work waits for an active run;
+manual generation is rejected while another run is active. Runs have a 45-minute deadline. Automatic collection waits at
 least five minutes after the service starts.
 
 ## Understand report windows and counts
