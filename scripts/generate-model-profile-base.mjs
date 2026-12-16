@@ -1209,7 +1209,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         if (byModel) {
           // Match the host selector exactly. A family prefix here would silently
           // change the fallback for unregistered models and previews.
-          const entries = pluginSelectors(manifestDefault, source).map((selector) => {
+          const modelDefaults = pluginSelectors(manifestDefault, source).map((selector) => {
             if (!("canonicalModelId" in selector)) {
               throw new Error(`Expected exact models for profile fallback: ${source}`);
             }
@@ -1218,7 +1218,7 @@ export async function generateModelProfileModules(sources = profileSources) {
           const levels = manifestDefault.defaultThinkingLevels
             .map((level) => JSON.stringify(level))
             .join(" | ");
-          declaration = `export const ${symbol}S: ReadonlyMap<string, ${levels}> = new Map(${JSON.stringify(entries)} as const);`;
+          declaration = `export const ${symbol}S: ReadonlyMap<string, ${levels}> = new Map(${JSON.stringify(modelDefaults)} as const);`;
         }
         outputs.set(target, await formatDefaultTable(target, [header, declaration, ""].join("\n")));
         // Config, transport and audio consumers run outside model selection.
