@@ -190,6 +190,9 @@ export async function buildDynamicTools(
       agentId: input.sessionAgentId,
       policyAgentId: input.policyAgentId,
       ...toolRunContext,
+      runtimeToolAllowlist: Array.isArray(toolRunContext.runtimeToolAllowlist)
+        ? toolRunContext.runtimeToolAllowlist
+        : undefined,
       getCurrentUserMessages: () => {
         const consumed = input.getConsumedUserMessages?.();
         if (consumed) {

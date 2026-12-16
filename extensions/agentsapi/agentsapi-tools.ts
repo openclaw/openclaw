@@ -120,6 +120,9 @@ export async function buildAgentsApiToolSurface(
     : await createToolSurfaceAsync(
         {
           ...runContext,
+          runtimeToolAllowlist: Array.isArray(runContext.runtimeToolAllowlist)
+            ? runContext.runtimeToolAllowlist
+            : undefined,
           agentId,
           policyAgentId: params.sandboxAgentId ?? agentId,
           sessionKey: policySessionKey,

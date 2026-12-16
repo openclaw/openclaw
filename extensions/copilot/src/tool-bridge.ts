@@ -158,7 +158,9 @@ export async function createCopilotToolBridge(
     input,
     {
       ...toolPlan,
-      runtimeToolAllowlist: toolSurfaceRuntime.runtimeToolAllowlist,
+      runtimeToolAllowlist: Array.isArray(toolSurfaceRuntime.runtimeToolAllowlist)
+        ? toolSurfaceRuntime.runtimeToolAllowlist
+        : undefined,
     },
     toolSurfaceRuntime,
   );

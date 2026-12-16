@@ -318,8 +318,10 @@ export type AgentHarnessSideQuestionResult = {
   text: string;
   usage?: import("../usage.js").NormalizedUsage;
 };
-type LegacyAgentHarnessCompactParams =
-  import("../embedded-agent-runner/compact.types.js").CompactEmbeddedAgentSessionParams;
+type LegacyAgentHarnessCompactParams = Omit<
+  import("../embedded-agent-runner/compact.types.js").CompactEmbeddedAgentSessionParams,
+  "toolsAllow"
+> & { toolsAllow?: string[] };
 export type AgentHarnessCompactParams<Version extends 1 | 2 = 1> = Version extends 2
   ? LegacyAgentHarnessCompactParams & {
       hostCapabilities: Readonly<

@@ -137,6 +137,9 @@ export async function openEventToolHost(
   const tools = applyEmbeddedAttemptToolsAllow(
     createToolSurface({
       ...toolRunContext,
+      runtimeToolAllowlist: Array.isArray(toolRunContext.runtimeToolAllowlist)
+        ? toolRunContext.runtimeToolAllowlist
+        : undefined,
       config: params.config,
       agentId: params.agentId,
       sessionId: params.sessionId,
