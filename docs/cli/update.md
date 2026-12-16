@@ -17,7 +17,8 @@ Git checkouts and **npm/pnpm/Bun global installs** use the same release updater:
 prepare beside the serving version, check with the new code, then start a trial
 under a resident launcher. A candidate that cannot start rolls back
 automatically. On a normal update, plugin maintenance runs after the new Gateway
-is ready. See [Updating](/install/updating).
+is ready. Node-only package installs without a local Gateway keep updating
+through their package manager. See [Updating](/install/updating).
 
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
 in-place migration, with a recorded warning and without automatic data rollback.
@@ -1304,7 +1305,7 @@ freshness or dependencies. Those checks run when you apply the update; use
 
 Plugin maintenance for the release this command runs from: channel sync, plugin
 updates and repair, the same work `openclaw update` does after a core update.
-For Git and global package installs, `openclaw update` runs it:
+When the release updater runs, `openclaw update` runs it:
 
 - **Normal update:** from the new release, after the restarted Gateway is ready.
   Changed plugins reload without another restart when possible.

@@ -221,6 +221,7 @@ export function registerUpdateCli(program: Command) {
 ${theme.heading("What this does:")}
   - Git checkouts and npm/pnpm/Bun global installs: builds and checks the new release beside the current one
   - Then restarts the Gateway into it (--no-restart waits for the next start); a release that cannot start rolls back
+  - Node-only package installs without a local Gateway update through their package manager
   - Adopted immutable installs: prepares sealed generations and activates only when adoption enables it
 
 ${theme.heading("Switch channels:")}
