@@ -22,6 +22,7 @@ import { applyBasetenConfig, buildStaticBasetenModels } from "./api.js";
 import { registerModel, toolReplayMessages } from "./baseten.test-support.js";
 import basetenPlugin from "./index.js";
 import { buildStaticBasetenProvider } from "./provider-catalog.js";
+import { resolveModelProfileClasses } from "./provider-policy-api.js";
 
 const KEY = "resolved-marker";
 const BASE_URL = "https://inference.baseten.co/v1";
@@ -277,6 +278,78 @@ it("exposes opt-in thinking without duplicate reasoning levels", async () => {
   }
 });
 
+it("selects the Baseten Flash class only for the exact embedded chat route", async () => {
+  const provider = await registerSingleProviderPlugin(basetenPlugin);
+  expect(provider.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+  const route = {
+    provider: "baseten",
+    modelId: FLASH,
+    runtime: "embedded",
+    task: "chat",
+    classes: Object.freeze(["shared"]),
+  } as const;
+  const classes = ["shared", "openclaw:baseten-deepseek-v4-1-flash"];
+  expect(resolveModelProfileClasses(route)).toEqual(classes);
+  expect(resolveModelProfileClasses({ ...route, catalogCanonicalModelId: FLASH, classes })).toEqual(
+    classes,
+  );
+  for (const other of [
+    { provider: "deepseek" },
+    { modelId: PRO },
+    { modelId: FLASH.toLowerCase() },
+    { modelId: ` ${FLASH} ` },
+    { modelId: `${FLASH}-custom` },
+    { modelId: "alias", catalogCanonicalModelId: FLASH },
+    { catalogCanonicalModelId: PRO },
+    { catalogCanonicalModelId: "" },
+    { runtime: "other" },
+  ]) {
+    expect(resolveModelProfileClasses({ ...route, ...other })).toBeUndefined();
+  }
+});
+
+it("keeps the native Flash ladder separate from the prepared default", async () => {
+  const { resolveThinkingProfile } = await registerSingleProviderPlugin(basetenPlugin);
+  const route = {
+    provider: "baseten",
+    modelId: FLASH,
+    agentRuntime: "openclaw",
+    api: "openai-completions",
+  };
+  const native = {
+    levels: ["off", "low", "high", "max"].map((id) => ({ id })),
+    defaultLevel: "high",
+  };
+  expect(resolveThinkingProfile?.(route)).toStrictEqual(native);
+  for (const level of ["off", "low", "high", "max"] as const) {
+    const request = { ...route, modelProfileDefaultThinkingLevel: level };
+    const expected = { ...native, requestedDefaultLevel: level };
+    expect(resolveThinkingProfile?.(request)).toStrictEqual(expected);
+    expect(
+      resolveThinkingProfile?.({ ...request, api: undefined, params: { canonicalModelId: FLASH } }),
+    ).toStrictEqual(expected);
+  }
+  for (const other of [
+    { provider: "deepseek" },
+    { api: "openai-responses" },
+    { agentRuntime: undefined },
+    { agentRuntime: "other" },
+    { modelId: FLASH.toLowerCase() },
+    { modelId: ` ${FLASH} ` },
+    { params: { canonicalModelId: PRO } },
+  ]) {
+    expect(
+      resolveThinkingProfile?.({ ...route, ...other, modelProfileDefaultThinkingLevel: "low" }),
+    ).toStrictEqual(native);
+  }
+  for (const modelId of [PRO, "zai-org/GLM-5.2", "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B"]) {
+    const sibling = { ...route, modelId };
+    expect(
+      resolveThinkingProfile?.({ ...sibling, modelProfileDefaultThinkingLevel: "low" }),
+    ).toStrictEqual(resolveThinkingProfile?.(sibling));
+  }
+});
+
 it.each<[SimpleStreamOptions, string]>([
   [{ sessionId: "synthetic-session" }, "synthetic-session"],
   [
@@ -339,6 +412,17 @@ it.each(["off", "low", "high", "max"] as const)(
     }
   },
 );
+
+it("preserves omitted Flash effort and lets per-call off override a selected high", async () => {
+  const registered = await liveModel();
+  for (const simple of [false, true]) {
+    const raw = await capture(registered, undefined, simple)();
+    expect(raw.body.reasoning_effort).toBe(simple ? "high" : "none");
+    const send = capture(registered, "high", simple);
+    expect((await send()).body.reasoning_effort).toBe("high");
+    expect((await send({ reasoning: "off" })).body.reasoning_effort).toBe("none");
+  }
+});
 
 it("prepares image input from the authenticated catalog and preserves live limits and prices", async () => {
   const registered = await liveModel();

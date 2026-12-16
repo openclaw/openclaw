@@ -97,6 +97,15 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
+    "BASETEN_DEEPSEEK_V41_FLASH",
+    "extensions/baseten/model-profiles/deepseek-v4-1-flash.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-deepseek-v4-1-flash",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis" },
