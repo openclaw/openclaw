@@ -84,6 +84,16 @@ const call = (status?: AgentActivityItem["status"], live = false) =>
   );
 const outcomes = (rows: ChatItem[]) => messages(rows).flatMap(readPreparedActivity);
 
+it("keeps the same activity mounted when a live call acquires a saved message", () => {
+  const live = call("running", true);
+  const saved = call();
+  const key = coalesceToolActivityMessages([live])[0]!.key;
+  expect(coalesceToolActivityMessages([saved, live])[0]!.key).toBe(key);
+  expect(coalesceToolActivityMessages([saved])[0]!.key).toBe(key);
+  const other = execution([activeCall], { runId: "other" });
+  expect(coalesceToolActivityMessages([other])[0]!.key).not.toBe(key);
+});
+
 it.each([false, true])("replaces history placeholders (live first: %s)", (liveFirst) => {
   const history = call();
   const live = call("running", true);

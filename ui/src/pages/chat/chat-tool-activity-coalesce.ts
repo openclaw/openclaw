@@ -322,7 +322,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
   const unchangedKeys = new Map<Source, string>();
   for (const invocation of invocations.values()) {
     const owner = invocation.call ?? invocation.result!;
-    const itemKey = `${owner.source.item.key}:invocation:${identity(owner)}:${owner.name}`;
+    const itemKey = `invocation:${identity(owner)}:${owner.name}${owner.runId ? "" : `:${owner.source.item.key}`}`;
     if (unchanged.has(owner.source)) {
       if (!unchangedKeys.has(owner.source)) {
         unchangedKeys.set(owner.source, itemKey);
