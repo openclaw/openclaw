@@ -64,6 +64,19 @@ describe("persistent sidebar roots", () => {
     expect(moved.sidebarParentKey).toBeUndefined();
   });
 
+  test("does not turn a categorized conversation into a hidden worker when nesting it", async () => {
+    const legacy = child({ category: "Research" }, "agent:main:visible");
+    const sidebarParentKey = "agent:main:dashboard:destination";
+    expectPatchError(
+      await legacy.patch({ sidebarParentKey }),
+      "Choose another active persistent session",
+    );
+    expect(legacy.store["agent:main:visible"]).toBe(legacy.original);
+    expect(
+      expectPatchOk(await child({ category: "Research" }).patch({ sidebarParentKey })),
+    ).toMatchObject({ sidebarParentKey, spawnedBy: parent });
+  });
+
   test("keeps promotion across archive and restore", async () => {
     const { patch } = child({ sidebarRoot: true, pinnedAt: 10 });
     for (const archived of [true, false]) {

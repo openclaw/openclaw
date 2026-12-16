@@ -372,6 +372,7 @@ export async function runHeaderSessionMutation(
         unread: actionRow.unread === true,
         archived: actionRow.archived === true,
         category: actionRow.category,
+        spawnedBy: actionRow.spawnedBy,
         sidebarRoot: actionRow.sidebarRoot,
         sidebarParentKey: actionRow.sidebarParentKey,
         visibleSidebarParentKey: actionRow.visibleSidebarParentKey,

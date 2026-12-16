@@ -11,7 +11,7 @@ import {
   createSessionMenuSettings,
   type SessionCommunicationMenuAction,
 } from "./session-menu-settings.ts";
-import { persistentMoveRow } from "./session-move-target.ts";
+import { canNestSession } from "./session-move-target.ts";
 import { createSessionOwnerMenu } from "./session-owner-menu.ts";
 import "../styles/sidebar-menus.css";
 
@@ -23,6 +23,7 @@ export type SessionMenuData = {
   target?: { key: string; agentId?: string };
   sessionId: string | null;
   isChild?: boolean;
+  spawnedBy?: string;
   pinnable?: boolean;
   pinned: boolean;
   unread: boolean;
@@ -197,7 +198,9 @@ export class SessionMenuActions {
           batch ||
           !state.archiveAllowed ||
           !session.target ||
-          !persistentMoveRow({
+          !canNestSession({
+            category: session.category,
+            spawnedBy: session.spawnedBy,
             ...session.target,
             sessionId: session.sessionId ?? undefined,
             archived: session.archived,

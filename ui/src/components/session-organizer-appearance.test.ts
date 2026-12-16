@@ -62,6 +62,17 @@ it("names the Gateway write requirement for moving one or more sessions to a gro
   expect(sessionMenuReasons({ snapshot, session, batchRows })["move-to-group"]).toBe(reason);
 });
 
+it("explains ownership to a writer who cannot move another person's session", () => {
+  const h = createHarness({ scopes: ["operator.write"] });
+  const reasons = sessionMenuReasons({
+    snapshot: h.scope.gateway.snapshot,
+    session: sessionRow(1, { sharingRole: "member" }),
+  });
+  expect(reasons["move-under-session"]).toBe(
+    "Only the session creator or an admin can make this change.",
+  );
+});
+
 const communicationWriteReason =
   "You need Gateway write access to change how this session exchanges messages with other sessions.";
 

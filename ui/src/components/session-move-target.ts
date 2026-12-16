@@ -1,5 +1,8 @@
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
-import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
+import {
+  isCronSessionDisplayKey,
+  isSubagentSessionRow,
+} from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { SessionMethodAccessRequest } from "../lib/session-method-access.ts";
 import {
@@ -27,14 +30,18 @@ export function persistentMoveRow(row: MoveRow): boolean {
   );
 }
 
+export function canNestSession(row: MoveRow & { spawnedBy?: string; category?: string | null }) {
+  return (
+    persistentMoveRow(row) &&
+    !(row.category && isSubagentSessionRow(row.key, { spawnedBy: row.spawnedBy }))
+  );
+}
+
 export function sessionMoveAccess(row: MoveRow): SessionMethodAccessRequest {
   return {
     method: "sessions.patch",
     params: { key: row.key, sidebarParentKey: null },
     session: row,
-    ...(row.sharingRole !== "owner" && row.sharingRole !== "admin"
-      ? { requiredScope: "operator.admin" }
-      : {}),
     sessionScope: true,
   };
 }

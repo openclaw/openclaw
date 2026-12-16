@@ -31,7 +31,7 @@ import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import { persistentMoveRow, sessionMoveAccess } from "./session-move-target.ts";
+import { canNestSession, persistentMoveRow, sessionMoveAccess } from "./session-move-target.ts";
 import {
   resolveSidebarSessionSubtitle,
   sidebarSessionRowSubtitleParams,
@@ -183,7 +183,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       !display() &&
       !session().snapshot &&
       archiveAllowed() &&
-      persistentMoveRow(session()) &&
+      canNestSession(session()) &&
       host().readSessionMutationAccess(sessionMoveAccess(session())).allowed,
   );
   const promotable = createMemo(

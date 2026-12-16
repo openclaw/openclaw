@@ -466,6 +466,7 @@ function renderSidebarMenus(
                 context()?.agents.state.agentsList,
               ),
               target: { key: session().key, agentId: session().agentId },
+              spawnedBy: session().spawnedBy,
               sessionId: session().sessionId ?? null,
               isChild: session().isChild || Boolean(session().sidebarParentKey),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),

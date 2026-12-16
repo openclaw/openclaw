@@ -101,6 +101,7 @@ export function applySessionPatchLifecycleFlags(params: {
       if (
         parseAgentSessionKey(parent)?.agentId !== parseAgentSessionKey(storeKey)?.agentId ||
         parent === storeKey ||
+        isSubagentSessionRow(storeKey, { spawnedBy: next.spawnedBy }) ||
         isIncognitoSessionKey(parent) ||
         isSubagentSessionKey(parent) ||
         patch.sidebarRoot ||

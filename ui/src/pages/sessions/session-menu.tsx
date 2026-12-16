@@ -66,6 +66,7 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         label: normalizeOptionalString(row.label) ?? row.key,
         placementAction: sessionMenuPlacementAction(row, context.agents.state.agentsList),
         target: { key: row.key, agentId: row.agentId },
+        spawnedBy: row.spawnedBy,
         sessionId: normalizeOptionalString(row.sessionId) ?? null,
         isChild:
           !isSubagentSessionKey(row.key) &&

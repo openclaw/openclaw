@@ -30,7 +30,7 @@ import {
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   needsGroupPromotion,
-  persistentMoveRow,
+  canNestSession,
   possibleSessionParent,
   sessionMoveAccess,
 } from "./session-move-target.ts";
@@ -221,7 +221,7 @@ export async function moveUnderSession(
   const current = () => host.sessionData.isSessionMutationScopeCurrent(scope);
   if (
     !current() ||
-    !persistentMoveRow(session) ||
+    !canNestSession(session) ||
     !requireSessionMutationAccess(host, scope, sessionMoveAccess(session))
   ) {
     return "failed";
