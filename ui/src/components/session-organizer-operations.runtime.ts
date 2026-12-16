@@ -239,7 +239,7 @@ export async function moveUnderSession(
   const change = { sidebarParentKey: parent.key };
   const result = await patchSession(host, session, change, scope, { sessionScope: true });
   if (result === "completed" && current()) {
-    showSessionMoveUndo(
+    await showSessionMoveUndo(
       host,
       session,
       scope,

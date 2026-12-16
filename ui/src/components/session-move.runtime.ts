@@ -1,17 +1,35 @@
 import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import { t } from "../i18n/index.ts";
+import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { showToast } from "../lib/toast.ts";
 import type {
   SidebarSessionMutationScope,
   SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
+import { possibleSessionParent, sessionMoveAccess } from "./session-move-target.ts";
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 import { patchSession } from "./session-organizer-patch.runtime.ts";
 
 type PlacementChange = Pick<SidebarSessionPatch, "sidebarRoot" | "sidebarParentKey">;
 
-export function showSessionMoveUndo(
+async function canRestoreParent(
+  session: SessionActionRow,
+  scope: SidebarSessionMutationScope,
+  key: string,
+) {
+  const known = scope.sessions.state.result?.sessions.find((row) => row.key === key);
+  const parent =
+    known ?? (await scope.sessions.describe({ key }, { refresh: true }).catch(() => null))?.session;
+  return Boolean(
+    parent &&
+    parent.key === key &&
+    possibleSessionParent(session, parent) &&
+    readSessionMethodAccess(scope.gateway.snapshot, sessionMoveAccess(parent)).allowed,
+  );
+}
+
+export async function showSessionMoveUndo(
   host: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
@@ -29,6 +47,20 @@ export function showSessionMoveUndo(
     host.pruneSidebarSessionEntry(session.key);
   }
   const restoreRoot = session.visibleSidebarParentKey === null || session.sidebarRoot === true;
+  if (session.sidebarParentKey && !restoreRoot) {
+    const allowed = await canRestoreParent(session, scope, session.sidebarParentKey);
+    if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
+      return;
+    }
+    if (!allowed) {
+      showToast({
+        severity: "success",
+        message: t("sessionsView.sessionMoveNoUndo", { message }),
+        signal: scope.signal,
+      });
+      return;
+    }
+  }
   const undo = {
     expectedSidebarRoot: !nested,
     expectedSidebarParentKey: change.sidebarParentKey ?? null,

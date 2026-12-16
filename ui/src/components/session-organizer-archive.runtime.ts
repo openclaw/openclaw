@@ -85,7 +85,7 @@ export async function promoteSession(
     },
   });
   if (result === "completed" && host.sessionData.isSessionMutationScopeCurrent(scope)) {
-    showSessionMoveUndo(
+    await showSessionMoveUndo(
       host,
       session,
       scope,

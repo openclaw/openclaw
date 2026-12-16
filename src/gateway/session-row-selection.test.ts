@@ -354,6 +354,12 @@ it("maintains list order across metadata changes and archived-row rematerializat
       const moved = projection.describe({ agentId: "main", key: first })!;
       expect(projection.ancestorRows(moved)?.map((row) => row.key)).toEqual([second]);
       expect(projection.readLinkedWorkParents(moved)).toHaveLength(0);
+      writeMain(first, { updatedAt: 4, archivedAt: 4, sidebarParentKey: second });
+      const childKeys = async (archived: boolean | "all") =>
+        (await listRows(projection, { archived })).sessions.find((row) => row.key === second)
+          ?.sidebarChildSessions;
+      expect(await childKeys("all")).toEqual([first]);
+      expect(await childKeys(false)).toBeUndefined();
       const middle = "agent:main:dashboard:middle";
       writeMain(middle, { updatedAt: 5, parentSessionKey: second, archivedAt: 5 });
       writeMain(first, { updatedAt: 6, sidebarParentKey: middle });
@@ -362,6 +368,10 @@ it("maintains list order across metadata changes and archived-row rematerializat
           await listRows(projection, { spawnedBy: second, sidebarChildren: true, archived: false }),
         ),
       ).toEqual([]);
+      expect(
+        (await listRows(projection, { archived: true })).sessions.find((row) => row.key === middle)
+          ?.sidebarChildSessions,
+      ).toBeUndefined();
       const survivor = (await listRows(projection, { archived: false })).sessions.find(
         (row) => row.key === first,
       );

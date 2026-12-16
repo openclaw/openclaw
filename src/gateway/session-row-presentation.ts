@@ -703,7 +703,7 @@ export function prepareProjectedSessionPresentation(
         (child) =>
           child.agentId === record.agentId &&
           !child.entry.sidebarRoot &&
-          child.entry.archivedAt === undefined &&
+          matchesSessionArchiveFilter(child.entry, options.childArchiveFilter) &&
           (!entryFilter ||
             canReadLinkedEntry(child.key, child.entry, child.agentId, child.storeTarget.storePath)),
       )
