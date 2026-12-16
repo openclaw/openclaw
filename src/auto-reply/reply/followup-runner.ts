@@ -9,6 +9,7 @@ import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -265,6 +266,7 @@ export function createFollowupRunner(
             turn.session.current(),
           );
       }
+      const admittedGoalBudget = captureSessionGoalBudget(turn.session.current()?.goal);
       executionEntered = true;
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
         executeFollowupTurn({
@@ -321,6 +323,7 @@ export function createFollowupRunner(
             turn,
             defaults,
             execution,
+            admittedGoalBudget,
             completion: turnCompletion,
           });
           const resolved = await resolveFollowupDeliveryDecision({
@@ -368,6 +371,7 @@ export function createFollowupRunner(
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
           enqueueTurnSuccessor({
+            admittedGoalId: admittedGoalBudget?.id,
             goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,

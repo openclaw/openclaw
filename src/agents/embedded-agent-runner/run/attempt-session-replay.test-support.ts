@@ -113,6 +113,7 @@ export async function withInterruptedTurn(
     revoke: () => void;
   }) => Promise<void>,
   options: {
+    runId?: string;
     interruptedTurn?: boolean;
     partialText?: string;
     toolProgress?: boolean;
@@ -128,12 +129,13 @@ export async function withInterruptedTurn(
   } = {},
 ) {
   await withOpenClawTestState({ label: "interrupted-keyed-replay" }, async (state) => {
-    const runId = "interrupted-keyed-replay";
+    const sessionId = "interrupted-keyed-replay";
+    const runId = options.runId ?? sessionId;
     const agentId = options.sharedStore ? "ops" : "main";
     const target = {
       agentId,
-      sessionId: runId,
-      sessionKey: `agent:${agentId}:${runId}`,
+      sessionId,
+      sessionKey: `agent:${agentId}:${sessionId}`,
       storePath: options.sharedStore
         ? state.statePath("shared.sqlite")
         : path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
@@ -145,7 +147,8 @@ export async function withInterruptedTurn(
       sessionId: target.sessionId,
       updatedAt: 1,
       lifecycleRevision: "current-generation",
-      activeWriterRunId: runId,
+      // The admitted writer fence normalizes its pin; the request run ID remains opaque.
+      activeWriterRunId: runId.trim(),
     });
     const makeRecorder = (retry = false) =>
       createUserTurnTranscriptRecorder({
@@ -435,7 +438,6 @@ export async function withReplaySession(
         toolResultMaxChars: 4000,
         toolResultPromptProjectionState: promptState.toolResults,
         trajectoryRecorder: null,
-        transcriptLeafId: prepared.sessionManager.getLeafId(),
         transcriptPrompt: attempt.prompt,
         runtimeContextMessage: buildRuntimeContextCustomMessage("Current runtime context"),
         promptActiveSession: (text, opts) =>

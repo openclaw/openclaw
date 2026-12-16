@@ -591,6 +591,49 @@ it.each([
   },
 );
 
+it.each(["ArrowUp", "ArrowDown"])(
+  "restores the selected draft after %s and dictation cancellation",
+  async (key) => {
+    mockMicrophone().mockResolvedValue(audioFixture().stream);
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    const draft = "Before original words after";
+    const {
+      container,
+      textarea,
+      request,
+      addEventListener,
+      props: owner,
+    } = await mountTalk(
+      { transcription: { ready: true } },
+      { draft, onHistoryKeydown: () => false },
+      true,
+    );
+    textarea.setSelectionRange(7, 21);
+    voiceButton(container).click();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+    );
+    for (const [listener] of addEventListener.mock.calls) {
+      listener({
+        type: "event",
+        event: "talk.event",
+        payload: { transcriptionSessionId: "dictation-1", type: "partial", text: "new words" },
+      });
+    }
+    await vi.waitFor(() => expect(textarea.value).toBe("Before new words after"));
+    expect(textarea.readOnly).toBe(true);
+    textarea.focus();
+    textarea.setSelectionRange(10, 10);
+    for (const pressed of [key, "Escape"]) {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: pressed, bubbles: true }));
+    }
+    await vi.waitFor(() => expect(textarea.readOnly).toBe(false));
+    expect(textarea.value).toBe(draft);
+    expect(owner.draft).toBe(draft);
+    expect(owner.onSend).not.toHaveBeenCalled();
+  },
+);
+
 it("does not discover microphones or start Talk when dictation is unavailable", async () => {
   const discover = vi
     .spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs")
@@ -721,7 +764,7 @@ it("keeps every concurrent gateway question reachable", async () => {
   });
 });
 
-it("keeps fallback status in the composer without a compaction overlay", () => {
+it("keeps active fallback out of the composer and compaction overlay", () => {
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   const { query } = renderComposer({
     fallbackStatus: {
@@ -731,6 +774,5 @@ it("keeps fallback status in the composer without a compaction overlay", () => {
       occurredAt: 900,
     },
   });
-  expect(query(".compaction-indicator--active, .chat-compaction")).toBeNull();
-  expect(query(".compaction-indicator--fallback")).not.toBeNull();
+  expect(query(".compaction-indicator, .chat-compaction")).toBeNull();
 });

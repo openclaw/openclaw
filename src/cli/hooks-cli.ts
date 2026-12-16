@@ -26,6 +26,7 @@ import {
 import { resolveHookEntries } from "../hooks/policy.js";
 import { loadWorkspaceHookEntries } from "../hooks/workspace.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plugin-ids.js";
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -615,10 +616,13 @@ export function registerHooksCli(program: Command): void {
     )
     .action(async (id: string | undefined, opts: RunPluginUpdateCommandParams["opts"]) => {
       const { runPluginUpdateCommand } = await import("./plugins-update-command.js");
-      defaultRuntime.log(
-        theme.warn("`openclaw hooks update` is deprecated; use `openclaw plugins update`."),
-      );
-      await runPluginUpdateCommand({ ids: id ? [id] : [], opts });
+      const run = async () => {
+        defaultRuntime.log(
+          theme.warn("`openclaw hooks update` is deprecated; use `openclaw plugins update`."),
+        );
+        await runPluginUpdateCommand({ ids: id ? [id] : [], opts });
+      };
+      await (opts.dryRun ? withoutFileLogging(run) : run());
     });
 
   hooks.action(runHooksList);

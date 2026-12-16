@@ -1,7 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
+import {
+  accessProgramLabels,
+  resolveCompatibleCyberAccessProgram,
+} from "../shared/model-access-program.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -190,7 +193,7 @@ export function resolveTurnCyberAccessProgram(params: {
     params.notify &&
     claimCyberAccessProgramNotice(`${params.noticeScope}\0${notApplied}\0${model}`)
   ) {
-    const label = notApplied === "daybreak_red" ? "Daybreak Red" : "Daybreak Blue";
+    const label = accessProgramLabels[notApplied];
     params.notify(
       `${label} applies only to OpenAI models, so ${model} used Standard access. Your ${label} choice is kept for when this chat returns to an OpenAI model.`,
     );

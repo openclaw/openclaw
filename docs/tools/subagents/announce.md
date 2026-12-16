@@ -381,26 +381,21 @@ the stats line says `tokens unknown`; completion delivery does not wait for it.
 
 ### Commands left behind
 
-When a hidden sub-agent's task ends, OpenClaw stops every command it still has
-running (see [Background exec](/gateway/background-process)). The completion the
-requester receives, whether a single announce or a batch of child results after
-`sessions_yield`, then adds a short section that OpenClaw writes from its own
-process records, not from the child's reply:
+When a hidden sub-agent finishes a task, including a `sessions_send` follow-up,
+OpenClaw stops its [background commands](/gateway/background-process). Other
+tasks in the same chat keep running. A persistent conversation binding at
+launch or completion protects its commands. Visible sessions keep theirs too.
 
-- Commands still running when the task ended: the command label
-  `process list` shows, how long each ran, and whether the stop has finished
-  (`stopped`), is still in progress (`stopping`), or could not be confirmed
-  (`stop not confirmed`).
-- Commands that exited before the task ended but whose result the child never
-  received (never polled or logged, and its exit notice never reached a turn):
-  the label and exit code.
+The inline reply, single announcement or batch after `sessions_yield` reports
+what OpenClaw knows at delivery time. It shows each command's label, duration
+and status, including natural exits. It lists unread results separately.
+After a restart, a saved exit code does not tell OpenClaw whether the child
+received it, so the notice shows the result without calling it unread.
 
-Each list shows at most five commands and says how many more were left out. The
-section is left out when there is nothing to report. It is read when the
-completion is built and does not wait for the stop to finish. Visible spawned
-sessions keep their commands, so they get no such section. A single announce that
-delivers only frozen terminal facts, without reading the child session, leaves it
-out too.
+Each list shows at most five commands and counts the rest. Replies do not wait
+for cleanup. If ownership is uncertain, including after a restart before the
+task link was saved, the command may keep running. Check it with `process list`.
+An announcement built only from saved terminal facts omits the section.
 
 Command labels come from the child's own command text, so the section is marked
 as child-derived data (`Commands left behind`), the same way as the child's
