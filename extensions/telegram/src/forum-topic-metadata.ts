@@ -66,7 +66,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const patch = edited
     ? { name: edited.name, iconCustomEmojiId: edited.icon_custom_emoji_id }
     : control
-      ? topicControlMetadata(control)
+      ? topicControlMetadata[control]
       : undefined;
   if (patch) {
     await updateTopicMetadata(chatId, threadId, patch, scope);

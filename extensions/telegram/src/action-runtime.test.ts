@@ -323,7 +323,7 @@ describe("Telegram registered action authority and input contracts", () => {
   it("calls dedicated General methods and persists only confirmed states after reopening the store", async () => {
     cfg.channels!.telegram!.actions = { manageForumTopics: true, sendMessage: false };
     const scope = resolveStorePath(cfg.session?.store, { agentId: "main" });
-    for (const [action, threadId, method, state] of [
+    for (const [action, threadId, method, expected] of [
       ["thread-close", 77, "closeForumTopic", { closed: true }],
       ["thread-reopen", 77, "reopenForumTopic", { closed: false }],
       ["thread-close", 1, "closeGeneralForumTopic", { closed: true }],
@@ -337,13 +337,13 @@ describe("Telegram registered action authority and input contracts", () => {
         threadId === 1 ? { chatId: "-1001", threadId } : { to: "-1001:topic:77" },
         threadId === 1 ? {} : trusted,
       );
-      expect(result.details).toMatchObject({ ok: true, threadId, ...state });
+      expect(result.details).toMatchObject({ ok: true, threadId, ...expected });
       expect(requests.at(-1)).toEqual({
         method,
         fields: { chat_id: "-1001", ...(threadId !== 1 ? { message_thread_id: threadId } : {}) },
       });
       resetTelegramTopicNameCacheForTest();
-      expect(await getTopicMetadata("-1001", threadId, scope)).toMatchObject(state);
+      expect(await getTopicMetadata("-1001", threadId, scope)).toMatchObject(expected);
       if (action === "thread-unhide") {
         expect((await getTopicMetadata("-1001", threadId, scope))?.closed).toBe(true);
       }

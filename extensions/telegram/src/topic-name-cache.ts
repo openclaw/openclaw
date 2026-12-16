@@ -208,18 +208,12 @@ export async function getTopicMetadata(
   return entry;
 }
 
-export function topicControlMetadata(action: TelegramThreadControl) {
-  switch (action) {
-    case "thread-close":
-      return { closed: true };
-    case "thread-reopen":
-      return { closed: false, hidden: false };
-    case "thread-hide":
-      return { closed: true, hidden: true };
-    case "thread-unhide":
-      return { hidden: false };
-  }
-}
+export const topicControlMetadata = {
+  "thread-close": { closed: true },
+  "thread-reopen": { closed: false, hidden: false },
+  "thread-hide": { closed: true, hidden: true },
+  "thread-unhide": { hidden: false },
+} as const satisfies Record<TelegramThreadControl, Partial<Pick<TopicEntry, "closed" | "hidden">>>;
 
 export async function recordTopicCreation(
   chatId: number | string,
