@@ -871,7 +871,7 @@ describe("ollama plugin", () => {
     const alternate = "http://localhost:12434";
     const compatible = `${localBaseUrl}/v1`;
     const config = {
-      ...configuredRefs("ollama/other"),
+      ...configuredRefs("ollama/unrelated"),
       ...ollamaConfig({
         baseUrl: localBaseUrl,
         models: [
@@ -886,6 +886,7 @@ describe("ollama plugin", () => {
       entries: [
         { provider: "ollama", id: "other", name: "Other", baseUrl: alternate },
         { provider: "ollama", id: "unrelated", name: "Different host", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Other variant", baseUrl: alternate },
         { provider: "ollama", id: "same", name: "Same", baseUrl: compatible },
       ],
     });

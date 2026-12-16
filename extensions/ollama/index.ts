@@ -457,47 +457,54 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   const matchesServer = (url?: string) => !url || resolveOllamaApiBase(url) === apiBase;
   const configuredModels = new Map(configuredProvider?.models?.map((model) => [model.id, model]));
   type Entry = ProviderAugmentModelCatalogContext["entries"][number];
-  const modelsById = new Map<string, Pick<Entry, "id" | "api" | "baseUrl"> & { name?: string }>();
-  const addModelId = (modelId: string, entry?: Entry) => {
-    const id = modelId.trim();
-    if (!id || id === "*") {
-      return;
+  // Refs lack a route. Reconcile them with the catalog before queuing any probes,
+  // preferring a matching variant when more than one server lists the same ID.
+  const catalog = new Map<string, Entry>();
+  for (const entry of params.entries ?? []) {
+    if (entry.provider.toLowerCase() !== params.provider.toLowerCase()) {
+      continue;
     }
-    // Every show request goes to the provider server. A configured ref can precede
-    // its catalog row, so check both sources before consuming a probe slot.
-    const configured = configuredModels.get(id);
-    if (!matchesServer(configured?.baseUrl) || !matchesServer(entry?.baseUrl)) {
-      return;
+    const id = entry.id.trim();
+    const previous = catalog.get(id);
+    if (!previous || (!matchesServer(previous.baseUrl) && matchesServer(entry.baseUrl))) {
+      catalog.set(id, entry);
     }
-    const existing = modelsById.get(id);
-    modelsById.set(id, {
-      id,
-      name: existing?.name || entry?.name?.trim() || undefined,
-      api: configured?.api ?? existing?.api ?? entry?.api,
-      baseUrl: configured?.baseUrl || entry?.baseUrl || baseUrl,
-    });
-  };
+  }
+  const ids = new Set<string>();
   for (const ref of collectConfiguredModelRefValues(params.config)) {
     if (typeof ref !== "string") {
       continue;
     }
     const trimmed = splitTrailingAuthProfile(ref).model;
-    if (!trimmed.toLowerCase().startsWith(providerPrefix)) {
-      continue;
+    if (trimmed.toLowerCase().startsWith(providerPrefix)) {
+      ids.add(trimmed.slice(providerPrefix.length).trim());
     }
-    const modelId = trimmed.slice(providerPrefix.length).trim();
-    addModelId(modelId);
   }
-  for (const entry of params.entries ?? []) {
+  for (const [id, entry] of catalog) {
+    if (needsOllamaCatalogMetadata(entry)) {
+      ids.add(id);
+    }
+  }
+  const models = [...ids].flatMap((id) => {
+    const configured = configuredModels.get(id);
+    const entry = catalog.get(id);
     if (
-      entry.provider.toLowerCase() === params.provider.toLowerCase() &&
-      entry.id.trim() &&
-      needsOllamaCatalogMetadata(entry)
+      !id ||
+      id === "*" ||
+      !matchesServer(configured?.baseUrl) ||
+      !matchesServer(entry?.baseUrl)
     ) {
-      addModelId(entry.id, entry);
+      return [];
     }
-  }
-  const models = [...modelsById.values()];
+    return [
+      {
+        id,
+        name: entry?.name?.trim() || undefined,
+        api: configured?.api ?? entry?.api,
+        baseUrl: configured?.baseUrl || entry?.baseUrl || baseUrl,
+      },
+    ];
+  });
   if (models.length === 0) {
     return [];
   }
