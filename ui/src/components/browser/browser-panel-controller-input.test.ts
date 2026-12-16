@@ -82,48 +82,59 @@ function expectRequest(
 }
 
 describe("BrowserPanel capture and input ownership", () => {
-  it("opens a new tab for an address submitted while allocation is pending", async () => {
-    stubScreenshotMedia();
-    const opening = createDeferred<ReturnType<typeof makeTab>>();
-    const active = makeTab("active-tab", initialUrl, "Active");
-    const blank = makeTab("blank-tab", "about:blank", "");
-    const visibleTabs = [active];
-    const { controller, calls } = scenario("active-tab", initialUrl, {
-      "/tabs/open": async () => {
-        const tab = await opening.promise;
-        visibleTabs.push(tab);
-        return tab;
-      },
-      "/navigate": (request) => {
-        const tab = visibleTabs.find((candidate) => candidate.tabId === request.body?.targetId);
-        if (!tab || typeof request.body?.url !== "string") {
-          throw new Error("Unknown navigation target or URL");
-        }
-        tab.url = request.body.url;
-        return { ok: true };
-      },
-      "/tabs": () => ({
-        running: true,
-        tabs: [...visibleTabs],
-      }),
-      ...captureRoutes(
-        (request) => visibleTabs.find((tab) => tab.tabId === request.body?.targetId)!,
-      ),
-    });
-    controller.tabs = [remoteTab("active-tab", active.targetId, active.title, initialUrl)];
-    controller.beginNewTab();
-    controller.urlDraft = destinationUrl;
-    controller.commitUrlDraft();
-    opening.resolve(blank);
-    await vi.waitFor(() => expect(controller.view?.url).toBe(destinationUrl));
-    expect(active.url).toBe(initialUrl);
-    expect(controller.tabs.map(({ id, url }) => ({ id, url }))).toEqual([
-      { id: "active-tab", url: initialUrl },
-      { id: "blank-tab", url: destinationUrl },
-    ]);
-    expect(calls("/tabs/open")[0]?.body).toEqual({ url: "about:blank" });
-    expect(controller.activeTargetId).toBe("blank-tab");
-  });
+  it.each([false, true])(
+    "opens a submitted address in the pending new tab (reselect parent: %s)",
+    async (reselectParent) => {
+      stubScreenshotMedia();
+      const opening = createDeferred<ReturnType<typeof makeTab>>();
+      const active = makeTab("active-tab", initialUrl, "Active");
+      const blank = makeTab("blank-tab", "about:blank", "");
+      const visibleTabs = [active];
+      const { controller, calls } = scenario("active-tab", initialUrl, {
+        "/tabs/open": async () => {
+          const tab = await opening.promise;
+          visibleTabs.push(tab);
+          return tab;
+        },
+        "/navigate": (request) => {
+          const tab = visibleTabs.find((candidate) => candidate.tabId === request.body?.targetId);
+          if (!tab || typeof request.body?.url !== "string") {
+            throw new Error("Unknown navigation target or URL");
+          }
+          tab.url = request.body.url;
+          return { ok: true };
+        },
+        "/tabs/focus": () => ({}),
+        "/tabs": () => ({
+          running: true,
+          tabs: [...visibleTabs],
+        }),
+        ...captureRoutes(
+          (request) => visibleTabs.find((tab) => tab.tabId === request.body?.targetId)!,
+        ),
+      });
+      controller.tabs = [remoteTab("active-tab", active.targetId, active.title, initialUrl)];
+      controller.beginNewTab();
+      controller.urlDraft = destinationUrl;
+      controller.commitUrlDraft();
+      if (reselectParent) {
+        await controller.selectTab("active-tab");
+      }
+      opening.resolve(blank);
+      await vi.waitFor(() =>
+        expect(controller.tabs.map(({ id, url }) => ({ id, url }))).toEqual([
+          { id: "active-tab", url: initialUrl },
+          { id: "blank-tab", url: destinationUrl },
+        ]),
+      );
+      await vi.waitFor(() =>
+        expect(controller.view?.url).toBe(reselectParent ? initialUrl : destinationUrl),
+      );
+      expect(active.url).toBe(initialUrl);
+      expect(calls("/tabs/open")[0]?.body).toEqual({ url: "about:blank" });
+      expect(controller.activeTargetId).toBe(reselectParent ? "active-tab" : "blank-tab");
+    },
+  );
 
   it.each([undefined, "", "  ", "raw-child"])(
     "follows the clicked popup or ignores absent popup %s",

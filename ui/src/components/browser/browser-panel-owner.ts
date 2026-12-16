@@ -402,16 +402,22 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
               pendingTab = null;
             }
           });
-          if (!invocation.isCurrent()) {
-            await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
-            return;
-          }
           if (opening.url !== url) {
             if (!tab) {
               throw new Error(t("browser.tabUnavailable"));
             }
             url = opening.url;
             shouldNavigate = true;
+          }
+          if (!invocation.isCurrent()) {
+            if (shouldNavigate && tab) {
+              await operations.queueNavigation(client, tab.id, async () => {
+                await navigateBrowser(client, { url, targetId: tab.id });
+                operations.markNavigationCommitted(client, tab.id);
+              });
+            }
+            await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
+            return;
           }
           const nextTargetId = tab?.id ?? panel.activeTargetId;
           if (nextTargetId !== panel.activeTargetId) {
