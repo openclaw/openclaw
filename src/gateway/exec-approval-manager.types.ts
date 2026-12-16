@@ -51,6 +51,7 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
     participantLabel?: string;
     sessionKey: string;
   }>;
+  participantSessionGrant?: Readonly<{ participant: string; tool: string }>;
   resolvedAtMs?: number;
   decision?: ExecApprovalDecision;
   consumedDecision?: ExecApprovalDecision;

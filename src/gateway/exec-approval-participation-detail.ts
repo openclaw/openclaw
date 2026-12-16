@@ -40,6 +40,16 @@ export function revealParticipationApprovalDetail<T extends ApprovalSnapshot>(
     : approval;
 }
 
+export function withParticipantSessionGrant(
+  request: unknown,
+  record: Pick<ExecApprovalRecord<unknown>, "participantSessionGrant">,
+): unknown {
+  const grant = record.participantSessionGrant;
+  return grant && isRecord(request)
+    ? { ...request, scope: { kind: "participant-session-grant", ...grant } }
+    : request;
+}
+
 export function supportsApprovalReviewEvidence(caps: string[] | undefined): boolean {
   return hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE);
 }

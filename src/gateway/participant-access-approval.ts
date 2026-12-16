@@ -133,13 +133,7 @@ export async function requestParticipantToolAccess(params: {
       : null,
     ...(params.reviewEvidence !== undefined ? { hasReviewEvidence: true } : {}),
     severity: "warning",
-    scope: sessionGrantable
-      ? {
-          kind: "participant-session-grant",
-          participant: truncateUtf16Safe(sanitizeExecApprovalDisplayText(participant), 128),
-          tool: truncateUtf16Safe(sanitizeExecApprovalDisplayText(tool), 128),
-        }
-      : null,
+    scope: null,
     toolName: sanitizeExecApprovalDisplayText(tool),
     toolCallId: params.toolCallId ?? null,
     allowedDecisions: sessionGrantable
@@ -158,6 +152,10 @@ export async function requestParticipantToolAccess(params: {
   record.pluginReviewEvidence = params.reviewEvidence;
   record.agentRuntimeDelegatedAuthority = runtime.delegatedAuthority;
   if (sessionGrantable) {
+    record.participantSessionGrant = {
+      participant: truncateUtf16Safe(sanitizeExecApprovalDisplayText(participant), 128),
+      tool: truncateUtf16Safe(sanitizeExecApprovalDisplayText(tool), 128),
+    };
     record.persistAllowAlways = (guard) =>
       recordParticipantSessionToolGrant({
         context,

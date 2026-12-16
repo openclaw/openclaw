@@ -95,11 +95,21 @@ export class ExecApprovalManager<
       };
       assertCurrent();
       const persistence = this.options.persistence;
-      const presentation = prepareExecApprovalPresentation(
+      const prepared = prepareExecApprovalPresentation(
         this.approvalKind,
         record.request,
         this.options.resolveAllowedDecisions?.(record.request),
       );
+      const presentation =
+        prepared.kind === "plugin" && record.participantSessionGrant
+          ? {
+              ...prepared,
+              scope: {
+                kind: "participant-session-grant" as const,
+                ...record.participantSessionGrant,
+              },
+            }
+          : prepared;
       const existing = this.pending.get(record.id);
       if (existing) {
         if (existing.record.resolvedAtMs === undefined) {

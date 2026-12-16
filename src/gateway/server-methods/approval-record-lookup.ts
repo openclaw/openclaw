@@ -11,6 +11,7 @@ import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-m
 import {
   withoutParticipationExtensions,
   supportsApprovalReviewEvidence,
+  withParticipantSessionGrant,
 } from "../exec-approval-participation-detail.js";
 import {
   canResolveParticipationExecApproval,
@@ -346,7 +347,7 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     approvalKind?: ChannelApprovalKind;
     id: string;
     canDecide?: boolean;
-    request: TPayload;
+    request: unknown;
     createdAtMs: number;
     expiresAtMs: number;
   }>
@@ -375,11 +376,15 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     .map((record) => {
       const { id, request, createdAtMs, expiresAtMs } = record;
       const turnActor = participationApprovalTurnActor(record);
+      const reviewed = withParticipantSessionGrant(
+        turnActor ? { ...request, turnActor } : request,
+        record,
+      );
       const listed = supportsApprovalReviewEvidence(params.client?.connect.caps)
-        ? request
-        : withoutParticipationExtensions(request, true);
+        ? reviewed
+        : withoutParticipationExtensions(reviewed, true);
       const approval = Object.assign(
-        { id, request: turnActor ? { ...listed, turnActor } : listed, createdAtMs, expiresAtMs },
+        { id, request: listed, createdAtMs, expiresAtMs },
         record.participation ? { canDecide: true } : {},
       );
       return params.approvalKind
