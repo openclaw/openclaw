@@ -17,6 +17,7 @@ import * as databaseContext from "./update-command-database-context.js";
 import * as packageDestination from "./update-command-package-destination.js";
 import * as packageUpdate from "./update-command-package.js";
 import * as commandRun from "./update-command-run.js";
+import type { ManagedServicePackageUpdatePlan } from "./update-command-service-context-types.js";
 import * as servicePlan from "./update-command-service-plan.js";
 
 export const targetMetadata = {
@@ -44,12 +45,18 @@ export function expectFreshStatePreserved(fixture: { root: string; databasePath:
 
 export function installFreshUpdateFixture() {
   const dirs = createTempDirTracker();
-  const fixture: { root: string; databasePath: string; managedServiceNodeRunner?: string } = {
+  const fixture: {
+    root: string;
+    databasePath: string;
+    managedServiceNodeRunner?: string;
+    servicePlan?: ManagedServicePackageUpdatePlan;
+  } = {
     root: "",
     databasePath: "",
   };
   beforeEach(() => {
     fixture.managedServiceNodeRunner = undefined;
+    fixture.servicePlan = undefined;
     const home = dirs.make("openclaw-update-fresh-preview-");
     fixture.root = path.join(home, "installation");
     fs.mkdirSync(fixture.root);
@@ -83,7 +90,10 @@ export function installFreshUpdateFixture() {
       controlPlaneUpdateSentinelMeta: null,
       discoveredRoot: fixture.root,
       installKind: "package",
-      servicePlan: { rootRedirect: null, nodeRunner: fixture.managedServiceNodeRunner },
+      servicePlan: fixture.servicePlan ?? {
+        rootRedirect: null,
+        nodeRunner: fixture.managedServiceNodeRunner,
+      },
       pkgOwnership: createSystemPackageOwnershipInspection(5_000),
     }));
     vi.spyOn(servicePlan, "isGatewayServiceManagementAllowedForUpdate").mockReturnValue(false);

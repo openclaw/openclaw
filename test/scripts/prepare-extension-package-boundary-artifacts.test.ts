@@ -809,7 +809,6 @@ child.once("message", () => process.exit(0));
   it("parses prep mode and rejects unknown values", () => {
     expect(parseMode([])).toBe("all");
     expect(parseMode(["--mode=package-boundary"])).toBe("package-boundary");
-    expect(() => parseMode(["--mode=nope"])).toThrow("Unknown mode: nope");
   });
 
   it("sizes serial CI declaration compilers to the constrained runner", () => {

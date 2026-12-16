@@ -44,6 +44,7 @@ export type ExecRequestIdentity = {
   sessionId?: string;
   agentId?: string;
   storePath?: string;
+  sessionAction?: true;
   ownerConnId?: string;
   ownerDeviceId?: string;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
@@ -171,14 +172,20 @@ export function cancelExecRequestOwners(
   }
 }
 
+function matchesExecRequestSession(identity: ExecRequestIdentity, target: ExecRequestIdentity) {
+  return (
+    (target.sessionKey === undefined || identity.sessionKey === target.sessionKey) &&
+    (target.sessionId === undefined || identity.sessionId === target.sessionId) &&
+    (target.storePath === undefined ||
+      sameSessionTranscriptStorePath(identity.storePath, target.storePath)) &&
+    (target.agentId === undefined || identity.agentId === target.agentId)
+  );
+}
+
 export function execRequestMatches(owner: ExecRequestOwner, target: ExecRequestIdentity): boolean {
   return (
     (target.runId === undefined || owner.turnRunIds.has(target.runId)) &&
-    (target.sessionKey === undefined || owner.identity.sessionKey === target.sessionKey) &&
-    (target.sessionId === undefined || owner.identity.sessionId === target.sessionId) &&
-    (target.storePath === undefined ||
-      sameSessionTranscriptStorePath(owner.identity.storePath, target.storePath)) &&
-    (target.agentId === undefined || owner.identity.agentId === target.agentId)
+    matchesExecRequestSession(owner.identity, target)
   );
 }
 
@@ -216,8 +223,10 @@ export function captureExecRequestCustodySelection(
     ) === true;
 }
 
+export type ExecRequestSelection = ExecRequestIdentity & { includeUnboundActions?: boolean };
+
 export function activeExecRequestOwners(
-  target: ExecRequestIdentity,
+  target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean,
 ): ExecRequestOwner[] {
   return Array.from(
@@ -225,11 +234,14 @@ export function activeExecRequestOwners(
       [...state.turns].flatMap(({ identity, owners }) => {
         const active =
           (target.runId === undefined || identity.runId === target.runId) &&
-          (target.sessionKey === undefined || identity.sessionKey === target.sessionKey) &&
-          (target.sessionId === undefined || identity.sessionId === target.sessionId) &&
-          (target.storePath === undefined ||
-            sameSessionTranscriptStorePath(identity.storePath, target.storePath)) &&
-          (target.agentId === undefined || identity.agentId === target.agentId);
+          matchesExecRequestSession(
+            identity,
+            target.includeUnboundActions &&
+              identity.sessionAction &&
+              identity.sessionId === undefined
+              ? { ...target, sessionId: undefined }
+              : target,
+          );
         const hasBoundActor = Boolean(
           identity.ownerConnId?.trim() || identity.ownerDeviceId?.trim(),
         );
@@ -273,6 +285,33 @@ export function adoptExecRequestSession(params: {
   }
 }
 
+export function bindExecRequestSessionTarget(
+  target: {
+    agentId: string;
+    sessionKey: string;
+    initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+  } & ({ storePath: string; sessionId?: string } | { sessionAction: true }),
+): void {
+  const active = state.context.getStore();
+  if (
+    !active ||
+    !active.identity.agentId ||
+    !active.identity.sessionKey ||
+    !matchesExecRequestSession(target, active.identity)
+  ) {
+    throw new Error("Exec request physical session changed");
+  }
+  const previous = active.identity;
+  for (const turn of state.turns) {
+    if (turn.owners === active.owners && matchesExecRequestTurn(turn.identity, previous)) {
+      turn.identity = { ...turn.identity, ...target };
+    }
+  }
+  for (const owner of active.owners) {
+    owner.identity = Object.freeze({ ...owner.identity, ...target });
+  }
+}
+
 export function retainExecRequestProcess(
   owners: readonly ExecRequestOwner[] | undefined,
   settlement: Promise<void>,
@@ -303,7 +342,11 @@ export async function withExecRequestTurn<T>(
 ): Promise<T> {
   const outer = state.context.getStore();
   const sameTurn =
-    outer && matchesExecRequestTurn(outer.identity, params.identity) ? outer : undefined;
+    outer &&
+    !params.identity.sessionAction &&
+    matchesExecRequestTurn(outer.identity, params.identity)
+      ? outer
+      : undefined;
   const identity = sameTurn?.identity ?? params.identity;
   const inherited = params.owners ?? sameTurn?.owners;
   const owners = inherited?.length ? inherited : [createExecRequestOwner(identity)];

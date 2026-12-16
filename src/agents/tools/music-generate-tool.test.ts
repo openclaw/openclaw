@@ -27,6 +27,7 @@ import * as fetchTimeout from "../../utils/fetch-timeout.js";
 import { formatAgentInternalEventsForPrompt } from "../internal-events.js";
 import {
   defineMediaGenerationDuplicateTests,
+  defineMediaGenerationReferenceIdentityTests,
   withHeldMediaGenerationResult,
 } from "./media-generation-lifecycle.test-support.js";
 import { createMusicGenerateTool } from "./music-generate-tool.js";
@@ -468,6 +469,21 @@ defineMediaGenerationDuplicateTests({
       progressSummary: "Generated 1 track",
     },
   ],
+});
+
+defineMediaGenerationReferenceIdentityTests({
+  kind: "music",
+  primary: "minimax/music-2.6",
+  references: ["image"],
+  tasks: taskExecutorMocks,
+  createTool: (options) => expectMusicGenerateTool(createMusicGenerateTool(options)),
+  requesterOrigin: requester.requesterOrigin,
+  setupProviders: async () => {
+    const actual = await vi.importActual<typeof webMedia>("../../media/web-media.js");
+    vi.mocked(webMedia.loadWebMedia).mockImplementation(actual.loadWebMedia);
+    registerMusicProvider({ capabilities: { edit: { enabled: true, maxInputImages: 1 } } });
+    return mockGeneratedMusic({ provider: "minimax", model: "music-2.6" });
+  },
 });
 
 it("lists provider capabilities", async () => {

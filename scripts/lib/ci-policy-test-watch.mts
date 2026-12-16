@@ -3,7 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { matchesGlob, resolve } from "node:path";
 import { vitestDeclaredInputs } from "../../test/vitest/vitest.declared-inputs.ts";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
-import { resolveUiTypeScriptPath } from "../../test/vitest/vitest.ui-paths.mjs";
+import {
+  isControlUiSourcePath,
+  resolveUiTypeScriptPath,
+} from "../../test/vitest/vitest.ui-paths.mjs";
 import { isTestFileTarget, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
   NODE_WORKER_E2E_OWNER_GLOBS,
@@ -140,7 +143,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   ...UI_E2E_OWNER_WATCHES.map(({ testFile, watchGlobs }): PolicyTestWatch => ({
-    testFile: resolveUiTypeScriptPath(testFile),
+    testFile,
     watchGlobs,
     sourceOnly: true,
   })),
@@ -187,6 +190,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "scripts/lib/list-test-files.mts",
       "scripts/lib/test-selector-source-facts.mts",
       "scripts/lib/test-source-term-matcher.mts",
+      "scripts/lib/tooling-test-inventory.mts",
       "scripts/test-projects.test-support.mts",
       "test/scripts/ci-changed-node-test-plan*.test.ts",
       "test/vitest/**",
@@ -1492,7 +1496,9 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-merge-qualified-refusal.test.ts",
     "test/scripts/pr-publication.test.ts",
     "test/scripts/pr-workflow-successor.test.ts",
-    "test/scripts/pr-wrappers.test.ts",
+    "test/scripts/pr-wrapper-anchor.test.ts",
+    "test/scripts/pr-wrapper-dependencies.test.ts",
+    "test/scripts/pr-wrapper-workflow.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [
@@ -2292,5 +2298,7 @@ export function resolvePolicyTestTargets(
         ).length > 0
       );
     })
-    .map(({ testFile }) => testFile);
+    .map(({ testFile }) =>
+      isControlUiSourcePath(testFile) ? resolveUiTypeScriptPath(testFile, options.cwd) : testFile,
+    );
 }

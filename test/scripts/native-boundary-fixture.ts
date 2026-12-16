@@ -18,7 +18,7 @@ export function resolveInstalledNativeCompiler() {
   return path.join(resolvePlatformPackageDir(), "lib", nativeExecutable);
 }
 
-export function hasSemanticTestBackend(): boolean {
+export function hasSemanticTestBackend(env: NodeJS.ProcessEnv = process.env): boolean {
   if (process.platform !== "linux") {
     return false;
   }
@@ -28,7 +28,7 @@ export function hasSemanticTestBackend(): boolean {
         .readFileSync("/sys/fs/cgroup/cgroup.controllers", "utf8")
         .split(/\s+/u)
         .includes("memory") &&
-      spawnSync("systemctl", ["--user", "show", "--property=Version"], { timeout: 5_000 })
+      spawnSync("systemctl", ["--user", "show", "--property=Version"], { timeout: 5_000, env })
         .status === 0
     );
   } catch {

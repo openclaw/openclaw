@@ -10,6 +10,18 @@ export const NODE_HOST_STATS_INTERVAL_MS = 60_000;
 
 export type NodeHostStats = NodeHostStatsPayload & { updatedAtMs: number };
 
+/** Stored pairing rows keep the original host-stats shape so older Gateways can still read them. */
+export function persistedNodeHostStats(stats: NodeHostStats): NodeHostStats {
+  const {
+    cpuModel: _cpuModel,
+    uptimeMs: _uptimeMs,
+    networkRxBytes: _networkRxBytes,
+    networkTxBytes: _networkTxBytes,
+    ...persisted
+  } = stats;
+  return persisted;
+}
+
 export function isNodeHostStats(value: unknown): value is NodeHostStats {
   if (!isRecord(value)) {
     return false;

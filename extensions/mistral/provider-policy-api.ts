@@ -2,6 +2,11 @@ import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,
 } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ModelApi,
+  ProviderModelRouteResolution,
+  ProviderResolveModelRoutesContext,
+} from "openclaw/plugin-sdk/provider-model-types";
 import { resolveEffortThinkingProfile } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -123,16 +128,23 @@ export function resolveThinkingProfile(
     const bundled = manifest.modelCatalog.providers.mistral.models.find(
       (row) => row.id === context.modelId,
     )?.compat;
-    if (bundled?.defaultThinkingLevel) {
-      const mapping = reasoningEffortMap ?? BUNDLED_REASONING_EFFORT_MAPS.get(context.modelId);
-      const adaptive = context.compat?.adaptiveThinking ?? bundled.adaptiveThinking;
+    const bundledMap = BUNDLED_REASONING_EFFORT_MAPS.get(context.modelId);
+    if (bundledMap) {
+      const defaultLevel = bundled?.defaultThinkingLevel ?? "high";
+      const configured = readEffortMap(context.compat?.reasoningEffortMap);
+      const mapping = reasoningEffortMap ?? bundledMap;
+      const adaptive = context.compat?.adaptiveThinking ?? bundled?.adaptiveThinking;
       const candidates = ["off", ...ENABLED_THINKING_LEVELS, "adaptive"] as const;
       const levels = candidates
         .filter((level) => {
           if (level === "adaptive" ? !adaptive : context.thinkingLevelMap?.[level] === null) {
             return false;
           }
-          if (bundled.thinkingLevels && !bundled.thinkingLevels.includes(level)) {
+          if (
+            bundled?.thinkingLevels &&
+            !bundled.thinkingLevels.includes(level) &&
+            !configured?.[level]
+          ) {
             return false;
           }
           const effort = level === "adaptive" ? mapping?.high : mapping?.[level];
@@ -153,8 +165,7 @@ export function resolveThinkingProfile(
       }
       return {
         levels,
-        defaultLevel:
-          levels.find(({ id }) => id === bundled.defaultThinkingLevel)?.id ?? levels.at(-1)?.id,
+        defaultLevel: levels.find(({ id }) => id === defaultLevel)?.id ?? levels.at(-1)?.id,
       };
     }
     if (accepted?.length) {
@@ -173,4 +184,37 @@ export function resolveThinkingProfile(
     }
   }
   return { levels: [{ id: "off" }], defaultLevel: "off" };
+}
+
+export function resolveModelRoutes(
+  context: ProviderResolveModelRoutesContext,
+): ProviderModelRouteResolution | null {
+  const { baseUrl } = manifest.modelCatalog.providers.mistral;
+  const api: ModelApi = "openai-completions";
+  if (
+    context.provider !== "mistral" ||
+    context.capability ||
+    context.requestTransportOverrides === "present" ||
+    [context.configuredModel, context.configuredProvider, ...(context.observedRoutes ?? [])].some(
+      (route) =>
+        (route?.api != null && route.api !== api) ||
+        (route?.baseUrl != null &&
+          (typeof route.baseUrl !== "string" ||
+            route.baseUrl.trim().replace(/\/+$/, "") !== baseUrl)),
+    )
+  ) {
+    return null;
+  }
+  return {
+    kind: "routes",
+    routes: [
+      {
+        api,
+        baseUrl,
+        authRequirement: "api-key",
+        requestTransportOverrides: "none",
+        runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe"] },
+      },
+    ],
+  };
 }

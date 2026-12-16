@@ -73,6 +73,11 @@ const wakeEvents = resolveGlobalSingleton(
   () => new WeakSet<SystemEvent>(),
 );
 
+const systemEventIdentities = resolveGlobalSingleton(
+  Symbol.for("openclaw.systemEvents.identities"),
+  () => new WeakMap<SystemEvent, string>(),
+);
+
 function settleSystemEventReceipt(event: SystemEvent, adopted: boolean): void {
   const settle = receiptSettlements.get(event);
   receiptSettlements.delete(event);
@@ -94,7 +99,11 @@ type AutomationNoticeOwner = {
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
-  coalescing?: { key: string; assertCurrent: () => void };
+  coalescing?: {
+    key: string;
+    assertCurrent: () => void;
+    onCoalesced?: (durableKey: string) => void;
+  };
 };
 
 const turnOwners = resolveGlobalSingleton(
@@ -160,6 +169,7 @@ type SystemEventOptions = {
   contextKey?: string | null;
   deliveryContext?: DeliveryContext;
   replace?: boolean;
+  dedupeText?: string;
 };
 
 type ReceiptOptions = { allowDuplicate?: boolean; occurrenceId?: string };
@@ -277,6 +287,9 @@ function enqueueOwnedSystemEventEntry(
   if (!cleaned) {
     return null;
   }
+  const identity = options.dedupeText?.trim() || cleaned;
+  const sameIdentity = (event: SystemEvent) =>
+    (systemEventIdentities.get(event) ?? event.text) === identity;
   if (
     receiptOptions?.occurrenceId &&
     entry.queue.some((event) => event.id === receiptOptions.occurrenceId)
@@ -293,14 +306,14 @@ function enqueueOwnedSystemEventEntry(
       throw new Error("replaced system events require a contextKey");
     }
     const matching = entry.queue.filter(matches);
-    if (matching.length === 1 && matching[0]?.text === cleaned) {
+    if (matching.length === 1 && matching[0] && sameIdentity(matching[0])) {
       return null;
     }
   } else if (receiptOptions?.allowDuplicate !== true) {
     const duplicate = (event: SystemEvent | undefined) =>
       event !== undefined &&
       !turnOwners.get(event)?.automation &&
-      event.text === cleaned &&
+      sameIdentity(event) &&
       matches(event);
     if (
       normalizedContextKey === null ? duplicate(entry.queue.at(-1)) : entry.queue.some(duplicate)
@@ -352,6 +365,9 @@ function enqueueOwnedSystemEventEntry(
   );
   if (wake) {
     wakeEvents.add(event);
+  }
+  if (identity !== cleaned) {
+    systemEventIdentities.set(event, identity);
   }
   entry.queue.push(event);
   retireSystemEvents(replaced);
@@ -410,14 +426,19 @@ export function claimSystemEventTurn(
       ? []
       : events.filter((event) => turnOwners.get(event) === owner && current?.includes(event));
   };
+  const adopt = (selected: SystemEvent[]) => {
+    owner.started = true;
+    adoptSelectedSystemEventEntries(key, selected);
+  };
   return {
     start() {
-      if (currentEvents().length !== events.length) {
+      const current = currentEvents();
+      if (current.length !== events.length) {
         throw new Error("Session event occurrence was cancelled before admission");
       }
-      owner.started = true;
-      adoptSelectedSystemEventEntries(key, events);
+      adopt(current);
     },
+    settleStarted: () => adopt(currentEvents()),
     cancel: () => consumeSelectedSystemEventEntries(key, currentEvents()).length > 0,
     release() {
       const current = currentEvents();
@@ -470,6 +491,9 @@ export function enqueueAutomationSystemEvent(
         continue;
       }
       coalescing.assertCurrent();
+      if (previous.durableKey) {
+        coalescing.onCoalesced?.(previous.durableKey);
+      }
       return "coalesced";
     }
   }
@@ -522,6 +546,7 @@ export async function prepareAutomationSystemEvents(
   sessionKey: string,
   job: Pick<CronJob, "id" | "schedule" | "trigger">,
   runAtMs?: number,
+  onAdopt?: () => void,
 ) {
   let selected: SystemEvent[] = [];
   let overflowIds: Set<string> | undefined;
@@ -612,6 +637,17 @@ export async function prepareAutomationSystemEvents(
     release();
     throw error;
   }
+  const settleStarted = () => {
+    for (const event of selected) {
+      const owner = turnOwners.get(event);
+      if (owner) {
+        owner.started = true;
+      }
+    }
+    onAdopt?.();
+    adoptSelectedSystemEventEntries(sessionKey, selected);
+    release();
+  };
   return {
     events: selected.map(cloneSystemEvent),
     overflowIds,
@@ -629,12 +665,9 @@ export async function prepareAutomationSystemEvents(
     },
     start() {
       assertCurrent();
-      for (const event of selected) {
-        turnOwners.get(event)!.started = true;
-      }
-      adoptSelectedSystemEventEntries(sessionKey, selected);
-      release();
+      settleStarted();
     },
+    settleStarted,
   };
 }
 

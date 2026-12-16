@@ -178,6 +178,10 @@ export async function runPreparedEmbeddedLoop(
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
     turnTaintState.observe(observation);
+    terminalRetryState.completionCheck?.uncheckedFileChanges?.observe(
+      observation,
+      terminalToolPresentation.allocatedCount(),
+    );
   };
   let lastRetryFailoverReason: FailoverReason | null = null;
   let codexAppServerRecoveryRetries = 0;

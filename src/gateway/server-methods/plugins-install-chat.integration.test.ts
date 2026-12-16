@@ -65,7 +65,7 @@ const plugin = {
   state: "enabled" as const,
 };
 const note =
-  "The plugin Workboard (workboard) was just installed from the card in this chat and is now enabled. Its tools and skills are available on this turn. Continue the user's most recent request with it. If the plugin offers a tool for what the user asked, call it now. Do not ask the user to repeat the request.";
+  "The plugin Workboard (workboard) was just installed from the card in this chat and is now enabled.";
 beforeEach(async () => {
   await prepareProfiles();
   readMcpStatus.mockReset().mockResolvedValue(undefined);
@@ -174,7 +174,20 @@ describe("plugin install from a chat card", () => {
         { plugin },
         undefined,
       ]);
-      expect(await withinTest(received.promise, signal)).toContain(note);
+      const instructions = await withinTest(received.promise, signal);
+      expect(instructions).toContain(note);
+      expect(instructions).toContain(
+        "If the user only picked the plugin, suggest two or three concise actions",
+      );
+      expect(instructions).toContain(
+        "tool descriptions available for this plugin in the current connection",
+      );
+      expect(instructions).toContain(
+        "Do not access private data or perform an action just to suggest it",
+      );
+      expect(instructions).toContain(
+        "If the user asked for a specific task that needs this plugin",
+      );
       expect(receivedInput).toMatchObject({ role: "user", display: false });
       expect(seenTools).toContain("workboard_connect");
       expect(await requestInstall(f, f.scope.sessionKey)).toMatchObject([

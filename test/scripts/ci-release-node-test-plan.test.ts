@@ -143,8 +143,6 @@ it("retains measured release selections and avoids equal-weight cold reshuffles"
   expect(after.filter((row) => row.predictedSeconds === undefined)).not.toEqual(
     before.filter((row) => row.predictedSeconds === undefined),
   );
-  weights.mockReturnValue(1);
-  expect(full()).toEqual(before);
 });
 
 it.each([

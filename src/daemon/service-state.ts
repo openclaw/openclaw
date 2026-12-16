@@ -1,5 +1,5 @@
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { isGatewayServiceEnv, resolveGatewayProfileSuffix } from "./constants.js";
+import { isGatewayServiceEnv } from "./constants.js";
 import { readScheduledTaskCommand } from "./schtasks-layout.js";
 import { readStartupEntryState } from "./schtasks-runtime.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
@@ -260,12 +260,7 @@ async function readGatewayServiceStateWithBinding(
             return null;
           });
   }
-  const mergedEnv = mergeGatewayServiceEnv(
-    systemdReadTarget?.scope === "system" && !resolveGatewayProfileSuffix(baseEnv.OPENCLAW_PROFILE)
-      ? { ...baseEnv, OPENCLAW_SYSTEMD_UNIT: systemdReadTarget.unitName }
-      : baseEnv,
-    command,
-  );
+  const mergedEnv = mergeGatewayServiceEnv(baseEnv, command, systemdReadTarget);
   const env =
     process.platform === "win32" && args.requireLoadedCommand && command?.sourcePath
       ? { ...mergedEnv, OPENCLAW_TASK_SCRIPT: command.sourcePath }

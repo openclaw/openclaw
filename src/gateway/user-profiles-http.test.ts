@@ -101,7 +101,7 @@ function expectHead(
   expect(res.writeHead).toHaveBeenCalledWith(code, expect.objectContaining(headers));
 }
 
-function setProfile(id: string, emails: string[] = [], extra = {}) {
+function setProfile(id: string, emails: string[], extra = {}) {
   profileFixture.mockReturnValue({ id, emails, hasAvatar: false, ...extra });
 }
 

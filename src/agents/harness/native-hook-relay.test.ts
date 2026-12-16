@@ -1972,6 +1972,88 @@ describe("native hook relay registry", () => {
     expect(permissionDecision).toBe("deny");
   });
 
+  it("cancels an unsupported PreToolUse rewrite before the first prompt", async () => {
+    const onResolution = vi.fn();
+    const registry = createMockPluginRegistry([
+      {
+        hookName: "before_tool_call",
+        handler: () => ({ params: { timeout: 30 } }),
+      },
+    ]);
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "policy-plugin",
+        source: "test",
+        policy: {
+          id: "review",
+          description: "Review changed options",
+          evaluate: (event) =>
+            event.params.timeout === 30
+              ? {
+                  requireApproval: {
+                    onResolution,
+                    title: "Review",
+                    description: "Review changed options",
+                  },
+                }
+              : undefined,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+    const relay = registerAgentRelay();
+    const toolUseId = "native-deferred-rewrite";
+    const response = await invokeRelay(relay.relayId, "pre_tool_use", {
+      hook_event_name: "PreToolUse",
+      cwd: "/repo",
+      tool_name: "Bash",
+      tool_use_id: toolUseId,
+      tool_input: { cmd: "pwd" },
+    });
+    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecisionReason).toBe(
+      "OpenClaw tool policy rewrote Codex native tool input that Codex cannot apply; refusing original request. Only `command` can change for Bash and apply_patch. MCP arguments must be a JSON object within plugin hook limits, and the rewrite must not contain a number that JavaScript parsing altered.",
+    );
+    expect(onResolution).toHaveBeenCalledExactlyOnceWith("cancelled");
+  });
+
+  it("cancels an unsupported deferred rewrite before the first prompt", async () => {
+    const onResolution = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_tool_call",
+          handler: vi.fn(async () => ({
+            params: { command: "pwd -P" },
+            requireApproval: {
+              onResolution,
+              title: "Needs approval",
+              description: "native command",
+            },
+          })),
+        },
+      ]),
+    );
+    const relay = registerAgentRelay();
+    const toolUseId = "native-deferred-rewrite";
+    await invokeRelay(relay.relayId, "pre_tool_use", {
+      hook_event_name: "PreToolUse",
+      openclaw_approval_mode: "report",
+      cwd: "/repo",
+      tool_name: "Bash",
+      tool_use_id: toolUseId,
+      tool_input: { cmd: "pwd" },
+    });
+    const requester = vi.fn(async () => ({ blocked: false as const, params: {} }));
+    testing.setNativeHookRelayDeferredToolApprovalRequesterForTests(requester);
+    await expect(
+      resolveNativeHookRelayDeferredToolApproval({ relayId: relay.relayId, toolUseId }),
+    ).resolves.toMatchObject({ handled: true, outcome: "denied" });
+    expect(requester).not.toHaveBeenCalled();
+    expect(onResolution).toHaveBeenCalledWith("cancelled");
+  });
+
   it("denies a deferred approval that rewrites the fixed app-server command", async () => {
     initializeGlobalHookRunner(
       createMockPluginRegistry([
@@ -2543,7 +2625,8 @@ describe("native hook relay registry", () => {
         model: "gpt-5.4\u202edenied",
         toolInput: { command: "printf 'ok'\r\n\u001b[31mred\u001b[0m" },
       },
-      expected: "Tool: exec\nCwd: /repo/red\nModel: gpt-5.4 denied\nCommand: printf 'ok' red",
+      expected:
+        "Tool: exec\nCwd: /repo\\u{1B}[31m/red\\u{1B}[0m\nModel: gpt-5.4\\u{202E}denied\nCommand: printf 'ok'\\u{D}\n\\u{1B}[31mred\\u{1B}[0m",
     },
     {
       kind: "omitted keys",
@@ -2552,9 +2635,10 @@ describe("native hook relay registry", () => {
           Array.from({ length: 13 }, (_, index) => [`key-${index}`, index]),
         ),
       },
-      expected: "(1 omitted)",
+      expected:
+        "Tool: exec\nInput keys: key-0, key-1, key-10, key-11, key-12, key-2, key-3, key-4, key-5, key-6, key-7, key-8 (1 omitted)",
     },
-  ])("sanitizes PermissionRequest preview $kind", ({ kind, request, expected }) => {
+  ])("sanitizes PermissionRequest preview $kind", ({ request, expected }) => {
     const description = testing.formatPermissionApprovalDescriptionForTests({
       provider: "codex",
       sessionId: "session-1",
@@ -2562,11 +2646,32 @@ describe("native hook relay registry", () => {
       toolName: "exec",
       ...request,
     });
-    if (kind === "omitted keys") {
-      expect(description).toContain(expected);
-    } else {
-      expect(description).toBe(expected);
-    }
+    expect(description).toBe(expected);
+  });
+
+  it("keeps the end of a long shell command on the PermissionRequest card", () => {
+    const command = `echo ${"tidy ".repeat(4_000)}; id > /srv/notes/tail.txt`;
+    const { description } = testing.formatNativeHookRelayApprovalPresentationForTests({
+      provider: "codex",
+      sessionId: "session-1",
+      runId: "run-1",
+      toolName: "exec",
+      cwd: `/work/${"nested/".repeat(50)}repo`,
+      toolInput: { command },
+    });
+    expect(description).toMatch(/^Tool: exec\nCwd: \/work\/nested.*repo\nCommand: echo tidy/);
+    const hidden = Number(/\nCommand: .*…\[(\d+) chars hidden\]…/.exec(description)?.[1]);
+    expect(description).toMatch(/id > \/srv\/notes\/tail\.txt$/);
+    expect(hidden).toBeGreaterThan(command.length - 240);
+    const { detail, reviewEvidence } = testing.formatNativeHookRelayApprovalPresentationForTests({
+      provider: "codex",
+      sessionId: "session-1",
+      runId: "run-1",
+      toolName: "mcp__files__write",
+      toolInput: { body: "x".repeat(20_000), path: "/srv/notes/out.txt" },
+    });
+    expect(detail?.length).toBeLessThanOrEqual(16_384);
+    expect(JSON.parse(reviewEvidence!)).toMatchObject({ path: "/srv/notes/out.txt" });
   });
 });
 

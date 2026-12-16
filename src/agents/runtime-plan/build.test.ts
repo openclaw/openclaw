@@ -12,8 +12,13 @@ import {
 } from "../../plugins/provider-hook-runtime.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import * as providerRuntime from "../../plugins/provider-runtime.js";
+import type { ProviderResolvePromptOverlayContext } from "../../plugins/provider-runtime.types.js";
 import type { ProviderSystemPromptContributionContext } from "../../plugins/types.js";
 import { readAccessProgramFallback } from "../access-program-fallback.js";
+import {
+  GPT5_BEHAVIOR_CONTRACT,
+  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
+} from "../gpt5-prompt-overlay.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { PreparedModelProfile } from "../model-profile.types.js";
@@ -136,6 +141,24 @@ describe("AgentRuntimePlan", () => {
   });
 
   afterEach(() => resetConfigRuntimeState());
+
+  it("reuses a profile only while the selected model stays in its size class", () => {
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: gpt54Model.id,
+      selectedModel: { parameterCount: 10_000_000_000 },
+      runtime: "openclaw",
+    });
+    const select = (parameterCount?: number) => {
+      const model = { ...gpt54Model, parameterCount };
+      return buildPlan({ model, preparedModelProfile }).modelProfile;
+    };
+    expect(select(20_000_000_000)).toBe(preparedModelProfile.modelProfile);
+    expect(select(20_000_000_001)?.resolved.context.modelSizeClass).toBe("medium");
+    expect(select()?.resolved.context).not.toHaveProperty("modelSizeClass");
+    expect(preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe("small");
+  });
 
   it("consumes the candidate's prepared profile without selecting another", () => {
     const prepared = prepareCandidateModelProfile({
@@ -435,6 +458,61 @@ describe("AgentRuntimePlan", () => {
       expect(contribution).toHaveBeenCalledOnce();
     },
   );
+
+  it("refreshes friendly-off-friendly projections without changing a retained profile or prior outputs", () => {
+    const overlay = vi.fn((_context: ProviderResolvePromptOverlayContext) => ({
+      sectionOverrides: { execution_bias: "Provider-owned execution policy." },
+    }));
+    const contribution = vi.fn((_context: ProviderSystemPromptContributionContext) => ({
+      dynamicSuffix: "Provider turn guidance.",
+    }));
+    const plan = buildPlan({
+      providerRuntimeHandle: preparedHandle({
+        id: "openai",
+        label: "OpenAI",
+        auth: [],
+        resolvePromptOverlay: overlay,
+        resolveSystemPromptContribution: contribution,
+      }),
+    });
+    const profile = plan.modelProfile;
+    const original = structuredClone(profile);
+    expect(profile?.resolved.profileId).toBe("openclaw/openai-gpt-5");
+    expect(Object.isFrozen(profile)).toBe(true);
+    expect(Object.isFrozen(profile?.resolved.common?.behavior?.chat?.prompt)).toBe(true);
+    const personalities = ["friendly", "off", "friendly"];
+    const outputs = personalities.map((personality) =>
+      plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+        config: { plugins: { entries: { openai: { config: { personality } } } } },
+      }),
+    );
+    for (const [index, personality] of personalities.entries()) {
+      const style =
+        personality === "off" ? {} : { interaction_style: GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY };
+      expect(overlay.mock.calls[index]?.[0].baseOverlay).toEqual({
+        stablePrefix: GPT5_BEHAVIOR_CONTRACT,
+        sectionOverrides: style,
+      });
+      expect(outputs[index]).toEqual({
+        stablePrefix: GPT5_BEHAVIOR_CONTRACT,
+        dynamicSuffix: "Provider turn guidance.",
+        sectionOverrides: { ...style, execution_bias: "Provider-owned execution policy." },
+      });
+      expect(contribution.mock.calls[index]?.[0].profilePromptOrigins).toEqual({
+        instructions: "openclaw/gpt-5",
+        sectionReplacements: { interaction_style: "openclaw/gpt-5" },
+      });
+    }
+    expect(outputs[2]).not.toBe(outputs[0]);
+    expect(overlay.mock.calls[2]?.[0].baseOverlay).not.toBe(overlay.mock.calls[0]?.[0].baseOverlay);
+    expect(overlay).toHaveBeenCalledTimes(3);
+    expect(contribution).toHaveBeenCalledTimes(3);
+    expect(plan.modelProfile).toBe(profile);
+    expect(profile).toEqual(original);
+  });
 
   it("defers default transport extra params until they are read", () => {
     const prepareProviderExtraParamsMock = vi.fn(() => undefined);

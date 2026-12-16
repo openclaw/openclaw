@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildBasetenDecisionProvider } from "./decision-provider.js";
+import { BASETEN_DEEPSEEK_V41_FLASH_DEFAULT_THINKING_LEVEL } from "./model-profiles/deepseek-v4-1-flash.generated.js";
 import {
   BASETEN_BASE_URL,
   projectBasetenLiveModels,
@@ -25,6 +26,11 @@ import {
 import { applyBasetenSetupConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildStaticBasetenProvider } from "./provider-catalog.js";
+import {
+  BASETEN_FLASH_MODEL_ID,
+  matchesBasetenFlashProfile,
+  resolveModelProfileClasses,
+} from "./provider-policy-api.js";
 
 const PROVIDER_ID = "baseten";
 
@@ -107,11 +113,6 @@ const BASETEN_DEEPSEEK_THINKING_PROFILE = {
   levels: [{ id: "off" }, { id: "low" }, { id: "high" }, { id: "max" }],
 } as const satisfies ProviderThinkingProfile;
 
-const BASETEN_DEEPSEEK_V41_THINKING_PROFILE = {
-  ...BASETEN_DEEPSEEK_THINKING_PROFILE,
-  defaultLevel: "high",
-} as const satisfies ProviderThinkingProfile;
-
 export default defineSingleProviderPluginEntry({
   id: PROVIDER_ID,
   name: "Baseten Provider",
@@ -174,10 +175,21 @@ export default defineSingleProviderPluginEntry({
     }),
     wrapStreamFn: createBasetenThinkingWrapper,
     wrapSimpleCompletionStreamFn: createBasetenThinkingWrapper,
-    resolveThinkingProfile: ({ modelId }) => {
-      const normalized = modelId.trim().toLowerCase();
-      if (normalized === "deepseek-ai/deepseek-v4.1-flash") {
-        return BASETEN_DEEPSEEK_V41_THINKING_PROFILE;
+    resolveModelProfileClasses,
+    resolveThinkingProfile: (ctx) => {
+      const normalized = ctx.modelId.trim().toLowerCase();
+      if (normalized === BASETEN_FLASH_MODEL_ID.toLowerCase()) {
+        const requestedDefaultLevel =
+          ctx.agentRuntime === "openclaw" &&
+          (ctx.api === undefined || ctx.api === null || ctx.api === "openai-completions") &&
+          matchesBasetenFlashProfile(ctx.provider, ctx.modelId, ctx.params?.canonicalModelId)
+            ? ctx.modelProfileDefaultThinkingLevel
+            : undefined;
+        return {
+          ...BASETEN_DEEPSEEK_THINKING_PROFILE,
+          defaultLevel: BASETEN_DEEPSEEK_V41_FLASH_DEFAULT_THINKING_LEVEL,
+          ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
+        };
       }
       if (normalized === "deepseek-ai/deepseek-v4-pro-0813") {
         return BASETEN_DEEPSEEK_THINKING_PROFILE;

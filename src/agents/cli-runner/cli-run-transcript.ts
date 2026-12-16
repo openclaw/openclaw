@@ -57,6 +57,7 @@ import {
   finalizeHarnessContextEngineTurn,
   runHarnessContextEngineMaintenance,
 } from "../harness/context-engine-lifecycle.js";
+import type { ContextHandoffRecord } from "../harness/context-handoff.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -262,6 +263,8 @@ export async function persistCliAssistantTranscript(params: {
   interim?: true;
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  /** The switch view this run's reseed was served; the final reply records it. */
+  contextHandoff?: ContextHandoffRecord;
 }): Promise<{
   owned: boolean;
   cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
@@ -322,6 +325,7 @@ export async function persistCliAssistantTranscript(params: {
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
+        contextHandoff: params.contextHandoff,
       });
     }
   }
@@ -399,7 +403,14 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+        ...(nativeMetadata || params.contextHandoff
+          ? {
+              __openclaw: {
+                ...nativeMetadata,
+                ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+              },
+            }
+          : {}),
         ...narration,
         ...buildAssistantMessage({
           model: {

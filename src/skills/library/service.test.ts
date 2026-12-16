@@ -24,7 +24,7 @@ import {
 import { buildWorkspaceSkillCommandSpecs as buildCommandSpecs } from "../discovery/command-specs.js";
 import { buildSkillSnapshot as buildSnapshot } from "../loading/workspace-skill-prompt.js";
 import { SkillLibraryError } from "../skill-library-error.js";
-import { skillLibraryRevisionDir as revisionDir } from "./bundle.js";
+import { skillLibraryRevisionDir as revisionDir } from "./paths.js";
 import { loadSkillLibrarySelection as loadSelection } from "./selection.js";
 import {
   content,
