@@ -8,6 +8,7 @@ import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
+import { expectedSessionPlacement } from "../lib/sessions/patch.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -34,7 +35,7 @@ import {
   possibleSessionParent,
   sessionMoveAccess,
 } from "./session-move-target.ts";
-import { expectedPlacement, showSessionMoveUndo } from "./session-move.runtime.ts";
+import { showSessionMoveUndo } from "./session-move.runtime.ts";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
   patchSessionRows,
@@ -237,8 +238,7 @@ export async function moveUnderSession(
     return "failed";
   }
   const change = {
-    ...expectedPlacement(session),
-    expectedArchived: session.archived === true,
+    ...expectedSessionPlacement(session),
     sidebarParentKey: parent.key,
   };
   const result = await patchSession(host, session, change, scope, { sessionScope: true });
@@ -446,7 +446,12 @@ export async function createSessionGroup(
       return patchSession(
         deps,
         session,
-        { category: name, ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}) },
+        {
+          category: name,
+          ...(needsGroupPromotion(session)
+            ? { ...expectedSessionPlacement(session), sidebarRoot: true }
+            : {}),
+        },
         scope,
         { onConfirmed: () => deps.pruneSidebarSessionEntry(session.key) },
       );
@@ -498,7 +503,12 @@ export async function assignSessionCategory(
   return patchSession(
     deps,
     currentSession,
-    { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
+    {
+      category,
+      ...(needsGroupPromotion(currentSession)
+        ? { ...expectedSessionPlacement(currentSession), sidebarRoot: true }
+        : {}),
+    },
     scope,
     { onConfirmed: unpin },
   );

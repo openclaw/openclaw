@@ -13,6 +13,7 @@ import {
   sessionAccessRowForBatch,
   type SessionMethodAccessRequest,
 } from "../lib/session-method-access.ts";
+import { expectedSessionPlacement } from "../lib/sessions/patch.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../lib/sessions/session-involvement-write.runtime.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
@@ -200,7 +201,11 @@ export async function patchSessionRows(
         key: row.key,
         agentId: resolveUiSessionRowAgentId(row, scope.selectedAgentId),
         ...(row.sessionId ? { expectedSessionId: row.sessionId } : {}),
-        ...(patch.archived === true ? row.archiveGuard : {}),
+        ...(patch.archived === true
+          ? row.archiveGuard
+          : patch.sidebarRoot === true
+            ? expectedSessionPlacement(row)
+            : {}),
       })),
       patch,
     };

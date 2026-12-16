@@ -13,22 +13,6 @@ import { patchSession } from "./session-organizer-patch.runtime.ts";
 
 type PlacementChange = Pick<SidebarSessionPatch, "sidebarRoot" | "sidebarParentKey">;
 
-export function expectedPlacement(
-  row: Pick<
-    SessionActionRow,
-    "sidebarRoot" | "sidebarParentHidden" | "sidebarParentKey" | "updatedAt" | "category"
-  >,
-) {
-  return {
-    expectedSidebarRoot: row.sidebarRoot === true,
-    expectedSidebarParentKey:
-      row.sidebarParentHidden && row.updatedAt != null
-        ? { hiddenAt: row.updatedAt }
-        : (row.sidebarParentKey ?? null),
-    expectedCategory: row.category ?? null,
-  };
-}
-
 async function canRestoreParent(
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
@@ -63,8 +47,11 @@ export async function showSessionMoveUndo(
     host.pruneSidebarSessionEntry(session.key);
   }
   const restoreRoot = session.visibleSidebarParentKey === null || session.sidebarRoot === true;
-  if (session.sidebarParentKey && !restoreRoot) {
+  const hasSavedParent = session.sidebarParentHidden || session.sidebarParentKey;
+  if (hasSavedParent && !(nested && restoreRoot)) {
     const allowed =
+      !restoreRoot &&
+      session.sidebarParentKey &&
       readSessionMethodAccess(scope.gateway.snapshot, sessionMoveAccess(session)).allowed &&
       (await canRestoreParent(session, scope, session.sidebarParentKey));
     if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {

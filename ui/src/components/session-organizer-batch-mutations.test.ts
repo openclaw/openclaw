@@ -108,7 +108,8 @@ describe("patchSessionRows", () => {
       const h = createHarness();
       const rows = [
         makeRow(0, { pinnable: true, isChild: false }),
-        makeRow(1, { pinnable: false, isChild: false }),
+        makeRow(1, { pinnable: false, isChild: false, sidebarParentKey: "agent:main:old" }),
+        makeRow(4, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:second" }),
         makeRow(2, { key: "agent:main:subagent:hidden", pinnable: false, isChild: false }),
         makeRow(3, { pinnable: true, sidebarRoot: true, isChild: false }),
       ];
@@ -122,8 +123,18 @@ describe("patchSessionRows", () => {
       }
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(rows[0]!)], patch: { category: "Projects" } },
-        { targets: [sessionTarget(rows[1]!)], patch: { category: "Projects", sidebarRoot: true } },
-        { targets: rows.slice(2).map(sessionTarget), patch: { category: "Projects" } },
+        {
+          targets: rows.slice(1, 3).map((row) =>
+            Object.assign(sessionTarget(row), {
+              expectedSidebarRoot: false,
+              expectedCategory: null,
+              expectedArchived: false,
+              expectedSidebarParentKey: row.sidebarParentKey,
+            }),
+          ),
+          patch: { category: "Projects", sidebarRoot: true },
+        },
+        { targets: rows.slice(3).map(sessionTarget), patch: { category: "Projects" } },
       ]);
       expect(h.publishSessionMutationError).not.toHaveBeenCalled();
     },

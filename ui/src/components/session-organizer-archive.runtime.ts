@@ -9,6 +9,7 @@ import { sessionAccessRowForBatch } from "../lib/session-method-access.ts";
 import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
 import { customSnoozeStorageKey, rememberCustomSnooze } from "../lib/sessions/custom-snooze.ts";
 import { fetchPagedSessionRows } from "../lib/sessions/paged-session-rows.ts";
+import { expectedPlacement, expectedSessionPlacement } from "../lib/sessions/patch.ts";
 import {
   areUiSessionKeysEquivalent,
   resolveUiSessionPlacementParentKey,
@@ -27,7 +28,7 @@ import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
 } from "./session-automation-confirm.tsx";
-import { expectedPlacement, showSessionMoveUndo } from "./session-move.runtime.ts";
+import { showSessionMoveUndo } from "./session-move.runtime.ts";
 import { isSessionMutationScopeCurrent } from "./session-mutation-scope.ts";
 import {
   patchSessionRows,
@@ -78,8 +79,7 @@ export async function promoteSession(
     host,
     session,
     {
-      ...expectedPlacement(session),
-      expectedArchived: session.archived === true,
+      ...expectedSessionPlacement(session),
       sidebarRoot: true,
     },
     scope,

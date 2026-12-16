@@ -1,5 +1,5 @@
 import type { SessionsPatchParams } from "../../../../packages/gateway-protocol/src/index.js";
-import type { SessionsPatchResult } from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 
 export type { SessionToolOverrides } from "../../../../packages/gateway-protocol/src/index.js";
 
@@ -11,6 +11,10 @@ export type SessionPatch = Pick<
   | "expectedSandboxMode"
   | "expectedPermissionMode"
   | "expectedLifecycleRevision"
+  | "expectedSidebarParentKey"
+  | "expectedSidebarRoot"
+  | "expectedArchived"
+  | "expectedCategory"
   | "label"
   | "icon"
   | "color"
@@ -36,6 +40,28 @@ export type SessionPatch = Pick<
   | "snoozedUntil"
   | "unread"
 >;
+
+export function expectedPlacement(
+  row: Pick<
+    GatewaySessionRow,
+    "sidebarRoot" | "sidebarParentHidden" | "sidebarParentKey" | "updatedAt" | "category"
+  >,
+) {
+  return {
+    expectedSidebarRoot: row.sidebarRoot === true,
+    expectedSidebarParentKey:
+      row.sidebarParentHidden && row.updatedAt != null
+        ? { hiddenAt: row.updatedAt }
+        : (row.sidebarParentKey ?? null),
+    expectedCategory: row.category ?? null,
+  };
+}
+
+export function expectedSessionPlacement(
+  row: Parameters<typeof expectedPlacement>[0] & Pick<GatewaySessionRow, "archived">,
+) {
+  return { ...expectedPlacement(row), expectedArchived: row.archived === true };
+}
 
 export type SessionPatchOptions = {
   agentId?: string;

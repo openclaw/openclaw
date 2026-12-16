@@ -2,7 +2,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
-import type { SessionPatch } from "../../lib/sessions/patch.ts";
+import { expectedSessionPlacement, type SessionPatch } from "../../lib/sessions/patch.ts";
 import { isPinnableUiSessionRow, isSubagentSessionKey } from "../../lib/sessions/session-key.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { createSessionsDialog } from "./page-dialog.ts";
@@ -59,7 +59,7 @@ export function createSessionGroups(host: {
     return {
       category,
       ...(!isSubagentSessionKey(session.key) && !isPinnableUiSessionRow(session)
-        ? { sidebarRoot: true }
+        ? { ...expectedSessionPlacement(session), sidebarRoot: true }
         : {}),
     };
   }
