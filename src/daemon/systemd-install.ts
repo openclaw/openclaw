@@ -678,7 +678,9 @@ export async function uninstallSystemdService({
   const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
   const profileUnit =
     implicitGateway && !installed && !fragmentPath
-      ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+      ? resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)
+        ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+        : "openclaw.service"
       : undefined;
   const legacy = profileUnit && (await resolveLegacySystemdUninstallTarget(env, profileUnit));
   if (typeof legacy === "string") {

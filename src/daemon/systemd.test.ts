@@ -1748,6 +1748,8 @@ describe("systemd service install and uninstall", () => {
     ["shared", false],
     ["profile", true],
     ["profile-xdg", false],
+    ["default-xdg", false],
+    ["default-active-file", false],
     ["inherited-state", true],
     ["also", true],
     ["lookup-timeout", true],
@@ -1766,9 +1768,17 @@ describe("systemd service install and uninstall", () => {
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
       const namedProfile = kind === "profile-xdg";
-      const name = namedProfile ? "openclaw-work.service" : "clawdbot-gateway.service";
+      const defaultProfile = kind === "default-xdg" || kind === "default-active-file";
+      const activeFile = kind === "active-file" || kind === "default-active-file";
+      const name = namedProfile
+        ? "openclaw-work.service"
+        : defaultProfile
+          ? "openclaw.service"
+          : "clawdbot-gateway.service";
       if (namedProfile) {
         env.OPENCLAW_PROFILE = "work";
+      }
+      if (namedProfile || defaultProfile) {
         env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
       }
       const account = os.userInfo();
@@ -1822,7 +1832,9 @@ describe("systemd service install and uninstall", () => {
       const foreign = ["/usr/bin/sleep", "3600"];
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
-      const removed = ["owned", "historical", "custom", "profile-xdg"].includes(kind);
+      const removed = ["owned", "historical", "custom", "profile-xdg", "default-xdg"].includes(
+        kind,
+      );
       const definition =
         `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
@@ -1875,9 +1887,9 @@ describe("systemd service install and uninstall", () => {
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
               `MainPID=${inactive ? 0 : 4242}`,
-              `ActiveState=${inactive ? "inactive" : kind === "active-file" ? "activating" : "active"}`,
-              `SubState=${inactive ? "dead" : kind === "active-file" ? "start-post" : "running"}`,
-              `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
+              `ActiveState=${inactive ? "inactive" : activeFile ? "activating" : "active"}`,
+              `SubState=${inactive ? "dead" : activeFile ? "start-post" : "running"}`,
+              `EnvironmentFiles=${activeFile ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
             ].join("\n"),
@@ -1897,6 +1909,8 @@ describe("systemd service install and uninstall", () => {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
         await expect(uninstall).rejects.toThrow(name);
+      } else if (kind === "default-active-file") {
+        await expect(uninstall).rejects.toThrow("OpenClaw left the old service unchanged.");
       } else if (kind === "active-file") {
         await expect(uninstall).resolves.toBe("legacy-running");
       } else {
