@@ -13,9 +13,11 @@ import {
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../../lib/ime.ts";
+import { connectedElementRef, elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isSessionTitlePending } from "../../../lib/session-display.ts";
 import { nativeListener } from "../../../lib/solid-native-listener.ts";
+import { usePanePresentation } from "../chat-pane-presentation.ts";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
 
@@ -31,9 +33,9 @@ function revealLabel(platform: string | null): string {
   return t("chat.sessionHeader.revealFileManager");
 }
 
-function CrumbSeparator(props: { merged: boolean }) {
+function CrumbSeparator(props: { merged: boolean; bind?: (element: HTMLSpanElement) => void }) {
   return (
-    <span class="chat-pane__crumb-sep" aria-hidden="true">
+    <span ref={props.bind} class="chat-pane__crumb-sep" aria-hidden="true">
       {props.merged ? (
         "/"
       ) : (
@@ -53,6 +55,34 @@ function CrumbSeparator(props: { merged: boolean }) {
 type IdentityProps = ChatPaneHeaderProps & { mobileHost?: boolean };
 
 export function IdentityCrumbs(props: IdentityProps) {
+  const presented = usePanePresentation(() => props.presented);
+  const parentButton = connectedElementRef<HTMLButtonElement>();
+  const parentSeparator = connectedElementRef<HTMLSpanElement>();
+  // Retain only the occupied space for the current presentation, never the old label or action.
+  const parentSpace = createMemo<{ key: string; width?: number } | undefined>((previous) => {
+    const session = props.session;
+    if (props.mobileHost || !session || !presented()) {
+      return;
+    }
+    if (props.parentSession) {
+      return session.sidebarRoot ? undefined : { key: session.key };
+    }
+    if (!session.sidebarRoot || previous?.key !== session.key) {
+      return;
+    }
+    if (previous.width !== undefined) {
+      return previous;
+    }
+    const button = parentButton.read()?.getBoundingClientRect();
+    const separator = parentSeparator.read()?.getBoundingClientRect();
+    if (!button?.width || !separator?.width) {
+      return;
+    }
+    return {
+      key: session.key,
+      width: Math.max(button.right, separator.right) - Math.min(button.left, separator.left),
+    };
+  });
   const hasAgent = () => Boolean(props.agent) && !props.mergedChrome;
   const hasProject = () => !hasAgent() && !props.catalog && Boolean(props.workspaceLabel);
   const status = () =>
@@ -96,10 +126,20 @@ export function IdentityCrumbs(props: IdentityProps) {
         <Show when={!props.mobileHost && (hasAgent() || hasProject())}>
           <CrumbSeparator merged={props.mergedChrome} />
         </Show>
+        <Show when={parentSpace()?.width}>
+          {(width) => (
+            <span
+              class="chat-pane__parent-space"
+              aria-hidden="true"
+              style={{ width: `${width()}px` }}
+            />
+          )}
+        </Show>
         <Show when={!props.mobileHost && props.parentSession}>
           {(parent) => (
             <>
               <button
+                ref={elementRef(parentButton.bind)}
                 class="chat-pane__parent-session"
                 type="button"
                 title={parent().title}
@@ -108,7 +148,7 @@ export function IdentityCrumbs(props: IdentityProps) {
               >
                 <span class="chat-pane__parent-session-text">{parent().title}</span>
               </button>
-              <CrumbSeparator merged={props.mergedChrome} />
+              <CrumbSeparator merged={props.mergedChrome} bind={elementRef(parentSeparator.bind)} />
             </>
           )}
         </Show>

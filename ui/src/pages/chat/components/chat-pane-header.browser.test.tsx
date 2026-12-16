@@ -15,6 +15,7 @@ import { openSlot, setSidebarOpen } from "../sidebar-layout.ts";
 import {
   chatPaneHeaderSharing,
   chatPaneHeaderSessionMenu,
+  chatPaneHeaderSessionRow,
   mountChatPaneHeader,
 } from "./chat-pane-header.test-support.ts";
 import { DesktopFrameControls } from "./chat-sidebar-desktop-frame-controls.tsx";
@@ -81,6 +82,36 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
       expect(style.paddingInlineEnd).toBe("8px");
       expect(actions.getBoundingClientRect().left).toBeCloseTo(title.getBoundingClientRect().right);
     });
+
+    it.each(["Verify", "Verify the long checklist before the release goes out"])(
+      "keeps the title and menu in place after confirmed promotion of %s",
+      (title) => {
+        const session = chatPaneHeaderSessionRow({ parentSessionKey: "agent:main:plan" });
+        const { container, update } = mountChatPaneHeader(containers, {
+          session,
+          title,
+          workspaceLabel: null,
+          parentSession: { key: "agent:main:plan", title: "Plan" },
+          sessionMenuAction: chatPaneHeaderSessionMenu(),
+        });
+        const positions = () =>
+          [".chat-pane__session-title-text", ".chat-pane__identity-actions"].map(
+            (selector) => findElement(container, selector).getBoundingClientRect().left,
+          );
+        const before = positions();
+        expect(findElement(container, ".chat-pane__parent-session").checkVisibility()).toBe(true);
+        update({ session: { ...session, sidebarRoot: true }, parentSession: null });
+        expect(
+          container.querySelector(".chat-pane__parent-session, .chat-pane__crumb-sep"),
+        ).toBeNull();
+        expect(container.textContent).not.toContain("Plan");
+        expect(positions()).toEqual(before);
+
+        update({ presented: false });
+        update({ presented: true });
+        expect(positions()[0]).toBeLessThan(before[0]);
+      },
+    );
 
     it.each(["Hello hello", "A long session title that should use the available header width"])(
       "fits the loaded title and keeps its menu adjacent: %s",
