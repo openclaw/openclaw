@@ -64,14 +64,14 @@ function sessionCacheKey(
 function loadRemoteSlashCommands(
   client: GatewayBrowserClient,
   scope: RemoteSlashCommandScope,
-): Promise<SlashCommandDef[] | undefined> {
+): SlashCommandDef[] | Promise<SlashCommandDef[] | undefined> {
   const { agentId, sessionKey, projectId } = scope;
   if (
     !canPresentGatewayMethod(client, "commands.list", "operator.read", {
       requireAdvertisement: false,
     })
   ) {
-    return Promise.resolve(buildFallbackSlashCommands());
+    return buildFallbackSlashCommands();
   }
   let cache = remoteSlashCommandCache.get(client);
   if (!cache) {
@@ -88,7 +88,7 @@ function loadRemoteSlashCommands(
   const cached = variants.get(key);
   const now = Date.now();
   if (cached?.commands && cached.expiresAt > now) {
-    return Promise.resolve(cached.commands);
+    return cached.commands;
   }
   if (cached?.inFlight) {
     return cached.inFlight;
@@ -211,18 +211,18 @@ export async function refreshSlashCommands(params: {
     variant: variantCacheKey(scope),
   };
   const publish = params.publish !== false;
-  if (publish) {
+  const pending = params.client ? loadRemoteSlashCommands(params.client, scope) : undefined;
+  if (publish && !Array.isArray(pending)) {
     const changed = !sameCommandOwner(activeOwner, owner);
     activeOwner = owner;
     if (changed) {
       replaceSlashCommands(buildFallbackSlashCommands());
     }
   }
-  const pending = params.client ? loadRemoteSlashCommands(params.client, scope) : undefined;
   const cache = params.client
     ? remoteSlashCommandCache.get(params.client)?.get(owner.scope)
     : undefined;
-  const commands = await pending;
+  const commands = Array.isArray(pending) ? pending : await pending;
   if (
     (params.client && remoteSlashCommandCache.get(params.client)?.get(owner.scope) !== cache) ||
     params.shouldApply?.() === false
@@ -230,6 +230,9 @@ export async function refreshSlashCommands(params: {
     return;
   }
   const resolvedCommands = commands ?? buildFallbackSlashCommands();
+  if (publish && Array.isArray(pending)) {
+    activeOwner = owner;
+  }
   if (publish ? activeOwner === owner : sameCommandOwner(activeOwner, owner)) {
     replaceSlashCommands(resolvedCommands);
   }

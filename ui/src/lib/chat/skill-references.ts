@@ -79,8 +79,9 @@ export function createNativeSkillProbe(
   node: HTMLTextAreaElement,
   requestActivation: () => void,
   signal: AbortSignal,
+  getCommands?: () => readonly SlashCommandDef[],
 ) {
-  const dispose = subscribeSlashCommands(requestActivation);
+  const dispose = getCommands ? () => {} : subscribeSlashCommands(requestActivation);
   listen(node, "selectionchange", requestActivation, { signal });
   let inspected: string | undefined;
   let literalEnd: number | undefined;
@@ -111,6 +112,7 @@ export function createNativeSkillProbe(
         readComposerSkillReferences(
           node.value,
           editingValue === node.value ? node.selectionStart : undefined,
+          getCommands?.(),
         ).length > 0
       );
     },

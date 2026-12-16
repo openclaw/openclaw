@@ -2,6 +2,12 @@ import { createSignal, type ComponentProps } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { subagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
+import {
+  replaceSlashCommands,
+  SLASH_COMMANDS,
+  type SlashCommandDef,
+} from "../../lib/chat/commands.ts";
+import { readComposerEditor } from "../../lib/composer-input.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
@@ -38,6 +44,49 @@ function drawQueue(
     trigger: container.querySelector<HTMLButtonElement>(".chat-queue__more")!,
   };
 }
+
+it("updates cold draft and queue references from their session without opening a menu", async () => {
+  const originalCommands = [...SLASH_COMMANDS];
+  const skill: SlashCommandDef = {
+    key: "review_changes",
+    name: "review_changes",
+    description: "Review changes",
+    source: "skill",
+    skillReferenceable: true,
+    skillDisplayName: "Session review",
+  };
+  replaceSlashCommands([{ ...skill, skillDisplayName: "Another session" }]);
+  const [commands, setCommands] = createSignal<readonly SlashCommandDef[]>([]);
+  const draft = "Use $review_changes on this patch";
+  const { container } = renderComposerFixture({
+    draft,
+    queue: [{ id: "queued", text: draft, createdAt: 1, sendState: "waiting-idle" }],
+    getSkillCommands: commands,
+  });
+  document.body.append(container);
+  onTestFinished(async () => {
+    await resetComposerFixture();
+    replaceSlashCommands(originalCommands);
+  });
+  await expect.poll(() => container.querySelector(".chat-queue__text")?.textContent).toBe(draft);
+  const input = container.querySelector<HTMLTextAreaElement>(
+    ".agent-chat__composer-combobox textarea",
+  )!;
+  expect(readComposerEditor(input)).toBeUndefined();
+  setCommands([skill]);
+  const labels = () =>
+    Array.from(container.querySelectorAll(".chat-composer-skill"), (node) => node.textContent);
+  await expect.poll(labels).toEqual(["Session review", "Session review"]);
+  const editor = readComposerEditor(input)!;
+  expect(editor.isAtomicRange(4, 19)).toBe(true);
+  setCommands([{ ...skill, skillDisplayName: "Updated review" }]);
+  await expect.poll(labels).toEqual(["Updated review", "Updated review"]);
+  setCommands([]);
+  await expect.poll(labels).toEqual([]);
+  expect(readComposerEditor(input)).toBe(editor);
+  expect(editor.isAtomicRange(4, 19)).toBe(false);
+  expect(input.value).toBe(draft);
+});
 
 it("keeps a focused draft independent of queued prompts while still announcing new progress", async () => {
   let visits = 0;

@@ -27,6 +27,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
         <ChatQueue
           queue={view.composer.queue}
           displayQueue={view.composer.displayQueue}
+          getSkillCommands={view.composer.getSkillCommands}
           connected={view.composer.connected}
           offline={view.composer.offline}
           canAbort={view.showAbortableUi}

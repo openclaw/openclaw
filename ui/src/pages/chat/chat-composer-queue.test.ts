@@ -1,10 +1,15 @@
 /* @vitest-environment jsdom */
 
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
-import { replaceSlashCommands, SLASH_COMMANDS } from "../../lib/chat/commands.ts";
+import {
+  replaceSlashCommands,
+  SLASH_COMMANDS,
+  type SlashCommandDef,
+} from "../../lib/chat/commands.ts";
 import { createFrameQueue } from "../../test-helpers/animation-frame-queue.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -68,15 +73,18 @@ describe("chat composer steering queue", () => {
     onTestFinished(() => replaceSlashCommands(originalCommands));
     const source = "  @Alex check $review-pr, not `$review-pr`, $unknown, or @Alex  ";
     const mentions = [{ profileId: "alex", start: 2, end: 7 }];
-    const { container } = renderQueue({ queue: [waiting("a", 1, { text: source, mentions })] });
+    const [commands, setCommands] = createSignal<readonly SlashCommandDef[]>([]);
+    const { container } = renderQueue({
+      queue: [waiting("a", 1, { text: source, mentions })],
+      getSkillCommands: commands,
+    });
     const preview = find(container, "text")!;
     expect(preview.title).toBe(source.trim());
     expect(all(preview, "mention").map((node) => node.textContent)).toEqual(["@Alex"]);
     expect(container.textContent).not.toContain("Notify or invite");
     expect(preview.textContent).toBe(source.trim());
 
-    replaceSlashCommands([
-      ...originalCommands,
+    setCommands([
       {
         key: "review-pr",
         name: "review-pr",
@@ -90,6 +98,10 @@ describe("chat composer steering queue", () => {
       expect(preview.querySelectorAll(".chat-composer-skill")).toHaveLength(1),
     );
     expect(preview.textContent).toBe("@Alex check PR Review, not `$review-pr`, $unknown, or @Alex");
+    replaceSlashCommands([...commands()]);
+    setCommands([]);
+    await waitForSolid(() => expect(preview.querySelector(".chat-composer-skill")).toBeNull());
+    expect(preview.textContent).toBe(source.trim());
   });
 
   it("keeps inline mentions on the server-backed queue without editing controls", () => {

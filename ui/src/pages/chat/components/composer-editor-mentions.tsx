@@ -10,7 +10,6 @@ import {
   StateField,
   type Transaction,
   type ChangeDesc,
-  type Extension,
 } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { render, spread } from "@solidjs/web";
@@ -232,7 +231,7 @@ export function mountMentionComposerEditor(
   application?: ApplicationContext,
   nativeHistory?: ComposerMentionSnapshot,
   avatarUrls?: ReadonlyMap<string, string>,
-  extensions: Extension = [],
+  extra: ComposerEditorOptions = { extensions: [] },
 ) {
   const initialHistory =
     nativeHistory && precedesSelection(nativeHistory.value, input.value)
@@ -315,7 +314,7 @@ export function mountMentionComposerEditor(
   const admittedMentions = readHumanMentions(input.value, mentions()) ?? [];
   const options: ComposerEditorOptions = {
     extensions: [
-      extensions,
+      extra.extensions,
       mentionWidgetContext.of({ application, avatarUrls }),
       mentionDecorations.init((state) =>
         createMentionDecorations(state, initialHistory?.mentions ?? admittedMentions),
@@ -399,11 +398,12 @@ export function mountMentionComposerEditor(
     ],
     restoresAtomicRanges: (effect) => effect.is(restoreMentions) && effect.value.length > 0,
     sync(view, previous) {
+      const effects = extra.sync?.(view, previous) ?? [];
       const next = input.value;
       const nextMentions = readHumanMentions(next, mentions()) ?? [];
       const chips = view.state.field(mentionDecorations);
       if (next !== previous || chips.size !== nextMentions.length) {
-        return [restoreMentions.of(nextMentions)];
+        return [...effects, restoreMentions.of(nextMentions)];
       }
       const cursor = chips.iter();
       let avatarsChanged = false;
@@ -415,14 +415,17 @@ export function mountMentionComposerEditor(
           !(chip instanceof MentionChip) ||
           chip.profileId !== mention.profileId
         ) {
-          return [restoreMentions.of(nextMentions)];
+          return [...effects, restoreMentions.of(nextMentions)];
         }
         avatarsChanged ||= chip.avatarUrl !== avatarUrls?.get(mention.profileId);
         cursor.next();
       }
       return avatarsChanged
-        ? [setMentionDecorations.of(createMentionDecorations(view.state, nextMentions, next))]
-        : [];
+        ? [
+            ...effects,
+            setMentionDecorations.of(createMentionDecorations(view.state, nextMentions, next)),
+          ]
+        : effects;
     },
     onEdit(update, publish) {
       const historical = update.transactions

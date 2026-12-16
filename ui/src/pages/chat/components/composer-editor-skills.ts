@@ -1,13 +1,14 @@
-import { StateEffect, StateField } from "@codemirror/state";
+import { Compartment, Facet, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
-import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { SLASH_COMMANDS, type SlashCommandDef } from "../../../lib/chat/commands.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
   type ComposerSkillReference,
 } from "../../../lib/chat/skill-references.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
+import type { ComposerEditorOptions } from "./composer-editor-view.tsx";
 import "../../../styles/chat/composer-skill-reference.css";
 
 class SkillChip extends WidgetType {
@@ -42,13 +43,22 @@ const noSkillDecorations = {
   maxCommandNameLength: 0,
 };
 
-function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
+const skillCommands = Facet.define<readonly SlashCommandDef[], readonly SlashCommandDef[]>({
+  combine: (values) => values[0] ?? SLASH_COMMANDS,
+});
+
+function decorations(
+  value: string,
+  commands: readonly SlashCommandDef[],
+  editingAt?: number,
+  maxCommandNameLength?: number,
+) {
   if (!value.includes("$")) {
     return noSkillDecorations;
   }
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
-    readComposerSkillReferences(value).flatMap((reference) => {
+    readComposerSkillReferences(value, undefined, commands).flatMap((reference) => {
       const { start, end, name, label } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;
@@ -66,21 +76,26 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
     firstContent: value.search(/\S/u),
     maxCommandNameLength:
       maxCommandNameLength ??
-      SLASH_COMMANDS.reduce((max, command) => Math.max(max, command.name.length), 0),
+      commands.reduce((max, command) => Math.max(max, command.name.length), 0),
   };
 }
 
 const skillCatalogChanged = StateEffect.define<number | undefined>();
 
 const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
-  create: (state) => decorations(state.doc.toString()),
+  create: (state) => decorations(state.doc.toString(), state.facet(skillCommands)),
   update(value, transaction) {
     const refreshed = transaction.effects.find((effect) => effect.is(skillCatalogChanged));
-    if (refreshed) {
+    const commands = transaction.state.facet(skillCommands);
+    if (refreshed || commands !== transaction.startState.facet(skillCommands)) {
       if (!value.hasDollar && !transaction.docChanged) {
         return value;
       }
-      return decorations(transaction.newDoc.toString(), refreshed.value ?? value.editing?.end);
+      return decorations(
+        transaction.newDoc.toString(),
+        commands,
+        refreshed?.value ?? value.editing?.end,
+      );
     }
     if (!transaction.docChanged) {
       const editing = value.editing;
@@ -147,6 +162,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     const text = transaction.newDoc.toString();
     return decorations(
       text,
+      commands,
       transaction.isUserEvent("input.type") ? transaction.state.selection.main.head : undefined,
       value.hasDollar ? value.maxCommandNameLength : undefined,
     );
@@ -157,23 +173,43 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   ],
 });
 
-export function composerSkillExtension(input: HTMLTextAreaElement) {
-  return [
-    skillDecorations,
-    ViewPlugin.define((view) => ({
-      destroy: subscribeSlashCommands(() => {
-        view.dispatch({
-          effects: skillCatalogChanged.of(
-            view.composing ? view.state.selection.main.head : undefined,
-          ),
-        });
-      }),
-    })),
-    composerAtomicEditing(
-      (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
-      undefined,
-      /^[-a-zA-Z0-9_:]/u,
-      () => !input.disabled && !input.readOnly,
-    ),
-  ];
+export function composerSkillExtension(
+  input: HTMLTextAreaElement,
+  getCommands?: () => readonly SlashCommandDef[],
+): ComposerEditorOptions {
+  const catalog = new Compartment();
+  return {
+    sync: getCommands
+      ? (view) => {
+          const commands = getCommands();
+          return commands === view.state.facet(skillCommands)
+            ? []
+            : [
+                catalog.reconfigure(skillCommands.of(commands)),
+                skillCatalogChanged.of(view.composing ? view.state.selection.main.head : undefined),
+              ];
+        }
+      : undefined,
+    extensions: [
+      catalog.of(getCommands ? skillCommands.of(getCommands()) : []),
+      skillDecorations,
+      getCommands
+        ? []
+        : ViewPlugin.define((view) => ({
+            destroy: subscribeSlashCommands(() => {
+              view.dispatch({
+                effects: skillCatalogChanged.of(
+                  view.composing ? view.state.selection.main.head : undefined,
+                ),
+              });
+            }),
+          })),
+      composerAtomicEditing(
+        (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
+        undefined,
+        /^[-a-zA-Z0-9_:]/u,
+        () => !input.disabled && !input.readOnly,
+      ),
+    ],
+  };
 }

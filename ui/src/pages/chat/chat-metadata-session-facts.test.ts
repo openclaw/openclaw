@@ -17,10 +17,6 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
-import {
-  createApplicationGateway,
-  createApplicationGatewaySnapshot,
-} from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
@@ -100,13 +96,9 @@ it("reuses unchanged scoped commands and refreshes only changed catalogs", async
   const client = createTestGatewayClient(request);
   const hello = gatewayHelloForMethods(["commands.list", "chat.metadata", "models.list"]);
   vi.spyOn(client, "hello", "get").mockReturnValue(hello);
-  const { gateway, publishEvent } = createApplicationGateway(
-    createApplicationGatewaySnapshot({ client, hello, phase: "connected" }),
-  );
-  const context = { gateway } as ApplicationContext;
-  onTestFinished(gateway.subscribeEvents((event) => handleShellMetadataEvent(context, event)));
+  const context = { gateway: { snapshot: { client } } } as ApplicationContext;
   const changed = (payload: unknown) =>
-    publishEvent({ type: "event", event: "chat.metadata.changed", payload });
+    handleShellMetadataEvent(context, { type: "event", event: "chat.metadata.changed", payload });
   const writer = { client, agentId: "writer", sessionKey: "agent:writer:chat" };
   const reader = { client, agentId: "reader", sessionKey: "agent:reader:chat" };
   const host = makeChatHost({

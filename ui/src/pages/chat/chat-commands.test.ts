@@ -80,7 +80,10 @@ describe("refreshSlashCommands", () => {
       includeArgs: true,
       scope: "text",
     });
-    await refresh("agent:main:alex");
+    const returning = refresh("agent:main:alex");
+    expect(commandByName("notes_alex")).toBeDefined();
+    expect(commandByName("notes_sam")).toBeUndefined();
+    await returning;
     expect(request).toHaveBeenCalledTimes(2);
     expect(commandByName("notes_alex")).toBeDefined();
   });
@@ -296,19 +299,6 @@ describe("refreshSlashCommands", () => {
     await Promise.all([pending, duplicate]);
     expect(request).toHaveBeenCalledTimes(1);
     expect(commandByName("pair")).toBeDefined();
-  });
-
-  it("refreshes draft defaults without substituting cached commands or agent metadata", async () => {
-    const { client, request, refresh } = catalogFixture();
-    request
-      .mockResolvedValueOnce(commandResult("previous_skill"))
-      .mockResolvedValueOnce(commandResult("current_skill"));
-    await refresh();
-    beginChatMetadataPublication(client, { agentId: "main" }).publish(commandResult("agent_only"));
-    await refresh();
-    expect(commandByName("current_skill")).toBeDefined();
-    expect(commandByName("previous_skill")).toBeUndefined();
-    expect(commandByName("agent_only")).toBeUndefined();
   });
 
   it("clears private commands and ignores late replies when the connection identity changes", async () => {
