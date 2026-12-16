@@ -1882,3 +1882,133 @@ constrained `min(...)`, `max(...)`, `clamp(...)`, `calc(...)`, and
 `fit-content(...)` width expressions supported by your browser. Invalid input
 shows an error and keeps the last saved width. Select **Reset** or clear the field
 to restore the default width.
+
+## Answer an agent question
+
+Agent questions appear above the message box. You can keep writing or queue a
+follow-up while a question is open; sending a chat message does not answer it.
+Use its choices and **Submit**, or **Skip**.
+
+<a id="edit-a-failed-message" />
+
+## Rewind and fork
+
+To edit a failed or earlier message, hover over it and choose **Rewind**, or
+right-click it and choose **Rewind to here**. Confirm to load the message and its
+attachments into the composer, replacing any draft. Rewinding does not undo
+external actions. Rewinding and switching branches move the conversation's
+active branch without copying the transcript; forking copies history into a new
+session. If the selected message or history is too large to process safely, the
+rewind or fork fails without changing the conversation; export the transcript to
+inspect it.
+
+## Take a photo
+
+Choose **Add attachment → Take photo** in chat or New Session to open a camera
+preview, then **Capture**, **Retake**, or **Use photo**. The photo becomes a
+draft attachment; nothing is sent. The preview needs HTTPS or localhost and
+browser camera support, and does not request microphone access. On plain HTTP
+LAN addresses, unsupported browsers, or after a failed preview, choose **Use
+device camera** for the native capture picker. If access is denied, allow the
+site in your browser and operating-system camera settings. With no camera,
+choose **Upload photo**.
+
+## Media in the transcript
+
+Transcript images reserve their space before loading. Uploaded videos show a
+thumbnail or a **Play** card; the player loads only when you choose **Play**.
+Opening an image or expanding a video shows a shared viewer for the media in the
+loaded thread. Browse with the previous/next buttons, Left/Right arrow keys, or
+swipes. Older unloaded messages are not fetched to fill the viewer.
+
+## Links and color swatches
+
+GitHub item URLs and repository-qualified references such as `owner/repo#126`
+render as compact chips with the GitHub mark. Use `PR owner/repo#126` for a pull
+request or `issue owner/repo#126` for an issue. A code span that contains only a
+GitHub URL is treated like a bare URL. Repository file URLs show the filename.
+
+In assistant messages of sessions whose checkout has a GitHub remote, `PR #123`,
+`pull request #123`, `issue #123`, and `fixes`/`closes`/`resolves #123` also
+become chips, using the checkout repository. Bare `#N` needs at least four
+digits. A registered project name right before the keyword, such as
+`Release Tools PR #123`, selects that project's repository. Ambiguous or unknown
+names stay plain text. References in code, existing links, and headings are
+unchanged.
+
+Hovering or focusing a public GitHub issue or pull request shows its state,
+title, author, activity, comments, and change statistics. Chip colors follow
+state: open is green, merged is purple, closed pull requests are red. The
+Gateway fetches public metadata with the selected agent's GitHub identity, or
+anonymously when none is configured; authenticated previews stay limited to
+public repositories. Failures show the Gateway's explanation, such as a rate
+limit.
+
+If a message contains a six-digit hex color with a letter, such as `#aabbcc`,
+standalone six-digit colors in its prose show a swatch.
+
+## Run activity
+
+- **Tool activity** shows kind-aware rows: shell commands with terminal-style
+  output, edits with bounded inline diffs and `+added -removed` stats, and
+  consecutive calls collapsed into counts such as "13 commands · 6 reads · 9
+  edits". Counts are distinct calls, not distinct files or successful changes.
+  Rows show the agent's purpose description when available; expand a row for
+  arguments and raw output. The retired `gateway.controlUi.toolTitles` option
+  is removed by `openclaw doctor --fix`.
+- **Commentary** from the model appears inline while the agent works. **Keep
+  commentary** in the chat view menu controls whether it stays visible after
+  the run. Completed turns collapse activity under **Worked for …**, with
+  failures still visible, for example **Worked for 2m 3s · 2 failed**.
+- **Steering**: while steering waits for a running tool, the message shows
+  "The agent will see this before its next reply" or **Waiting for the current
+  step to finish**. Session writers can click **Send now** to interrupt
+  supported tools and deliver waiting steers sooner in the same run. Code Mode
+  aggregate tools and native or remote backends cannot be interrupted this way.
+- An unstarted tool call skipped because of an incoming message shows
+  **Skipped**. A failed command with a reported zero exit code still shows
+  **failed**.
+- Consecutive informational system and model-fallback events collapse into a
+  **system events** row. An amber **Updates not delivered** summary stays
+  visible when delivery needs attention.
+- Inter-session messages appear as **updates from** rows; select the source
+  name to open that session.
+- Automation inputs appear as collapsed activity rows. The **From** link opens
+  that automation's History. An automation turn in a conversation is that
+  conversation's run: **Stop** ends it and a message you send steers it.
+
+## Failed replies
+
+A failed reply shows one action: **Open Models** when the provider rejects the
+saved key or reports a billing problem, **Start a new session** when the harness
+needs an update, and **Try again** otherwise. **Copy error** copies the full
+diagnostic; **Details** appears when there is more than the summary. Diagnostic
+file paths stay behind **Details**, with credentials masked. Retrying continues
+the existing conversation without replaying the original request. An
+undelivered background subagent result appears under **Couldn’t deliver
+subagent result**. Other Gateway notices, such as a model reverted after a
+failure, appear as **System** rows. A previous run's error banner clears when a
+newer run starts or succeeds.
+
+## Models, effort, and scrolling
+
+The model picker searches the full catalog, including collapsed providers. Use
+Up/Down and Enter to choose. Model and **Effort** are separate composer
+controls; changing either does not send your draft. Thinking controls and
+`/think` use the selected model's published choices; a model with none offers no
+effort control. Thinking, speed, and context-window changes stay in sync across
+panes showing the same session.
+
+Scroll up to read earlier messages without following new output. Sending a
+message, running a transcript command such as `/help`, or the down-arrow button
+returns to the latest message. A chat without saved history opens with up to
+eight recent messages; scroll up or choose **Show earlier** for more, and use
+**Retry earlier messages** if a read fails.
+
+## Chat RPCs
+
+Chat uses `chat.history`, `chat.send`, `chat.abort`, and `chat.inject` over the
+Gateway WebSocket. Archived sessions keep the composer disabled and show
+**Unarchive**. Browser Talk uses `talk.client.create` or `talk.session.create`;
+configure the realtime provider, model, and voice on **Settings → Talk**
+(`talk.catalog`). See [Talk](/nodes/talk) for transports and steering.

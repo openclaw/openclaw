@@ -238,3 +238,10 @@ enabled HTTP caches, the production static handler, and synthetic bootstrap/RPC
 data. They do not measure full Gateway authentication or agent-model latency.
 `font-display: swap` allows a usable transcript before its final font arrives;
 the font improvement is not a transcript-latency claim.
+
+## App-shell fallback
+
+For unmatched HTTP paths, the app-shell fallback respects the request's `Accept`
+header. An explicit HTML rejection such as `text/html;q=0, */*` overrides the
+wildcard, so the request gets the startup `503` or final `404` response.
+Headerless and wildcard-only requests keep the browser navigation fallback.

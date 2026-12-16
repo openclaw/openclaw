@@ -109,7 +109,7 @@ Look for:
 
 - Correct check URL and dashboard URL.
 - Auth mode/token mismatch between client and gateway.
-- Clients that connect without the required device identity. The current Control UI can create and sign identity over plain HTTP; see [Insecure HTTP](/web/control-ui#insecure-http).
+- Clients that connect without the required device identity. The current Control UI can create and sign identity over plain HTTP; see [Insecure HTTP](/web/control-ui/connect-and-pair#insecure-http).
 
 If a local browser cannot connect to `127.0.0.1:18789` after an update, first recover the local Gateway service and confirm it is serving the dashboard:
 

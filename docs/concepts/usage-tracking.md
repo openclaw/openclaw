@@ -580,6 +580,36 @@ provider-neutral for CLI, app, and Control UI consumers.
   tool quotas. Reset countdowns accept epoch milliseconds or date strings;
   missing or invalid resets leave the quota visible without a countdown.
 
+## Control UI Usage page
+
+**Usage** keeps session-derived token and estimated-cost analysis separate from
+provider billing. Provider cards call `usage.status` for live plan names, quota
+windows, balances, spend, and budgets; a provider failure shows on its own card
+without blocking the rest of the page.
+
+- Overview charts and totals cover every session that matches the active
+  filters. The Sessions card pages 50 rows; Shift-click selects a range within
+  the page.
+- Filter with the provider, model, channel, or tool menus, or type
+  case-insensitive `key:value` terms. Values in one category match as
+  alternatives. Selecting days narrows totals to those days.
+- Select **Local** or **UTC** for hourly charts and peak error hours.
+- Totals count measured turns. A turn with unknown provider usage, such as a
+  failed request, adds no tokens or cost but still counts as a message.
+- Drag the handles in a session's timeline (or use Tab, arrow keys, and
+  Home/End) to inspect an interval. Interval counts use timestamped entries in
+  the loaded conversation and can be incomplete. **Open conversation** opens the
+  original chat.
+- If a request exceeds its time budget or archived data cannot be represented
+  exactly, the page says the result is partial. Narrow the date range or select
+  a session, then **Refresh**. Sessions without a committed rollup show that
+  usage is still being computed.
+- If a background refresh fails, committed totals stay visible with a paused
+  notice for that agent scope; use **Refresh** to retry.
+- Sessions CSV and JSON exports include selected sessions that match the
+  filters, or all matching sessions when nothing is selected. Exports require
+  complete usage data; otherwise they show an error instead of partial totals.
+
 ## Related
 
 - [Token use and costs](/reference/token-use)

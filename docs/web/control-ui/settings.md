@@ -753,8 +753,10 @@ Voice Wake, Talk mode, Talk button, background Talk, and speakerphone controls.
 
 ## Templates
 
-Open **Customize → Templates** to browse official Template packages from
-ClawHub on the **Templates** page. Search the catalog, review the files and
+Open **Customize → Templates** (find **Customize** in **Pages** if it is not
+pinned), visit `/templates`, or choose **New agent → Browse templates** in the
+agent switcher to browse official Template packages from ClawHub on the
+**Templates** page. Search the catalog, review the files and
 capabilities a Template will install, then select **Add** to create its agent.
 Opening a catalog entry keeps the selected published version in its detail link,
 so the files you review and the agent you add use the same release. A detail link
@@ -767,7 +769,8 @@ controls; shared plugins and MCP servers remain installed. See
 Templates are available by default without a settings switch. An existing
 `gateway.controlUi.experimental.templates: false` remains an advanced opt-out
 that hides discovery and blocks new Add operations. Set it to `true` or remove it
-to restore availability. Existing agents keep running.
+to restore availability. Existing agents keep running. The former `/agents`
+overview is removed.
 
 ## Speech bubbles
 
@@ -1019,3 +1022,115 @@ Meetings reads the same shared SQLite records as `openclaw transcripts`.
 Discord voice and the Google Meet, Microsoft Teams, and Zoom meeting plugins
 populate this store. See the [Transcripts CLI](/cli/transcripts) for capture setup,
 agent reads, and exports.
+
+<a id="feature-and-rpc-reference" />
+
+## Settings pages and RPCs
+
+Settings navigation starts with Ask OpenClaw, then **Preferences** (Profile,
+Appearance, Notifications), **Connections** (Gateway, Channels, Communications,
+Talk, Devices), **Agents & Tools** (Agents, Labs, Models, MCP, Memory,
+Automation), **Privacy & security** (Security, Secrets, Approvals), and
+**System** (Infrastructure, Advanced, Debug, Logs, About).
+
+| Page           | What it does                                                                                                                                                                                                                       | Gateway RPCs                                                         |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Profile        | Default agent identity, your editable profile and verified sign-in identity, Git co-author consent, and GitHub accounts for you, the shared agent account, and each agent. **Usage statistics** opens Usage.                       |                                                                      |
+| Gateway        | This browser's Gateway URL, **Gateway secret**, and default session key, plus the latest handshake snapshot. See [Gateway connection](#gateway-connection).                                                                        |                                                                      |
+| Channels       | Built-in and plugin channel status, QR login, and per-channel config. Cards refresh when the Gateway accepts a config change.                                                                                                      | `channels.status`, `web.login.*`, `config.patch`                     |
+| Devices        | Paired devices, nodes, and live presence in one inventory, with the Gateway host first. See [Devices](#devices).                                                                                                                   | `device.pair.*`, `node.list`, `node.pair.*`, `system-presence`       |
+| Agents         | `/settings/agents`: **Agent defaults** plus per-agent tabs (Overview, Files, Tools, Skills, Channels, Automations, Memory). See [Agents](#agents).                                                                                 | `agents.update`                                                      |
+| Models         | `/settings/model-providers`: model defaults and provider connections. See [Models](#models).                                                                                                                                       | `models.authStatus`, `models.list`, `usage.status`, `sessions.usage` |
+| Memory         | Per-agent dreaming status, enable/disable, and Dream Diary. With the `memory-wiki` plugin, **Imported Insights** and **Memory Wiki** tabs browse imported chats and the compiled wiki.                                             | `doctor.memory.status`, `doctor.memory.dreamDiary`, `wiki.*`         |
+| Import Memory  | `/memory-import`: preview and copy Claude Code, Codex, or Hermes memory into an agent workspace. See [Import agent memory](#import-agent-memory).                                                                                  | `migrations.memory.plan`, `migrations.memory.apply`                  |
+| Plugins        | Installed inventory, curated store, ClawHub search, install/remove, enable/disable. See [Manage plugins](#manage-plugins).                                                                                                         | `plugins.*`                                                          |
+| Skills         | Browse ClawHub by category or **All**; **Installed** shows your skills. Status, enable/disable, install, and API key updates.                                                                                                      | `skills.*`                                                           |
+| MCP            | Server rows with add/enable/disable/remove and the scoped `mcp` config editor. See [MCP page](#mcp-page).                                                                                                                          | config methods                                                       |
+| Secrets        | `/settings/secrets`: team-scoped secret and environment entries. Secret values are never returned after saving; **Bulk Add** accepts quoted multiline dotenv values.                                                               | `secrets.store.*`                                                    |
+| Approvals      | Newest-first, 30-day history of resolved exec, plugin, and system-agent requests, with decision, reason, session, and resolver.                                                                                                    |                                                                      |
+| Exec approvals | Gateway or node allowlists and ask policy for `exec host=gateway/node`.                                                                                                                                                            | `exec.approvals.*`                                                   |
+| Security       | Gateway auth, exec policy, browser enablement, tool profile, device auth, and mobile pairing, above the `security`/`approvals` schema sections.                                                                                    |                                                                      |
+| Notifications  | Browser web-push status, subscribe/unsubscribe, and a test send.                                                                                                                                                                   |                                                                      |
+| Labs           | Advisor, Code Mode, Tool Search for all models, Host Desktop, and Cloud Worker Desktop. Code Mode defaults off; enabling it writes `tools.codeMode.enabled: "auto"`. Advisor defaults off. Changes save without a Gateway restart. | `config.patch`                                                       |
+| Advanced       | Every config section without a curated home, plus the raw JSON5 editor. **Advanced → Setup** edits discovery access and app recommendation consent. **Channel settings** shows one channel at a time.                              | `config.get`, `config.set`, `config.apply`                           |
+| Debug          | Status, health, and model snapshots, live command lanes and heartbeat, event log (up to 250 raw events while open), and manual RPC calls.                                                                                          |                                                                      |
+| Logs           | Live tail of Gateway file logs with filter and export. A truncation notice stays while records are skipped.                                                                                                                        | `logs.tail`                                                          |
+| Updates        | Package or git update plus restart, then version check after reconnect. See [Updates](#updates).                                                                                                                                   | `update.run`, `update.status`                                        |
+
+Swarm and tool-loop detection live in **Settings → Agent Defaults → Tools**. CLI
+agents live in **Settings → Infrastructure → Gateway**. Message audit metadata
+lives in **Settings → Advanced → Logging**, off by default; restart the Gateway
+after changing it. Lean local-model mode is under **Settings → Agent Defaults →
+Agents**.
+
+<a id="config" />
+
+### Configuration writes
+
+Settings edit `~/.openclaw/openclaw.json`. Forms come from `config.schema` /
+`config.schema.lookup`, including plugin and channel schemas. The raw JSON
+editor is available only when the snapshot can round-trip safely; otherwise
+Settings forces Form mode. **Reset to saved** keeps the raw-authored formatting,
+comments, and `$include` layout.
+
+- Writes (`config.set`, `config.apply`, `config.patch`) carry a base-hash guard
+  against concurrent edits, and reject unresolved active SecretRefs in the
+  submitted payload before writing.
+- `config.apply` validates, writes, and restarts. Sessions working at graceful
+  shutdown receive the standard resume input.
+- A save rejected by validation shows **Settings not applied** with the
+  Gateway's reason; your draft stays editable.
+- Concrete secrets stay masked. Structured SecretRef values render read-only.
+  In plugin-declared credential fields, administrators can reveal a saved
+  literal for the selected field (`plugins.credentials.inspect`); this does not
+  resolve secret references or environment values.
+- Custom map keys such as `constructor`, `prototype`, and `__proto__` remain
+  editable.
+
+### Devices
+
+Paired rows show connection status, roles, tokens, capabilities, and commands.
+**Actions** copies the device ID, edits its alias (up to 64 characters), removes
+the pairing (`node.pair.remove`, `device.pair.remove`), or approves/rejects a
+node re-approval (`node.pair.approve`/`reject`). Pairing requests keep
+**Approve** and **Reject**; **Pending approval** shows your saved alias only when
+the device ID and public key match. Duplicate pairings collapse into a group,
+and **Clean up N stale** removes confirmed offline auto-approved duplicates.
+
+Resource meters show Gateway host load, memory, disk, and uptime from
+`system.info`, and node meters when a node reports `hostStats`. **Desktop** opens
+that machine in a standalone desktop window when the Gateway reports a desktop
+environment. On a Mac, toggle **Settings → This Mac → Capabilities → Desktop
+sharing**. CLI nodes use `desktop.host.enabled` and need a restart. Approve a
+pending re-approval from the row's **Actions** menu or with
+`openclaw nodes approve <requestId>`. The node needs macOS Screen Sharing or an
+authenticated loopback VNC server.
+
+### Agents
+
+The Overview tab edits display name, emoji, and avatar image, saved through
+`agents.update` and mirrored to the workspace `IDENTITY.md`; configured values
+take precedence over manual edits to those fields. **Model selection** inherits
+or overrides the default model, effort, and speed; **More settings** holds the
+fallback, subagent, utility, utility fallback, and decision models. **Edit
+fallback chain** shows chosen models as removable chips; type to filter, Enter
+to add, or choose **Add** (or press comma) to keep an unlisted
+`provider/model` reference. The Tools tab shows the agent's GitHub account
+read-only; change accounts in **Profile → GitHub accounts**.
+
+### Models
+
+**Defaults for all agents** holds the model, utility model, subagent model,
+fallback, thinking, and fast-mode controls. **Provider access** shows the
+selected Settings agent's providers. **Connect provider** opens a searchable
+provider dialog; saving credentials does not change the active model, and its
+**On this Gateway** option reuses setup discovery. Activation waits for the
+Gateway to apply the configuration and says when a restart is required; then use
+**Try again** or **Verify & use selected model**.
+
+Each provider shows its auth state, available models, live plan, quota, and
+billing data, and local session spend for the last 30 days. **Refresh** in
+**Settings → Models → Providers** updates credentials, then provider inventory;
+**Retry** requests discovery again after a failure. Administrators can
+**Rename** an editable saved account; leave the field blank to restore its
+default label.

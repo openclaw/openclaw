@@ -911,3 +911,47 @@ identity without waiting for the WebSocket. These documents use private, no-stor
 caching. Public and unauthenticated documents carry no protected bootstrap data;
 the app starts its config request alongside connection startup. Reconnects and
 configuration-change events refresh the serving Gateway's config.
+
+<a id="temporary-disconnections" />
+
+## What stays on screen during a disconnect
+
+When the connection drops, the Control UI keeps loaded catalogs, automation
+editors, Memory Import selections, Activity history, Dreaming results, approval
+queues, and open board and portal documents in memory. Retained data may be out
+of date until reconnect. The connection indicator at the bottom left shows
+**Reconnecting…** while automatic recovery runs and **Retry** once it stops. A
+required page refresh keeps its own refresh action.
+
+- Gateway actions, including saving edits and approving requests, need a live
+  connection. Reconnecting refreshes retained data but never replays actions.
+- Session rename and new-group dialogs keep typed text across a disconnect;
+  failed submissions stay open for retry. Group rename and **New session
+  defaults** dialogs close on reconnect; reopen them from the group's menu.
+- MCP Apps and Canvas previews keep their loaded frames through a blip to the
+  same Gateway. If an app times out during initialization, use **Retry**.
+- A saved chat can restore its archived or read-only composer, title, model
+  label, and parent breadcrumb while reconnecting. You can type in the restored
+  draft; sending waits for the Gateway. Saved display data never authorizes
+  actions.
+- If a chat side panel fails to load, its Close control still works and keeps
+  the conversation and draft in place.
+- Switching Gateway or account, signing out, or losing access clears the
+  affected data and drafts. Page-local drafts do not survive a reload or closing
+  the tab.
+
+After a Gateway restart, an agent may need a few minutes to prepare its
+database. Chat shows **Starting up** and reloads automatically when the agent is
+ready; a real preparation failure shows its diagnostic and repair steps.
+
+If the New Session page fails during its first render, the UI reloads once per
+browser tab, then shows **Retry**.
+
+Reloading a previously visited chat restores the last sidebar, pins, filters,
+Details snapshot, and widget sizes while the Gateway reconnects. This browser
+cache is scoped to the Gateway and profile, expires after 30 days, and is not
+used in incognito sessions. Cached rows and Details never authorize actions;
+saved process rows cannot stop processes.
+
+If the Gateway's request queue is full, the UI shows "The server is busy. Please
+try again in a moment." Wait briefly, then retry.

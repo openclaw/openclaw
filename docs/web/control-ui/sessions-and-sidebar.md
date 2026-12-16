@@ -486,6 +486,14 @@ Backup health lives in **Settings → Agent Defaults → Session**; see
 See [Cloud Worker Desktop](/gateway/cloud-workers/desktop) for worker desktop
 enablement and sizing.
 
+Each machine shows history graphs for one-minute load average (next to its
+logical core count; not a CPU percentage), used memory, and available disk
+space. The Gateway reports each mounted volume as a separate graph labeled by
+mount path; connected nodes report only their home volume. History holds up to
+120 reports per machine while Systems is open and resets after a reporting gap
+or Gateway reconnect. Offline or stale readings are muted and labeled with their
+last report time.
+
 ## Sidebar navigation
 
 The **Filter & sort** popover keeps **Filters** and **Display** in one panel.
@@ -943,6 +951,24 @@ and the existing conversation composer keeps its own send and steer/queue
 shortcuts. Long prompts remain intact for session creation and are never sent as
 search queries.
 
+<a id="command-palette-file-attachments" />
+
+### Search and Compose modes
+
+The palette has **Search** and **Compose** modes. Switch with the bar along its
+bottom edge or **Tab** from the main input; text is kept. Long or multiline
+text, or a file, moves the palette to Compose; emptying that draft returns it to
+Search. Choosing Search again keeps it for the current draft. An empty palette
+reopens in the mode you last chose, remembered in this browser.
+
+Drop images or files onto the palette, or paste images into its input, to
+prepare a new background session. Dropping a file does not start the session.
+A rejected file shows an error toast and only that file is removed. File
+admission and size limits match the chat composer. If the palette can't load
+skills or plugins, it names the affected source and keeps other results; change
+your search to retry. Closing the palette keeps unsent Compose text and
+attachments in memory for the same Gateway and account; a reload discards them.
+
 ## New session page
 
 New session **+** controls are links: click to open the draft in the current browser tab, Command-click (macOS) or Ctrl-click (Windows/Linux) to open another tab, or right-click for the browser's **Open Link in New Tab/Window** menu. Middle-click works too. The smaller plus controls on group and catalog sections preserve their target in the new tab; your current conversation stays open.
@@ -1165,3 +1191,150 @@ the next request reports the failure or retries.
 Every request still checks current access, identity selection, and token rotation.
 Publishing obtains its own verified credentials. Detailed PR reads retain their
 live public-repository and exact-head checks before showing content or job data.
+
+## Choose a session workspace
+
+Open **Workspace** on New session to choose a saved project, a recent folder, or
+a repository URL. **Local projects** filters saved projects as you type. With
+GitHub search access, type at least two characters and pause to see matching
+repositories; GitHub results appear separately from local matches. Use the arrow
+keys and **Enter** to select a result, or paste a Git URL and press **Enter**.
+Saved repositories show their `org/repo` identity when the Gateway provides it,
+and search matches both that identity and the project name. Entries with the
+same name are distinguished by checkout path or project ID.
+
+For a new worktree, type part of a branch name in **From** to filter branches.
+The default and current branches come first, then the most recently committed
+ones, up to eight matches. You can enter a custom branch, tag, or commit, or
+leave it blank for the Gateway default.
+
+Without `operator.write` (for example the `guest` and `contributor` roles), the
+picker lists only agent workspaces and saved projects backed by public GitHub
+repositories, and hides GitHub search and repository URL entry. A saved
+selection the Gateway no longer lists falls back to the agent workspace. See
+[Operator scopes](/gateway/operator-scopes).
+
+## Create, name, and rename sessions
+
+Right-click a session in the sidebar and choose **New child session** to open an
+empty, persistent child beneath it. This does not copy the parent conversation
+or start a run; use **Advanced → Fork session** for a child with copied history.
+Both require write access to the parent.
+
+New Dashboard conversations get a title from their opening task. Only an
+explicit rename by you or the agent through `sessions.patch` changes it later.
+
+To rename, double-click a session name in the sidebar or select the title in the
+chat header. **Enter** or moving focus away saves; **Escape** cancels. While an
+input method is composing text, finish composing first. Read-only sessions
+cannot be renamed. The sidebar menu's **Rename…** still opens a dialog.
+
+Imported conversations, such as Beam imports, can stay grouped under their
+original source and use the normal session controls after conversion.
+
+## Sidebar behavior
+
+- **Snooze → Choose another time** picks a future date and time in your
+  browser's time zone. For one hour afterward, **Custom** offers that time in
+  other session menus. Snoozed sessions, including pinned ones, leave the Active
+  sidebar until they wake; find them with the **Snoozed** or **All** filter.
+  Snoozing does not stop runs. A session wakes at its time, on a new user
+  message, or after a completed agent run; **Wake session** wakes it early.
+- Choose **Archive all** from a shared group's options to archive its
+  unarchived sessions, including nested ones. **Undo** cancels before the
+  archive is saved.
+- Dragging a session between shared groups saves its placement. If a
+  connection failure leaves the save unconfirmed, refresh and check the group
+  before retrying. Moving a conversation from **Pinned** to a named group
+  removes your personal pin once the move is confirmed.
+- Personal sidebar sections are retired; their conversations still exist. Find
+  one in **Sessions** and use **Pin session** to keep it in view.
+- Unread child failures stay visible on their ancestors and name the failed
+  child. Select the warning to open that child and acknowledge it.
+- Opening a nested session from a **Waiting on** link, a URL, or history
+  expands its sidebar group and ancestors.
+- The **Unsent draft** pencil marks saved text, attachments, replies, and goals,
+  including drafts from another tab. Incognito conversations never show it.
+- If this browser has saved drafts or messages that could not be restored, a
+  **saved drafts** or **saved messages to review** notice lists them. **Review
+  in this session** restores the saved copy without sending it, in a
+  non-Incognito session with an empty message box. Messages with unconfirmed
+  delivery stay paused; check the original chat before retrying. **Delete saved
+  copy** removes only the saved copy.
+- With sidebar previews enabled, running sessions show a tool icon beside their
+  progress text. Tool progress uses only public progress text from the Gateway.
+- In **Notifications**, select an approval's session title to open that chat;
+  the approval stays pending.
+
+### Online list
+
+The **Online** list shows people with presence indicators: solid green is
+active, amber is idle, and a hollow green ring is connected with activity
+unavailable. Each row shows a running count (spinner) and an open count
+(message icon); zero counts are omitted. Open counts each person's owned,
+unarchived conversations you can access, excluding hidden subagents,
+automation, system, and global sessions. Running counts each conversation once
+while its turn or delegated subagents are active. Counts ignore your session-list
+filters.
+
+Hover or focus the **Online** block to reveal **Filter & sort**: choose **All**
+or **Running**, and sort by **Active people first**, **Running sessions**,
+**Total sessions**, or **Name**. **Reset to defaults** appears after a change.
+These controls do not change session-list queries.
+
+## Agent selector and team mode
+
+The agent selector starts with **Create new agent**, then **Show all** when
+several agents exist, then agent rows. Each row's settings gear opens that
+agent's settings without selecting it; per-agent settings live at
+`/settings/agents/<id>`.
+
+**Create new agent** opens a name-and-avatar dialog; choose or generate a
+Blobster avatar. The agent's chat opens immediately while OpenClaw checks that
+inference works. If the check fails, OpenClaw explains the problem and does not
+create the agent. Otherwise it saves the agent, greets you by its name, and asks
+you to choose a role.
+
+**Show all** turns on **team mode**, a browser preference that is off by
+default. The top row becomes a workspace header with the Gateway display name
+(or **OpenClaw**). Pinned sessions stay in **Pages**; other sessions appear under
+collapsible agent headers in configured roster order. Click an agent header's
+avatar or name to open its main chat. The rail **+** (**New session**) opens the
+composer with your last-selected agent; each group's **+** opens a composer for
+that agent. Choose a named agent tile in the workspace menu to leave team mode.
+
+Show all sets the page scope to **All agents**, saved per Gateway in this
+browser. Automations, Dashboards, Sessions, and Usage support all-agent views.
+In Settings, choose an agent below the sidebar title to keep the same target
+across Agents, Models, Memory, and Skills. Choose **All sessions** from an agent
+group's options to open Sessions filtered to that agent. The team-mode sidebar
+reads at most 300 sessions across agents, pinned sessions first; the open
+conversation always stays visible.
+
+## Sessions page
+
+The Sessions page (`/sessions`, with **Projects** and **Worktrees** tabs) lists
+configured-agent sessions and uses `sessions.list` and `sessions.patch`:
+
+- Pin, rename, archive, restore, and apply per-session
+  model/thinking/fast/verbose/trace/reasoning overrides.
+- Lifecycle views are **Active / Archived / All**. Archived sessions keep their
+  transcripts until unarchived or deleted. Sessions archived automatically at
+  the active-session cap can be deleted automatically when the session store
+  exceeds its disk budget; manually archived sessions stay protected.
+- Rows show an unread dot (`sessions.patch { unread }`) and a **Fork** action
+  (`sessions.create { parentSessionKey, fork: true }`). Expand a row to see run
+  status, session kind, token usage, runtime, and duration.
+- **Group by** organizes the table by custom groups, channel, kind, agent, or
+  date. Custom groups persist per session through `sessions.patch` (`category`).
+  Drag rows onto a section, use the row's group selector, or choose **New
+  group**.
+
+Native Claude and Codex catalogs refresh every two minutes while visible and on
+reconnect; sessions created in native tools appear on the next refresh. Claude
+Desktop rows keep their local custom-group label; OpenClaw never writes it.
+
+Sidebar plugin entries can expand to show nested destinations. Use
+**Customize** to pin a child as a top-level entry. **Workboard** appears for
+operators with Gateway read access; with write access, its entries offer
+confirmed board deletion (`workboard.boards.delete`).

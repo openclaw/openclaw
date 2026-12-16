@@ -289,3 +289,116 @@ actions such as posting a comment and merging. Cmd/Ctrl-click and middle-click
 on document links retain normal browser behavior; middle-clicking a tab closes
 it. Connections that do not advertise the detail capability keep opening links
 normally.
+
+## Subagents panel
+
+Open **Panels → Subagents** to inspect child runs, including swarm workers.
+**Details** also lists the conversation's subagents. Nested subagents appear
+beneath the subagent that started them on desktop. Each parent first shows up to
+100 working and ten finished children; use **Show more working agents** or
+**Show more finished agents** to load more. Rows show elapsed time, public tool
+progress or the current step's purpose, and the call count (a lower bound such
+as **40+ calls** when history is partly loaded). Select a row to open the
+child's view-only transcript beside the parent. A directly opened child page
+offers **Open parent session**. The `/subagents list`, `/subagents info <id|#>`,
+and `/subagents log <id|#>` commands remain available.
+
+While the parent waits on subagents, the conversation shows each child's name and
+current activity in one clickable row, with one timer for the total time since
+your message.
+
+## Processes panel
+
+Open **Processes** from the chat header's **Layout** menu or the side-panel **+**
+menu to inspect the conversation's background exec commands. Running and
+retained finished processes show status and elapsed time; **Finished** starts
+collapsed. Select a process to see recent output. Output redirected to a file
+does not appear here, and viewing output does not drain output waiting for the
+agent. **Stop** targets that exact process.
+
+## Files panel
+
+Open **Files** to browse the session workspace. Search is case-insensitive.
+Opening a file collapses the tree; use **Toggle file tree** to browse, or **Show
+in Files** to reveal the current file in its folder. If a listing fails, select
+**Retry**.
+
+The **Session files** group lists files the agent produced outside the project
+tree plus the images and attachments in the loaded transcript. Switch between
+**List** and **Grid** and sort by **Default**, **Date**, **Name**, or **Type**;
+the choice is remembered in this browser. Use **Show in chat** beside an
+attachment to jump to the message that shared it.
+
+### Download and attach files
+
+Hover over a file or focus its row to reveal **Download file** next to Preview
+and Copy path; the preview toolbar has the same action. It saves the original
+file through your browser, without unsaved editor changes and without a separate
+size cap. Folders are not downloadable. Downloads need the Control UI and its
+Gateway connection on the same origin (including a same-origin proxy) and use
+the session's existing file-read access. Provider-backed node workspaces whose
+bridge only supports whole-file reads cannot download yet.
+
+PDFs open in the browser's native preview up to 16 MiB; larger PDFs and failed
+previews keep **Download file**. **Review** offers **Edit file** when editing is
+available.
+
+To add an open file to your next message, choose **Attach to session** from the
+file toolbar's **⋯** menu. Text files with unsaved edits attach the edited text
+without saving the file. Upload permissions and attachment size limits apply.
+
+When a reply file is too large to attach, its card offers **Find in Files**,
+which searches by filename; choose the intended file and download it. Chat
+filename links open the named path, or a nested file only when a complete
+workspace search finds exactly one match. Links to attachments already delivered
+in the chat open the saved artifact with your current access.
+
+Viewing a shared conversation does not grant access to its host workspace files.
+Ask the owner to download and share the file, then attach it to your own session.
+
+## Desktop Picture-in-Picture
+
+Connect the Desktop viewer, then choose **Open desktop in Picture-in-Picture**
+in its toolbar for a view-only, always-on-top window. This needs a secure
+context (HTTPS or localhost) and a desktop browser with the Document
+Picture-in-Picture API, including supported Chrome and Firefox versions. PiP
+mirrors the existing connection. Closing PiP leaves the viewer and remote task
+running; disconnecting or closing the originating viewer closes PiP. Keep the
+opener tab open.
+
+## System busyness
+
+The System busyness overlay shows CPU, memory, event-loop delay, and per-disk
+free space from `system.info`, refreshed every ten seconds while visible. It
+counts running or queued sessions (`sessions.list`) and lists up to 100 session
+IDs. Drag its title bar, or focus it and use the arrow keys, to move it; the
+position is remembered in this browser.
+
+Minimize it to keep a bottom-right widget with CPU, process memory (RSS), and
+Gateway ping graphs. The CPU headline measures the Gateway process (`100%`
+equals one logical CPU), with a smaller **Host** percentage. Hover, focus, or tap
+the CPU tile for the breakdown. Unavailable counters show a dash. Hidden tabs
+pause polling; closing the overlay stops it.
+
+## Details and Changes
+
+The chat header's **Details** panel groups session information into collapsible
+sections. On wide conversations it docks beside the transcript; narrower ones
+use a popover. **Environment** shows the workspace name, branch, worktree,
+execution device, and model. Absolute paths stay out of the panel; use **Copy
+path**, copy the branch, or open **Show session files**.
+
+The composer's context ring shows a usage breakdown, latest-run tokens, and
+provider plan limits. A total marked `≥` is a lower bound while fresh usage
+loads; `~` marks approximate usage. **View context** opens the full report,
+Refresh, and compaction action in a side panel.
+
+**Changes** keeps pull requests, change totals, checks, and publication actions
+together. Successful GitHub publications appear there; failures and
+confirmation requests appear as chat notices. In the diff, gutter chevrons fold
+functions, classes, and other multiline blocks; the file menu offers **Collapse
+code**, **Collapse functions and classes**, and **Expand code**. Pull-request
+comparisons use local Git objects only: in a partial clone, fetch the
+repository history and retry if statistics or **Create PR** are missing.
+Session-start baselines skip SQLite databases (with their WAL, SHM, and journal
+files) and hardlinked files, so those always appear in checkout diffs.

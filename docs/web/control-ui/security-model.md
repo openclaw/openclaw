@@ -49,6 +49,22 @@ surfaces are hidden or show an access message. A dashboard `FORBIDDEN` response
 stops automatic retries; reconnecting replaces the connection's granted scopes.
 The Gateway continues to authorize every request and subscription.
 
+With session-only access, the Control UI loads the plugin catalog and browser
+assets and hides features that need permissions you don't have:
+
+- Reading configuration and opening plugin tabs that use Gateway authentication
+  require `operator.read`. Without general read access, the UI also skips CLI
+  session catalogs, plugin tool artwork, detailed usage, and the command
+  catalog; slash-command menus keep permitted and built-in commands. The context
+  breakdown and Usage page explain how to request access.
+- Side Chat, observer visibility, and remote session-link titles are hidden.
+- MCP Apps discovery requires general write access.
+- When a shared session's composer is disabled for your connection, it shows the
+  Gateway's reason.
+
+Session creation and effective tool access follow their own session scopes. See
+[Operator scopes](/gateway/operator-scopes).
+
 ## Public transcript boundary
 
 Public threads use the same `/chat/...` URL as the authenticated Control UI.

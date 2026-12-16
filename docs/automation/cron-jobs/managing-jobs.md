@@ -275,6 +275,51 @@ Model override note:
 
 </Note>
 
+## Control UI automations page
+
+The **Automations** sidebar groups saved jobs under **Active**, **Paused**,
+**History**, and **Needs attention**; **All runs** shows individual runs
+(`cron.*`). Retained one-time automations move to History after they end.
+
+- **Not delivered** means the run completed but sending the result recorded an
+  error; open the run history to see it.
+- A red dot on the Automations clock marks automatically disabled jobs and
+  enabled jobs whose execution failed or whose last result was blocked or needs
+  attention.
+- **Unread** lists automations whose latest result you have not opened in this
+  browser.
+- An automation that can run as a script appears once in the Inbox under
+  **System**, with the tokens a run would save, linking to its **Run this
+  automation as a script?** offer.
+
+Selecting a row opens a detail view with an Active/Paused switch and **Run now**
+(run-if-due, clone, and remove are in its menu). The **Settings** tab edits the
+prompt, details, frequency, and advanced overrides; **Run history** shows its
+runs and any recorded delivery-suppression reason. Starter automations prefill
+the create form.
+
+- New isolated tasks default to internal-only delivery. Select **announce** to
+  send a summary to a channel, and provide a destination when the channel needs
+  one. Webhook mode uses `delivery.mode = "webhook"` with `delivery.to` set to an
+  HTTP(S) URL. Main-session tasks offer webhook and none.
+- Advanced controls include delete-after-run, clear agent override, cron
+  exact/stagger options, model/thinking overrides, and best-effort delivery.
+- Validation is inline, including cron expressions and IANA time zones. Leave the
+  time zone blank to use the Gateway host time zone. Intervals display with
+  millisecond precision, for example `Every 1m 30s`.
+- Cloning an agent task keeps its tool allowlist, model fallbacks,
+  lightweight-context, and external-content settings; the copy is authorized by
+  the current operator. Cloning a script automation starts the copy paused and
+  runs it with the cloner's current permissions, limited to the grant saved with
+  the copy; changing what it executes needs fresh authorization.
+- If saving conflicts with a newer Gateway definition, the editor loads it for
+  review. The rejected action is never retried automatically.
+
+Without `cron.webhookToken`, webhooks are sent without an auth header.
+`cron.webhook` is a retired fallback rejected by config validation; run
+`openclaw doctor --fix` to migrate jobs that still use `notify: true` to
+explicit per-job webhook or completion delivery.
+
 ## Configuration
 
 ```json5
