@@ -313,7 +313,7 @@ describe("doctor session transcript repair", () => {
         throw new Error("Unexpected Doctor exit");
       },
     };
-    const options = { nonInteractive: true };
+    const options = { nonInteractive: true, integrityCheck: "quick" as const };
     const ctx: DoctorHealthFlowContext = {
       cfg,
       env,

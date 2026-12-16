@@ -20,7 +20,7 @@ async function refuseUnlessAllowed(
   refusal: ParticipationToolRefusal,
   call: HeldAgentToolCall,
   args: unknown,
-): Promise<GatedToolResult | undefined> {
+): Promise<{ refused: GatedToolResult } | { forSession: boolean }> {
   const outcome = await requestParticipationToolAccess({
     refusal,
     toolCallId: call.toolCallId,
@@ -28,19 +28,21 @@ async function refuseUnlessAllowed(
     signal: call.signal,
   });
   if (!outcome) {
-    return call.refuse();
+    return { refused: call.refuse() };
   }
   if (outcome.status !== "allowed") {
-    return call.refuse(outcome.message, {
-      participation: {
-        ...refusal,
-        access: outcome.status,
-        ...(outcome.approvalId ? { approvalId: outcome.approvalId } : {}),
-      },
-    });
+    return {
+      refused: call.refuse(outcome.message, {
+        participation: {
+          ...refusal,
+          access: outcome.status,
+          ...(outcome.approvalId ? { approvalId: outcome.approvalId } : {}),
+        },
+      }),
+    };
   }
   call.signal?.throwIfAborted();
-  return undefined;
+  return { forSession: outcome.forSession };
 }
 
 async function runHeldParticipationCall(
@@ -70,13 +72,13 @@ async function runHeldParticipationCall(
   if (unadmitted) {
     return unadmitted;
   }
-  const refused = await refuseUnlessAllowed(
+  const answer = await refuseUnlessAllowed(
     refusal,
     call,
     readPinnedExecTargetArguments(held.source)?.(args) ?? args,
   );
-  if (refused) {
-    return refused;
+  if ("refused" in answer) {
+    return answer.refused;
   }
   const preparer = getInternalToolExecutionPreparer(run);
   if (!preparer) {
@@ -105,9 +107,11 @@ async function runHeldParticipationCall(
       if (rewritten) {
         return rewritten;
       }
-      const changed = await refuseUnlessAllowed(refusal, call, prepared.args);
-      if (changed) {
-        return changed;
+      if (!answer.forSession) {
+        const changed = await refuseUnlessAllowed(refusal, call, prepared.args);
+        if ("refused" in changed) {
+          return changed.refused;
+        }
       }
     }
     return await prepared.execute();

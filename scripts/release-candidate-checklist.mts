@@ -2346,6 +2346,7 @@ async function main() {
   const pluginClawHubPlan = publicationAdmission.observations.plans.clawhub;
   const readinessFailures = evaluateReleasePublishGates({
     manifest: fullValidationEvidence.evidence.current.manifest,
+    authenticatedEvidence: fullValidationEvidence.evidence,
     consumer: "publisher",
     releaseTag: options.tag,
     npmDistTag: options.npmDistTag,

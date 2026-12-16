@@ -12,6 +12,7 @@ import type { DecisionBatch, DecisionBatchResult } from "../src/decisions/types.
 import { decideTurnGrant } from "../src/gateway/operator-admission.js";
 import type { OpenClawPluginApi } from "../src/plugins/types.js";
 import { parseBenchmarkInteger, runBenchmarkEntrypoint } from "./lib/benchmark-harness.mts";
+import { listenOnLoopback } from "./lib/loopback-listen.ts";
 
 export async function benchmarkDecisionTransport(requests: number) {
   parseBenchmarkInteger(String(requests), "requests", 2, 1000);
@@ -78,10 +79,7 @@ export async function benchmarkDecisionTransport(requests: number) {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   let result: Record<string, unknown> | undefined;
   let active = true;
   try {

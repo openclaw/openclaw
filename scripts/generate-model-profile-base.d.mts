@@ -1,9 +1,26 @@
+type Reasoning = NonNullable<
+  NonNullable<import("agentprofiles").AgentProfileV2Chat["defaults"]>["reasoning"]
+>;
+
 export type ProfileSource = readonly [
   exportStem: string,
   source: string,
-  defaults?:
+  binding?:
+    | { selector: { classId: string } | { canonicalModelId: string | readonly string[] } }
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
-    | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
+    | {
+        provider: string;
+        classId?: string;
+        runtime?: "muse";
+        canonicalModelId?: string | readonly string[];
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+      }
+    | {
+        provider: string;
+        classId: string;
+        fallback: "cacheRetention" | "defaultThinkingLevel";
+        configOnly?: true;
+      }
     | {
         provider: string;
         task: "speech-synthesis";
@@ -21,6 +38,7 @@ export type ProfileSource = readonly [
         classId: string;
         mode?: never;
         segmentation?: "endpointing" | "commit-strategy" | "provider";
+        inputAudio?: true;
       }
     | {
         provider: string;
@@ -33,8 +51,16 @@ export type ProfileSource = readonly [
         provider: string;
         task: "realtime";
         classId: string;
+        mode: "delegation";
+      }
+    | {
+        provider: string;
+        task: "realtime";
+        classId: string;
         mode: "conversation";
+        audio?: "pcm16-mono";
         inputTranscriptionModel?: true;
+        createResponse?: true;
         interruptResponse?: true;
       },
 ];

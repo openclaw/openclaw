@@ -79,6 +79,9 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
     if (command === "systemctl") {
       return success(args.includes("is-enabled") ? "enabled\n" : "");
     }
+    if (command === "busctl" && args.includes("LoadUnit")) {
+      return nativeExit("", `Call failed: Unit ${args.at(-1)} not found.`, 1);
+    }
     return await systemdManagerVersionProbe(command, args);
   });
   const close = vi.fn(async () => {});

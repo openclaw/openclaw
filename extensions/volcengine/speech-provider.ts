@@ -215,7 +215,10 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
       const voice = trimToUndefined(overrides?.voice) ?? cfg.voice;
       const { cluster, resourceId, appKey } = cfg;
       const baseUrl = cfg.baseUrl ?? (apiKey ? BYTEPLUS_SEED_TTS_URL : VOLCENGINE_LEGACY_TTS_URL);
-      const speedRatio = normalizeSpeedRatio(overrides?.speedRatio) ?? cfg.speedRatio ?? 1;
+      const speedRatio =
+        normalizeSpeedRatio(overrides?.speedRatio) ??
+        cfg.speedRatio ??
+        VOLCENGINE_SPEECH_DEFAULTS.speed;
       const emotion = trimToUndefined(overrides?.emotion) ?? cfg.emotion;
       const { text, timeoutMs } = req;
       const { canonicalizeBase64 } = await import("openclaw/plugin-sdk/media-runtime");

@@ -344,7 +344,12 @@ export function buildPluginManifestRecord(params: {
     officialProviders,
     origin: params.candidate.origin,
     providerCatalogEntry: params.manifest.providerCatalogEntry,
-    providerDiscoverySource,
+    providerDiscoverySource:
+      !officialProviders?.length ||
+      !providerDiscoverySource ||
+      pluginCacheStatSync(providerDiscoverySource)?.isFile()
+        ? providerDiscoverySource
+        : undefined,
     modelCatalog: params.manifest.modelCatalog,
   });
   const manifestChannelConfigs =
