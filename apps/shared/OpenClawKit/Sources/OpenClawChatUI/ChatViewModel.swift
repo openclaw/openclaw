@@ -1415,7 +1415,7 @@ extension OpenClawChatViewModel {
             return
         }
         #endif
-        self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID)
+        self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID, carryingDraft: composer != nil)
         self.advanceSessionGeneration()
         self.clearSessionOwnedState(preservingTranscriptPresentation: preservesTranscript)
         if self.currentSessionSnapshot().deliveryAgentID != (nextAgentID ?? encodedAgentID ?? self.activeAgentId) {

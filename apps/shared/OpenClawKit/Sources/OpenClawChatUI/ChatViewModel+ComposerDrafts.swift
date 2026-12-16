@@ -25,7 +25,7 @@ extension OpenClawChatViewModel {
         var pendingText: (revision: UInt64, text: String, isWriting: Bool)?
         var savedRevision: UInt64?
         /// Switch-away saves still in flight or failed; their text stays in `draftsBySession`.
-        var unsavedDraftRevisions: [String: UInt64] = [:]
+        var unsavedDrafts: [String: (revision: UInt64, move: DraftStorage?)] = [:]
         /// Restored text newer than the stored row, which it replaces when the load lands.
         var replacesStoredDraftKey: String?
         var insertingAttachmentIDs: Set<OpenClawPendingAttachment.ID> = []
@@ -35,6 +35,7 @@ extension OpenClawChatViewModel {
     struct NewChatComposer {
         let input: String
         let excerpt: OpenClawChatReplyTarget?
+        let mentions: [ChatMentionPick]
         let attachments: [OpenClawPendingAttachment]
         let storage: DraftStorage
         let revision: UInt64
@@ -44,6 +45,7 @@ extension OpenClawChatViewModel {
         NewChatComposer(
             input: self.input,
             excerpt: self.replyTarget?.isExcerpt == true ? self.replyTarget : nil,
+            mentions: self.composerMentionPicks,
             attachments: self.attachments,
             storage: self.composerDraftStorage,
             revision: self.composerRevisionsBySession[self.visibleComposerKey, default: 0])
@@ -61,6 +63,7 @@ extension OpenClawChatViewModel {
     func restoreNewChatComposer(_ composer: NewChatComposer) {
         self.replyTarget = composer.excerpt
         self.applyComposerDraft(text: composer.input, attachments: composer.attachments)
+        self.sessionPresence.mentionPicks = composer.mentions
         guard let source = composer.storage.key, let key = self.durableComposerDraftKey, self.composerDraftStore != nil
         else { return }
         self.cancelComposerDraftLoad()
@@ -134,8 +137,13 @@ extension OpenClawChatViewModel {
             } else {
                 self.draftsBySession[pending.key] = pending.text
             }
-            self.composerDraftSync.unsavedDraftRevisions[pending.key] = pending.revision
+            let move = self.composerDraftStorage.key == pending.key ? nil : self.composerDraftStorage
+            self.composerDraftSync.unsavedDrafts[pending.key] = (pending.revision, move)
         }
+        self.resetComposerDraftBinding()
+    }
+
+    func resetComposerDraftBinding() {
         self.composerDraftSync.saveTimer?.cancel()
         self.cancelComposerDraftLoad()
         self.composerDraftSync.pendingText = nil
@@ -193,8 +201,8 @@ extension OpenClawChatViewModel {
                 self.composerDraftSync.pendingText = saved ? nil : (revision, text, false)
                 if saved { self.composerDraftSync.savedRevision = revision }
             }
-            if saved, self.composerDraftSync.unsavedDraftRevisions[key] == revision {
-                self.composerDraftSync.unsavedDraftRevisions[key] = nil
+            if saved, self.composerDraftSync.unsavedDrafts[key]?.revision == revision {
+                self.composerDraftSync.unsavedDrafts[key] = nil
                 self.draftsBySession.removeValue(forKey: key)
             }
             if saved, source != nil { self.applyDeferredExternalStateIfReady() }
@@ -266,12 +274,12 @@ extension OpenClawChatViewModel {
             }
         }
         if self.savedDraftRevisionsBySession[key] == draftRevision || self.composerDraftSync
-            .unsavedDraftRevisions[key] == draftRevision,
+            .unsavedDrafts[key]?.revision == draftRevision,
             self.draftsBySession[key]?.utf8.elementsEqual(text.utf8) == true
         {
             self.draftsBySession[key] = nil
             self.savedDraftRevisionsBySession[key] = nil
-            self.composerDraftSync.unsavedDraftRevisions[key] = nil
+            self.composerDraftSync.unsavedDrafts[key] = nil
         }
         if stored, let store = self.composerDraftStore {
             self.chainComposerDraftWrite {
@@ -293,8 +301,8 @@ extension OpenClawChatViewModel {
     }
 
     private func retireQueuedDraftText(key: String, revision: UInt64) {
-        if self.composerDraftSync.unsavedDraftRevisions[key] == revision {
-            self.composerDraftSync.unsavedDraftRevisions[key] = nil
+        if self.composerDraftSync.unsavedDrafts[key]?.revision == revision {
+            self.composerDraftSync.unsavedDrafts[key] = nil
             self.draftsBySession[key] = nil
         }
         if self.composerDraftSync.loading?.key == key {

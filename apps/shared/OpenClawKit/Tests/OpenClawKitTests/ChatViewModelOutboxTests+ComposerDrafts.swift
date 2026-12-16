@@ -452,9 +452,13 @@ extension ChatViewModelOutboxTests {
         #expect(vm.attachments.map(\.fileName) == ["main.png"])
     }
 
-    @Test(arguments: [false, true])
+    enum DraftRecovery: CaseIterable {
+        case changeAgentAgain, addFile, removeLastFile
+    }
+
+    @Test(arguments: DraftRecovery.allCases)
     @MainActor func `a failed agent switch retries the whole draft without leaving a copy`(
-        changeAgentAgain: Bool) async throws
+        recovery: DraftRecovery) async throws
     {
         let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -478,10 +482,22 @@ extension ChatViewModelOutboxTests {
         vm.switchSession(to: "agent:reviewer:other")
         try #require(vm.sessionKey == intermediate)
         #expect(vm.attachments.map(\.fileName) == ["brief.txt"])
+        if recovery == .removeLastFile {
+            vm.removeAttachment(try #require(vm.attachments.first?.id))
+            try #require(vm.startNewChatDraft())
+            await settleComposerDraft(vm)
+            #expect(vm.input.isEmpty)
+        }
         try await setDraftWritesFail(false, table: "composer_drafts", in: databases)
-        if changeAgentAgain {
+        switch recovery {
+        case .removeLastFile:
+            vm.switchSession(to: intermediate)
+            await settleComposerDraft(vm)
+            #expect(vm.input == "first caption")
+            #expect(vm.attachments.isEmpty)
+        case .changeAgentAgain:
             try #require(vm.startNewChatDraft(agentID: "editor"))
-        } else {
+        case .addFile:
             vm.attachments.append(.init(
                 url: nil, data: Data([2]), fileName: "notes.txt", mimeType: "text/plain", preview: nil))
         }
@@ -496,7 +512,7 @@ extension ChatViewModelOutboxTests {
         #expect(moved.text == "updated caption")
         #expect(moved.attachments.map(\.attachment.data) == expected)
         #expect(await store.loadComposerDraft(key: source) == .empty)
-        if changeAgentAgain { #expect(await store.loadComposerDraft(key: intermediate) == .empty) }
+        if recovery == .changeAgentAgain { #expect(await store.loadComposerDraft(key: intermediate) == .empty) }
     }
 
     @Test @MainActor func `a failed text save is retried by the next flush`() async throws {

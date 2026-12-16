@@ -262,10 +262,17 @@ struct ChatSessionRoutingRestoreTests {
         let excerpt = withFiles ? nil : OpenClawChatReplyTarget(
             messageID: UUID(), excerpt: "composer", senderLabel: "Writer")
         draft.replyTarget = excerpt
-        let caption = withFiles ? "Compare these files" : ""
-        draft.input = caption
+        if withFiles {
+            draft.sessionPresence.routeID = UUID()
+            draft.sessionPresence.hasMultiplePeople = true
+            draft.input = "@Sam"
+            draft.pickMention(.init(profileId: "sam", displayName: "Sam"))
+            draft.input += "Compare these files"
+        }
+        let caption = withFiles ? "@Sam Compare these files" : ""
         func checkComposer(_ chat: OpenClawChatViewModel) {
             #expect(chat.input == caption)
+            #expect(chat.composerMentionPicks.map(\.profileID) == (withFiles ? ["sam"] : []))
             #expect(chat.attachments.map(\.data) == files.map { Data($0.utf8) })
             #expect(chat.replyTarget == excerpt)
         }
