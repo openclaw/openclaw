@@ -24,11 +24,6 @@ export function pickJsonlLineIndex(ast: JsonlAst, addr: string): number {
   return ast.lines.findIndex((line) => line.line === target);
 }
 
-/**
- * A recursive wildcard in the line slot can also consume JSONC keys inside the
- * line. Only the line address belongs in the section slot; move the rest into
- * the value slots, merging so emitted paths keep at most three slots.
- */
 export function keepOnlyLineAddressInSection(runs: string[][]): string[][] {
   const lineRun = runs[0];
   if (lineRun === undefined || lineRun.length <= 1) {

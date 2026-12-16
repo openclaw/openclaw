@@ -34,7 +34,6 @@ export function normalizeSourceStack(
   if (!stack || !location) {
     return stack;
   }
-  // Leave arbitrary guest stack text opaque instead of copying every line into an array.
   return stack.replace(
     /^[^\S\r\n]+at [^\r\n]*openclaw-code-mode:(?:user|controller)\.js:\d+:\d+\)?(?:\r?\n|$)/gmu,
     (frame) => {

@@ -1,4 +1,3 @@
-// Vitest project shard helper builds configs for full-suite shards.
 import type { UserConfig } from "vite";
 import { nonIsolatedRunnerPath, sharedVitestConfig } from "./vitest.shared.config.ts";
 import { fullSuiteVitestShards } from "./vitest.test-shards.mjs";

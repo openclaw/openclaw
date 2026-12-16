@@ -15,7 +15,6 @@ import type { PrepareDispatchOperationReadyState } from "./dispatch-from-config.
 import { hasInboundMedia } from "./inbound-media.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 
-/** Answer a channel-owned form without acquiring the turn that is waiting for it. */
 export async function tryAnswerBoundAcpQuestion(
   state: PrepareDispatchOperationReadyState,
   sessionKey: string,
@@ -46,7 +45,6 @@ export async function tryAnswerBoundAcpQuestion(
   if (!claim) {
     return undefined;
   }
-  // Captured answers must not replay as prompts, even when persistence or adoption fails.
   state.markInboundDedupeReplayUnsafe();
   const stale = {
     reason: "acp_question_answer_refused",

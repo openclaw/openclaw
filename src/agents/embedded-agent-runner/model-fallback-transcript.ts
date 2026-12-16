@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
+import { formatUltrafastFallbackNotice, type UltrafastFallback } from "../../shared/fast-mode.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import {
   MODEL_FALLBACK_NOTICE_KIND,
@@ -84,7 +87,6 @@ export async function persistAccessProgramTranscriptNotice(
   );
 }
 
-/** Record an operational fact through the existing run owner, never a provider input. */
 export async function persistModelFallbackTranscriptNotice(
   params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
   notice: {
@@ -94,10 +96,11 @@ export async function persistModelFallbackTranscriptNotice(
     reason?: FailoverReason;
     position: number;
     requestedFastMode?: ModelFallbackNotice["requestedFastMode"];
+    ultrafastFallback?: UltrafastFallback;
   },
   assertRunCurrent: () => void,
 ): Promise<boolean> {
-  const { from: fromModel, to: toModel, backup, reason } = notice;
+  const { from: fromModel, to: toModel, backup, reason, ultrafastFallback } = notice;
   if (
     !fromModel ||
     fromModel.length > 512 ||
@@ -118,7 +121,16 @@ export async function persistModelFallbackTranscriptNotice(
       await import("../../config/sessions/transcript.js");
     assertCurrent();
     const transition = createHash("sha256")
-      .update(JSON.stringify([identity.runId, notice.position, fromModel, toModel, backup]))
+      .update(
+        JSON.stringify([
+          identity.runId,
+          notice.position,
+          fromModel,
+          toModel,
+          backup,
+          ...(ultrafastFallback ? [ultrafastFallback] : []),
+        ]),
+      )
       .digest("hex");
     const result = await writeContext.run(() =>
       appendAssistantMessageToSessionTranscript({
@@ -131,21 +143,28 @@ export async function persistModelFallbackTranscriptNotice(
         config: params.selection.cfg,
         assertCurrent,
         idempotencyKey: `model-fallback:${transition}`,
-        text: backup
-          ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
-          : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
-        deliveryMirror: backup
-          ? { kind: MODEL_FALLBACK_NOTICE_KIND, runId: identity.runId, phase: "retry" }
-          : {
-              kind: MODEL_FALLBACK_NOTICE_KIND,
-              runId: identity.runId,
-              fromModel,
-              toModel,
-              ...(notice.requestedFastMode !== undefined
-                ? { requestedFastMode: notice.requestedFastMode }
-                : {}),
-              ...(reason ? { reason } : {}),
-            },
+        text: ultrafastFallback
+          ? formatUltrafastFallbackNotice(ultrafastFallback, toModel)
+          : backup
+            ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
+            : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
+        deliveryMirror:
+          ultrafastFallback || backup
+            ? {
+                kind: MODEL_FALLBACK_NOTICE_KIND,
+                runId: identity.runId,
+                phase: ultrafastFallback ? "speed" : "retry",
+              }
+            : {
+                kind: MODEL_FALLBACK_NOTICE_KIND,
+                runId: identity.runId,
+                fromModel,
+                toModel,
+                ...(notice.requestedFastMode !== undefined
+                  ? { requestedFastMode: notice.requestedFastMode }
+                  : {}),
+                ...(reason ? { reason } : {}),
+              },
       }),
     );
     if (result.ok) {
@@ -155,9 +174,55 @@ export async function persistModelFallbackTranscriptNotice(
       log.warn("Model fallback transcript notice was not persisted.");
     }
   } catch {
-    // The fallback remains usable when storage fails or its original source closes.
-    // Do not include raw provider diagnostics in this operational notice or warning.
     log.warn("Model fallback transcript notice was not persisted.");
   }
   return false;
+}
+
+export async function recordUltrafastFallbackNotice(
+  params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
+  notice: SessionEntry["ultrafastFallbackNotice"],
+  assertRunCurrent: () => void,
+): Promise<"transcript" | "live" | undefined> {
+  const { identity } = params;
+  const sessionKey = identity.sessionKey?.trim();
+  let changed: boolean | undefined;
+  if (sessionKey && params.behavior.kind !== "maintenance") {
+    try {
+      await patchSessionEntryCore(
+        {
+          agentId: identity.agentId,
+          sessionKey,
+          storePath: resolveSessionStorePathCore(params.selection.cfg.session?.store, {
+            agentId: identity.agentId,
+          }),
+        },
+        (entry) => {
+          const previous = entry.ultrafastFallbackNotice;
+          changed = previous?.model !== notice?.model || previous?.speed !== notice?.speed;
+          if (!changed) {
+            return null;
+          }
+          const next = { ...entry, ultrafastFallbackNotice: notice };
+          if (!notice) {
+            delete next.ultrafastFallbackNotice;
+          }
+          return next;
+        },
+        { replaceEntry: true },
+      );
+    } catch {
+      log.warn("Ultrafast fallback notice state was not persisted.");
+    }
+  }
+  if (!notice || changed === false) {
+    return undefined;
+  }
+  return (await persistModelFallbackTranscriptNotice(
+    params,
+    { from: notice.model, to: notice.model, position: 0, ultrafastFallback: notice.speed },
+    assertRunCurrent,
+  ))
+    ? "transcript"
+    : "live";
 }

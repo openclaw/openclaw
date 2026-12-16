@@ -1,7 +1,3 @@
-/**
- * Produces short adjective/noun IDs with numbered and random fallbacks when
- * collisions are reported by the session store.
- */
 import { generateSecureInt } from "../infra/secure-random.js";
 
 const SLUG_ADJECTIVES = [
@@ -173,12 +169,10 @@ function createUniqueSlug(nouns: string[], isTaken?: (id: string) => boolean): s
   return isIdTaken(fallback) ? `${fallback}-${Date.now().toString(36)}` : fallback;
 }
 
-/** Creates a human-readable unique session slug with numbered and random fallbacks. */
 export function createSessionSlug(isTaken?: (id: string) => boolean): string {
   return createUniqueSlug(SLUG_NOUNS, isTaken);
 }
 
-/** Creates a human-readable crustacean-themed slug for unnamed worktrees. */
 export function createCrustaceanSlug(isTaken?: (id: string) => boolean): string {
   return createUniqueSlug(CRUSTACEAN_NOUNS, isTaken);
 }
@@ -188,7 +182,6 @@ const CRUSTACEAN_SLUG = new RegExp(
   "u",
 );
 
-/** Whether `name` has the shape createCrustaceanSlug produces, so no caller stores that fact. */
 export function isCrustaceanSlug(name: string): boolean {
   return CRUSTACEAN_SLUG.test(name);
 }

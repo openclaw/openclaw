@@ -29,10 +29,8 @@ export default definePluginEntry({
     const mediaProvider = createLlamaCppMediaProvider();
     api.registerEmbeddingProvider(llamaCppEmbeddingProviderAdapter);
     api.registerMediaUnderstandingProvider(mediaProvider);
-    /** Maps explicit task intent onto the same provider hook used by normal image understanding. */
     api.registerTool(
       (ctx) => {
-        // Plugin tool context has no sandbox filesystem bridge; host reads cannot stand in for it.
         if (ctx.sandboxed || !mediaProvider.describeImage) {
           return null;
         }

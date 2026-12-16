@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-durability.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -19,6 +18,7 @@ import {
 import {
   decodeSessionColdRecords,
   resolveSessionColdArchivePath,
+  sessionColdFileRevision,
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
@@ -26,14 +26,10 @@ import { detachedSessionManifestName } from "./session-cold-storage-detached-man
 import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
 import type { SessionEntry } from "./types.js";
 
-function fileRevision(path: string): string {
-  const { dev, ino, mtimeNs, ctimeNs, size } = statSync(path, { bigint: true });
-  return `${dev}:${ino}:${mtimeNs}:${ctimeNs}:${size}`;
-}
-
 export function prepareColdDetachmentInWorker(
   options: OpenClawAgentDatabaseOptions & { path: string },
   candidate: SessionDetachmentCandidate,
+  assertCurrent?: () => void,
 ) {
   const opened = withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -44,6 +40,7 @@ export function prepareColdDetachmentInWorker(
           candidate,
           [],
           false,
+          assertCurrent,
         );
         if (!selected) {
           return undefined;
@@ -57,10 +54,11 @@ export function prepareColdDetachmentInWorker(
             archivedAt: candidate.archived_at,
           },
           (archiveName, verify) => {
+            assertCurrent?.();
             const filename = resolveSessionColdArchivePath(options.path, archiveName);
-            const revision = fileRevision(filename);
+            const revision = sessionColdFileRevision(filename);
             const result = verify();
-            if (fileRevision(filename) !== revision) {
+            if (sessionColdFileRevision(filename) !== revision) {
               throw new Error("Cold transcript archive changed during detachment preparation");
             }
             fileRevisions.set(filename, revision);
@@ -82,13 +80,17 @@ export function detachArchivedSessionInTransaction(
   candidate: SessionDetachmentCandidate,
   prepared: PreparedColdDetachment,
   authorize: () => void,
+  assertCurrent?: () => void,
 ): boolean {
-  const current = prepared && prepareArchivedSessionDetachment(database, storePath, candidate);
+  const current =
+    prepared &&
+    prepareArchivedSessionDetachment(database, storePath, candidate, [], true, assertCurrent);
   if (!prepared || !current || !isDeepStrictEqual(current, prepared.selected)) {
     authorize();
     return false;
   }
   for (const [index, archive] of current.windows.entries()) {
+    assertCurrent?.();
     if (
       readSessionColdChunks(database.db, archive).length !== prepared.manifest.chunkCounts[index]
     ) {
@@ -97,7 +99,8 @@ export function detachArchivedSessionInTransaction(
     }
   }
   for (const [filename, revision] of prepared.fileRevisions) {
-    if (fileRevision(filename) !== revision) {
+    assertCurrent?.();
+    if (sessionColdFileRevision(filename) !== revision) {
       authorize();
       return false;
     }

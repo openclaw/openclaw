@@ -19,7 +19,6 @@ import { execNodeEvalSync, resolveTestNodeExecPath } from "../../src/test-utils/
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { readJsonLines, runProcess, writeJson } from "./upgrade-survivor-shard.test-support.js";
 
-// The captured Linux package, SIGKILL lifecycle, and physical modes are platform-specific.
 const it = test.skipIf(process.platform !== "linux");
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const node = resolveTestNodeExecPath();
@@ -36,8 +35,6 @@ type Row = Record<string, unknown>;
 
 function fixture() {
   const base = fs.realpathSync(dirs.make("installed-watch-"));
-  // VERSION's two ancestor candidates must stay inside the fixture, away from
-  // the runner's package.json; package admission must still check both.
   const root = path.join(base, "prefix/openclaw");
   fs.mkdirSync(root, { recursive: true });
   for (const [relative, entry] of Object.entries(captured.files)) {
@@ -52,7 +49,6 @@ function fixture() {
   fs.mkdirSync(path.join(root, "node_modules/@openclaw"), { recursive: true });
   const dependencyRoot = path.join(root, "node_modules/@openclaw/fs-safe");
   fs.cpSync(dependency, dependencyRoot, { recursive: true });
-  // Shared pnpm installs add group-write access; keep the captured npm fixture's modes.
   for (const relative of [
     "",
     ...listDirectoryTreeStrictSync(dependencyRoot).map((entry) => entry.relativePath),
@@ -443,8 +439,6 @@ it.each(["host", "parent", "resolver", "dependency", "scope", "symlink"])(
     } else {
       fs.appendFileSync(target, "\n// changed physical bytes\n");
     }
-    // Admit the new inventory independently. The fixed helper contract, not a
-    // stale first-main package receipt, must reject these changed runtime bytes.
     f.rebind();
     const result = run(f);
     expect(result.status, result.stderr).toBe(0);
@@ -486,8 +480,6 @@ it("admits the copied helper's lifetime under prepared retained-runtime custody"
   try {
     rows = readInstalledTerminalEvents(f.directory, f.spec);
   } catch (error) {
-    // Preserve original native ancestry before fixture cleanup; diagnostic
-    // output grants no admission.
     const lifecycle = JSON.stringify({
       rows: observed.filter((row) =>
         [

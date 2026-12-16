@@ -23,7 +23,6 @@ import type {
   UsageSummary,
 } from "./provider-usage.types.js";
 
-/** Loads usage snapshots from configured provider auth and plugin-backed usage hooks. */
 export async function loadProviderUsageSummary(
   opts: {
     timeoutMs?: number;

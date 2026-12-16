@@ -6,6 +6,7 @@ import type {
   OperatorApprovalRecord,
 } from "../../gateway/operator-approval-store.types.js";
 import type { ExecApprovalsFile } from "../../infra/exec-approvals-core.js";
+import type { PluginStateNamespaceReplacement } from "../../plugin-state/plugin-state-store.retention.js";
 import type { AgentDeletionRecoveryHoldPredicate } from "../../state/agent-deletion-journal-recovery.kernel.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
@@ -62,6 +63,10 @@ export type CronStreamMutationAdmissionFacts = {
 };
 
 export type CronJobMutationRefusal = { kind: "store-changed" };
+export type CronDeferredNoticeMutation = Omit<PluginStateNamespaceReplacement, "entries"> & {
+  discard: "all" | readonly string[];
+  recover?: ReadonlySet<string>;
+};
 
 type CronExternalStreamSource = { scheduleKey: string; identity: string };
 
@@ -112,6 +117,7 @@ export type CronRuntimeMutationInputs = {
     preconditionJob?: CronJob;
     receiptMutation?: {
       jobId: string;
+      deferredNotices?: CronDeferredNoticeMutation;
       triggerStateChanged: boolean;
       scheduleChanged: boolean;
     };
@@ -144,9 +150,13 @@ export type CronRuntimeMutationInputs = {
   };
 };
 
-/** Completed run facts sent to the worker; live execution owners stay on the host. */
+export type CronRunEventPlan = {
+  outcomeIndex: number;
+  job: CronJob;
+  nextOccurrenceAtMs?: number;
+};
+
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
-  // Undefined is a completed classification, not a request for worker-side inference.
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
   job: CronJob;
@@ -159,6 +169,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   executionPending?: boolean;
   activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
   onceIntervalChangeId?: string;
+  onceDisarmBlocked?: boolean;
   request?: {
     runId?: string;
     preserveCadence: boolean;
@@ -255,7 +266,7 @@ export type CronRuntimeMutationContracts = {
       changed: boolean;
       upsertedJobs: CronJob[];
       removedJobs: CronJob[];
-      eventPlans: Array<{ outcomeIndex: number; job: CronJob }>;
+      eventPlans: CronRunEventPlan[];
       notifications: CronNotificationIntent[];
       logs: CronRunRecoveryOutcome["logs"];
     };

@@ -79,6 +79,8 @@ Who is admitted, how messages route to sessions, and which chats can write confi
     - an explicit `mentionPatterns: []` at the selected agent or global level suppresses identity-derived patterns; iMessage cannot enforce mention gating when no usable patterns remain
     - control commands from authorized senders bypass mention gating
 
+    If someone edits an unmentioned group message while a question is waiting, OpenClaw uses the correction when it receives the edit before submission. An edit alone doesn't start a reply or change input the agent has already accepted.
+
     To process every message from allowed senders in one group, set that chat's `requireMention` to `false`:
 
     ```json5

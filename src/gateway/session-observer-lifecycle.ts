@@ -61,8 +61,6 @@ export function createSessionObserverLifecycle(params: {
       .ref;
   const claimModel = (modelRef: string | undefined, current?: SessionObserverState) =>
     modelRef && modelSlots.claim(current) ? modelRef : undefined;
-  // No observer state or notes for a provider with no utility route. Keep only the
-  // session's routing inputs so config and catalog changes can make it eligible.
   const unoffered = new Map<
     string,
     {
@@ -223,9 +221,6 @@ export function createSessionObserverLifecycle(params: {
       const state: SessionObserverState = {
         ...createSessionActivityNoteState(),
         ...dormant,
-        ...(dormant.lastPreambleHeadline
-          ? { lastPublishedPreambleHeadline: dormant.lastPreambleHeadline }
-          : {}),
         lastActivityAt: event.ts,
         lastRunAt: Date.now(),
         lastDigestNoteSequence: 0,
@@ -267,7 +262,6 @@ export function createSessionObserverLifecycle(params: {
   const unsubscribeReset = onGatewaySessionReset((sessionKey, suppliedAgentId) => {
     const agentId =
       suppliedAgentId ?? resolveSessionAgentId({ sessionKey, config: params.getConfig() });
-    // Reset notification can follow awaited cleanup. Preserve a newer admitted owner.
     params.refreshAfterReset(sessionKey, agentId, (session) =>
       retireObsolete(resolveSessionSubscriptionKey(sessionKey, agentId), session),
     );

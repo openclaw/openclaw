@@ -37,6 +37,7 @@ import { prepareSessionTranscriptHydration } from "../../config/sessions/session
 import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createDiagnosticTraceContextFromActiveScope } from "../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { Model } from "../../llm/types.js";
 import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -78,7 +79,6 @@ export async function prepareWorkerTurnPrompt(params: {
   assertCurrent: () => void;
 }) {
   const { turn, agentId, model, transcriptPolicy } = params;
-  // Raw worker input must use the same timestamp for first delivery and replay.
   const userTurnMessage =
     turn.userTurnTranscriptRecorder?.message ??
     buildPersistedUserTurnMessage({ text: turn.transcriptPrompt ?? turn.prompt });
@@ -195,7 +195,9 @@ export async function prepareWorkerTurnPrompt(params: {
       contextTokenBudget: turn.contextTokenBudget,
     });
     const assembled = await prepareHarnessContextEnginePrompt({
+      registerSystemPromptTransform: prompt.registerSystemPromptTransform,
       ...contextEngineTurn,
+      beforePrompt: scheduledNoticePrompt(turn.runId),
       ...transcriptPolicy,
       agentId,
       messages: params.history,
@@ -249,8 +251,6 @@ export async function prepareWorkerTurnPrompt(params: {
       systemPromptText = value;
     },
   });
-  // Worker turns keep the session's pinned system prompt, like embedded turns. A change rides
-  // this turn's user message as model-only text, stored on that same user row.
   let commitSystemPrompt:
     | ((manager: SessionManager, write: <T>(run: () => Promise<T>) => Promise<T>) => Promise<void>)
     | undefined;
@@ -264,7 +264,6 @@ export async function prepareWorkerTurnPrompt(params: {
       harness: "openclaw",
       surface: params.surface.presentation.codeMode.enabled ? "code-mode" : "direct",
     });
-    // The model-context view keeps only checkpoint navigation; read the newest checkpoint whole.
     const entries = [...params.manager[sessionManagerReadTranscriptBranch]()];
     const index = entries.findLastIndex(
       (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
@@ -302,8 +301,6 @@ export async function prepareWorkerTurnPrompt(params: {
       assembly.effectivePrompt = `${assembly.effectivePrompt}\n\n${pinned.update.content}`;
     }
     systemPromptText = pinned.systemPrompt;
-    // The checkpoint follows the worker's committed rows; a failed turn writes none. Its
-    // restart flag marks a rebuild, so no separate retirement row is written first.
     commitSystemPrompt = async (manager, write) => {
       pinned.commit();
       await persistSessionSystemPrompt(state, (customType, data) =>
@@ -344,7 +341,6 @@ export async function prepareWorkerTurnPrompt(params: {
     systemPromptText,
     systemPromptReport: prompt.systemPromptReport,
     commitSystemPrompt,
-    // The worker's user row keeps the model-only text, so replay sends the same bytes.
     modelPromptProjection:
       context.promptForModel === context.promptForSession ? undefined : context.promptForModel,
     history,

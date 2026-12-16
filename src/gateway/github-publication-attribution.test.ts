@@ -1,4 +1,3 @@
-// Register identity and transport mocks before loading either publication executor.
 // oxfmt-ignore
 import {
   BRANCH,
@@ -213,7 +212,6 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    // Consent is read once while content is prepared; a later change applies to the next request.
     (["preparation"] as const).map((boundary) => ({
       surface: "repository" as "local" | "repository",
       boundary,
@@ -221,11 +219,7 @@ describe("Gateway GitHub publication attribution", () => {
   )(
     "drops credit revoked at $surface $boundary from the published commit",
     async ({ surface, boundary }) => {
-      const repository =
-        surface === "repository" ? await createRepositoryPublicationFixture(checkpoint) : undefined;
-      if (!repository) {
-        await persistPublicationTestSession();
-      }
+      const repository = await createRepositoryPublicationFixture(checkpoint);
       const person = await prepareRealPublicationCredit();
       let optedOut = false;
       const revokeCredit = () => {
@@ -235,18 +229,12 @@ describe("Gateway GitHub publication attribution", () => {
       const transport = mocks.runCommand.getMockImplementation()!;
       mocks.runCommand.mockImplementation(async (argv: string[], options) => {
         const result = await transport(argv, options);
-        if (
-          boundary === "preparation" &&
-          !optedOut &&
-          (surface === "local"
-            ? argv.includes("cat-file") && argv.includes("-e")
-            : argv.includes("hash-object"))
-        ) {
+        if (!optedOut && argv.includes("hash-object")) {
           revokeCredit();
         }
         return result;
       });
-      const coordinator = repository?.coordinator ?? createGitHubPublicationCoordinator();
+      const coordinator = repository.coordinator;
       const result = await coordinator.requestForSessionV2(
         publicationRequest(`opt-out-${surface}-${boundary}`),
       );
@@ -267,7 +255,6 @@ describe("Gateway GitHub publication attribution", () => {
     await useRealAttribution();
     const people = [
       createPerson(7, "alice"),
-      // Grace contributed earlier in the source session; session-level credit follows delegation.
       createPerson(9, "grace"),
       createPerson(11, "opted-out"),
     ];

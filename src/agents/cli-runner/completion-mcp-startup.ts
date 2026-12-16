@@ -19,7 +19,6 @@ import type { CliMcpStartup, PreparedCliRunContext } from "./types.js";
 
 const byChild = new WeakMap<object, CliMcpStartup & { toolsAllow: string[] }>();
 
-// Bind the advertised names to their native session, not just the latest report at this session key.
 export function cliMcpCatalogDigest(
   nativeId: string | undefined,
   { sessionId, sessionKey, provider, model, tools }: SessionSystemPromptReport,
@@ -69,7 +68,6 @@ export function captureCliMcpStartup(
   };
 }
 
-/** Only a committed continuation of the original child task inherits its startup observation. */
 export function adoptCliMcpStartup(
   previous: SubagentRunRecord,
   next: SubagentRunRecord,

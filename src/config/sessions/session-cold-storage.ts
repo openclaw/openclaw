@@ -1,4 +1,5 @@
 import path from "node:path";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
 import { tryWithSessionColdFileUnlink } from "../../infra/session-cold-backup-custody.js";
@@ -64,6 +65,10 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 
 const operations = new Map<string, StoreWriterQueue>();
 const cleanupCursors = new Map<string, SessionColdCleanupCursor>();
+const cleanupScans = new Map<
+  string,
+  { identity: string; fingerprint: string; idleUntil?: number }
+>();
 const pendingSweeps = new Map<string, { sessionId: string; afterSeq?: number }>();
 const detachCursors = new Map<string, SessionDetachmentCursor>();
 const log = createSubsystemLogger("session-cold-storage");
@@ -74,6 +79,7 @@ const RESTORE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const MAX_TRANSCRIPTS_PER_PASS = 128;
 const MAX_BATCH_BYTES = 64 * 1024 * 1024;
 const MAX_SWEEP_UNITS_PER_BATCH = 512;
+const CLEANUP_IDLE_RESCAN_MS = 6 * 60 * 60 * 1000;
 
 function workerDatabaseOptions(options: OpenClawAgentDatabaseOptions) {
   const sourceEnv = options.env ?? process.env;
@@ -93,15 +99,30 @@ async function archiveSessionColdBatch(
 ): Promise<SessionColdBatchResult> {
   const storePath = resolveOpenClawAgentSqlitePath(options.databaseOptions);
   const source = { readIdentity: options.readIdentity, readCustody: options.readCustody };
-  const assertCurrent = () => options.assertCurrent?.();
+  const assertCurrent = () => {
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+  };
   return runQueuedStoreWrite({
     queues: operations,
     storePath,
     label: "session.cold.archive",
+    signal: options.signal,
     fn: async () => {
       assertCurrent();
       const cooled = new Set<string>();
       const now = Date.now();
+      const storeIdentity = [
+        source.readIdentity.key,
+        source.readIdentity.birthtime,
+        source.readIdentity.canonicalPath,
+      ].join("\0");
+      const scan = cleanupScans.get(storePath);
+      cleanupScans.delete(storePath);
+      const idleFingerprint =
+        scan?.identity === storeIdentity && scan.idleUntil !== undefined && scan.idleUntil > now
+          ? scan.fingerprint
+          : undefined;
       for (const cache of [restoredUntil, oversizedUntil]) {
         for (const [key, until] of cache) {
           if (until <= now) {
@@ -113,6 +134,7 @@ async function archiveSessionColdBatch(
       }
       const input: SessionColdBatchInput & { source: SessionColdSource } = {
         cleanupCursor: cleanupCursors.get(storePath),
+        cleanupIdleFingerprint: idleFingerprint,
         source,
         databaseOptions: workerDatabaseOptions(options.databaseOptions),
         admissionIdentities: [
@@ -131,7 +153,7 @@ async function archiveSessionColdBatch(
       const prepareBatch = () =>
         withSqliteMutationWorkerLifetime(
           input.databaseOptions,
-          async ({ assertCurrent: assertRequestCurrent, signal }) => {
+          async ({ assertCurrent: assertRequestCurrent, signal, commitGate }) => {
             const prepared = await prepareSqliteColdArchiveBatch(
               input,
               () => {
@@ -139,15 +161,21 @@ async function archiveSessionColdBatch(
                 assertCurrent();
               },
               signal,
+              commitGate,
             );
             assertRequestCurrent();
             assertCurrent();
             return prepared;
           },
+          options.signal,
         );
       let [batch] = await prepareBatch();
       if (batch?.needsReconcile) {
-        await reconcileSessionTranscriptIndexes({ ...input.databaseOptions, assertCurrent });
+        await reconcileSessionTranscriptIndexes({
+          ...input.databaseOptions,
+          assertCurrent,
+          signal: options.signal,
+        });
         [batch] = await prepareBatch();
       }
       assertCurrent();
@@ -204,9 +232,14 @@ async function archiveSessionColdBatch(
               throw new Error("Transcript became active; cold archival was canceled");
             }
           },
+          options.signal,
         );
         result.archivedTranscripts += committed.archivedTranscripts;
         result.externalizedTranscripts += committed.externalizedTranscripts;
+        options.onCommitted?.({
+          archivedTranscripts: committed.archivedTranscripts,
+          externalizedTranscripts: committed.externalizedTranscripts,
+        });
       }
       const pendingSweep = pendingSweeps.get(storePath);
       const sweepIds = new Set([
@@ -231,6 +264,7 @@ async function archiveSessionColdBatch(
             },
             source,
             assertCurrent,
+            options.signal,
           );
           const unit = swept.sweep!;
           if (unit.rows === 0) {
@@ -243,7 +277,6 @@ async function archiveSessionColdBatch(
             if (afterSeq !== undefined) {
               afterSeq = unit.afterSeq;
             }
-            // A row ceiling bounds each admission; feedback leaves headroom below 50 ms.
             maxRows = Math.max(
               1,
               Math.min(256, Math.floor((unit.rows * 20) / Math.max(1, unit.elapsedMs))),
@@ -256,19 +289,56 @@ async function archiveSessionColdBatch(
         }
         pendingSweeps.delete(storePath);
       }
-      if (included.length > 0 || batch.cleanupSessionIds.length > 0 || batch.freePages > 0) {
+      const cleanupMarks =
+        batch.installCleanupMarks || batch.cleanupMarkVerdicts.length > 0
+          ? { install: batch.installCleanupMarks, verdicts: batch.cleanupMarkVerdicts }
+          : undefined;
+      if (
+        included.length > 0 ||
+        batch.cleanupSessionIds.length > 0 ||
+        batch.freePages > 0 ||
+        cleanupMarks
+      ) {
         await runColdMutation(
-          { kind: "cold-maintain", databaseOptions: input.databaseOptions },
+          {
+            kind: "cold-maintain",
+            databaseOptions: input.databaseOptions,
+            ...(cleanupMarks ? { cleanupMarks } : {}),
+          },
           source,
           assertCurrent,
+          options.signal,
         );
       }
       assertCurrent();
-      // Advance only after cleanup succeeds. Restarting loses progress, never pending work.
       if (batch.cleanupCursor) {
         cleanupCursors.set(storePath, batch.cleanupCursor);
       } else {
         cleanupCursors.delete(storePath);
+      }
+      const fingerprint = batch.cleanupFingerprint;
+      if (
+        fingerprint !== undefined &&
+        included.length === 0 &&
+        batch.cleanupSessionIds.length === 0 &&
+        !pendingSweeps.has(storePath)
+      ) {
+        if (batch.cleanupSkipped) {
+          if (scan) {
+            cleanupScans.set(storePath, scan);
+          }
+        } else if (
+          input.cleanupCursor === undefined ||
+          (scan?.identity === storeIdentity &&
+            scan.idleUntil === undefined &&
+            scan.fingerprint === fingerprint)
+        ) {
+          cleanupScans.set(storePath, {
+            identity: storeIdentity,
+            fingerprint,
+            ...(batch.cleanupCursor ? {} : { idleUntil: Date.now() + CLEANUP_IDLE_RESCAN_MS }),
+          });
+        }
       }
       const lastDetach =
         batch.detachCandidates?.length === SESSION_DETACH_BATCH_SIZE
@@ -322,7 +392,6 @@ export async function restoreSessionColdTranscript(
   if (memory) {
     memory.authority.assertCurrent();
     memory.binding?.actor.assertReadable();
-    // Memory sessions have no archive, including sessions that were never created or already closed.
     return;
   }
   assertCurrent?.();
@@ -349,7 +418,6 @@ export async function restoreSessionColdTranscript(
     const identity = await readDatabasePathIdentity(databasePath);
     assertPreparedCurrent();
     if (!identity.key.startsWith("file:")) {
-      // First writers may create this store; there is no cold transcript to restore yet.
       return;
     }
     return await withSessionHistoryWorkerDatabase(
@@ -432,6 +500,7 @@ export async function restoreSessionColdTranscript(
       ) {
         throw new Error("Cold transcript metadata changed its owning database while queued");
       }
+      cleanupScans.delete(storePath);
       const result = await runColdMutation(
         {
           kind: "cold-restore",
@@ -460,7 +529,6 @@ export async function restoreSessionColdTranscript(
       }
       signal?.throwIfAborted();
       assertCurrent?.();
-      // Keep viewed history hot without changing canonical transcript timestamps or bytes.
       const now = Date.now();
       for (const [id, until] of restoredUntil) {
         if (until <= now) {
@@ -475,6 +543,7 @@ export async function restoreSessionColdTranscript(
 export async function runSessionColdStorageMaintenance(params: {
   config: OpenClawConfig;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
   onProgress?: (progress: SessionColdMaintenanceResult) => void;
 }): Promise<SessionColdMaintenanceResult> {
   const result: SessionColdMaintenanceResult = {
@@ -492,6 +561,7 @@ export async function runSessionColdStorageMaintenance(params: {
   const { stores, assertCurrent } = await prepareSessionColdStorageTargets(
     params.config,
     params.assertCurrent,
+    params.signal,
   );
   assertCurrent();
   const start = stores.length ? nextStore % stores.length : 0;
@@ -514,6 +584,7 @@ export async function runSessionColdStorageMaintenance(params: {
         ],
         nowMs,
         assertCurrent,
+        signal: params.signal,
       });
     }
     if (!config.enabled || remainingTranscripts <= 0 || remainingBytes <= 0) {
@@ -533,10 +604,14 @@ export async function runSessionColdStorageMaintenance(params: {
       maxTranscripts: remainingTranscripts,
       maxBytes: remainingBytes,
       assertCurrent,
+      signal: params.signal,
+      onCommitted: (committed) => {
+        result.archivedTranscripts += committed.archivedTranscripts;
+        result.externalizedTranscripts += committed.externalizedTranscripts;
+        params.onProgress?.({ ...result });
+      },
     });
     assertCurrent();
-    result.archivedTranscripts += batch.archivedTranscripts;
-    result.externalizedTranscripts += batch.externalizedTranscripts;
     if (config.detachArchivedAfterDays !== undefined) {
       const workerOptions = workerDatabaseOptions(databaseOptions);
       const source = { readIdentity, readCustody };
@@ -549,7 +624,10 @@ export async function runSessionColdStorageMaintenance(params: {
         for (const candidate of batch.detachCandidates) {
           let conflicted = false;
           try {
-            const personalPins = await preparePersonalSessionPins({ env: workerOptions.env });
+            const personalPins = await racePromiseWithAbortSignal(
+              preparePersonalSessionPins({ env: workerOptions.env }),
+              params.signal,
+            );
             const key = normalizeStoreSessionKey(candidate.session_key);
             if (
               personalPins.sessionKeys.some((pin) => normalizeStoreSessionKey(pin) === key) ||
@@ -562,6 +640,7 @@ export async function runSessionColdStorageMaintenance(params: {
               scope: ownerStorePath,
               identities: [candidate.session_key, ...candidate.sessionIds],
               assertCurrent,
+              signal: params.signal,
               run: () =>
                 tryWithSessionColdFileUnlink(() =>
                   runColdMutation(
@@ -585,6 +664,7 @@ export async function runSessionColdStorageMaintenance(params: {
                         personalPins.retainOperation(operation);
                       }
                     },
+                    params.signal,
                   ),
                 ),
             });

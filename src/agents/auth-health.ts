@@ -1,8 +1,3 @@
-/**
- * Auth profile health summarization.
- * Classifies stored and runtime credentials into profile/provider rollups for
- * status commands and doctor output without prompting keychain access.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
@@ -46,10 +41,6 @@ export type AuthProviderHealth = {
   status: AuthProviderHealthStatus;
   expiresAt?: number;
   remainingMs?: number;
-  /**
-   * Full credential inventory stays in `profiles`; provider rollups use this
-   * effective subset after auth order, aliases, and explicit exclusions apply.
-   */
   effectiveProfiles?: AuthProfileHealth[];
   profiles: AuthProfileHealth[];
 };
@@ -63,7 +54,6 @@ export type AuthHealthSummary = {
 
 export const DEFAULT_OAUTH_WARN_MS = 24 * 60 * 60 * 1000;
 
-/** Format a remaining-duration value for compact auth status displays. */
 export function formatRemainingShort(
   remainingMs?: number,
   opts?: {
@@ -120,7 +110,6 @@ function resolveOAuthStatus(
   };
 }
 
-/** A grant that existed and lapsed or failed to refresh is expired, not missing. */
 function isExpiredReason(reasonCode: AuthCredentialReasonCode): boolean {
   return reasonCode === "expired" || reasonCode === "refresh_failed";
 }
@@ -146,7 +135,6 @@ export function captureOAuthRefreshConfigured(
   return configured;
 }
 
-/** Build profile and provider auth health rollups from an auth profile store. */
 export function buildAuthHealthSummary(params: {
   store: AuthProfileStore;
   cfg?: OpenClawConfig;
@@ -154,7 +142,6 @@ export function buildAuthHealthSummary(params: {
   providers?: string[];
   runtimeCredentialsByProvider?: ReadonlyMap<string, AuthProfileCredential>;
   oauthRefreshConfigured?: ReadonlyMap<string, boolean>;
-  /** Exact prepared metadata for request paths that must not rediscover plugin aliases. */
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
 }): AuthHealthSummary {
   const now = Date.now();
@@ -320,8 +307,6 @@ export function buildAuthHealthSummary(params: {
       provider: provider.provider,
       authAliasLookupParams: params.authAliasLookupParams,
     });
-    // Auth order is keyed by the auth provider, so a runtime alias such as
-    // claude-cli is served by profiles stored under its auth provider.
     const profilesForOrder = (profileIds: readonly string[]) =>
       profileIds.flatMap((profileId) => {
         const profile = profilesById.get(profileId);

@@ -6,6 +6,7 @@ import { openRootFile, type RootFileOpenResult } from "../infra/boundary-file-re
 import { FsSafeError } from "../infra/fs-safe.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import {
+  createHostFileExclusive,
   prepareHostFileMutation,
   writeHostFile,
   type HostFileMutationPreparer,
@@ -26,17 +27,14 @@ const closeFileDescriptor = promisify(callbackFs.close);
 export type SandboxApplyPatchConfig = {
   root: string;
   bridge: SandboxFsBridge;
-  /** Prepared workspace admission mappings; legacy SDK bridges may omit them. */
   workspaceMounts?: readonly { containerRoot: string; hostRoot: string }[];
 };
 
 export type ApplyPatchFileOptions = {
   signal?: AbortSignal;
   cwd: string;
-  /** Containment boundary when relative paths resolve from a nested cwd. */
   root?: string;
   sandbox?: SandboxApplyPatchConfig;
-  /** Restrict patch paths to the workspace root (cwd). Host default: false; sandbox default: true. */
   workspaceOnly?: boolean;
   strictWorkspaceRoot?: boolean;
   memoryWriteProvenance?: MemoryWriteProvenanceObserver;
@@ -50,7 +48,6 @@ export type PatchFileOps = {
   writeFile: (filePath: string, content: string) => Promise<void>;
   createFileExclusive: (filePath: string, content: string) => Promise<PatchCreateOutcome>;
   remove: (filePath: string) => Promise<void>;
-  /** Omit when exclusive creation owns parent directories. */
   mkdirp?: (dir: string) => Promise<void>;
 };
 
@@ -119,11 +116,10 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
             options.prepareHostFileMutation,
             options.signal,
           );
-          effect.assertCurrent();
-          await fs.writeFile(filePath, content, { encoding: "utf8", flag: "wx" });
+          await createHostFileExclusive(filePath, content, effect.assertCurrent);
           return "created";
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          if (error instanceof FsSafeError && error.code === "already-exists") {
             return "exists";
           }
           throw error;
@@ -180,8 +176,6 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
       options.signal,
     );
   };
-  // Rebase only the admitted root spelling. Root owns parent-alias resolution;
-  // absolute paths keep a literal "~" component from becoming home expansion.
   return withPatchMemoryWriteProvenance(options.memoryWriteProvenance, {
     readFile: async (filePath) => {
       const selectedRoot = await resolveHostRootAsync(
@@ -226,7 +220,6 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
 }
 
 function rethrowHostMutationError(error: unknown): never {
-  // Root also uses path-alias for non-boundary failures; only escapes get a remedy.
   if (
     error instanceof FsSafeError &&
     (error.code === "outside-workspace" ||
@@ -295,7 +288,6 @@ function assertBoundaryRead(
       ? opened.error.code
       : undefined;
   if (sourceCode === "ENOENT" || sourceCode === "ENOTDIR") {
-    // Preserve the producer's classification so provenance observers do not parse messages.
     error.code = sourceCode;
   }
   if (

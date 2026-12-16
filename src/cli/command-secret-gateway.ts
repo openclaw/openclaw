@@ -163,7 +163,6 @@ async function resolveCommandSecretRefsLocally(
       /^plugins\.entries\.[^.]+\.config\.(webSearch|webFetch)\.apiKey$/.test(target.path),
     )
   ) {
-    // Model-only commands do not need web-provider discovery or its runtime helpers.
     const { resolveRuntimeWebTools } = await import("../secrets/runtime-web-tools.js");
     try {
       await resolveRuntimeWebTools({
@@ -385,7 +384,6 @@ export async function resolveCommandSecretRefsViaGateway(
     allowLocalExecSecretRefs?: boolean;
     scrubUnresolvedSecretRefs?: boolean;
     gatewaySecretResolveTimeoutMs?: number;
-    /** Supplied only while the caller retains newly acquired offline state custody. */
     localGatewayAbsent?: true;
   },
 ): Promise<ResolveCommandSecretsResult> {
@@ -477,7 +475,6 @@ export async function resolveCommandSecretRefsViaGateway(
       preflightDiagnostics,
       allowedPaths,
     });
-  // Offline custody excludes this state root's Gateway, not an explicitly delegated target.
   if (
     params.localGatewayAbsent &&
     params.config.gateway?.mode !== "remote" &&
@@ -652,7 +649,6 @@ export async function resolveCommandSecretRefsViaGateway(
         if (localState !== "resolved_local" && localState !== "inactive_surface") {
           continue;
         }
-        // Inactive classification is terminal without materializing a value.
         if (localState === "resolved_local") {
           setPathExistingStrict(
             resolvedConfig,

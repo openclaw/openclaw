@@ -29,7 +29,6 @@ import {
 const moduleUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sessionManagerMetadata);
 const log = createSubsystemLogger("agents/session-metadata");
 
-/** Each command settles and unbinds before the next; the enclosing manager keeps its FIFO turn. */
 export async function withSessionMetadataWorker<T>(
   options: OpenClawAgentDatabaseOptions,
   database: OpenClawAgentDatabaseExecution | SessionManagerIncognitoDatabase,
@@ -110,9 +109,7 @@ export async function withSessionMetadataWorker<T>(
     }
     try {
       log.warn(`Session metadata completed before cleanup failed: ${formatErrorMessage(error)}`);
-    } catch {
-      // A failed diagnostic cannot erase the completed operation's receipt.
-    }
+    } catch {}
   }
   if (!result.ok) {
     throw result.error;

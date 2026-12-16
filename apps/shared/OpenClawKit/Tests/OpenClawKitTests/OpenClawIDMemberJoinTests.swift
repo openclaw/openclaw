@@ -169,7 +169,7 @@ struct OpenClawIDMemberJoinTests {
             try await OpenClawIDDeviceRoute.refresh(
                 hostname: vectors.text("hostname"),
                 discoveryOrigin: #require(URL(string: "https://discovery.example")),
-                peer: vectors.identity("peer_seed_hex"), admission: admission, node: nil, session: Self.session,
+                peer: vectors.identity("peer_seed_hex"), admission: admission, node: nil, session: { Self.session },
                 store: trust, http: Hidden(), now: { (try? vectors.now) ?? 0 })
         }
         if admission == .member {

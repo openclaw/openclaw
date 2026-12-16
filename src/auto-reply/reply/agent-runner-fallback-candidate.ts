@@ -11,6 +11,7 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -51,7 +52,6 @@ import {
   type SourceReplyDeliveryRuntimeOptions,
 } from "./source-reply-delivery-runtime.js";
 
-/** Runs the provider/model fallback candidates while preserving cross-candidate delivery state. */
 export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
@@ -120,14 +120,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
   const queuedRun = turn.followupRun.run;
+  const eventExecution = queuedRun.internalEventExecution;
+  const beforePrompt =
+    eventExecution &&
+    scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
-  return params.timing.measure("model_fallback", () =>
+  const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
+      goalUsage: params.state.goalUsage,
       preparedRunAdmission: params.preparedRunAdmission,
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
-        onDispatch: () => turn.followupRun.run.internalEventExecution?.onStarted(params.runId),
+        onDispatch: () => eventExecution?.onStarted(params.runId),
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
@@ -228,8 +233,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         const useCliExecution = runOptions.route.kind === "cli";
         const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
-        // CLI prompts are fixed to their session binding, so dispatch must publish that
-        // same stable mode or a valid assistant reply can be silently suppressed.
         const candidateSourceReplyDeliveryMode =
           sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution
             ? (candidateRun.cliSessionBindingFacts?.sourceReplyDeliveryMode ?? "automatic")
@@ -283,6 +286,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         let announcedFallback = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
+            runOptions.observeMeteredPhase?.(info.phase);
             const route = runOptions.modelRoutingProvenance;
             const origin = fallbackOrigin ?? {
               provider: route.requestedProvider,
@@ -356,13 +360,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             notifyAgentRunStart: runStart.notifyAgentRunStart,
             notifyScheduledExecutionStarted: async (lifecycleBackstop, resolveSessionKey) => {
               try {
-                await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
-                  params.runId,
-                );
+                if (beforePrompt) {
+                  await eventExecution?.beforeStart?.();
+                } else {
+                  await eventExecution?.beforeScheduledStart?.(params.runId);
+                }
                 params.runAbortSignal?.throwIfAborted();
                 turn.followupRun.run.internalEventExecution?.assertCurrent?.();
                 const automation = turn.followupRun.run.scheduledAutomation;
-                // Embedded execution resolves its current key after admission; CLI keeps its captured key.
                 const sessionKey = resolveSessionKey();
                 if (automation && sessionKey) {
                   automation.onExecutionStarted?.({
@@ -445,7 +450,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           }
         }
       },
-    }),
+    });
+  return params.timing.measure("model_fallback", () =>
+    withScheduledNoticePrompt(params.runId, beforePrompt, runCandidates),
   );
 }
 

@@ -1,11 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { downloadLightboxImage } from "../components/image-lightbox-files.ts";
+import { downloadImageBlob } from "./image-download.ts";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+const longSvgFilename = `${"a".repeat(130)}.svg`;
 
 it.each([
   { mimeType: "image/jpeg", extension: "jpg" },
@@ -14,9 +17,20 @@ it.each([
   { mimeType: "image/png; charset=binary", extension: "png" },
   { mimeType: "image/heic", extension: "heic", attachmentOnly: true },
   { mimeType: "image/heif", extension: "heif", attachmentOnly: true },
+  { mimeType: "image/svg+xml; charset=utf-8", title: longSvgFilename, attachmentOnly: true },
+  { mimeType: "image/svg+xml", title: "parcel flow.svg", inline: true },
+  { mimeType: "image/svg+xml; charset=utf-8", title: "parcel flow.svg", inline: true },
+  { mimeType: "IMAGE/SVG+XML", title: "diagram", filename: "diagram.svg", inline: true },
 ])(
   "downloads $mimeType with its image extension and retains the payload for 30 seconds",
-  async ({ mimeType, extension, attachmentOnly }) => {
+  async ({
+    mimeType,
+    extension,
+    title = "Original: image.png",
+    filename,
+    inline,
+    attachmentOnly,
+  }) => {
     vi.useFakeTimers();
     const original = new Blob(["original image bytes"], { type: mimeType });
     const create = vi.fn((_blob: Blob) => "blob:https://example.test/original");
@@ -35,9 +49,13 @@ it.each([
       downloads.push({ href: this.href, filename: this.download });
     });
 
-    await downloadLightboxImage("blob:preview", "Original: image.png", async () => original);
+    if (inline) {
+      downloadImageBlob(original, title);
+    } else {
+      await downloadLightboxImage("blob:preview", title, async () => original);
+    }
 
-    if (attachmentOnly) {
+    if (attachmentOnly || inline) {
       expect(create).toHaveBeenCalledOnce();
       const content = create.mock.calls[0]?.[0];
       expect(content?.type).toBe("application/octet-stream");
@@ -46,7 +64,10 @@ it.each([
       expect(create).toHaveBeenCalledExactlyOnceWith(original);
     }
     expect(downloads).toEqual([
-      { href: "blob:https://example.test/original", filename: `Original- image.${extension}` },
+      {
+        href: "blob:https://example.test/original",
+        filename: filename ?? (extension ? `Original- image.${extension}` : title),
+      },
     ]);
     await vi.advanceTimersByTimeAsync(29_999);
     expect(revoke).not.toHaveBeenCalled();

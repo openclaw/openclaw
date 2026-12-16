@@ -47,7 +47,10 @@ import {
 import { prepareRunSessionPermissionPolicy } from "../session-permission-policy.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
-import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import {
+  buildConfiguredAgentSystemPrompt,
+  callableAgentToolNames,
+} from "../system-prompt-config.js";
 import { resolveRuntimeAgentName } from "../system-prompt-params.js";
 import { toolPolicyRestrictsTools } from "../tool-policy.js";
 import {
@@ -133,9 +136,7 @@ export async function buildPreparedCompactionRuntime(
     for (const runtime of runtimes) {
       try {
         await runtime?.dispose();
-      } catch {
-        /* best-effort */
-      }
+      } catch {}
     }
   };
   const restoreSkillEnvironment = () => {
@@ -180,10 +181,6 @@ export async function buildPreparedCompactionRuntime(
               warn: (message) => log.warn(message),
             }),
           });
-    // Mirror ordinary-turn bootstrap disclosure so compaction summaries do not
-    // silently omit later workspace files when the aggregate budget is spent.
-    // Resolved once per prepared attempt so thinking-level retries reuse the same
-    // admitted files and notice.
     const bootstrapInjectionStats = buildBootstrapInjectionStats({
       bootstrapFiles,
       injectedFiles: contextFiles,
@@ -196,7 +193,6 @@ export async function buildPreparedCompactionRuntime(
     const bootstrapTruncationNotice = buildBootstrapPromptWarningNotice(
       bootstrapBudget.bootstrapPromptWarning.lines,
     );
-    // Keep session sizing separate from the summarizer's native request window.
     const contextTokenBudget = resolveCompactionContextTokenBudget({
       config: params.config,
       provider: contextConfigProvider,
@@ -207,9 +203,6 @@ export async function buildPreparedCompactionRuntime(
     });
     const modelWithAuth = applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(runtimeModel, { apiKey: runtimeApiKey }),
-      // Skip header injection when runtime auth exchange produced a
-      // different credential — the SDK reads the exchanged token from
-      // authStorage automatically.
       hasRuntimeAuthExchange ? null : apiKeyInfo,
       params.config,
     );
@@ -272,7 +265,6 @@ export async function buildPreparedCompactionRuntime(
             sandbox,
             resolvedWorkspace,
           });
-    // Policy and tool construction share facts, while their distinct agent owners stay explicit.
     const conversationContext = {
       config: params.config,
       sessionKey: sandboxSessionKey,
@@ -375,7 +367,6 @@ export async function buildPreparedCompactionRuntime(
       source: "core" | "bundle",
     ) => {
       const projection = filterProviderNormalizableTools(sourceTools);
-      // Core preparation reports healthy empty sets; absent bundles remain untouched.
       if (source === "core" || projection.diagnostics.length > 0) {
         await logRuntimeToolSchemaQuarantine({
           ...toolDiagnosticContext,
@@ -409,7 +400,6 @@ export async function buildPreparedCompactionRuntime(
     const filteredBundledTools = applyFinalEffectiveToolPolicy({
       bundledTools: [...(bundleMcpRuntime?.tools ?? []), ...(bundleLspRuntime?.tools ?? [])],
       config: params.config,
-      // Reuse the core tool profile so bundled tools share its policy owner.
       conversationCapabilityProfile: runtimeCapabilityProfile,
       warn: (message) => log.warn(message),
     });
@@ -426,8 +416,6 @@ export async function buildPreparedCompactionRuntime(
       tools: effectiveTools.filter(isAgentToolExecutionAvailable),
     });
     const promptPolicyRestricted = toolPolicyRestrictsTools({ allow: params.toolsAllow });
-    // Compaction execution retains its existing tool objects. Only the model-visible endpoint
-    // prompt is narrowed to the caller's policy so private capability guidance cannot leak.
     const promptTools = applyEmbeddedAttemptToolsAllow(effectiveTools, params.toolsAllow, {
       toolMeta: (tool) => getPluginToolMeta(tool),
     });
@@ -541,20 +529,18 @@ export async function buildPreparedCompactionRuntime(
     );
     const preparedMemoryPrompt = await prepareAgentMemoryPrompt({
       enabled: promptMode === "full",
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       citationsMode: params.config?.memory?.citations,
       agentId: runtimeInfo.agentId,
       agentSessionKey: runtimeInfo.sessionKey,
       sandboxed: sandboxInfo?.enabled === true,
     });
-    // Match live-turn policy gates so restricted endpoint compaction cannot disclose
-    // private ambient sections through its model-visible developer prompt.
     const preparedWatchedSessions = await prepareWatchedSessionsPromptAsync({
       enabled: promptMode === "full",
       config: params.config,
       sessionKey: params.sessionKey,
       sandboxed: sandboxInfo?.enabled === true,
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       capabilityToolNames: promptAllowedToolNames,
       assertCurrent: () => params.abortSignal?.throwIfAborted(),
     });
@@ -589,6 +575,7 @@ export async function buildPreparedCompactionRuntime(
         messageToolHints,
         sandboxInfo,
         tools: promptTools,
+        capabilityToolNames: [...promptAllowedToolNames],
         contextFiles,
         bootstrapTruncationNotice,
         activeProjectKeys,
@@ -616,7 +603,6 @@ export async function buildPreparedCompactionRuntime(
       runtimePlanModelContext,
       effectiveTools,
       allowedToolNames,
-      // No tool catalog here: every tool is direct, so the prompt-policy set is the callable set.
       capabilityToolNames: promptAllowedToolNames,
       buildSystemPromptText,
       resolvedMessageProvider,

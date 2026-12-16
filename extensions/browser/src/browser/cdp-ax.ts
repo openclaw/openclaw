@@ -1,5 +1,4 @@
 import type { CDPSession } from "playwright-core";
-/** Native accessibility node fields used by browser snapshots. */
 export type RawAXNode = {
   nodeId?: string;
   ignored?: boolean;
@@ -30,13 +29,11 @@ export function axValue(v: unknown): string {
 declare const playwrightCdpSend: CDPSession["send"];
 type CdpMethod = Parameters<typeof playwrightCdpSend>[0];
 
-/** Native command inputs follow Playwright's public protocol contract; raw replies remain unknown. */
 export type CdpProtocolSend = <Method extends CdpMethod>(
   method: Method,
   params?: Parameters<typeof playwrightCdpSend<Method>>[1],
   sessionId?: string,
 ) => Promise<unknown>;
-/** Normalized accessibility tree node returned by ARIA snapshots. */
 export type AriaSnapshotNode = {
   ref: string;
   role: string;

@@ -65,8 +65,6 @@ export async function finalizeCronCompletionAnnouncement(params: {
   let agent: { agentId: string; cfg: OpenClawConfig } | undefined;
   const resolveAgent = () =>
     (agent ??= params.resolveCronAgent(tryResolveCronJobEffectiveAgentId(params.job)));
-  // Only a route-less announce job needs the owner before planning; others keep
-  // resolving their agent at send time.
   const owner = cronDeliveryUsesDefaultDestination(params.job, resolveCronDeliveryMode(params.job))
     ? resolveAgent()
     : undefined;
@@ -132,7 +130,6 @@ export async function finalizeCronCompletionAnnouncement(params: {
     if (!resolved.ok && requiresExternalCronDelivery(plan, resolved)) {
       throw resolved.error;
     }
-    // Automations reach their creating conversation by key, through edits and resets.
     const source = params.job.sourceConversation;
     const conversation = resolved.ok || !source ? undefined : { sessionKey: source.sessionKey };
     if ((conversation || resolved.ok) && params.runStartedAtMs === undefined) {
@@ -206,7 +203,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         jobId: params.job.id,
         runStartedAt: params.runStartedAtMs,
         conversation,
-        payloads: labelCronDeliveryPayloads(normalized.payload, params.job),
+        payloads: labelCronDeliveryPayloads(normalized.payload, params.job, cfg),
         signal: abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });

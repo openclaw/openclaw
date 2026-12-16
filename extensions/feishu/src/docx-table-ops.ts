@@ -3,9 +3,9 @@ import { assertFeishuApiSuccess } from "./api-response.js";
 import type { FeishuDocParams } from "./doc-schema.js";
 import type { FeishuDocxBlock } from "./docx-types.js";
 
-const MIN_COLUMN_WIDTH = 50; // Feishu API minimum
-const MAX_COLUMN_WIDTH = 400; // Reasonable maximum for readability
-const DEFAULT_TABLE_WIDTH = 730; // Approximate Feishu page content width
+const MIN_COLUMN_WIDTH = 50;
+const MAX_COLUMN_WIDTH = 400;
+const DEFAULT_TABLE_WIDTH = 730;
 
 function normalizeChildBlockIds(children: string[] | string | undefined): string[] {
   if (Array.isArray(children)) {
@@ -42,7 +42,6 @@ function calculateAdaptiveColumnWidths(
       .join("");
   }
 
-  // CJK (Chinese/Japanese/Korean) characters render ~2x wider than ASCII
   function getWeightedLength(text: string): number {
     let length = 0;
     for (const character of text) {
@@ -60,9 +59,6 @@ function calculateAdaptiveColumnWidths(
     }
   }
 
-  // Handle empty table: distribute width equally, clamped to [MIN, MAX] so
-  // wide tables (e.g. 15+ columns) don't produce sub-50 widths that Feishu
-  // rejects as invalid column_width values.
   const totalLength = maxLengths.reduce((a, b) => a + b, 0);
   if (totalLength === 0) {
     const equalWidth = Math.max(
@@ -105,9 +101,7 @@ function calculateAdaptiveColumnWidths(
   return widths;
 }
 
-// Descendant creation rejects parent/merge metadata and needs normalized cell children.
 export function cleanBlocksForDescendant(blocks: FeishuDocxBlock[]): FeishuDocxBlock[] {
-  // Each batch owns its lookup; later conversions may reuse IDs with different content.
   let blockMap: Map<string, FeishuDocxBlock> | undefined;
   const getBlockMap = () => {
     if (!blockMap) {
@@ -124,7 +118,6 @@ export function cleanBlocksForDescendant(blocks: FeishuDocxBlock[]): FeishuDocxB
     const cleanBlock = { ...block };
     delete cleanBlock.parent_id;
 
-    // Fix: Convert API sometimes returns children as string for TableCell
     if (cleanBlock.block_type === 32 && typeof cleanBlock.children === "string") {
       cleanBlock.children = [cleanBlock.children];
     }
@@ -166,7 +159,6 @@ export async function patchTable(client: Lark.Client, params: TableAction) {
   const { doc_token, block_id } = params;
   let data: TablePatchData;
   const counts: { rows_deleted?: number; columns_deleted?: number } = {};
-  // Capture result counts before the request; defaults apply only to undefined inputs.
   switch (params.action) {
     case "insert_table_row": {
       const { row_index = -1 } = params;

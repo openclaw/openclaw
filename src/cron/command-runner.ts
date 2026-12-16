@@ -92,7 +92,6 @@ function buildDiagnostics(params: {
   };
 }
 
-/** Executes a cron command payload without starting an agent/model run. */
 export async function runCronCommandJob(params: {
   job: CronJob;
   abortSignal?: AbortSignal;
@@ -120,9 +119,6 @@ export async function runCronCommandJob(params: {
     : undefined;
   let failure: unknown;
   try {
-    // Scope settlement replaces an already-produced command result with its cleanup
-    // failure. Keep that result so the command's own outcome stays terminal while
-    // the cleanup uncertainty is recorded beside it and still reaches custody.
     const produced: { result?: SpawnResult } = {};
     let result: SpawnResult;
     let cleanupFailure: Error | undefined;

@@ -1,6 +1,6 @@
+import { clearNoticeRefusal } from "./notice-refusal.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
-/** Remove scheduler-only state before a cron job crosses a public API boundary. */
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
     requiresOperatorSource,
@@ -36,8 +36,12 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.runSlotWaitProvider;
   delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
+  delete state.restartRetryConsumed;
+  clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
+  delete state.unreadNoticeThroughMs;
+  delete state.exposedNoticeThroughMs;
   delete state.runningScheduleChangeId;
   delete state.failureAlertIncident;
   delete state.lastFailureNotificationId;
@@ -47,7 +51,6 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }
       : {}),
-    // Names the stored kind without exposing the private envelope or the requester's arguments.
     ...(job.pluginCommand
       ? {
           payloadSource: {

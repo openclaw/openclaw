@@ -67,7 +67,6 @@ function indexes(db: PostgresSyncConnection) {
 }
 
 it("reconstructs the byte-identical PostgreSQL schema-35 predecessor", () => {
-  // Frozen from main a4cfee8af58a, before memory path indexing existed.
   expect(createHash("sha256").update(migration().fromSchema.postgres).digest("hex")).toBe(
     "4d1fc7b70e14edbb5ce281cc15c29e6726d6e2105088c3337ac5a2762f4a305b",
   );
@@ -108,7 +107,6 @@ describe.skipIf(!connection)("PostgreSQL memory path index migration", () => {
         ...agentEngineSchema,
         ...step.schema,
         version,
-        // Later text-search steps must not leak their version into this historical fixture.
         postgresTextSearchVersion: step.schema.postgresTextSearchVersion,
         postgresMigrations: agentEngineSchema.postgresMigrations?.filter(
           (item) => item.version <= version,

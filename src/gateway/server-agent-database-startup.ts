@@ -33,7 +33,6 @@ function assertAgentDatabaseConfiguration(
   }
 }
 
-/** Finish only the deferred agent's preparation before its admission owner recovers it. */
 export function activateGatewayAgentDatabaseStartup(params: {
   admission: ReturnType<typeof getAgentDatabaseStartupAdmission>;
   context: GatewayRequestContext;
@@ -73,23 +72,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
   params.admission?.activate({
     isCurrent: params.isCurrent,
     preparationReady: params.preparationReady,
-    verifyIntegrity: (input) =>
-      runWithSpawnBroker(broker, async () => {
-        const { verifyAgentDatabaseStartupIntegrity } =
-          await import("../state/agent-database-startup-verification.js");
-        await verifyAgentDatabaseStartupIntegrity({
-          ...input,
-          assertCurrent: input.configurationBound
-            ? createPreparationGuard(
-                input.agentId,
-                input.paths,
-                input.env,
-                input.signal,
-                input.assertCurrent,
-              )
-            : input.assertCurrent,
-        });
-      }),
+    waitForPostReadyWork: params.waitForPostReadyWork,
     captureReadAdmission: ({ agentId, paths, env, signal, assertCurrent }) =>
       createPreparationGuard(agentId, paths, env, signal, assertCurrent),
     openAgent: ({ agentId, paths, env, signal, assertCurrent }) =>
@@ -106,7 +89,6 @@ export function activateGatewayAgentDatabaseStartup(params: {
         );
         assertOpenCurrent();
         for (const pathname of paths) {
-          // Keep the existing owner out of idle eviction until this agent's publication settles.
           const execution = captureOpenClawAgentDatabaseExecution({ agentId, path: pathname, env });
           prepared.defer(() => execution.release());
           await prepareOpenClawAgentDatabaseExecution(
@@ -191,7 +173,6 @@ export function activateGatewayAgentDatabaseStartup(params: {
         assertCurrent();
         const beforeConfig = params.getConfig();
         assertAgentDatabaseConfiguration(beforeConfig, agentId, paths, env);
-        // Non-roster stores (ACP-only or reserved) need no native auth/model publication.
         if (!listAgentIds(beforeConfig).includes(agentId)) {
           return undefined;
         }
@@ -282,11 +263,9 @@ export function activateGatewayAgentDatabaseStartup(params: {
             isPublicationCurrent: () => assertionSucceeds(assertPreparationCurrent),
           }),
         ).catch(async (error: unknown) => {
-          // A reload retires this owner's plugins and supersedes its build alike.
           if (!isPreparedModelRuntimePluginLifecycleFailure(error)) {
             throw error;
           }
-          // Let the current publication settle before the admission owner's bounded retry.
           await getPendingPreparedModelRuntimeReplacement();
           throw new AgentDatabaseStartupSupersededError(agentId, "startup");
         });
@@ -309,9 +288,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
           if (!params.isCurrent()) {
             return;
           }
-          // Retire synchronously before auth invalidation can schedule another owner build.
           const retiring = retirePreparedModelRuntimeAgent({ agentId, agentDirs: [agentDir] });
-          // The model owner retains in-flight builds; admission only withdraws visibility.
           void retiring.catch((error: unknown) =>
             params.log.warn(`Agent ${agentId} model runtime retirement failed: ${String(error)}`),
           );

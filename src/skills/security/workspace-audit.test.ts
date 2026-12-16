@@ -109,7 +109,6 @@ describe("security audit workspace skill path escape findings", () => {
     const findings = await audit(workspaceDir);
     expect(findings.map((entry) => entry.checkId)).not.toContain("skills.workspace.symlink_escape");
 
-    // Rejection and timeout both resolve to null; keep workspace-root resolution working.
     vi.spyOn(fs, "realpath").mockImplementation(async (p: unknown): Promise<string> => {
       if (String(p).endsWith("SKILL.md")) {
         throw new Error("simulated realpath timeout");

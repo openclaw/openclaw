@@ -50,17 +50,14 @@ export {
 } from "../agents/agent-harness-completion-custody.js";
 export type { AgentHarnessCompletionCustody, AgentHarnessCompletionScope };
 
-/** Completion states a harness task can report to its requester. */
 export type AgentHarnessCompletionStatus = "succeeded" | "failed" | "cancelled";
 
-/** Delivery result returned after routing a harness task completion announcement. */
 export type AgentHarnessCompletionDelivery = Awaited<
   ReturnType<typeof deliverSubagentAnnouncement>
 > & { recoveryPending?: true; recoveryBlocked?: true };
 
 const detachedCompletionScope = {};
 
-/** Registers one native assignment with the host's completion lifecycle owner. */
 export function registerAgentHarnessCompletion<Completion>(params: {
   scope: AgentHarnessCompletionScope;
   assignmentId: string;
@@ -80,9 +77,6 @@ export function registerAgentHarnessCompletion<Completion>(params: {
 }) {
   const { scope: scopeInput, assignmentId, ...lifecycle } = params;
   const scope = assertAgentHarnessCompletionScope(scopeInput);
-  // Identity groups receipts; it never grants execution or delivery authority.
-  // Replacement client contexts still observe the same requester and assignment.
-  // The supplied delivery operation still uses the host-issued scope and custody.
   return createSubagentAnnounceObligation(undefined, {
     ...lifecycle,
     scope: detachedCompletionScope,
@@ -90,10 +84,8 @@ export function registerAgentHarnessCompletion<Completion>(params: {
   });
 }
 
-/** Delivers a completed harness task result back to the requester or parent session. */
 export async function deliverAgentHarnessCompletion(params: {
   scope: AgentHarnessCompletionScope;
-  /** Retained during native admission and released by the assignment lifecycle owner. */
   completionCustody?: AgentHarnessCompletionCustody;
   childSessionKey: string;
   childSessionId: string;
@@ -104,7 +96,6 @@ export async function deliverAgentHarnessCompletion(params: {
   taskLabel?: string;
   announceType?: string;
   replyInstruction?: string;
-  /** Current source owner may admit new delivery work; accepted work keeps its own lifecycle. */
   isSourceSessionAdmissionAllowed: () => boolean;
   signal?: AbortSignal;
   /**
@@ -169,7 +160,6 @@ async function deliverAgentHarnessCompletionBound(
           return false;
         }
       }
-      // The session key is the address. A reset or a compaction successor stays current.
       try {
         return readRequesterCurrent() !== undefined;
       } catch {
@@ -320,7 +310,6 @@ async function deliverAgentHarnessCompletionBound(
   }
 }
 
-/** Returns true when completion delivery reached a persistent direct or steered path. */
 export function isDurableAgentHarnessCompletionDelivery(
   delivery: AgentHarnessCompletionDelivery,
 ): boolean {
