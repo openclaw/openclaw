@@ -725,8 +725,9 @@ export const telegramPlugin = createChatChannelPlugin({
               (await readCachedTelegramBotInfo({ accountId: account.accountId, botToken: token }))
                 ?.botInfo,
           );
-          if (botInfo) {
-            telegramBotLabel = ` (@${botInfo.username})`;
+          const username = botInfo?.username?.trim();
+          if (username) {
+            telegramBotLabel = ` (@${username})`;
           }
         };
         try {

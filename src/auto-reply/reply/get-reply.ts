@@ -873,6 +873,7 @@ async function resolveReplyFromConfig(
       provider: runProvider,
       modelId: runModel,
       wireModelId: thinkingModel?.id,
+      selectedModel: thinkingModel,
       modelParams: thinkingModel?.params,
       runtime: runRuntime,
       policy: resolveProviderModelProfilePolicy({ provider: runProvider }),

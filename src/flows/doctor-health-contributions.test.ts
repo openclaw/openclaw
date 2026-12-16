@@ -1700,7 +1700,7 @@ describe("doctor health contributions", () => {
     const ctx = createDoctorContext({
       cfg,
       shouldRepair: true,
-      options: { nonInteractive: true, repair: true },
+      options: { nonInteractive: true, repair: true, integrityCheck: "quick" },
       configPath: "/tmp/openclaw.json",
     });
 

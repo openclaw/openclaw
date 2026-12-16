@@ -48,11 +48,15 @@ import {
 } from "../infra/update-doctor-migration-attribution.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import {
+  CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+} from "../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../state/openclaw-database-preflight.types.js";
+import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
@@ -67,6 +71,7 @@ import {
   resolveSchemaMigrationBackupTables,
   resolveSchemaMigrationIntegrityCheck,
 } from "../state/schema-migration-backup-scope.js";
+import { resolveSchemaMigrationIntegrityTables } from "../state/schema-migration-integrity-tables.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
 import { recordDoctorMigrationBackups } from "./doctor-migration-backup-artifacts.js";
@@ -294,7 +299,8 @@ export async function backupDoctorMigrationDatabases(params: {
     }
   }
   const backup = async () => {
-    if (migrationTables.size > 0) {
+    // Only an explicit check scans the live source; automatic callers verify the backup copies.
+    if (migrationTables.size > 0 && params.check) {
       await withSqliteIntegrityWorkerScope(
         () => maintenance.assertAdmission(),
         async () => {
@@ -328,12 +334,59 @@ export async function backupDoctorMigrationDatabases(params: {
       integrityChecks,
     });
   };
+  // An automatic migration that validates session_windows preserves orphan windows to a backup and
+  // removes them, with targeted foreign-key checks instead of a live scan.
+  const orphanTargets = (params.check ? [] : (params.agentDatabaseTargets ?? [])).filter(
+    (target) => {
+      const migration = params.pendingMigrations?.find((entry) => entry.path === target.path);
+      if (
+        migration?.kind !== "agent" ||
+        // Older sources lack session_windows/session_nodes; the repair owner skips them too.
+        migration.foundVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION - 1 ||
+        !resolveSchemaMigrationIntegrityTables({
+          ...migration,
+          versionMigrationOnly: params.versionMigrationsOnly,
+        }).includes("session_windows")
+      ) {
+        return false;
+      }
+      // A quarantined store stays untouched until checked Doctor recovery.
+      if (
+        readOpenClawDatabaseQuarantineFailure("agent", target.path, {
+          env: params.env,
+          fresh: true,
+        })
+      ) {
+        return false;
+      }
+      using database = openNodeSqliteDatabase(target.path, { readOnly: true });
+      return (
+        /* sqlite-allow-raw -- Read-only orphan probe before doctor maintenance. */ database
+          .prepare(
+            `SELECT 1 FROM session_windows w LEFT JOIN session_nodes n ON n.session_key = w.session_key WHERE n.session_key IS NULL LIMIT 1`,
+          )
+          .get() !== undefined
+      );
+    },
+  );
+  const orphanChanges =
+    orphanTargets.length > 0
+      ? await (
+          await import("../infra/state-migrations.session-window-repair.js")
+        ).repairDoctorSessionWindowsBeforeMigration({
+          env: params.env,
+          targets: orphanTargets,
+          fullCheck: false,
+        })
+      : [];
   let result: MigrationMessages;
   try {
     result = await backup();
+    result.changes = [...orphanChanges, ...result.changes];
   } catch (error) {
     if (
       error instanceof DoctorMaintenanceRefusalError ||
+      !params.check ||
       !params.agentDatabaseTargets?.length ||
       !collectNestedErrorCandidates(error).some(
         (cause) => cause instanceof Error && isTerminalSqliteIntegrityError(cause),
@@ -346,6 +399,7 @@ export async function backupDoctorMigrationDatabases(params: {
     const changes = await repairDoctorSessionWindowsBeforeMigration({
       env: params.env,
       targets: params.agentDatabaseTargets,
+      fullCheck: true,
     });
     if (changes.length === 0) {
       throw error;

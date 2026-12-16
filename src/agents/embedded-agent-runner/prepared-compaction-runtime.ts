@@ -47,7 +47,10 @@ import {
 import { prepareRunSessionPermissionPolicy } from "../session-permission-policy.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
-import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import {
+  buildConfiguredAgentSystemPrompt,
+  callableAgentToolNames,
+} from "../system-prompt-config.js";
 import { resolveRuntimeAgentName } from "../system-prompt-params.js";
 import { toolPolicyRestrictsTools } from "../tool-policy.js";
 import {
@@ -526,7 +529,7 @@ export async function buildPreparedCompactionRuntime(
     );
     const preparedMemoryPrompt = await prepareAgentMemoryPrompt({
       enabled: promptMode === "full",
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       citationsMode: params.config?.memory?.citations,
       agentId: runtimeInfo.agentId,
       agentSessionKey: runtimeInfo.sessionKey,
@@ -537,7 +540,7 @@ export async function buildPreparedCompactionRuntime(
       config: params.config,
       sessionKey: params.sessionKey,
       sandboxed: sandboxInfo?.enabled === true,
-      toolNames: promptTools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(promptTools),
       capabilityToolNames: promptAllowedToolNames,
       assertCurrent: () => params.abortSignal?.throwIfAborted(),
     });
@@ -572,6 +575,7 @@ export async function buildPreparedCompactionRuntime(
         messageToolHints,
         sandboxInfo,
         tools: promptTools,
+        capabilityToolNames: [...promptAllowedToolNames],
         contextFiles,
         bootstrapTruncationNotice,
         activeProjectKeys,

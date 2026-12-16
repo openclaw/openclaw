@@ -17,6 +17,7 @@ import {
   normalizeOptionalString as trimToUndefined,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MINIMAX_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEFAULT_MINIMAX_TTS_BASE_URL = "https://api.minimax.io";
 const MINIMAX_TTS_MODELS = [
@@ -91,7 +92,7 @@ function normalizeMinimaxProviderConfig(rawConfig: Record<string, unknown>, cfg?
     voiceId:
       trimToUndefined(raw?.voiceId) ??
       trimToUndefined(process.env.MINIMAX_TTS_VOICE_ID) ??
-      "English_expressive_narrator",
+      MINIMAX_SPEECH_DEFAULTS.voice,
     speed: normalizeMinimaxSpeed(raw?.speed),
     vol: normalizeMinimaxVolume(raw?.vol),
     pitch: normalizeMinimaxPitch(raw?.pitch),
@@ -262,7 +263,7 @@ export function buildMinimaxSpeechProvider({
             output_format: "hex",
             voice_setting: {
               voice_id: overrides.voiceId ?? config.voiceId,
-              speed: overrides.speed ?? config.speed ?? 1,
+              speed: overrides.speed ?? config.speed ?? MINIMAX_SPEECH_DEFAULTS.speed,
               vol: overrides.vol ?? config.vol ?? 1,
               pitch: overrides.pitch ?? config.pitch ?? 0,
             },

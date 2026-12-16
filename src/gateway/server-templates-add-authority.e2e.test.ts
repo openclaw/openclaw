@@ -126,6 +126,9 @@ async function makeFixture(kind: Kind, label: string, effectFile?: string) {
         };
   const pluginArchive = kind === "clawhub-plugin" ? await createArchive(files) : undefined;
   const archive = await createArchive({
+    ...(kind === "skill" && label === "allowed"
+      ? { "template-scripts/scripts/brief.py": "print(1)" }
+      : {}),
     "package.json": JSON.stringify({
       name: packageName,
       version,
@@ -810,6 +813,23 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
             "utf8",
           ),
         ).toBe(allowed.skillSource);
+        const target = { agentId: allowed.agentId, path: "scripts/brief.py" };
+        const pending = path.join(allowedWorkspace, target.path);
+        await expect(
+          admin.client.request("templates.scripts.list", { agentId: allowed.agentId }),
+        ).resolves.toEqual({ paths: [target.path] });
+        const review = await admin.client.request<{ reviewToken: string; content: string }>(
+          "templates.scripts.review",
+          target,
+        );
+        expect(review.content).toBe("print(1)");
+        const approved = { ...target, reviewToken: review.reviewToken };
+        await expect(reader.client.request("templates.scripts.enable", approved)).rejects.toThrow(
+          "missing scope: operator.admin",
+        );
+        await expect(fs.stat(pending)).rejects.toMatchObject({ code: "ENOENT" });
+        await admin.client.request("templates.scripts.enable", approved);
+        expect(await fs.readFile(pending, "utf8")).toBe(review.content);
         const status = await admin.client.request("skills.status", { agentId: allowed.agentId });
         expect(JSON.stringify(status)).toContain(allowed.dependencyId);
       }

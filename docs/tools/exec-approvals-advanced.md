@@ -79,6 +79,10 @@ your safe-bin executable lives in package-manager/user paths (for example
 `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/snap/bin`), add them
 explicitly to `tools.exec.safeBinTrustedDirs`.
 
+Trust is checked against the resolved real path. When a safe bin is a link to a
+binary with a different name (for example `/usr/bin/tr -> /bin/busybox`), it
+runs through the link so multi-call binaries start the named tool.
+
 ### Shell chaining, wrappers, and multiplexers
 
 Shell chaining (`&&`, `||`, `;`) is allowed when every top-level segment

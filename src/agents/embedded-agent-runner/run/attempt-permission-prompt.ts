@@ -18,6 +18,7 @@ type SystemPromptUpdate = {
 export type SystemPromptUpdatePreparation = (
   freshPrompt: string,
   freshlyRendered?: boolean,
+  permissionNotice?: string,
 ) => SystemPromptUpdate | Promise<SystemPromptUpdate>;
 
 export function installAttemptPermissionPrompt(input: {
@@ -62,9 +63,15 @@ export function installAttemptPermissionPrompt(input: {
         let prepared: SystemPromptUpdate | undefined;
         if (refresh || prepareSystemPromptUpdate) {
           const currentPrompt = prompt ?? activeSession.agent.state.systemPrompt;
-          const freshPrompt = refresh ? refresh(currentPrompt) : currentPrompt;
+          const freshPrompt = refresh
+            ? refresh(currentPrompt, Boolean(prepareSystemPromptUpdate))
+            : currentPrompt;
           prepared = prepareSystemPromptUpdate
-            ? await prepareSystemPromptUpdate(freshPrompt, refresh?.freshlyRendered === true)
+            ? await prepareSystemPromptUpdate(
+                freshPrompt,
+                refresh?.freshlyRendered === true,
+                refresh?.permissionNotice,
+              )
             : undefined;
           runSignal.throwIfAborted();
           if (preparation !== permissionPreparation) {

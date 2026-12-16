@@ -506,9 +506,21 @@ invocations fall from 72 to 35, without changing process isolation or coverage.
 The model reserves 104 seconds per row for observed setup, shared worker
 compilation, and wrapper transitions, plus 68 seconds for the one runtime
 preparation. It retains a three-second fallback for unmeasured files.
-Four rows predict 489 seconds each; five predict 412 seconds each. These are
-estimates requiring hosted verification, including actual runner queue time.
-All 133 files and the shared worker-artifact fixture remain intact.
+That initial calibration predicted 489 seconds with four rows and 412 seconds
+with five. It retained all 133 reference files and the shared worker-artifact
+fixture. Those estimates did not include the later worker-deployment slowdown.
+
+The worker-deployment file passed in 665.5 seconds in
+[run 49627317712](https://github.com/openclaw/openclaw/actions/runs/49627317712)
+and 826.737 seconds in the
+[exact Windows replay](https://github.com/openclaw/openclaw/actions/runs/49636698183).
+Its price is now 826.8 seconds, rounding the slower observation upward to the
+model's 0.1-second precision. The existing packing algorithm gives this whole
+file its own row; its 931-second prediction includes the 104-second setup reserve.
+The five-row cap, complete inventory, worker policy, and deadlines stay unchanged.
+This corrects placement and the estimate; it does not speed up the test itself
+or prove a hosted wall-time reduction. The worker-artifact price stays unchanged
+pending a separate calibration.
 
 The worker-artifact fixture remains a Windows follow-up: the reference logged
 one shared 18.087-second compile, then at least 139.608 seconds before its last
@@ -516,13 +528,15 @@ case finished (213.267 seconds summed concurrent cases). The first five-row run 
 versus 217.299 summed concurrent case seconds. Profile generation
 copy/verification and borrower startup on Windows before another optimization.
 
-Proof tiering alone leaves the reference 924-second critical path unchanged.
-With five Windows rows and every C1–C6 target shard at or below 500 seconds,
+The original calibration's historical projections left the reference
+924-second critical path unchanged through proof tiering alone.
+With that five-row Windows model and every C1–C6 target shard at or below 500 seconds,
 retaining the recorded Node matrix waits gives 793 seconds, led by compact-small-46.
 If all job queues instead stay below eight seconds, compact-small-4 still gives
 680 seconds. The 96-row Node concurrency cap caused observed waits of 140–160
 seconds; reducing proof admission does not prove those waits disappear. Neither
-scenario claims the ten-minute goal is already achieved.
+scenario claims the ten-minute goal is already achieved. These projections
+predate the worker-deployment recalibration and do not describe its 931-second row.
 
 Full-tier Windows expansion adds at most three non-Node registrations. Without
 spending any PR proof savings, use 83 potentially eligible non-Node rows and the

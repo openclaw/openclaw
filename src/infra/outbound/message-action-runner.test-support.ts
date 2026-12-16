@@ -100,7 +100,7 @@ export function createMessageActionContextFixture() {
         resolvedDmTestPlugin,
         withActions(
           threadChannelTestPlugin,
-          ["thread-reply", "thread-create", "edit"],
+          ["upload-file", "thread-reply", "thread-create", "edit"],
           successfulAction,
         ),
       );

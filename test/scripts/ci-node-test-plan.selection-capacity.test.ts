@@ -121,6 +121,68 @@ const planFiles = (
   ...(job.groups ?? []).flatMap((group) => group.includePatterns ?? []),
 ];
 
+it.each(["blacksmith", "hybrid", "boat"] as const)(
+  "retains measured storage work when selecting one file on %s",
+  (runnerBackend) => {
+    const target = "src/system-agent/setup-inference-activate.test.ts";
+    const jobs = expectDefined(
+      createSelectedNodeTestShardBundles([target], { runnerBackend }),
+      "measured storage selection",
+    );
+    expect(jobs.flatMap(planFiles)).toEqual([target]);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.predictedSeconds).toBeGreaterThanOrEqual(90);
+    expect(jobs[0]?.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+  },
+);
+
+it("does not charge an unselected storage file's measured work", () => {
+  const target = "src/infra/sqlite-worker-client.test.ts";
+  const jobs = expectDefined(
+    createSelectedNodeTestShardBundles([target], { runnerBackend: "hybrid" }),
+    "narrow storage selection",
+  );
+  expect(jobs.flatMap(planFiles)).toEqual([target]);
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0]?.predictedSeconds).toBeLessThan(90);
+});
+
+it("retains measured storage work after bounding a large changed-test plan", () => {
+  const target = "src/system-agent/setup-inference-activate.test.ts";
+  const targets = [
+    target,
+    ...expectDefined(
+      inventoryOwner.listNodeTestVolumeConfigFiles("test/vitest/vitest.infra.config.ts"),
+      "infrastructure inventory",
+    )
+      .filter((file) => file !== target)
+      .slice(0, 96),
+  ];
+  const options = {
+    runnerBackend: "hybrid",
+    includeReleaseOnlyRuntimeTests: true,
+    includePrExemptRuntimeTests: true,
+  };
+  const original = expectDefined(
+    createSelectedNodeTestShardBundles(targets, options),
+    "large selected plan",
+  );
+  expect(
+    original.find((job) => planFiles(job).includes(target))?.predictedTestSeconds,
+  ).toBeGreaterThan(150);
+  const bounded = expectDefined(
+    createChangedNodeTestShards(targets, { ...options, selectedTestTargets: targets }),
+    "bounded changed plan",
+  );
+  expect(bounded.flatMap(planFiles).toSorted()).toEqual(targets.toSorted());
+  const owner = expectDefined(
+    bounded.find((job) => planFiles(job).includes(target)),
+    "measured file owner",
+  );
+  expect(owner.predictedSeconds).toBeGreaterThanOrEqual(90);
+  expect(owner.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+});
+
 it.each([
   ["src/commands/doctor-auth-canonical-api-key-alias.test.ts", undefined],
   ["src/config/config-startup-corpus.test.ts", "runtime"],

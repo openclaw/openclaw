@@ -151,6 +151,102 @@ afterAll(() => {
   vi.resetModules();
 });
 
+it.each([LEGACY, MODEL])("preserves voice defaults and precedence through %s", async (model) => {
+  const cases = [
+    { settings: {}, overrides: undefined, voice: "Kore" },
+    { settings: { voiceName: "  " }, overrides: undefined, voice: "Kore" },
+    { settings: { voiceName: "  ", voice: "Puck" }, overrides: undefined, voice: "Kore" },
+    { settings: { voice: " Leda " }, overrides: undefined, voice: "Leda" },
+    { settings: { voiceName: " Aoede ", voice: "Puck" }, overrides: undefined, voice: "Aoede" },
+    { settings: { voiceName: "Puck" }, overrides: { voiceName: " Aoede " }, voice: "Aoede" },
+    { settings: { voiceName: "Puck" }, overrides: { voice: " Leda " }, voice: "Leda" },
+    { settings: { voiceName: "Puck" }, overrides: { voiceName: "  " }, voice: "Puck" },
+    {
+      settings: { voiceName: "Puck" },
+      overrides: { voiceName: "  ", voice: "Leda" },
+      voice: "Puck",
+    },
+  ];
+  expect(provider.id).toBe("google");
+  expect(provider.defaultModel).toBe(LEGACY);
+  for (const { settings, overrides, voice } of cases) {
+    post.mockClear();
+    const result = await synthesize({
+      providerConfig: config({ model, ...settings }),
+      providerOverrides: overrides,
+    });
+    if (model === MODEL) {
+      expectInteractions([{ type: "text", text: "hello" }], [{ voice }], {
+        model,
+        store: false,
+        response_format: { type: "audio", mime_type: "audio/l16", sample_rate: 24_000 },
+      });
+    } else {
+      expect(recorded()).toMatchObject({
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${LEGACY}:generateContent`,
+        body: legacyBody("hello", voice),
+      });
+    }
+    expect(result).toMatchObject({
+      outputFormat: "wav",
+      fileExtension: ".wav",
+      voiceCompatible: false,
+    });
+    expect(result.audioBuffer.subarray(44)).toEqual(PCM);
+    expect(post).toHaveBeenCalledOnce();
+  }
+});
+
+it.each([
+  { base: undefined, talk: undefined, request: undefined, voice: "Kore" },
+  { base: "Puck", talk: undefined, request: undefined, voice: "Puck" },
+  { base: "Puck", talk: "  ", request: "  ", voice: "Puck" },
+  { base: "Puck", talk: " Leda ", request: undefined, voice: "Leda" },
+  { base: "Puck", talk: "Leda", request: " Aoede ", voice: "Aoede" },
+])("preserves Talk voice precedence ($base, $talk, $request)", async (voices) => {
+  const talkProviderConfig = { voiceId: voices.talk, modelId: "google/gemini-3.1-flash-tts" };
+  const providerConfig = provider.resolveTalkConfig?.({
+    cfg: {},
+    baseTtsConfig: { providers: { google: config({ voiceName: voices.base }) } },
+    talkProviderConfig,
+    timeoutMs: 10_000,
+  });
+  expect(providerConfig).toBeDefined();
+  const providerOverrides = provider.resolveTalkOverrides?.({
+    talkProviderConfig,
+    params: { voiceId: voices.request, modelId: "  " },
+  });
+  await synthesize({ providerConfig: providerConfig!, providerOverrides });
+  expect(recorded()).toMatchObject({
+    url: `https://generativelanguage.googleapis.com/v1beta/models/${LEGACY}:generateContent`,
+    body: legacyBody("hello", voices.voice),
+  });
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it("keeps the default voice across Opus and telephony delivery", async () => {
+  transcode.mockResolvedValueOnce(Buffer.from("fixture-opus"));
+  const voiceNote = await synthesize({ target: "voice-note" });
+  expect(recorded().body).toEqual(legacyBody("hello", "Kore"));
+  expect(voiceNote).toEqual({
+    audioBuffer: Buffer.from("fixture-opus"),
+    outputFormat: "opus",
+    fileExtension: ".opus",
+    voiceCompatible: true,
+  });
+  expect(transcode).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ inputExtension: "wav", timeoutMs: 10_000 }),
+  );
+  post.mockClear();
+  expect(await telephony()).toEqual({
+    audioBuffer: PCM,
+    outputFormat: "pcm",
+    sampleRate: 24_000,
+  });
+  expect(recorded().body).toEqual(legacyBody("hello", "Kore"));
+  expect(post).toHaveBeenCalledOnce();
+});
+
 it("preserves prototype-like model IDs through synthesis", async () => {
   await synthesize({ providerConfig: config({ model: "google/__proto__" }) });
   expect(recorded()).toMatchObject({

@@ -132,6 +132,8 @@ Workspace manifest downloads use gzip when the node supports it and remain compa
 
 For a Gateway-source worktree, OpenClaw sends a fresh eligible inventory at dispatch. Files created only on the Gateway afterward remain local until explicitly staged with `git add`. Before the next worker turn executes, reconciliation admits those staged paths, preserves independent worker edits, and retains conflicting worker bytes for inspection. Completed turns also reconcile workspace changes. Unstaged new inputs require a fresh dispatch.
 
+Each dispatch chooses which ignored files to send from the session worktree's current `.gitignore` and `.worktreeinclude`. That includes changes a worker made to those files and synced back, which take effect at the next dispatch, such as the one after a reclaim. Keep secrets such as `.env` outside the session worktree: ignore rules alone do not keep a file there private, because a changed `.gitignore` or `.worktreeinclude` can make it eligible.
+
 Git-backed worker captures use Git's standard ignore rules (`.gitignore`,
 `.git/info/exclude`, and global excludes). Tracked files, marker-authenticated
 staged inputs, explicit `.worktreeinclude` inputs, and exact previously captured
@@ -218,7 +220,7 @@ Codex `remote-exec` sessions and the Control UI **Publish PR** action use the Ga
 
 ### Resolve conflicts and queued follow-ups
 
-Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules. Creating a file on the device does not make an existing local-only Gateway file eligible. Stage that Gateway file explicitly if you want to share it.
+Stage new Gateway files with `git add` to include them in the next worker reconciliation. During a placement, unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules. The next dispatch applies the current rules, as described in [Synchronize workspace files](#synchronize-workspace-files). Creating a file on the device does not make an existing local-only Gateway file eligible. Stage that Gateway file explicitly if you want to share it.
 
 Recovery of an already accepted result preserves its accepted workspace baseline while inspecting local conflicts. A later worker deletion of a previously synchronized Gateway file still applies after recovery; staging another Gateway file does not retroactively include it in that accepted result.
 
