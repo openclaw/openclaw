@@ -182,6 +182,7 @@ export async function initFastReplySessionState(params: {
     ...(groupChannel ? { groupChannel } : {}),
     topicName: topicName ?? existingEntry?.topicName,
     topicNameSource: topicName ? undefined : existingEntry?.topicNameSource,
+    topicNameRoute: topicName ? undefined : existingEntry?.topicNameRoute,
   };
   sessionStore[sessionKey] = sessionEntry;
   const sessionEntryHandle = createReplySessionEntryHandle({

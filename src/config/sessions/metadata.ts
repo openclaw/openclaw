@@ -7,6 +7,7 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveConversationLabel } from "../../channels/conversation-label.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { deriveGoalSessionTitle } from "../../gateway/derive-goal-session-title.js";
+import { channelRouteCompactKey } from "../../plugin-sdk/channel-route.js";
 import { sanitizeChatDisplayText } from "../../shared/text/chat-display.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -122,6 +123,7 @@ export function prepareSessionMetaPatch(params: {
   groupResolution?: GroupKeyResolution | null;
   skipSystemEventOrigin?: boolean;
   keepDeliveryRoute?: boolean;
+  matchExistingThread?: boolean;
 }): PreparedSessionMetaPatch {
   const sourceChannel = normalizeMessageChannel(
     params.ctx.Provider ?? params.ctx.Surface ?? params.ctx.OriginatingChannel,
@@ -134,7 +136,14 @@ export function prepareSessionMetaPatch(params: {
     params.ctx.ChatType === "direct" &&
     params.ctx.MessageThreadId != null &&
     sourceChannel === "telegram"
-      ? normalizeOptionalString(params.ctx.ThreadLabel)
+      ? {
+          name: normalizeOptionalString(params.ctx.ThreadLabel),
+          source: params.ctx.ThreadLabelSource,
+          route: channelRouteCompactKey({
+            channel:sourceChannel, accountId:params.ctx.AccountId, to:params.ctx.OriginatingTo ?? params.ctx.To, threadId:params.ctx.MessageThreadId,
+          }),
+          matchExisting: params.matchExistingThread || params.keepDeliveryRoute,
+        }
       : undefined;
   return {
     clientCapabilities:
@@ -154,9 +163,7 @@ export function prepareSessionMetaPatch(params: {
           ].toSorted()
         : undefined,
     group: prepareGroupSessionPatch(params),
-    privateThreadTitle: privateTitle
-      ? { name: privateTitle, source: params.ctx.ThreadLabelSource }
-      : undefined,
+    privateThreadTitle: privateTitle,
     clearAvatar: params.ctx.ConversationAvatar === "",
     origin: params.keepDeliveryRoute
       ? undefined

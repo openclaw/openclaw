@@ -18,6 +18,7 @@ import {
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
 import { buildGroupDisplayName } from "./group-display.js";
+import { sessionThreadTitleRoute } from "./thread-title.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 type SessionMetaSource = Pick<
@@ -28,6 +29,7 @@ type SessionMetaSource = Pick<
   | "subject"
   | "topicName"
   | "topicNameSource"
+  | "topicNameRoute"
   | "groupChannel"
   | "space"
 >;
@@ -45,7 +47,7 @@ export type PreparedSessionMetaPatch = {
   origin: SessionOrigin | undefined;
   internalTurn: boolean;
   clearAvatar: boolean;
-  privateThreadTitle?: { name: string; source?: SessionEntry["topicNameSource"] | "created" };
+  privateThreadTitle?: { name?: string; source?: SessionEntry["topicNameSource"] | "created"; route?:string; matchExisting?: boolean };
 };
 
 export function isRouteIdentityOriginLabel(
@@ -181,6 +183,8 @@ function projectGroupSessionPatch(
   }
   if (topicName) {
     patch.topicName = topicName;
+    patch.topicNameSource = undefined;
+    patch.topicNameRoute = undefined;
   }
 
   if (resolution.channel === "x") {
@@ -229,24 +233,25 @@ export function projectSessionMetaPatch(params: {
   const clientCapabilities = params.prepared.clientCapabilities;
   const clientPatch = clientCapabilities !== undefined ? { clientCapabilities } : null;
   const title = params.prepared.privateThreadTitle;
-  const metadataPatch =
-    title &&
-    !internalTurn &&
-    (!params.existing?.topicName ||
-      title.source === "explicit" ||
-      (title.source === undefined && params.existing.topicNameSource !== "explicit"))
-      ? {
-          ...clientPatch,
-          topicName: title.name,
-          topicNameSource:
-            title.source === "created"
-              ? ("explicit" as const)
-              : (title.source ??
-                (params.existing?.topicName === title.name
-                  ? params.existing.topicNameSource
-                  : undefined)),
-        }
-      : clientPatch;
+  let metadataPatch: Partial<SessionEntry> | null = clientPatch;
+  if (title && !internalTurn) {
+    const matches = title.route === sessionThreadTitleRoute(params.existing);
+    if (title.matchExisting && (!title.route || !matches)) {
+      return clientPatch;
+    }
+    const prior = matches ? params.existing : undefined;
+    const replace = title.name && (!prior?.topicName || title.source === "explicit" ||
+      (title.source === undefined && prior.topicNameSource !== "explicit"));
+    if (replace || (!matches && params.existing?.topicName)) {
+      metadataPatch = {
+        ...clientPatch,
+        topicName: title.name,
+        topicNameRoute: title.name ? title.route : undefined,
+        topicNameSource: title.source === "created" ? "explicit" : title.source ??
+          (prior?.topicName === title.name ? prior?.topicNameSource : undefined),
+      };
+    }
+  }
   if (!groupPatch && !origin) {
     return metadataPatch;
   }
@@ -288,7 +293,7 @@ export function projectSessionMetaPatch(params: {
   const existingTelegramTopicName = normalizeOptionalString(params.existing?.topicName);
   const keepExistingTelegramTopicOriginLabel =
     origin?.threadId != null &&
-    !title &&
+    !title?.name &&
     existingTelegramTopicName !== undefined &&
     existingOrigin?.provider === "telegram" &&
     existingOrigin.chatType === "direct" &&

@@ -4,7 +4,7 @@ import {
   recordSessionMetaFromInbound,
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
-import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
+import { buildTelegramInboundOriginTarget, TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
 import {
   inspectTelegramConversationRouteAsync,
   resolveTelegramTargetSession,
@@ -80,6 +80,8 @@ async function recordPrivateTopicRename(
     ctx: {
       Provider: "telegram",
       ChatType: "direct",
+      AccountId: account.accountId,
+      To: buildTelegramInboundOriginTarget(chatId),
       MessageThreadId: id,
       ThreadLabel: name,
       ThreadLabelSource: "explicit",
