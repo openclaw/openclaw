@@ -31,6 +31,7 @@ import {
   getTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
+  telegramPrivateTopicRoute,
   type TelegramReplyTarget,
 } from "./bot/helpers.js";
 import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
@@ -375,7 +376,11 @@ export async function buildTelegramInboundContextPayload(
   const scope = { storePath, sessionKey: route.sessionKey };
   const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
   const prior = useSavedTitle
-    ? await sessionRuntime.getSessionEntryAsync({ ...scope, readConsistency: "latest" })
+    ? await sessionRuntime.getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+      })
     : undefined;
   const previousTimestamp = useSavedTitle
     ? prior?.updatedAt
