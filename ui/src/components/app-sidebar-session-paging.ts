@@ -386,7 +386,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     return lookup.row;
   }
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
-    if (query.archivedFilter === "archived") {
+    if (query.involvingMe || query.archivedFilter === "archived") {
       return held;
     }
     const { isSessionHidden } = sidebarSessionFilter(inputs, query.agentId, query.archivedFilter);
