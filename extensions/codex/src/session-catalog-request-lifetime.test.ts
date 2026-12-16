@@ -53,7 +53,12 @@ async function createCatalogHarness(agentDir: string) {
           send({ id: message.id, result: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` } });
         } else if (message.method === "model/list") {
           send({ id: message.id, result: { data: [] } });
-        } else if (message.method === "thread/list") {
+        } else if (
+          message.method === "thread/list" ||
+          message.method === "thread/read" ||
+          message.method === "thread/turns/list" ||
+          message.method === "thread/items/list"
+        ) {
           frames.push({ ...message, transport });
           frameReady.resolve();
           frameReady = createDeferred<void>();
@@ -238,6 +243,44 @@ describe("resident catalog hydration request lifetime", () => {
   });
 
   afterEach(async () => h.close());
+
+  it("shares the pinned Continue timeout across metadata, turns and items and releases its lease", async () => {
+    const threadId = "supervised";
+    const pending = observe(
+      h.control.withPinnedConnection(
+        async (pinned) => {
+          await pinned.readThread(threadId, false);
+          await pinned.listTurnPage({
+            threadId,
+            itemsView: "notLoaded",
+            limit: 100,
+            sortDirection: "desc",
+          });
+          await pinned.listItemPage({
+            threadId,
+            turnId: "turn",
+            limit: 100,
+            sortDirection: "desc",
+          });
+        },
+        { shareRequestTimeout: true },
+      ),
+    );
+    const settled = expect(pending).rejects.toThrow("thread/items/list timed out");
+    const first = await h.frame(0);
+    await vi.advanceTimersByTimeAsync(75);
+    first.transport.send({ id: first.id, result: threadStartResult(threadId) });
+    const second = await h.frame(1);
+    await vi.advanceTimersByTimeAsync(75);
+    second.transport.send({ id: second.id, result: { data: [], nextCursor: null } });
+    await h.frame(2);
+    await vi.advanceTimersByTimeAsync(51);
+    const leases = h.work.leases;
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await settled;
+    expect(leases).toBe(1);
+    await expect(h.companion.request("model/list", {})).resolves.toEqual({ data: [] });
+  });
 
   it("attributes and redacts actual-client control failures", async () => {
     const control = h.newFactory(2_000).forRequest("main");

@@ -288,9 +288,44 @@ function selectBoundedCodexHistoryTail(
 export function createCodexHistoryTailReader(thread: CodexThread) {
   const budget = createHistoryTailBudget();
   const importedAt = Date.now();
-  return (turn: CodexTurn) => {
+  const take = (turn: CodexTurn) => {
     const messages = projectCodexThreadHistory({ thread, turns: [turn], importedAt });
     return messages.toReversed().every(budget.take) && !budget.full;
+  };
+  return async (
+    turn: CodexTurn,
+    pages: AsyncIterable<CodexTurn["items"]>,
+    options: { importing: boolean; baseline: boolean },
+  ) => {
+    const items: CodexTurn["items"] = [];
+    let userMessageCount = 0;
+    let more = true;
+    // A failed turn synthesizes one error only when no page contains a final answer.
+    // Project it as a unit so a page break cannot add an extra failure.
+    const deferFailure = turn.status === "failed" && Boolean(turn.error?.message);
+    for await (const page of pages) {
+      if (options.baseline) {
+        userMessageCount += page.filter((item) => item.type === "userMessage").length;
+      }
+      if (!options.importing || !more) {
+        continue;
+      }
+      const visible = page.filter(
+        (item) => item.type === "userMessage" || item.type === "agentMessage",
+      );
+      items.push(...visible);
+      if (!deferFailure) {
+        more = take({ ...turn, items: visible.toReversed() });
+        if (!more && !options.baseline) {
+          break;
+        }
+      }
+    }
+    const ordered = items.toReversed();
+    if (options.importing && deferFailure) {
+      more = take({ ...turn, items: ordered });
+    }
+    return { items: ordered, userMessageCount, more };
   };
 }
 

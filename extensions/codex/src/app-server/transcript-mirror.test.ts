@@ -1204,7 +1204,9 @@ describe("paged supervised history", () => {
     const frozen = turn("frozen", [userItem("last", "final prompt")]);
     const turns = [first, ...visible, failed, quiet, frozen, exchange("newer", "later")];
     const source = fromTurns(turns);
-    const result = await readCodexSupervisionHistory(source, threadId, { throughTurnId: "frozen" });
+    const { thread: result } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: "frozen",
+    });
     const projection = project(result, "frozen");
     expect(projection.transcriptMessages).toHaveLength(200);
     expect(projection.responseItems).toEqual(project(turns, "frozen").responseItems);
@@ -1221,12 +1223,79 @@ describe("paged supervised history", () => {
     );
   });
 
+  it("stops within a frozen turn once the newest page fills the byte budget", async () => {
+    const newest = Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536)));
+    const frozen = turn("large", newest);
+    const source = fromTurns([frozen]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      if (cursor) {
+        throw new Error("unnecessary older page");
+      }
+      return {
+        data: newest.toReversed().map((item) => ({ turnId: frozen.id, item })),
+        nextCursor: "older",
+      };
+    });
+    const { thread: result } = await readCodexSupervisionHistory(
+      { ...source, listItemPage },
+      threadId,
+      {
+        throughTurnId: frozen.id,
+      },
+    );
+    expect(project(result, frozen.id).responseItems).toEqual(project([frozen]).responseItems);
+    expect(listItemPage).toHaveBeenCalledOnce();
+  });
+
+  it("counts older steer items without keeping their payload once the tail is full", async () => {
+    const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
+    const latest = turn("large", visible);
+    const source = fromTurns([latest]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+      data: (cursor
+        ? [
+            userItem("early", "early prompt"),
+            historyItem("tool", "irrelevant", { type: "commandExecution" }),
+          ]
+        : visible.toReversed()
+      ).map((item) => ({ turnId: latest.id, item })),
+      nextCursor: cursor ? null : "older",
+    }));
+    const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+      { ...source, listItemPage },
+      threadId,
+      "continue",
+    );
+    expect(latestUserMessageCount).toBe(9);
+    expect(thread.turns).toEqual([latest]);
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one failure across item pages", async () => {
+    const failed = exchange("failed", "reply", "final_answer", {
+      status: "failed",
+      error: { message: "failure" },
+    });
+    const source = fromTurns([failed]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+      data: (cursor ? failed.items.slice(0, 1) : failed.items.slice(1)).map((item) => ({
+        turnId: failed.id,
+        item,
+      })),
+      nextCursor: cursor ? null : "older",
+    }));
+    const { thread } = await readCodexSupervisionHistory({ ...source, listItemPage }, threadId, {
+      throughTurnId: failed.id,
+    });
+    expect(project(thread, failed.id)).toEqual(project([failed]));
+  });
+
   it("stops at the projected byte budget and keeps the newest messages", async () => {
     const turns = Array.from({ length: 10 }, (_, i) =>
       turn(String(i), [userItem(String(i), "y".repeat(65536))]),
     );
     const source = fromTurns(turns);
-    const result = await readCodexSupervisionHistory(source, threadId, "continue");
+    const { thread: result } = await readCodexSupervisionHistory(source, threadId, "continue");
     expect(source.listItemPage).toHaveBeenCalledTimes(8);
     expect(project(result, "9").responseItems).toEqual(project(turns).responseItems);
     expect(result.turns?.map((t) => t.id)).toEqual(turns.slice(2).map((t) => t.id));
@@ -1234,11 +1303,13 @@ describe("paged supervised history", () => {
 
   it("does not substitute later history for a missing frozen turn or an empty baseline", async () => {
     const source = fromTurns([exchange("later", "never imported")]);
-    const missing = await readCodexSupervisionHistory(source, threadId, {
+    const { thread: missing } = await readCodexSupervisionHistory(source, threadId, {
       throughTurnId: "missing",
     });
     expect(() => project(missing, "missing")).toThrow("boundary turn not found");
-    const changed = await readCodexSupervisionHistory(source, threadId, { throughTurnId: null });
+    const { thread: changed } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: null,
+    });
     expect(changed.turns?.[0]?.id).toBe("later");
     expect(source.listItemPage).not.toHaveBeenCalled();
   });

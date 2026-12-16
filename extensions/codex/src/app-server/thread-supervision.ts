@@ -130,19 +130,21 @@ export async function materializePendingSupervisionBranch(
   params.throwIfAborted();
 
   const historyDeadline = performance.now() + params.appServer.requestTimeoutMs;
-  const sourceThread = await params.lifecycleTiming.measure("supervision-source-read", () =>
-    readCodexSupervisionHistory(
-      clientHistorySource(params.client, () => {
-        params.throwIfAborted();
-        const timeoutMs = Math.ceil(historyDeadline - performance.now());
-        if (timeoutMs <= 0) {
-          throw new Error("Codex supervision history read timed out");
-        }
-        return { ...requestOptions, timeoutMs };
-      }),
-      pending.sourceThreadId,
-      { throughTurnId: pending.lastTurnId ?? null },
-    ),
+  const { thread: sourceThread } = await params.lifecycleTiming.measure(
+    "supervision-source-read",
+    () =>
+      readCodexSupervisionHistory(
+        clientHistorySource(params.client, () => {
+          params.throwIfAborted();
+          const timeoutMs = Math.ceil(historyDeadline - performance.now());
+          if (timeoutMs <= 0) {
+            throw new Error("Codex supervision history read timed out");
+          }
+          return { ...requestOptions, timeoutMs };
+        }),
+        pending.sourceThreadId,
+        { throughTurnId: pending.lastTurnId ?? null },
+      ),
   );
   params.throwIfAborted();
   if (

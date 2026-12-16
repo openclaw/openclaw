@@ -551,6 +551,7 @@ export function createCodexSessionCatalogControl(params: {
   ): CodexSessionCatalogControl => {
     const withPinnedConnection: CodexSessionCatalogControl["withPinnedConnection"] = async (
       run,
+      options,
     ) => {
       const pluginConfig = readCodexPluginConfig(params.getPluginConfig());
       const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
@@ -576,6 +577,11 @@ export function createCodexSessionCatalogControl(params: {
           runtime.requestTimeoutMs,
       });
       try {
+        // Continue serializes actions on this thread. Give its pages one deadline so
+        // a slow source cannot keep a queued retry waiting for a fresh timeout per page.
+        const deadline = options?.shareRequestTimeout
+          ? performance.now() + runtime.requestTimeoutMs
+          : undefined;
         const requests = createCodexCatalogRequestSnapshot(
           runtime.requestTimeoutMs,
           async (method, requestParams, timeoutMs, assertCurrent, observation) =>
@@ -584,7 +590,10 @@ export function createCodexSessionCatalogControl(params: {
               method,
               requestParams,
               config: runtimeConfig,
-              timeoutMs: timeoutMs ?? runtime.requestTimeoutMs,
+              timeoutMs: Math.min(
+                timeoutMs ?? runtime.requestTimeoutMs,
+                remainingCodexRequestTime(method, undefined, deadline) ?? runtime.requestTimeoutMs,
+              ),
               assertCurrent,
               ...(observation ? { controlObservation: observation } : {}),
             }),

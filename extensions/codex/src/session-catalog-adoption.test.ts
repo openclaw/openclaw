@@ -340,6 +340,21 @@ it("imports an exact local source when broad native listing times out", async ()
   expect(importHistory).toHaveBeenCalledWith(expect.objectContaining({ thread: sourceThread }));
 });
 
+it("releases a queued Continue after a page deadline without importing partial history", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  const listTurnPage = vi.fn(async () => ({ data: [] }));
+  listTurnPage.mockRejectedValueOnce(new Error("thread/turns/list timed out"));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage }));
+  const first = f.continue();
+  const joined = f.continue();
+  await expect(Promise.all([first, joined])).rejects.toThrow("thread/turns/list timed out");
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+  await expect(f.continue()).resolves.toMatchObject({ disposition: "forked" });
+  expect(listTurnPage).toHaveBeenCalledTimes(2);
+});
+
 it("keeps the active steer count separate from the frozen paginated import", async () => {
   const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
   const active = { id: "running", status: "inProgress", items: [] };
@@ -395,6 +410,9 @@ it("keeps the active steer count separate from the frozen paginated import", asy
     [THREAD_ID, false],
     [THREAD_ID, false],
   ]);
+  expect(f.control.withPinnedConnection).toHaveBeenCalledWith(expect.any(Function), {
+    shareRequestTimeout: true,
+  });
   expect(listTurnPage).toHaveBeenCalledOnce();
   expect(listItemPage.mock.calls.map(([params]) => params.turnId)).toEqual(["running", "running"]);
   expect(importHistory).toHaveBeenCalledOnce();

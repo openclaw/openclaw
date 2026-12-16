@@ -230,6 +230,13 @@ async function continueLocalCodexSessionInner(
   await params.control.requireEligibleThread(params.threadId);
   const existing = await findAdoptedSessionEntry(params.api.runtime);
   const { readCodexSupervisionHistory } = await loadSupervisionHistory();
+  const baseline = ({
+    thread,
+    latestUserMessageCount,
+  }: Awaited<ReturnType<typeof readCodexSupervisionHistory>>) => {
+    const marker = codexUpstreamBaseline(thread, boundCatalogSessionId);
+    return { ...marker, userMessageCount: latestUserMessageCount ?? marker.userMessageCount };
+  };
   if (existing) {
     const boundThreadId = requireBoundThread(existing);
     const boundThread = await readCodexSupervisionHistory(
@@ -266,18 +273,15 @@ async function continueLocalCodexSessionInner(
         ? {
             upstream: {
               connectionFingerprint,
-              ...codexUpstreamBaseline(boundThread, boundCatalogSessionId),
+              ...baseline(boundThread),
             },
           }
         : {}),
     };
   }
 
-  const sourceThread = await readCodexSupervisionHistory(
-    params.control,
-    params.threadId,
-    "continue",
-  );
+  const history = await readCodexSupervisionHistory(params.control, params.threadId, "continue");
+  const { thread: sourceThread } = history;
   if (sourceThread.status?.type !== "notLoaded") {
     requireIdleThread(sourceThread, "continue");
   }
@@ -417,14 +421,14 @@ async function continueLocalCodexSessionInner(
   const boundThreadId = requireBoundThread(adopted);
   const baselineThread =
     boundThreadId === sourceThread.id
-      ? sourceThread
+      ? history
       : await readCodexSupervisionHistory(params.control, boundThreadId, "baseline");
   return {
     sessionKey: adopted.key,
     disposition: "forked",
     upstream: {
       connectionFingerprint,
-      ...codexUpstreamBaseline(baselineThread, boundCatalogSessionId),
+      ...baseline(baselineThread),
     },
   };
 }
@@ -443,7 +447,7 @@ export async function continueLocalCodexSession(params: ContinueLocalCodexSessio
     const run = async (control: CodexSessionCatalogControl) =>
       await continueLocalCodexSessionInner({ ...params, control });
     operation = catalogSessionActions.enqueue(sourceKey, async () =>
-      params.control.withPinnedConnection(run),
+      params.control.withPinnedConnection(run, { shareRequestTimeout: true }),
     );
     continueOperations.set(operationKey, operation);
   }

@@ -1,7 +1,7 @@
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexCursorPage } from "./protocol-json.js";
-import { isJsonObject, type CodexTurn, type CodexThreadItem } from "./protocol.js";
+import { isJsonObject, type CodexThreadItem } from "./protocol.js";
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
@@ -81,27 +81,27 @@ export function createHistoryReader(
     }
   }
 
-  async function withItems<T extends CodexTurn>(turn: T): Promise<T> {
-    const items: CodexThreadItem[] = [];
+  async function* itemPages(turnId: string) {
     for await (const data of pages((cursor) => {
       consumePage();
       return source.listItemPage({
         threadId,
-        turnId: turn.id,
+        turnId,
         sortDirection: "desc",
         limit: PAGE_SIZE,
         ...(cursor ? { cursor } : {}),
       });
     })) {
+      const items: CodexThreadItem[] = [];
       for (const row of data) {
-        if (row.turnId !== turn.id || !isJsonObject(row.item)) {
+        if (row.turnId !== turnId || !isJsonObject(row.item)) {
           throw new Error("Invalid Codex turn item");
         }
         items.push(row.item);
       }
+      yield items;
     }
-    return { ...turn, items: items.toReversed() };
   }
 
-  return { turnPages, withItems };
+  return { turnPages, itemPages };
 }
