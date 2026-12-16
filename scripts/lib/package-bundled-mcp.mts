@@ -104,21 +104,37 @@ export function isSupportedPatchedMcpVersion(version: unknown): version is strin
 
 export function collectPatchedMcpArtifactErrors({
   declaredVersion = "1.12.0",
+  rootVersion,
   manifest,
   files,
   sha256,
 }: {
   declaredVersion?: unknown;
+  rootVersion?: unknown;
   manifest: unknown;
   files: ReadonlySet<string>;
   sha256: (file: string) => string | undefined;
 }): string[] {
-  const hashes =
+  let hashes =
     typeof declaredVersion === "string" ? MCP_FILE_HASHES.get(declaredVersion) : undefined;
   if (typeof declaredVersion !== "string" || !hashes) {
     return [
       `package.json dependencies.${PATCHED_MCP_NAME} must be pinned to a supported patched version`,
     ];
+  }
+  if (
+    declaredVersion === "1.12.0" &&
+    (rootVersion === "2026.11.34" || rootVersion === "2026.11.35")
+  ) {
+    const pins = {
+      "build/src/third_party/index.js":
+        "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
+      "build/src/OPENCLAW_PATCH_NOTICE.md":
+        "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+      "build/src/tools/input.js":
+        "7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567",
+    };
+    hashes = new Map([...hashes, ...Object.entries(pins)]);
   }
   const errors: string[] = [];
   if (!isRecord(manifest) || manifest.version !== declaredVersion || manifest.type !== "module") {

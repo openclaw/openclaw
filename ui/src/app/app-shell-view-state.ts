@@ -21,6 +21,7 @@ import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navi
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { OutboxStoreRuntime } from "./app-shell-gateway.ts";
 import type { ShellLazyOverlayHost } from "./app-shell-lazy-view.tsx";
+import { isFirstUseRoute } from "./app-shell-navigation.ts";
 import type { ShellViewCallbacks } from "./app-shell-view-callbacks.ts";
 import type { ApplicationRuntime } from "./bootstrap.ts";
 import { canGoBackInNativeEmbed } from "./browser.ts";
@@ -246,7 +247,10 @@ export function readShellView(host: ShellViewHost) {
     missingScopeReasonKey: "sessionsView.createPermissionDenied",
   });
   const newSessionDisabledReason = newSessionAccess.allowed ? undefined : newSessionAccess.reason;
-  const workspacePluginsEnabled = activeRoute !== "plugins" && activeRoute !== "plugin-settings";
+  const workspacePluginsEnabled =
+    activeRoute !== "plugins" &&
+    activeRoute !== "plugin-settings" &&
+    !isFirstUseRoute(host.routeState);
   const uiSettings = context.theme.settings;
   const chatLikeRoute = sessionRoute || activeRoute === "new-session" || activeRoute === "systems";
   const sidebarProperties = {
