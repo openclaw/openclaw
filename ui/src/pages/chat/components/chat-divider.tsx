@@ -173,6 +173,7 @@ function NoticeModel(props: {
     <ProviderBrandIcon
       provider={provider()}
       presentation={catalogEntry()}
+      family={catalogEntry()?.family}
       class="chat-divider__icon"
     />
   );
@@ -187,6 +188,7 @@ function NoticeModel(props: {
             <ModelProviderIcon
               provider={provider()}
               presentation={catalogEntry()}
+              family={catalogEntry()?.family}
               class="chat-divider__icon"
             />
           </Loading>

@@ -142,8 +142,6 @@ export function formatRawProviderLabel(provider: string): string {
 
 export type ProviderPresentation = {
   providerName?: string;
-  /** The model's maker (a catalog model's family), whose icon stands in when the provider has none. */
-  family?: string;
   providerIcon?: { source: "builtin"; name: string } | { source: "asset"; url: string };
 };
 

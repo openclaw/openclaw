@@ -7,6 +7,8 @@ export type ChatModelPickerOption = {
   catalogBacked?: true;
   catalogName?: string;
   presentation?: ProviderPresentation;
+  /** The model's maker (catalog family), for its icon when the provider has none. */
+  family?: string;
   agentRuntimeId?: string;
   agentRuntime?: string | null;
   runtimeOverride?: string;

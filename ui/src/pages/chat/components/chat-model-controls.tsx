@@ -211,6 +211,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           : {}),
         catalogBacked: true,
         catalogName: catalogEntry?.name.trim(),
+        family: catalogEntry?.family,
         commitValue: isDefault ? "" : option.value,
         isDefault,
         value: option.value,
@@ -248,6 +249,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         options.push({
           catalogBacked: true,
           catalogName: pickerOption.catalogName,
+          family: pickerOption.family,
           value: option.value,
           commitValue: option.value,
           isDefault: false,

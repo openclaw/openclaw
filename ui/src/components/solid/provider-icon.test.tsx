@@ -305,9 +305,9 @@ it("projects per-connection catalog presentations through refresh and retirement
 it("shows the model maker's icon when its provider has none", () => {
   const view = render(() => (
     <>
-      <ProviderBrandIcon provider="cliproxy" presentation={{ family: "anthropic" }} />
-      <ProviderBrandIcon provider="openai" presentation={{ family: "anthropic" }} />
-      <ProviderBrandIcon provider="cliproxy" presentation={{ family: "unknown-lab" }} />
+      <ProviderBrandIcon provider="cliproxy" family="anthropic" />
+      <ProviderBrandIcon provider="openai" family="anthropic" />
+      <ProviderBrandIcon provider="cliproxy" family="unknown-lab" />
       <ProviderBrandIcon provider="cliproxy" />
     </>
   ));

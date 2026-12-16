@@ -29,6 +29,43 @@ it("keeps row-specific provider presentation after the lazy notice icon resolves
   expect(initials()).toEqual(["A", "B"]);
 });
 
+it.each([false, true])(
+  "shows each model's own maker icon behind an unbranded proxy (reversed catalog: %s)",
+  (reversed) => {
+    const rows = [
+      { provider: "cliproxy", id: "claude-opus-5-5", name: "Claude Opus 5.5", family: "anthropic" },
+      { provider: "cliproxy", id: "gpt-6.3-astra", name: "GPT-6.3 Astra", family: "openai" },
+      { provider: "cliproxy", id: "house-model", name: "House" },
+    ];
+    const notice = (from: string, to: string) => (
+      <ChatNotice
+        item={{
+          kind: "notice",
+          key: `${from}-${to}`,
+          timestamp: 1,
+          text: "",
+          label: "Model changed",
+          modelChange: { from, to },
+        }}
+        modelCatalog={reversed ? rows.toReversed() : rows}
+      />
+    );
+    const view = mountSolid(() => (
+      <>
+        {notice("cliproxy/claude-opus-5-5", "cliproxy/gpt-6.3-astra")}
+        {notice("cliproxy/gpt-6.3-astra", "cliproxy/house-model")}
+      </>
+    ));
+    expect(
+      [
+        ...view.container.querySelectorAll<HTMLElement>(
+          ".chat-divider__model .provider-brand-icon",
+        ),
+      ].map((icon) => icon.dataset.providerIcon ?? icon.textContent),
+    ).toEqual(["claude", "codex", "codex", "C"]);
+  },
+);
+
 it.each(["queued", "cancelled", "history"] as const)(
   "keeps restart recovery out of %s notices",
   (stage) => {
