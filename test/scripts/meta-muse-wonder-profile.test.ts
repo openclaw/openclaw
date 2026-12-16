@@ -46,6 +46,52 @@ it("binds the native Muse Wonder default by exact model identity", () => {
   expect(sibling.modelProfile.resolved.profileId).toBe("openclaw/meta-muse-spark-1-3");
 });
 
+it.each(["muse-spark-1.3", "muse-wonder-1.0"])(
+  "marks only native defaults accepted by the registered policy for %s",
+  async (id) => {
+    const provider = await registerSingleProviderPlugin(await loadBundledProviderPlugin("meta"));
+    const model: ModelCatalogEntry = { provider: "meta", id, name: id, nativeRuntime: "muse" };
+    const input = {
+      cfg: {},
+      provider: model.provider,
+      model: id,
+      agentRuntime: "muse",
+      catalog: [model],
+      providerPolicySource: { providers: [{ provider }] },
+    };
+    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
+      const preparedModelProfile = prepareThinkingProfileFixture({
+        ...route,
+        modelId: id,
+        wireModelId: id,
+        level,
+      });
+      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toStrictEqual({
+        requestedLevel: level,
+        level,
+        supported: true,
+        requestedProfileDefault: true,
+      });
+    }
+    const preparedModelProfile = prepareCandidateModelProfile({
+      ...route,
+      modelId: id,
+      wireModelId: id,
+    });
+    expect(
+      resolveThinkingSelection({
+        ...input,
+        preparedModelProfile,
+        catalog: [{ ...model, compat: { supportedReasoningEfforts: ["medium"] } }],
+      }),
+    ).toStrictEqual({
+      requestedLevel: "high",
+      level: "high",
+      supported: true,
+    });
+  },
+);
+
 it("honors the registered Meta policy and existing Wonder thinking precedence", async () => {
   const provider = await registerSingleProviderPlugin(await loadBundledProviderPlugin("meta"));
   const row: ModelCatalogEntry = {

@@ -421,21 +421,27 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
-        const { env, requestedEnv, hostAddedEnvKeys, legacyScratchRequestedEnv, executionContext } =
-          resolvePreparedExecEnvironment({
-            execParams: params,
-            host,
-            sandbox,
-            channelContext: defaults?.channelContext,
-            subagentExecution,
-            defaultPathPrepend,
-            pluginEnv: resolvedExecEnvState?.pluginEnv,
-            storeEnv: host === "gateway" ? storeEnv.env : undefined,
-            storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
-            ...preparedRunEnvironment,
-            scratchEnv: await requestPreparation.prepareScratchEnv(host),
-            warnings,
-          });
+        const {
+          env,
+          shellPathBaseline,
+          requestedEnv,
+          hostAddedEnvKeys,
+          legacyScratchRequestedEnv,
+          executionContext,
+        } = resolvePreparedExecEnvironment({
+          execParams: params,
+          host,
+          sandbox,
+          channelContext: defaults?.channelContext,
+          subagentExecution,
+          defaultPathPrepend,
+          pluginEnv: resolvedExecEnvState?.pluginEnv,
+          storeEnv: host === "gateway" ? storeEnv.env : undefined,
+          storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
+          ...preparedRunEnvironment,
+          scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          warnings,
+        });
 
         const hostApprovalParams = () => ({
           admitShellDispatch,
@@ -531,6 +537,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            shellPathBaseline,
             title,
             legacyScratchRequestedEnv,
             hostAddedEnvKeys,
@@ -580,6 +587,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           execCommand: execCommandOverride,
           workdir,
           env,
+          shellPathBaseline,
           secretEgressBindings,
           durable: durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,

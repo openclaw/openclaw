@@ -351,8 +351,14 @@ function resolveModelThinkingProfile(
     context.thinkingLevelMap,
     rowLevels?.length ? [] : mappedLevels,
   );
+  const excludedAutomaticOff =
+    resolvedModelProfile?.selection.source === "model" &&
+    rowDefaultLevel === "off" &&
+    modelProfileDefaultThinkingLevel === "off" &&
+    context.thinkingLevelMap?.off === null;
   const requestedDefaultLevel =
     rowOwned &&
+    !excludedAutomaticOff &&
     hasProfileDefaultOrigin(compat) &&
     normalized.levels.some(({ id }) => isProviderThinkLevel(id))
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)

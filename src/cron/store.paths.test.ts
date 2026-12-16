@@ -15,6 +15,9 @@ it("prepares the current cron partition through the worker after each committed 
       expect(await resolveCronJobsStorePathFromConfigAsync({}, state.env)).toBe(first);
       await writeConfigMachineStateAsync("cron.store", second, { env: state.env });
       expect(await resolveCronJobsStorePathFromConfigAsync({}, state.env)).toBe(second);
+      expect(
+        await resolveCronJobsStorePathFromConfigAsync({ cron: { store: first } }, state.env),
+      ).toBe(first);
       expect(observation.queries.filter((sql) => sql.includes('"config_machine_state"'))).toEqual(
         [],
       );

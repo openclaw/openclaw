@@ -14,7 +14,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
-import { cronScriptFailureMetadata } from "../cron/script-failure.js";
+import { cronScriptFailureMetadata, formatCronScriptFailure } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
@@ -421,7 +421,7 @@ export function buildGatewayCronService(params: {
       if (execution.kind === "error") {
         return {
           status: "error",
-          error: `cron script payload failed (${execution.code}): ${execution.error}`,
+          error: formatCronScriptFailure("payload", execution.code, execution.error),
           ...cronScriptFailureMetadata("payload", execution.code),
         };
       }
