@@ -561,7 +561,7 @@ export async function waitForWebLogin(
     connected: false,
     code: "wait-timeout",
     message:
-      "OpenClaw is still waiting for the WhatsApp QR scan. Check the connection again after you scan the code.",
+      "OpenClaw couldn’t confirm the WhatsApp connection yet. Check again, or get a new QR code if it expired.",
   };
 }
 

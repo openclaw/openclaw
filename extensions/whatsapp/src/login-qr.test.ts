@@ -491,7 +491,7 @@ describe("login-qr", () => {
     ).toEqual(expected ? [expected] : []);
   });
 
-  it("caps oversized wait timeouts to a timer-safe delay", async () => {
+  it("caps oversized wait timeouts and leaves the connection unconfirmed past the QR lifetime", async () => {
     const start = await scanPendingQr(accountId);
 
     vi.useFakeTimers();
@@ -502,7 +502,12 @@ describe("login-qr", () => {
       connected: false,
       code: "wait-timeout",
       message:
-        "OpenClaw is still waiting for the WhatsApp QR scan. Check the connection again after you scan the code.",
+        "OpenClaw couldn’t confirm the WhatsApp connection yet. Check again, or get a new QR code if it expired.",
+    });
+    await expect(waitForQr(start.qrDataUrl, accountId)).resolves.toEqual({
+      connected: false,
+      code: "qr-expired",
+      message: "The WhatsApp QR code expired. Start a new login to get another code.",
     });
   });
 
@@ -525,7 +530,7 @@ describe("login-qr", () => {
         connected: false,
         code: "wait-timeout",
         message:
-          "OpenClaw is still waiting for the WhatsApp QR scan. Check the connection again after you scan the code.",
+          "OpenClaw couldn’t confirm the WhatsApp connection yet. Check again, or get a new QR code if it expired.",
       });
     } finally {
       await vi.advanceTimersByTimeAsync(60_000);
