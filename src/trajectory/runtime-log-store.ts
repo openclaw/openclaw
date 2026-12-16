@@ -37,6 +37,7 @@ import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js"
 const MAX_BATCHES_PER_SWEEP = 128;
 const DELETE_RUN_BATCH_SIZE = 16;
 const BATCH_PAUSE_MS = 100;
+const currentBudgetScans = new Map<string, string>();
 
 type Run = {
   logRange?: TrajectoryLogRange;
@@ -232,7 +233,8 @@ export async function appendTrajectoryLog(
   readPolicy: () => TrajectoryRuntimeRetentionPolicy,
   assertCurrent: () => void,
 ) {
-  const file = trajectoryLogPath(resolveOpenClawAgentSqlitePath(options), input.sessionId);
+  const database = resolveOpenClawAgentSqlitePath(options);
+  const file = trajectoryLogPath(database, input.sessionId);
   const limit = input.maxRuntimeBytes;
   const known = input.windowFacts;
   const now = Date.now();
@@ -276,28 +278,42 @@ export async function appendTrajectoryLog(
   }
   const count = log.records.length;
   roll(log, limit, archive, new Set(additions.map((row) => row.runId)));
+  const trimmed = log.records.length !== count || (input.discardPrevious && !guard);
+  const retainedBytes = log.records.reduce((sum, row) => sum + row.bytes, 0);
+  const invalidateBudget = () => {
+    if (
+      trimmed &&
+      (currentBudgetScans.get(database) !== "UTF-8" ||
+        retainedBytes < (known?.retainedBytes ?? Infinity))
+    ) {
+      currentBudgetScans.delete(database);
+    }
+  };
   const assertPolicy = () => {
     assertCurrent();
     if (Boolean(readPolicy().trajectoryArchiveGuard) !== guard) {
       throw new Error("Trajectory archive policy changed during append");
     }
+    invalidateBudget();
   };
-  if (archive && existing && known?.nextSeq === seq && log.records.length === count) {
+  if (archive && existing && known?.nextSeq === seq && !trimmed) {
     await appendLogBatch(file, additions, assertPolicy);
   } else {
     await publishTrajectoryLog(file, log, assertPolicy);
+    invalidateBudget();
   }
   return {
     nextSeq: (log.records.at(-1)?.seq ?? -1) + 1,
-    retainedBytes: log.records.reduce((sum, row) => sum + row.bytes, 0),
+    retainedBytes,
   };
 }
 
 type Execute = <T>(operation: (worker: AgentDatabaseExecutionScope) => Promise<T>) => Promise<T>;
 
 export function maintainTrajectoryLogs(...args: Parameters<typeof maintainLogs>) {
-  return trajectoryLogQueue.enqueue(resolveOpenClawAgentSqlitePath(args[0]), () =>
-    maintainLogs(...args),
+  const database = resolveOpenClawAgentSqlitePath(args[0]);
+  return trajectoryLogQueue.enqueue(database, () =>
+    maintainLogs(...args).finally(() => currentBudgetScans.delete(database)),
   );
 }
 
@@ -387,6 +403,9 @@ async function maintainLogs(
     };
   }
   const { encoding } = source;
+  if (cleanup) {
+    currentBudgetScans.set(database, encoding);
+  }
   const runs = await scanTrajectoryLogs(database, encoding);
   const acknowledged = source.acknowledgedThrough;
   let registeredThrough = source.registeredThrough;
@@ -459,6 +478,8 @@ async function maintainLogs(
   let deletedBytes = 0;
   let refresh = false;
   if (cleanup) {
+    const protectedSessions = new Set([cleanup.sessionId]);
+    const staleBudget = new Error("Trajectory window rolled during budget eviction");
     const expired = new Map<string, Map<string | null, number>>();
     const applyBatch = async () => {
       for (const [id, selected] of expired) {
@@ -471,10 +492,18 @@ async function maintainLogs(
             return;
           }
           const matched = new Set<string | null>();
+          let bytes = 0;
+          let needsBudget = false;
           for (const run of trajectoryLogRuns(log, encoding)) {
             if (selected.get(run.runId) === run.lastSeq) {
+              if (run.newest >= now - RETENTION_MAX_AGE_MS) {
+                if (!currentBudgetScans.has(database)) {
+                  continue;
+                }
+                needsBudget = true;
+              }
               matched.add(run.runId);
-              deletedBytes += run.logicalBytes;
+              bytes += run.logicalBytes;
             }
           }
           refresh ||= matched.size !== selected.size;
@@ -482,15 +511,29 @@ async function maintainLogs(
             return;
           }
           log.records = log.records.filter((row) => !matched.has(row.runId));
+          const assertDeletion = () => {
+            session.assertCurrent();
+            if (needsBudget && !currentBudgetScans.has(database)) {
+              throw staleBudget;
+            }
+          };
           cleanup.invalidate();
-          if (log.records.length) {
-            await publishTrajectoryLog(file, log, session.assertCurrent);
-          } else {
-            session.assertCurrent();
-            await rm(file + ".tmp", { force: true });
-            session.assertCurrent();
-            await unlink(file);
+          try {
+            if (log.records.length) {
+              await publishTrajectoryLog(file, log, assertDeletion);
+            } else {
+              await rm(file + ".tmp", { force: true });
+              assertDeletion();
+              await unlink(file);
+            }
+          } catch (error) {
+            if (error !== staleBudget) {
+              throw error;
+            }
+            refresh = true;
+            return;
           }
+          deletedBytes += bytes;
           deleted += matched.size;
         });
       }
@@ -515,7 +558,7 @@ async function maintainLogs(
         break;
       }
       if (
-        run.sessionId === cleanup.sessionId ||
+        protectedSessions.has(run.sessionId) ||
         (policy.trajectoryArchiveGuard &&
           run.runId !== null &&
           (run.cursor ?? Infinity) > acknowledged)

@@ -1,8 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
+import * as logs from "./runtime-log.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "./runtime-store.sqlite.js";
 import { createTrajectoryEvent } from "./runtime-store.test-support.js";
 import type { TrajectoryEvent } from "./types.js";
@@ -13,7 +14,11 @@ function fixture(storePath: string) {
   const options = { agentId: "main", path: storePath };
   const scope = (sessionId: string) => ({ agentId: options.agentId, storePath, sessionId });
   return {
-    seed: async (sessionId: string, events: TrajectoryEvent[]) => {
+    seed: async (
+      sessionId: string,
+      events: TrajectoryEvent[],
+      maxRuntimeBytes = 10 * 1024 * 1024,
+    ) => {
       await replaceSessionEntry(
         { storePath, sessionKey: "agent:main:" + sessionId },
         { sessionId, updatedAt: now },
@@ -22,7 +27,7 @@ function fixture(storePath: string) {
         options,
         {
           sessionId,
-          maxRuntimeBytes: 10 * 1024 * 1024,
+          maxRuntimeBytes,
           events: events.map((item) => ({
             ts: item.ts,
             runId: item.runId,
@@ -102,6 +107,32 @@ it("keeps the native tie-break order for locale-equal session IDs and null run I
     await sweep(Buffer.byteLength(JSON.stringify(keep)) + 1);
     expect(await load(older)).toEqual([]);
     expect(await load(newer)).toEqual([keep]);
+  });
+});
+
+it("keeps recent history when another session rolls below the budget during eviction", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+    const event = (sessionId: string, runId: string, at: number, payloadSize = 120) =>
+      createTrajectoryEvent({
+        sessionId,
+        runId,
+        type: "tool.result",
+        ts: new Date(at).toISOString(),
+        payloadSize,
+      });
+    const recent = event("history", "recent", now - 1);
+    await seed("history", [event("history", "expired", now - 15 * 86_400_000), recent]);
+    await seed("current", [event("current", "large", now, 4096)]);
+    const read = logs.readTrajectoryLog;
+    using _trim = vi.spyOn(logs, "readTrajectoryLog").mockImplementationOnce(async (file) => {
+      await seed("current", [event("current", "small", now)], 1024);
+      return read(file);
+    });
+    const result = await sweep(2048);
+    expect(await load("history")).toEqual([recent]);
+    expect(result.refresh).toBe(true);
+    expect((await sweep(2048)).deleted).toBe(0);
   });
 });
 
