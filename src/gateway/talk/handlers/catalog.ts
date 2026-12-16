@@ -216,14 +216,33 @@ function watchDictationProfiles(
   };
 }
 
-function dictationAuthChanged(entry: TalkCatalogEntry, config: OpenClawConfig) {
+function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfig) {
   const previous = entry.snapshotConfig;
   if (!previous || previous === config || !entry.snapshot) {
     return false;
   }
+  const snapshot = entry.snapshot;
+  const metadata = getCurrentPluginMetadataSnapshot({ config, allowSynchronousPolicyRead: false });
+  const registry = getPluginRegistryForContext();
+  const pluginIds = new Set([
+    ...(metadata?.owners.contracts.get("realtimeTranscriptionProviders") ?? []),
+    ...(metadata?.owners.contracts.get("mediaUnderstandingProviders") ?? []),
+    ...(registry?.realtimeTranscriptionProviders ?? []).map((row) => row.pluginId),
+    ...(registry?.mediaUnderstandingProviders ?? []).map((row) => row.pluginId),
+  ]);
+  const active = snapshot.transcription.activeProvider;
+  if (active) {
+    pluginIds.add(active);
+  }
+  const relevantPlugin = (id: string) => pluginIds.has(id);
   const settings = (cfg: OpenClawConfig) => {
-    const relevant = dictationProviders(entry.snapshot!, cfg);
+    const relevant = dictationProviders(snapshot, cfg);
+    const allow = cfg.plugins?.allow;
     return [
+      cfg.plugins?.enabled,
+      allow?.length ? allow.filter(relevantPlugin).toSorted() : undefined,
+      (cfg.plugins?.deny ?? []).filter(relevantPlugin).toSorted(),
+      [...pluginIds].map((id) => cfg.plugins?.entries?.[id]?.enabled),
       Object.entries(cfg.auth?.order ?? {}).filter(([id]) => relevant(id)),
       Object.entries(cfg.auth?.profiles ?? {}).filter(([, profile]) =>
         relevant(profile.provider, true),
@@ -263,12 +282,6 @@ function readTalkCatalog(
   const owners = entry?.ownerConfig === config ? entry.owners : dictationOwners(config, agentId);
   const route = [
     owners,
-    config.plugins?.enabled,
-    config.plugins?.allow,
-    config.plugins?.deny,
-    Object.entries(config.plugins?.entries ?? {})
-      .filter(([, plugin]) => plugin?.enabled !== undefined)
-      .map(([id, plugin]) => [id, plugin?.enabled]),
     config.talk?.transcription?.provider,
     config.plugins?.entries?.["voice-call"]?.config?.streaming,
     config.agents?.defaults?.voiceModel,
@@ -278,7 +291,7 @@ function readTalkCatalog(
   if (
     !entry ||
     !isDeepStrictEqual(entry.route, route) ||
-    dictationAuthChanged(entry, config) ||
+    dictationSettingsChanged(entry, config) ||
     entry.profileChange?.()
   ) {
     if (!entry && entries.size >= 64) {

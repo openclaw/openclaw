@@ -140,6 +140,25 @@ describe("talk.catalog handler", () => {
     });
   });
 
+  it("does not pin an inherited alias when neither spelling has provider settings", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "openai",
+        label: "OpenAI",
+        aliases: ["openai-realtime"],
+        isConfigured: () => true,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: voiceCallConfig({ streaming: { provider: "openai-realtime" } }),
+    });
+    const result = mockCallArg(respond, 0, 1) as { transcription: { providers: unknown[] } };
+    expect(result.transcription.providers[0]).not.toHaveProperty("selectionId");
+  });
+
   it("reflects plugin disable and re-enable on the first catalog read", async () => {
     const talk = { transcription: { provider: "deepgram" } };
     let config: OpenClawConfig = { talk };
@@ -309,6 +328,10 @@ describe("talk.catalog handler", () => {
       globalRevision.mockReturnValue(1);
       config = {
         ...config,
+        plugins: {
+          ...config.plugins,
+          entries: { ...config.plugins?.entries, unrelatedChannel: { enabled: true } },
+        },
         models: {
           providers: {
             unrelated: { baseUrl: "https://example.test", models: [], apiKey: "unrelated-fixture" },

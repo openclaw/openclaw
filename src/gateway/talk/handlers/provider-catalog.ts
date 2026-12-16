@@ -135,6 +135,7 @@ export async function buildTalkTranscriptionCatalog(
         provider.id === streamingProviderId &&
         streamingConfig.provider &&
         streamingConfig.provider !== provider.id &&
+        Object.values(streamingConfig.providers).includes(rawConfig) &&
         rawConfig !==
           getVoiceProviderConfig({
             providerConfigs: streamingConfig.providers,
