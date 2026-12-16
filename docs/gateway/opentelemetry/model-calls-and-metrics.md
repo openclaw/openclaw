@@ -387,7 +387,7 @@ every observed length.
 
 ### Diagnostics internals (memory, payloads, exporter health)
 
-- `openclaw.gc.duration_ms` (histogram, no attrs; elapsed GC duration for the hosting JavaScript isolate)
+- `openclaw.gc.duration_ms` (histogram, attrs `openclaw.gc.kind`, `openclaw.gc.thread`, optional `openclaw.gc.worker_slot`; elapsed GC duration for the hosting JavaScript isolate)
 
 GC duration uses Node.js performance entries and is exported only when metrics
 are enabled. It is not CPU time or a guaranteed stop-the-world pause. Observation

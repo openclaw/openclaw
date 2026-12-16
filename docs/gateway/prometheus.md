@@ -274,6 +274,16 @@ preparation, including failures:
 
 Only entered phases are recorded. Nested phases are inclusive: do not sum them.
 
+### Control UI documents
+
+`openclaw_control_ui_document_duration_seconds` measures the Control UI HTML
+handler. Its only label is `stage`: `auth_grants`, `identity_avatar`,
+`plugin_catalog`, `git_branch`, `preferences`, `render`, or `total`. Preparation
+stages run in parallel: do not add them. `total` starts at handler entry and
+includes asset resolution; neither `render` nor `total` includes queueing before
+the handler or delivery to the browser. HEAD requests record `render` and
+`total`. The JSON bootstrap endpoint and static assets do not contribute samples.
+
 ### Session diff stages
 
 `openclaw_diff_stage_seconds` records local `sessions.diff` and `checkout.diff`
@@ -352,6 +362,8 @@ main isolate and instrumented workers:
 Each observation is one GC entry, not CPU time or a guaranteed stop-the-world
 pause. The histogram is absent until the first observation, so absence does
 not prove zero GC. Bun does not report native GC samples.
+OpenTelemetry's `openclaw.gc.duration_ms` uses the matching `openclaw.gc.kind`,
+`openclaw.gc.thread`, and optional `openclaw.gc.worker_slot` attributes.
 
 `openclaw_heap_used_after_major_gc_bytes` records used heap after the latest
 major collection, and `openclaw_heap_used_after_major_gc_timestamp_seconds`
@@ -370,6 +382,10 @@ included in `external`; do not add them. On Linux,
 Compare `openclaw_worker_heap_sampled_count` with `openclaw_worker_count` to
 detect partial worker samples. Both have an unlabeled aggregate series and
 per-`script` series: select `{script!=""}` when you sum script series.
+`openclaw gateway call diagnostics.lanes --json` also reports `workerCount`,
+`postgresBridgeCount`, `workerPoolCount`, and `workerPools` (the 100 largest live
+pools, each with `poolId`, `script`, and `workerCount`). Do not add
+`postgresBridgeCount` to `workerCount`: direct bridges are in both.
 
 ### Heap headroom and a sustained-pressure alert
 
