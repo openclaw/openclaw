@@ -48,7 +48,12 @@ const profileSources = /** @type {const} */ ([
   [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis", language: true },
+    {
+      provider: "azure-speech",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav"],
+    },
   ],
   [
     "GOOGLE_GEMINI_3_5_FLASH",
