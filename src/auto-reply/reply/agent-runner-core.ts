@@ -1,6 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { hasSessionAutoModelFallbackProvenance } from "../../agents/agent-scope.js";
 import { hasVisibleCommittedMessagingToolDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
+import { renderOverloadCause } from "../../agents/failover/user-copy.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
@@ -113,14 +115,25 @@ export function buildSilentFallbackFailurePayload(params: {
       config: params.cfg,
     }),
   );
-  const receivedUnusableResponse =
+  const hasCompleteAttemptEvidence =
     selectedAttempts.length > 0 &&
-    selectedAttempts.every((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE) &&
-    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim()) &&
-    selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response");
-  const primary = receivedUnusableResponse
-    ? `${selected} responded without a usable reply.`
-    : `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
+    selectedAttempts.every(
+      ({ code }) =>
+        code !== MODEL_FALLBACK_SKIPPED_CODE && code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+    ) &&
+    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim());
+  let primary = `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
+  if (
+    hasCompleteAttemptEvidence &&
+    selectedAttempts.every(({ reason }) => reason === "overloaded")
+  ) {
+    primary = renderOverloadCause(selected);
+  } else if (
+    hasCompleteAttemptEvidence &&
+    selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response")
+  ) {
+    primary = `${selected} responded without a usable reply.`;
+  }
   return markReplyPayloadForSourceSuppressionDelivery({
     text: `⚠️ ${primary} The backup model ${active} returned no visible reply.`,
     isError: true,

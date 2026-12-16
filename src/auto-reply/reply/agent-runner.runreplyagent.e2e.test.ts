@@ -3411,7 +3411,13 @@ describe("runReplyAgent typing", () => {
       streamed: false,
       persisted: true,
     },
-    { label: "no payloads", payload: undefined, opts: undefined, streamed: false },
+    {
+      label: "no payloads after confirmed overload",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      overloaded: true,
+    },
     {
       label: "NO_REPLY",
       payload: { text: "NO_REPLY" },
@@ -3465,9 +3471,21 @@ describe("runReplyAgent typing", () => {
     });
     const fallbackSpy = testCase.persisted
       ? undefined
-      : vi
-          .spyOn(modelFallbackModule, "runWithModelFallback")
-          .mockImplementationOnce(makeCompletedFallbackRunner());
+      : vi.spyOn(modelFallbackModule, "runWithModelFallback").mockImplementationOnce(
+          makeCompletedFallbackRunner({
+            attempts: testCase.overloaded
+              ? [
+                  {
+                    provider: "lmstudio",
+                    model: "gemma-4-e4b-it",
+                    error: "529 Overloaded",
+                    status: 529,
+                    reason: "overloaded",
+                  },
+                ]
+              : undefined,
+          }),
+        );
 
     try {
       const { run } = createMinimalRun({
@@ -3494,7 +3512,11 @@ describe("runReplyAgent typing", () => {
         expect(onAgentRunTerminalOutcome).not.toHaveBeenCalledWith("failed");
       } else {
         expect(payload?.isError).toBe(true);
-        expect(payload?.text).toContain("a usable reply from lmstudio/gemma-4-e4b-it");
+        expect(payload?.text).toContain(
+          testCase.overloaded
+            ? "The provider reported that lmstudio/gemma-4-e4b-it was overloaded."
+            : "a usable reply from lmstudio/gemma-4-e4b-it",
+        );
         expect(payload?.text).toContain("The backup model openai/gpt-5.5");
         expect(payload?.text).toContain("no visible reply");
         expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");

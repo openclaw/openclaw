@@ -1,4 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
+import { classifyFailoverReason } from "../../agents/failover/classify.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
@@ -123,23 +125,41 @@ function fallbackPayload(
 
 const selected = { provider: "openai", model: "primary-model" };
 const unconfirmed = "OpenClaw couldn’t confirm a usable reply from openai/primary-model.";
+const overload = {
+  ...selected,
+  error: "529 Overloaded",
+  status: 529,
+  reason: classifyFailoverReason("529 Overloaded") ?? "unknown",
+} as const;
+const skipped = {
+  ...selected,
+  reason: "rate_limit",
+  error: "In cooldown",
+  code: MODEL_FALLBACK_SKIPPED_CODE,
+} as const;
 it.each([
   { label: "no attempt recorded", attempts: [], summary: unconfirmed },
   {
-    label: "overload",
-    attempts: [{ ...selected, reason: "overloaded", error: "Provider reported overload" }],
-    summary: unconfirmed,
+    label: "confirmed overload",
+    attempts: [overload],
+    summary: "The provider reported that openai/primary-model was overloaded.",
   },
+  { label: "skipped model", attempts: [skipped], summary: unconfirmed },
   {
-    label: "skipped model",
+    label: "local overload cooldown",
     attempts: [
       {
-        ...selected,
-        reason: "rate_limit",
-        error: "In cooldown",
-        code: MODEL_FALLBACK_SKIPPED_CODE,
+        ...overload,
+        error: "Auth profile is temporarily unavailable",
+        code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
       },
     ],
+    summary: unconfirmed,
+  },
+  { label: "skip and attempted overload", attempts: [skipped, overload], summary: unconfirmed },
+  {
+    label: "overload and timeout",
+    attempts: [overload, { ...selected, reason: "timeout", error: "Timed out" }],
     summary: unconfirmed,
   },
   {
