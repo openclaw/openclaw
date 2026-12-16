@@ -113,7 +113,7 @@ source trust, required review, or native merge gates.
 ## Monitoring
 
 Distinguish intake success from an active review using the
-[review-admission guidance](../../../docs/reference/pull-request-review-flow.md#clawsweeper).
+[review-admission guidance](../../../contributing/reference/pull-request-review-flow.md#clawsweeper).
 
 Receiver workflows:
 

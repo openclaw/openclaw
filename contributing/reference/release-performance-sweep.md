@@ -277,7 +277,7 @@ that made npm materialize a large nested OpenClaw dependency tree and all 12
 and the canvas platform fanout no longer lands in the local audit.
 
 For the current dependency review and package policy, see
-[dependency locking](/gateway/security/dependency-locking).
+[dependency locking](https://docs.openclaw.ai/gateway/security/dependency-locking).
 
 ## Supply-chain interpretation
 
@@ -299,6 +299,6 @@ The cleanup direction is:
 
 Related docs:
 
-- [Plugin dependency resolution](/plugins/dependency-resolution)
-- [Plugin inventory](/plugins/plugin-inventory)
-- [Full release validation](/reference/full-release-validation)
+- [Plugin dependency resolution](https://docs.openclaw.ai/plugins/dependency-resolution)
+- [Plugin inventory](https://docs.openclaw.ai/plugins/plugin-inventory)
+- [Full release validation](full-release-validation.md)

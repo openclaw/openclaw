@@ -11,7 +11,7 @@ read_when:
 
 `release_profile` controls live/provider breadth inside release checks. The
 bounded standard beta gate described in [Extended-stable and changelog-only
-validation](/reference/full-release-validation/extended-stable) also selects npm-focused CI and
+validation](extended-stable.md) also selects npm-focused CI and
 defers performance and Telegram confidence. Plugin Prerelease, install smoke,
 package acceptance, and QA parity remain selected. Stable and full profiles always run exhaustive
 repo/live E2E, Docker release-path, and QA-live soak coverage. The beta profile
@@ -52,7 +52,7 @@ requests and rehydrates persisted prompt state; it does not restart a Gateway
 process or cover retained HTTP continuation requests.
 This is included in default stable/full validation; beta without soak retains
 its deferred repo/live coverage. See
-[Prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage)
+[Prompt-cache regression coverage](https://docs.openclaw.ai/help/testing/suites#prompt-cache-regression-coverage)
 for commands, estimated cost, and the distinction from offline admitted-agent
 and authenticated Gateway chat/subagent-completion coverage with an in-process server
 stop/start.
@@ -109,7 +109,7 @@ filter that omits one of the nine Linux/Windows/macOS install and upgrade pairs 
 rejected before scheduling. All selected cross-OS outcomes block on failure. Every
 all-group run must retain all nine install/upgrade combinations; these cannot be
 waived. Only exact failed live-provider or Telegram leaves may use the
-[release-tooling policy](/reference/full-release-validation/evidence#release-tooling-waivers).
+[release-tooling policy](evidence.md#release-tooling-waivers).
 Publication always requires successful FRV. Stable publication also requires
 stable/full evidence, soak, and blocking performance.
 

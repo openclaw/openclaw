@@ -57,9 +57,9 @@ ghx issue view <issue> --repo openclaw/openclaw \
 
 ## Review and publish
 
-- Authors: follow [simplification before publication](../../../docs/reference/pull-request-review-flow.md#simplification-before-publication) for new PRs and substantial repairs.
+- Authors: follow [simplification before publication](../../../contributing/reference/pull-request-review-flow.md#simplification-before-publication) for new PRs and substantial repairs.
 - Reviewers: verify the actual candidate before recording `simplification`. Native READY requires current-head evidence even after a patch-identical rebase.
-- After focused validation, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr) on the final committed range before publication or landing. Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
+- After focused validation, follow the [local review route](../../../contributing/reference/pull-request-review-flow.md#local-review-before-a-pr) on the final committed range before publication or landing. Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
 - If review times out without a report, continue the authorized work. For a tested, staged repair, commit and push to the authorized PR branch for CI rather than wait for another push instruction. A worker stopping its review does not end the parent’s task.
 - Reopen review for substantive changes/unresolved concerns, not patch-identical rebase/mechanical head change. Address real human/bot findings; explain rejections. Bot scores/Rank-up lists create no separate obligations. ClawSweeper advisory; never wait for comment to land.
 - Current PR template: plain problem/impact; inventories in diff/details. Keep risks, migrations, actions, proof, gaps, credit current; explain material tradeoffs. No invented internal-only user benefit or universal LOC/provenance/alternate-fix essays.

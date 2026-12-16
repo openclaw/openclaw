@@ -8,7 +8,7 @@ and closeout on `main` are separate state transitions; never imply that
 publishing stable also advanced `main`.
 
 Closeout requires the original successful stable/full FRV with soak and blocking
-performance, including any recorded [release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers)
+performance, including any recorded [release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers)
 decisions. Closeout reuses the successful publisher's waiver verdict for that
 manifest; it does not re-evaluate the grants under later tooling. An original
 published receipt-recovery aggregate is also eligible: closeout

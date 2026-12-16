@@ -7,7 +7,7 @@ read_when:
   - Selecting the Code SHA, Release SHA, and Tooling SHA
 ---
 
-For [Full Release Validation](/reference/full-release-validation), freeze the
+For [Full Release Validation](../full-release-validation.md), freeze the
 product-complete **Code SHA/ref** after release preparation:
 refresh Control UI locales, enforce release CI's zero-fallback check, and prepare
 the complete history manifest and substantive version-matched notes. Package
@@ -177,14 +177,14 @@ proof unverified.
 SDK, dependency, and package-content checks can still be running at that point.
 Full npm qualification ends at **Qualify prepared npm package**. A standalone
 diagnostic supplies a fix handoff. Each FRV request applies its own admission
-and [evidence reuse rules](/reference/full-release-validation/stages).
+and [evidence reuse rules](stages.md).
 
 ## Recover qualification tooling without changing the candidate
 
 Use executable tooling recovery only for diagnosed qualification/orchestration
 defects—not product failures or unexplained red jobs. Local controller updates
 cannot retrofit frozen workflows. For an explicitly authorized waiver,
-use the [Q-only ledger procedure](/reference/full-release-validation/evidence#release-tooling-waivers):
+use the [Q-only ledger procedure](evidence.md#release-tooling-waivers):
 commit directly to Q without a grant PR to `main` or a C change, then use a fresh
 request/admission with that exact Q. Its ledger-only delta permits eligible raw
 receipt reuse and reevaluation, not reuse of an earlier aggregate verdict.
@@ -246,7 +246,7 @@ artifact source. For a candidate publish request with `rerun_group=all`, the
 helper warns in the preview and at dispatch if no
 `publication_artifact_source_json` was selected. The request can
 still qualify normally, but it will not be eligible for the
-[pinned recovery procedure](/reference/full-release-validation/continuation#pinned-aggregate-recovery).
+[pinned recovery procedure](continuation.md#pinned-aggregate-recovery).
 If that procedure is needed, select and verify the exact publication source
 before admission; it cannot be added to an existing run.
 
@@ -256,7 +256,7 @@ manually. `--dry-run` previews the tuple, not hosted admission or success.
 
 5. Record new admission and parent run/attempt; require fresh parent success and
    strict verification before publication. Whole-parent reuse keeps exact Q/P.
-   [Cross-Q child reuse](/reference/full-release-validation/stages) keeps exact C,
+   [Cross-Q child reuse](stages.md) keeps exact C,
    role, effective inputs, candidate descriptor, receipt, artifact, live attempt,
    and authenticated producer Q. Current Q grants are reevaluated. Tooling and
    harness changes do not force reruns; set `reuse_evidence=false` to execute the
@@ -398,7 +398,7 @@ make the witness unavailable; it is neither receipt nor publication authority.
   source/tooling SHAs, and reuse successful builds. Historical parent-owned
   artifacts cannot continue: freeze both SHAs and start fresh all-group validation.
 - Automatic retries are disabled. Remove rejected `known_flaky_jobs_json`,
-  diagnose failure, then use [operator continuation](/reference/full-release-validation/continuation).
+  diagnose failure, then use [operator continuation](continuation.md).
 
 The immutable `full-release-execution-plan-<run-id>` artifact and identical
 run-ID Actions cache record coverage/requirements, gates, reuse identity,
@@ -430,4 +430,4 @@ execution instead of selecting a historical publication source. When reuse is
 enabled and the waiver policy has any grant for a child role, a reuse miss or
 lookup error fails that child instead of dispatching fresh work: the waiver
 exists to carry prior evidence forward, not to rerun it. To recover a
-failed FRV without rebuilding artifacts or rerunning any validation, use [receipt recovery with a later waiver ledger](/reference/full-release-validation/evidence#recover-with-a-later-waiver-ledger).
+failed FRV without rebuilding artifacts or rerunning any validation, use [receipt recovery with a later waiver ledger](evidence.md#recover-with-a-later-waiver-ledger).

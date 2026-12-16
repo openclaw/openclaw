@@ -440,7 +440,7 @@
     },
     {
       "source": "/RELEASING",
-      "destination": "/reference/RELEASING"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
     },
     {
       "source": "/agent",
@@ -724,7 +724,7 @@
     },
     {
       "source": "/mac/release",
-      "destination": "/reference/RELEASING"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
     },
     {
       "source": "/mac/remote",
@@ -1341,6 +1341,50 @@
     {
       "source": "/providers/liquid-inference",
       "destination": "/providers/architect-inference"
+    },
+    {
+      "source": "/reference/RELEASING",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
+    },
+    {
+      "source": "/reference/full-release-validation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation.md"
+    },
+    {
+      "source": "/reference/full-release-validation/continuation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/continuation.md"
+    },
+    {
+      "source": "/reference/full-release-validation/dispatch",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/dispatch.md"
+    },
+    {
+      "source": "/reference/full-release-validation/evidence",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/evidence.md"
+    },
+    {
+      "source": "/reference/full-release-validation/extended-stable",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/extended-stable.md"
+    },
+    {
+      "source": "/reference/full-release-validation/profiles",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/profiles.md"
+    },
+    {
+      "source": "/reference/full-release-validation/release-checks",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/release-checks.md"
+    },
+    {
+      "source": "/reference/full-release-validation/stages",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/stages.md"
+    },
+    {
+      "source": "/reference/pull-request-review-flow",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md"
+    },
+    {
+      "source": "/reference/release-performance-sweep",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/release-performance-sweep.md"
     }
   ],
   "navigation": {
@@ -2316,7 +2360,13 @@
                   },
                   {
                     "group": "Decision models",
-                    "pages": ["providers/celeris", "providers/fastino", "providers/liquid-ai", "providers/nace", "providers/rerank"]
+                    "pages": [
+                      "providers/celeris",
+                      "providers/fastino",
+                      "providers/liquid-ai",
+                      "providers/nace",
+                      "providers/rerank"
+                    ]
                   },
                   {
                     "group": "Speech and audio",
@@ -3257,7 +3307,6 @@
                 "group": "Project and contributing",
                 "pages": [
                   "reference/credits",
-                  "reference/pull-request-review-flow",
                   {
                     "group": "Maintainer scripts",
                     "pages": [
@@ -3297,8 +3346,8 @@
                   "releases/2026.11.12",
                   "releases/2026.11.11",
                   "releases/2026.11.10",
-              "releases/2026.11.9",
-              "releases/2026.11.8",
+                  "releases/2026.11.9",
+                  "releases/2026.11.8",
                   "releases/2026.11.7",
                   "releases/2026.11.6",
                   "releases/2026.11.5",
@@ -3334,21 +3383,6 @@
               {
                 "group": "Release process",
                 "pages": [
-                  "reference/RELEASING",
-                  "reference/full-release-validation",
-                  {
-                    "group": "Full release validation",
-                    "pages": [
-                      "reference/full-release-validation/dispatch",
-                      "reference/full-release-validation/continuation",
-                      "reference/full-release-validation/extended-stable",
-                      "reference/full-release-validation/stages",
-                      "reference/full-release-validation/release-checks",
-                      "reference/full-release-validation/profiles",
-                      "reference/full-release-validation/evidence"
-                    ]
-                  },
-                  "reference/release-performance-sweep",
                   "gateway/security/dependency-locking"
                 ]
               }

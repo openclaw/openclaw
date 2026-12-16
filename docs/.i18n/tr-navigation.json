@@ -963,18 +963,6 @@
           "pages": [
             "tr/releases/index"
           ]
-        },
-        {
-          "group": "Sürüm süreci",
-          "pages": [
-            "tr/reference/RELEASING",
-            {
-              "group": "Tam sürüm doğrulaması",
-              "pages": [
-                "tr/reference/full-release-validation/dispatch"
-              ]
-            }
-          ]
         }
       ]
     },

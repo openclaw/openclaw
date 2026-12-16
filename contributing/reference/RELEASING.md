@@ -8,7 +8,7 @@ read_when:
   - Checking which packages and apps have been published
 ---
 
-Choose a channel below; see [Release channels](/install/development-channels)
+Choose a channel below; see [Release channels](https://docs.openclaw.ai/install/development-channels)
 to switch. Maintainer procedures are linked at the end.
 
 ## Release channels
@@ -68,7 +68,7 @@ Normal releases follow these validation requirements.
   failure, file a fix-in-parallel issue/PR on `main`, and rerun flakes on the
   same Release SHA at most twice. Never re-cut, change tooling, or restart FRV
   solely to clear a flake. An intentional
-  [release-tooling waiver](/reference/full-release-validation/evidence#release-tooling-waivers)
+  [release-tooling waiver](full-release-validation/evidence.md#release-tooling-waivers)
   is operator-approved Q grant data requiring a new qualification request with
   pinned Q, unchanged candidate, and reevaluation of eligible raw receipts.
 - Blocking coverage: CI coverage gate, seal/evidence, Build Artifacts, install
@@ -85,12 +85,12 @@ Normal releases follow these validation requirements.
   selected app, UI, Telegram, QA, and live-provider checks. Inspect recorded
   profile/OS coverage; skipped or deferred is not passed.
 - Blocking `live-cache`: stable/full by default; beta with repo/live coverage.
-  [Prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage)
+  [Prompt-cache regression coverage](https://docs.openclaw.ai/help/testing/suites#prompt-cache-regression-coverage)
   defines serialized-prefix/cache-reuse checks for Anthropic Messages, OpenAI
   Responses, and credential-available OpenRouter. Live agents exercise instruction
   refresh, activated hooks, and persisted projection rehydration with full-history
   cold-transport requests—not Gateway process restart or retained HTTP continuation.
-  [Offline proof](/help/testing/suites#offline-regression-ci-safe) separately compares
+  [Offline proof](https://docs.openclaw.ai/help/testing/suites#offline-regression-ci-safe) separately compares
   authenticated chat, child completion, in-process server stop/start, and subsequent
   same-session chat (not OS-process restart). Focus: `rerun_group=live-e2e`,
   `live_suite_filter=live-cache`; `provider`/`mode` do not narrow it.
@@ -106,14 +106,14 @@ Normal releases follow these validation requirements.
 - Red `main` CI does not gate, delay, or justify re-cutting: release-branch
   validation/publication uses pinned tooling.
 
-See [Full release validation](/reference/full-release-validation) for profiles
+See [Full release validation](full-release-validation.md) for profiles
 and evidence interpretation.
 
 ### Operator capabilities
 
 Repository write, organization membership, branch-policy reads, CI bypass,
 environment approval, and production deployment are separate authorities.
-Unavailable [prior-CI exceptions](/reference/scripts/prior-ci) neither block all
+Unavailable [prior-CI exceptions](https://docs.openclaw.ai/reference/scripts/prior-ci) neither block all
 release work nor imply unavailable environment approval; MAINTAIN/CI bypass
 does not authorize approval/deployment.
 
@@ -234,7 +234,7 @@ changed bytes. This change authorizes no dispatch/publication.
 publication selection, including plugin subsets, and rechecks live authority.
 Only authenticated direct admission qualifies evidence for publication.
 Unadmitted historical manifests, including v3, require new admitted
-qualification; ancestry alone is not admission. Use [receipt-only recovery](/reference/full-release-validation/evidence#receipt-backed-aggregate-recovery)
+qualification; ancestry alone is not admission. Use [receipt-only recovery](full-release-validation/evidence.md#receipt-backed-aggregate-recovery)
 to reseal existing qualification without rerunning any wave. A separately admitted,
 signed ledger can add candidate-scoped job or whole-child waivers. Recovery cannot replace unwaived receipts or qualify unwaived
 failures. C, Q, and P may remain independent.
@@ -247,14 +247,14 @@ failures. C, Q, and P may remain independent.
 | **Q — qualification**   | Complete qualification closure and pinned grant ledger; defaults to C. Executable tooling requires review and verified lineage; authorized grants are committed directly to Q.                            |
 | **P — trusted tooling** | Admission, aggregate validation, verification, publication, Q-grant evaluation, FRV verdict; independently trusted main revision or protected publication tag. May differ from C/Q; C need not precede P. |
 
-[Dispatch](/reference/full-release-validation/dispatch) defines P's immutable
+[Dispatch](full-release-validation/dispatch.md) defines P's immutable
 operator-attestation/input/coverage admission before Q's `release-ci/*` dispatch.
 `release-publish/*` belongs to P. Admission is not test success/publication approval.
 
 `pnpm release:candidate --workflow-sha <P>` pins helper/publication, not Q;
 `pnpm ci:full-release --trusted-workflow-ref candidate --workflow-sha <Q>`
 selects reviewed Q through P. Follow
-[qualification-tooling recovery](/reference/full-release-validation/dispatch#recover-qualification-tooling-without-changing-the-candidate):
+[qualification-tooling recovery](full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate):
 fresh request/admission/successful parent for changed Q, deliberate Q repair or
 backport for missing contracts, new bound evidence for changed C. P-only repairs
 may retain C/Q/artifacts. No moving-main fallback or relabeling old requests.
@@ -271,10 +271,10 @@ diagnostics. Local Parallels uses isolated Q harness/frozen dependencies against
 exact validated C tarballs when Q differs.
 
 Reuse preserves producer/consumer identities, inputs, coverage, and provenance.
-[Child evidence reuse](/reference/full-release-validation/stages) can cross Q with
+[Child evidence reuse](full-release-validation/stages.md) can cross Q with
 an authenticated producer and reevaluation under current Q grants. Tooling
 changes alone do not force fresh runs; whole-parent reuse still requires exact Q/P.
-[Root-request recovery](/reference/full-release-validation/dispatch#retain-and-reconcile-the-root-request)
+[Root-request recovery](full-release-validation/dispatch.md#retain-and-reconcile-the-root-request)
 owns read-only reconciliation and explicit pre-POST resume: intended Q, empty
 uncertain-ref inventory, revalidated admission/signer, final ref verification.
 Attempted/uncertain POSTs are observation-only, never redispatched. Publication,
@@ -314,7 +314,7 @@ or accepted request does not prove app publication. Extended-stable excludes app
 
 ## Release notes and verification
 
-[Release notes](/releases) describe user changes; GitHub carries validation,
+[Release notes](https://docs.openclaw.ai/releases) describe user changes; GitHub carries validation,
 dependency, and package checks identifying tested versions/shipped files.
 Documentation updates do not rebuild/replace packages.
 
@@ -333,7 +333,7 @@ records produce diagnostics and retain uncertain contributions; stale legacy
 historical totals warn rather than replace explicit PR rows. Malformed selected
 or canonical historical records and unsupported exclusions remain errors.
 
-[Dependency locking](/gateway/security/dependency-locking) covers review;
+[Dependency locking](https://docs.openclaw.ai/gateway/security/dependency-locking) covers review;
 release archives carry npm-format locks separately from tarballs.
 
 ### Downstream packaging
@@ -452,7 +452,7 @@ so later export-budget reductions cannot authorize their removal.
 
 <a id="package" />
 
-[Package Acceptance](/ci/release-validation/package-acceptance).
+[Package Acceptance](https://docs.openclaw.ai/ci/release-validation/package-acceptance).
 
 <a id="regular-release-publish-automation" />
 <a id="check-publication-gates" />
@@ -492,4 +492,4 @@ so later export-budget reductions cannot authorize their removal.
 <a id="public-references" />
 <a id="related" />
 
-[Release workflow reference](/reference/full-release-validation).
+[Release workflow reference](full-release-validation.md).

@@ -969,18 +969,6 @@
           "pages": [
             "sv/releases/index"
           ]
-        },
-        {
-          "group": "Utgivningsprocess",
-          "pages": [
-            "sv/reference/RELEASING",
-            {
-              "group": "Fullständig utgåvevalidering",
-              "pages": [
-                "sv/reference/full-release-validation/dispatch"
-              ]
-            }
-          ]
         }
       ]
     },

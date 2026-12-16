@@ -194,13 +194,13 @@ For proof files, prefer linking CI artifacts, GitHub-uploaded screenshots or
 recordings, or a short redacted log excerpt. Do not commit generated proof files
 unless they are part of the actual docs, tests, or product change.
 
-For behavioral changes, use the [boundary-proof guide](/help/testing/writing-tests#prove-behavior-at-the-owning-boundary)
+For behavioral changes, use the [boundary-proof guide](https://docs.openclaw.ai/help/testing/writing-tests#prove-behavior-at-the-owning-boundary)
 to review production-path, provider-request, and failure/reconstruction evidence.
 
 Redacting sensitive data is the contributor's responsibility. Remove secrets,
 tokens, private URLs, user data, and unrelated logs before posting proof.
 
-OpenClaw also uses a separate [Barnacle inactivity lifecycle](/ci/scheduled-workflows#barnacle-inactivity-lifecycle).
+OpenClaw also uses a separate [Barnacle inactivity lifecycle](https://docs.openclaw.ai/ci/scheduled-workflows#barnacle-inactivity-lifecycle).
 Its human-activity clock, full notice grace and durable holds apply independently
 of advisory review labels. Coordinate with the maintainer working on an active item.
 
@@ -334,4 +334,4 @@ Projects that want similar review automation can study or fork ClawSweeper:
 ## Related
 
 - [Contributing](https://github.com/openclaw/openclaw/blob/main/CONTRIBUTING.md)
-- [CI pipeline](/ci)
+- [CI pipeline](https://docs.openclaw.ai/ci)

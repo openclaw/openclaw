@@ -1878,7 +1878,6 @@
           "group": "專案與貢獻",
           "pages": [
             "zh-TW/reference/credits",
-            "zh-TW/reference/pull-request-review-flow",
             {
               "group": "維護者指令碼",
               "pages": [
@@ -1936,21 +1935,6 @@
         {
           "group": "發布流程",
           "pages": [
-            "zh-TW/reference/RELEASING",
-            "zh-TW/reference/full-release-validation",
-            {
-              "group": "完整版本驗證",
-              "pages": [
-                "zh-TW/reference/full-release-validation/dispatch",
-                "zh-TW/reference/full-release-validation/continuation",
-                "zh-TW/reference/full-release-validation/extended-stable",
-                "zh-TW/reference/full-release-validation/stages",
-                "zh-TW/reference/full-release-validation/release-checks",
-                "zh-TW/reference/full-release-validation/profiles",
-                "zh-TW/reference/full-release-validation/evidence"
-              ]
-            },
-            "zh-TW/reference/release-performance-sweep",
             "zh-TW/gateway/security/dependency-locking"
           ]
         }

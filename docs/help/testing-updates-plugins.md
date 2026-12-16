@@ -739,4 +739,4 @@ rerunning the whole release umbrella.
 
 - [Tests](/reference/test) - index of the testing reference, one page per reader job
 - [Testing](/help/testing) - the full testing kit: suites, live lanes, and Docker runners
-- [Release policy](/reference/RELEASING) - the release process this checklist gates
+- [Release policy](https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md) - the release process this checklist gates
