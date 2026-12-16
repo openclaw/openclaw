@@ -272,23 +272,26 @@ export function collectDeprecatedInternalConfigApiViolations({
     ],
   );
 
-  const legacyConfigImportFiles = nonCompatFiles.filter(({ filePath }) => {
-    const source = readSource(filePath);
-    return source.includes("loadConfig") || source.includes("writeConfigFile");
-  });
-  scan(legacyConfigImportFiles, [
-    {
-      pattern:
-        /(?<=\b(?:import|export)\s+(?:type\s+)?\{[^}]*)\b(?:loadConfig|writeConfigFile)\b(?=[^}]*\}\s+from\s+["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["'])/,
-      replacement:
-        "use getRuntimeConfig(), runtime.config.current(), or mutation helpers with afterWrite",
-    },
-    {
-      pattern:
-        /ReturnType<typeof import\(["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["']\)\.(?:loadConfig|writeConfigFile)>/,
-      replacement: "use OpenClawConfig or the explicit mutation helper type",
-    },
-  ]);
+  scan(
+    nonCompatFiles,
+    [
+      {
+        pattern:
+          /(?<=\b(?:import|export)\s+(?:type\s+)?\{[^}]*)\b(?:loadConfig|writeConfigFile)\b(?=[^}]*\}\s+from\s+["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["'])/,
+        replacement:
+          "use getRuntimeConfig(), runtime.config.current(), or mutation helpers with afterWrite",
+      },
+      {
+        pattern:
+          /ReturnType<typeof import\(["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["']\)\.(?:loadConfig|writeConfigFile)>/,
+        replacement: "use OpenClawConfig or the explicit mutation helper type",
+      },
+    ],
+    (source, pattern) =>
+      source.includes("loadConfig") || source.includes("writeConfigFile")
+        ? findMatchLineNumbers(source, pattern)
+        : [],
+  );
 
   scan(
     productionFiles,
