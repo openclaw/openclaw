@@ -33,7 +33,7 @@ const profileSources = /** @type {const} */ ([
   [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis" },
+    { provider: "azure-speech", task: "speech-synthesis", language: true },
   ],
   [
     "GOOGLE_GEMINI_3_5_FLASH",
@@ -74,6 +74,8 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:openai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
+      interruptResponse: true,
     },
   ],
   [
@@ -169,7 +171,7 @@ const profileSources = /** @type {const} */ ([
   [
     "MICROSOFT_SPEECH",
     "extensions/microsoft/model-profiles/speech.yml",
-    { provider: "microsoft", task: "speech-synthesis" },
+    { provider: "microsoft", task: "speech-synthesis", language: true },
   ],
   [
     "MINIMAX_M3",
@@ -181,6 +183,11 @@ const profileSources = /** @type {const} */ ([
     "DEEPINFRA_ANTHROPIC",
     "extensions/deepinfra/model-profiles/anthropic.yml",
     { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
+  ],
+  [
+    "MISTRAL_MEDIUM_3_5",
+    "extensions/mistral/model-profiles/medium-3-5.yml",
+    { provider: "mistral", model: "mistral-medium-3-5", scope: "catalog" },
   ],
   [
     "VOLCENGINE_SPEECH",
@@ -227,6 +234,7 @@ const profileSources = /** @type {const} */ ([
       task: "realtime",
       classId: "openclaw:xai-realtime-conversation",
       mode: "conversation",
+      inputTranscriptionModel: true,
     },
   ],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
@@ -236,6 +244,7 @@ const profileSources = /** @type {const} */ ([
     "extensions/xiaomi/model-profiles/speech.yml",
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
+  ["XIAOMI_MIMO_2_6_PRO", "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
@@ -548,6 +557,43 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
+function checkHostChatSource(profile, exportStem) {
+  const behavior = profile.spec.common?.behavior;
+  const defaults = behavior?.chat?.defaults;
+  const prompt = behavior?.chat?.prompt;
+  let chat;
+  if (exportStem === "GPT5") {
+    chat = {
+      prompt: {
+        instructions: { text: prompt?.instructions?.text },
+        sectionReplacements: {
+          interaction_style: { text: prompt?.sectionReplacements?.interaction_style?.text },
+        },
+      },
+    };
+  } else if (exportStem === "OPENAI" || exportStem === "OPENAI_GPT5") {
+    chat = {
+      defaults: {
+        tools: { parallelCalls: defaults?.tools?.parallelCalls },
+        generation: { verbosity: defaults?.generation?.verbosity },
+      },
+    };
+  } else {
+    chat = { defaults: { reasoning: { level: defaults?.reasoning?.level } } };
+  }
+  const parent = exportStem === "OPENAI_GPT5" ? "openclaw/gpt-5" : "openclaw/base";
+  if (
+    profile.extends !== parent ||
+    profile.requiredOwners?.length ||
+    !isDeepStrictEqual(behavior, { chat })
+  ) {
+    throw new Error(
+      `Unsupported built-in chat behavior or ancestry: ${profile.metadata.namespace}/${profile.metadata.name}`,
+    );
+  }
+}
+
 /** @param {readonly ProfileSource[]} sources */
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
@@ -566,6 +612,16 @@ export async function generateModelProfileModules(sources = profileSources) {
     profiles: [base, ...entries.map((entry) => entry.profile)],
     bindings: [],
   });
+  if (sources === profileSources) {
+    if (base.extends || base.spec.common?.behavior || base.requiredOwners?.length) {
+      throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
+    }
+    for (const { exportStem, association, profile } of entries) {
+      if (!association || "model" in association) {
+        checkHostChatSource(profile, exportStem);
+      }
+    }
+  }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
   outputs.set(
     baseTarget,
