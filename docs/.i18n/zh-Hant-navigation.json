@@ -257,10 +257,6 @@
                 "zh-TW/channels/telegram/setup",
                 "zh-TW/channels/telegram/access-control",
                 "zh-TW/channels/telegram/messaging",
-                "zh-TW/channels/telegram/threads-and-sessions",
-                "zh-TW/channels/telegram/rich-messages",
-                "zh-TW/channels/telegram/media",
-                "zh-TW/channels/telegram/events",
                 "zh-TW/channels/telegram/transports",
                 "zh-TW/channels/telegram/mini-app",
                 "zh-TW/channels/telegram/troubleshooting"

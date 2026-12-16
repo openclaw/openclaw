@@ -25,11 +25,7 @@ Telegram is production-ready for bot DMs and groups via grammY. Long polling is 
 
 - [Telegram setup](/channels/telegram/setup) — install the bot, set the token, approve the first DM, and add the bot to a group.
 - [Telegram access control](/channels/telegram/access-control) — DM policy, group allowlists, mention gating, and per-chat tool policy.
-- [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, native commands, reply tags, send limits, and receiving OpenClaw notifications.
-- [Telegram threads and sessions](/channels/telegram/threads-and-sessions) — forum topic session keys, per-topic agents, and ACP bindings.
-- [Telegram rich messages and approvals](/channels/telegram/rich-messages) — Bot API 10.3 rich messages, inline buttons, message actions, and exec approvals.
-- [Telegram media and attachments](/channels/telegram/media) — photo albums, voice and video notes, locations, venues, and stickers.
-- [Telegram events and operations](/channels/telegram/events) — reaction notifications, config writes, and error reply policy.
+- [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, commands, reply tags, send limits, forum topics and per-topic agents, rich messages, inline buttons, message actions, exec approvals, media, stickers, reactions, config writes, error replies, and OpenClaw notifications.
 - [Telegram transports](/channels/telegram/transports) — long polling and webhook mode compared.
 - [Telegram Control UI Mini App](/channels/telegram/mini-app) — open the Control UI inside Telegram with `/controlui`.
 - [Telegram troubleshooting](/channels/telegram/troubleshooting) — silent groups, missing commands, rejected tokens, and unstable polling.
@@ -47,12 +43,12 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="runtime-behavior" />[Runtime behavior](/channels/telegram/messaging#runtime-behavior)
 - <a id="feature-reference" />[Feature reference](/channels/telegram#what-each-page-covers)
 - <a id="device-pairing-commands-(device-pair-plugin)" />[Device pairing commands (`device-pair` plugin)](</channels/telegram/messaging#device-pairing-commands-(device-pair-plugin)>)
-- <a id="photo-albums" />[Photo albums](/channels/telegram/media#photo-albums)
-- <a id="audio-messages" />[Audio messages](/channels/telegram/media#audio-messages)
-- <a id="video-messages" />[Video messages](/channels/telegram/media#video-messages)
-- <a id="locations-and-venues" />[Locations and venues](/channels/telegram/media#locations-and-venues)
-- <a id="stickers" />[Stickers](/channels/telegram/media#stickers)
-- <a id="error-reply-controls" />[Error reply controls](/channels/telegram/events#error-reply-controls)
+- <a id="photo-albums" />[Photo albums](/channels/telegram/messaging#photo-albums)
+- <a id="audio-messages" />[Audio messages](/channels/telegram/messaging#audio-messages)
+- <a id="video-messages" />[Video messages](/channels/telegram/messaging#video-messages)
+- <a id="locations-and-venues" />[Locations and venues](/channels/telegram/messaging#locations-and-venues)
+- <a id="stickers" />[Stickers](/channels/telegram/messaging#stickers)
+- <a id="error-reply-controls" />[Error reply controls](/channels/telegram/messaging#error-reply-controls)
 - <a id="troubleshooting" />[Troubleshooting](/channels/telegram/troubleshooting#troubleshooting)
 - <a id="device-pairing-commands-device-pair-plugin" />[Device pairing commands (`device-pair` plugin)](/channels/telegram/messaging#device-pairing-commands-device-pair-plugin)
 - <a id="create-the-bot-token-in-botfather" />[Create the bot token in BotFather](/channels/telegram/setup#create-the-bot-token-in-botfather)
@@ -67,19 +63,19 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="group-policy-and-allowlists" />[Group policy and allowlists](/channels/telegram/access-control#group-policy-and-allowlists)
 - <a id="mention-behavior" />[Mention behavior](/channels/telegram/access-control#mention-behavior)
 - <a id="live-stream-preview-message-edits" />[Live stream preview (message edits)](/channels/telegram/messaging#live-stream-preview-message-edits)
-- <a id="rich-message-formatting" />[Rich message formatting](/channels/telegram/rich-messages#rich-message-formatting)
+- <a id="rich-message-formatting" />[Rich message formatting](/channels/telegram/messaging#rich-message-formatting)
 - <a id="native-commands-and-custom-commands" />[Native commands and custom commands](/channels/telegram/messaging#native-commands-and-custom-commands)
-- <a id="inline-buttons" />[Inline buttons](/channels/telegram/rich-messages#inline-buttons)
-- <a id="telegram-message-actions-for-agents-and-automation" />[Telegram message actions for agents and automation](/channels/telegram/rich-messages#telegram-message-actions-for-agents-and-automation)
+- <a id="inline-buttons" />[Inline buttons](/channels/telegram/messaging#inline-buttons)
+- <a id="telegram-message-actions-for-agents-and-automation" />[Telegram message actions for agents and automation](/channels/telegram/messaging#telegram-message-actions-for-agents-and-automation)
 - <a id="reply-threading-tags" />[Reply threading tags](/channels/telegram/messaging#reply-threading-tags)
-- <a id="forum-topics-and-thread-behavior" />[Forum topics and thread behavior](/channels/telegram/threads-and-sessions#forum-topics-and-thread-behavior)
-- <a id="photo-albums-audio-video-and-stickers" />[Photo albums, audio, video, and stickers](/channels/telegram/media#photo-albums-audio-video-and-stickers)
-- <a id="reaction-notifications" />[Reaction notifications](/channels/telegram/events#reaction-notifications)
+- <a id="forum-topics-and-thread-behavior" />[Forum topics and thread behavior](/channels/telegram/messaging#forum-topics-and-thread-behavior)
+- <a id="photo-albums-audio-video-and-stickers" />[Photo albums, audio, video, and stickers](/channels/telegram/messaging#photo-albums-audio-video-and-stickers)
+- <a id="reaction-notifications" />[Reaction notifications](/channels/telegram/messaging#reaction-notifications)
 - <a id="ack-reactions" />[Ack reactions](/channels/telegram/messaging#ack-reactions)
-- <a id="config-writes-from-telegram-events-and-commands" />[Config writes from Telegram events and commands](/channels/telegram/events#config-writes-from-telegram-events-and-commands)
+- <a id="config-writes-from-telegram-events-and-commands" />[Config writes from Telegram events and commands](/channels/telegram/messaging#config-writes-from-telegram-events-and-commands)
 - <a id="long-polling-vs-webhook" />[Long polling vs webhook](/channels/telegram/transports#long-polling-vs-webhook)
 - <a id="limits-and-cli-targets" />[Limits and CLI targets](/channels/telegram/messaging#limits-and-cli-targets)
-- <a id="exec-approvals-in-telegram" />[Exec approvals in Telegram](/channels/telegram/rich-messages#exec-approvals-in-telegram)
+- <a id="exec-approvals-in-telegram" />[Exec approvals in Telegram](/channels/telegram/messaging#exec-approvals-in-telegram)
 - <a id="bot-does-not-respond-to-non-mention-group-messages" />[Bot does not respond to non mention group messages](/channels/telegram/troubleshooting#bot-does-not-respond-to-non-mention-group-messages)
 - <a id="bot-not-seeing-group-messages-at-all" />[Bot not seeing group messages at all](/channels/telegram/troubleshooting#bot-not-seeing-group-messages-at-all)
 - <a id="commands-work-partially-or-not-at-all" />[Commands work partially or not at all](/channels/telegram/troubleshooting#commands-work-partially-or-not-at-all)

@@ -3,6 +3,22 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/channels/telegram/threads-and-sessions",
+      "destination": "/channels/telegram/messaging#forum-topics-and-sessions"
+    },
+    {
+      "source": "/channels/telegram/rich-messages",
+      "destination": "/channels/telegram/messaging#rich-messages-and-approvals"
+    },
+    {
+      "source": "/channels/telegram/media",
+      "destination": "/channels/telegram/messaging#media-and-attachments"
+    },
+    {
+      "source": "/channels/telegram/events",
+      "destination": "/channels/telegram/messaging#events-and-operations"
+    },
+    {
       "source": "/start/teams",
       "destination": "/start/multiplayer"
     },
@@ -1604,10 +1620,6 @@
                       "channels/telegram/setup",
                       "channels/telegram/access-control",
                       "channels/telegram/messaging",
-                      "channels/telegram/threads-and-sessions",
-                      "channels/telegram/rich-messages",
-                      "channels/telegram/media",
-                      "channels/telegram/events",
                       "channels/telegram/transports",
                       "channels/telegram/mini-app",
                       "channels/telegram/troubleshooting"
