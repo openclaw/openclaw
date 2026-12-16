@@ -260,6 +260,10 @@ unrelated all-config plan would exceed its global job cap; actual CI job
 admission is unchanged. A failure to resolve the requested profile still leaves
 its baseline unknown.
 
+Canonical config lookups also scope discovery to the requested config. They
+retain the complete inventory fallback for unknown ownership or cross-owner
+remapping.
+
 Count a shared `full.id` once across split shards. Node and Bun copies have
 different identities. Named worker, memory and watchdog settings do not change
 this logical identity. Scenario variables still do. The runner separately
