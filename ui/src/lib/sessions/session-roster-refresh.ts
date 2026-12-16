@@ -77,15 +77,15 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
   const scheduleManagedLists = (
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
-    options: { foreground?: boolean } = {},
+    options: { foreground?: boolean; promptUnread?: boolean } = {},
   ) => {
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
       if (entry.key !== excludedKey && matches(entry)) {
         entry.readGeneration += 1;
         if (
-          options.foreground &&
-          !entry.scope.backgroundOnly &&
+          ((options.foreground && !entry.scope.backgroundOnly) ||
+            (options.promptUnread && entry.scope.unreadAgentsOnly && !entry.pending)) &&
           pageActive &&
           entry.listeners.size > 0
         ) {
@@ -540,6 +540,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         primarySnapshotApplied?: boolean;
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
+        promptUnread?: boolean;
       } = {},
     ) {
       const matchesAgent = sessionListAgentMatcher(options.agentId);
@@ -555,7 +556,9 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         eventRefreshCoordinator.schedule();
       }
       if (affected) {
-        scheduleManagedLists((entry) => affected.has(entry));
+        scheduleManagedLists((entry) => affected.has(entry), undefined, {
+          promptUnread: options.promptUnread,
+        });
       } else {
         invalidateManagedLists(options.agentId);
       }
