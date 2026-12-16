@@ -25,7 +25,7 @@ const FEISHU_TYPED_PREFIX_RE = /^(chat|group|channel|user|dm|open_id):/i;
 const FEISHU_ID_KIND = "plugin:feishu-id" as const;
 const feishuIngressIdentity = defineStableChannelIngressIdentity({
   key: "feishu-id",
-  kind: FEISHU_ID_KIND,
+  authentication: "verified",
   normalize: normalizeFeishuAllowEntry,
   sensitivity: "pii",
   aliases: [
