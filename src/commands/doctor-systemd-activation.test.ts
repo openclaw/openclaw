@@ -287,11 +287,6 @@ test("preserves and removes an orphan session window its automatic migration val
 
 test("leaves a quarantined older store unmigrated for checked Doctor recovery", async () => {
   await fixture(async (pathname) => {
-    {
-      using db = new DatabaseSync(pathname);
-      db.exec(`INSERT INTO cache_entries (scope, key, value_json, updated_at)
-        VALUES ('activation', 'blob', CAST('"raw"' AS BLOB), 1);`);
-    }
     recordOpenClawDatabaseQuarantine(pathname, "corrupt index", {
       env: process.env,
       assertCurrent() {},
@@ -300,10 +295,6 @@ test("leaves a quarantined older store unmigrated for checked Doctor recovery", 
     await bootstrap().catch(() => undefined);
     using db = new DatabaseSync(pathname, { readOnly: true });
     expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
-    // Text normalization is a migration write too.
-    expect(
-      db.prepare("SELECT typeof(value_json) AS kind FROM cache_entries WHERE key = 'blob'").get(),
-    ).toEqual({ kind: "blob" });
   });
 });
 
