@@ -1,10 +1,10 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
-import type { SessionEntry } from "./types.js";
 
-type SubscriptionRuntime = Pick<
-  SessionEntry,
-  "agentRuntimeOverride" | "agentRuntimeOverrideSource" | "nativeRuntimeConsent"
->;
+type SubscriptionRuntime = {
+  agentRuntimeOverride?: string;
+  agentRuntimeOverrideSource?: "user";
+  nativeRuntimeConsent?: string;
+};
 
 export type AgentPatchedSessionModelFallback = {
   prevSubscription?: SubscriptionRuntime;
