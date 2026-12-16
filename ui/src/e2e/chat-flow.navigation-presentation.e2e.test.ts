@@ -76,9 +76,9 @@ suite.define(() => {
     await page.keyboard.press("Enter");
     await page.locator("openclaw-profile-page").waitFor();
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
-    expect(await page.evaluate(() => document.activeElement?.closest(".chat-thread") == null)).toBe(
-      true,
-    );
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest(".chat-thread") == null))
+      .toBe(true);
   });
 
   it.each([
