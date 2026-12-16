@@ -480,48 +480,6 @@ extension TalkModeRuntime {
 
 @Suite(.testWaitLimit)
 struct TalkModeRuntimeReplyTests {
-    @Test func `persistent speech overrides stay within their provider`() async throws {
-        try await withTalkReplyFixture(.voiceOverrides) { runtime, wire, _ in
-            await runtime._test_setSpeechConfig(provider: "elevenlabs", voice: "default-eleven-voice", model: "eleven_v3")
-            try await wire.setReplyText(
-                #"{"voice":"pMsXgVXv3BLzUgSXRplE","model":"eleven_v3"}"# + "\nFirst reply")
-            await runtime.sendAndSpeak("first")
-
-            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
-            try await wire.setReplyText("After switching providers")
-            await runtime.sendAndSpeak("switch")
-
-            try await wire.setReplyText(#"{"voice":"preferred","model":"tts-1"}"# + "\nSet persistent overrides")
-            await runtime.sendAndSpeak("override")
-            await runtime._test_setSpeechConfig(provider: " OpenAI ", voice: "shimmer", model: "tts-1-hd")
-            try await wire.setReplyText("Same provider, new defaults")
-            await runtime.sendAndSpeak("reload")
-            await wire.setConfigUnavailable(true)
-            let unavailableConfig = await runtime.fetchTalkConfig()
-            await runtime.commitTalkConfig(unavailableConfig)
-            await wire.setConfigUnavailable(false)
-            try await wire.setReplyText("Refresh failure keeps the last provider")
-            await runtime.sendAndSpeak("recovered config")
-
-            try await wire.setReplyText(
-                #"{"voice":"single","model":"tts-1-hd","once":true}"# + "\nOne reply only")
-            await runtime.sendAndSpeak("once")
-            try await wire.setReplyText("Persistent overrides resume")
-            await runtime.sendAndSpeak("resume")
-
-            await runtime._test_setSpeechConfig(provider: "fixture", voice: nil, model: nil)
-            await runtime.sendAndSpeak("another provider")
-            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
-            await runtime.sendAndSpeak("switch back")
-
-            let requests = await wire.speechOverrides()
-            #expect(requests.voices == ["alloy", "nova", "nova", "nova", "echo", "nova", nil, "alloy"])
-            #expect(requests.models == [
-                "gpt-4o-mini-tts", "tts-1", "tts-1", "tts-1", "tts-1-hd", "tts-1", nil, "gpt-4o-mini-tts",
-            ])
-        }
-    }
-
     @Test func `startup refusal keeps the spoken turn until admitted once`() async throws {
         try await withTalkReplyFixture(.startupRefusals) { runtime, wire, sink in
             await runtime.sendAndSpeak("synthetic")
@@ -789,6 +747,48 @@ struct TalkModeRuntimeReplyTests {
             #expect(requests.waitRunIDs == [TalkReplyWire.runID, TalkReplyWire.runID])
             #expect(requests.sendKeys.count == 1)
             #expect(await sink.snapshot() == ["Matching reply"])
+        }
+    }
+
+    @Test func `persistent speech overrides stay within their provider`() async throws {
+        try await withTalkReplyFixture(.voiceOverrides) { runtime, wire, _ in
+            await runtime._test_setSpeechConfig(provider: "elevenlabs", voice: "default-eleven-voice", model: "eleven_v3")
+            try await wire.setReplyText(
+                #"{"voice":"pMsXgVXv3BLzUgSXRplE","model":"eleven_v3"}"# + "\nFirst reply")
+            await runtime.sendAndSpeak("first")
+
+            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
+            try await wire.setReplyText("After switching providers")
+            await runtime.sendAndSpeak("switch")
+
+            try await wire.setReplyText(#"{"voice":"preferred","model":"tts-1"}"# + "\nSet persistent overrides")
+            await runtime.sendAndSpeak("override")
+            await runtime._test_setSpeechConfig(provider: " OpenAI ", voice: "shimmer", model: "tts-1-hd")
+            try await wire.setReplyText("Same provider, new defaults")
+            await runtime.sendAndSpeak("reload")
+            await wire.setConfigUnavailable(true)
+            let unavailableConfig = await runtime.fetchTalkConfig()
+            await runtime.commitTalkConfig(unavailableConfig)
+            await wire.setConfigUnavailable(false)
+            try await wire.setReplyText("Refresh failure keeps the last provider")
+            await runtime.sendAndSpeak("recovered config")
+
+            try await wire.setReplyText(
+                #"{"voice":"single","model":"tts-1-hd","once":true}"# + "\nOne reply only")
+            await runtime.sendAndSpeak("once")
+            try await wire.setReplyText("Persistent overrides resume")
+            await runtime.sendAndSpeak("resume")
+
+            await runtime._test_setSpeechConfig(provider: "fixture", voice: nil, model: nil)
+            await runtime.sendAndSpeak("another provider")
+            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
+            await runtime.sendAndSpeak("switch back")
+
+            let requests = await wire.speechOverrides()
+            #expect(requests.voices == ["alloy", "nova", "nova", "nova", "echo", "nova", nil, "alloy"])
+            #expect(requests.models == [
+                "gpt-4o-mini-tts", "tts-1", "tts-1", "tts-1", "tts-1-hd", "tts-1", nil, "gpt-4o-mini-tts",
+            ])
         }
     }
 
