@@ -215,6 +215,9 @@ export function createTelegramMessagePipeline({
     if (refreshed.every((entry, index) => entry === entries[index])) {
       return entries;
     }
+    if (entries.some(({ msg }) => msg.forward_origin)) {
+      return refreshed;
+    }
     const botUsername = entries[0]?.ctx.me?.username;
     const commandOptions = {
       botUsername,

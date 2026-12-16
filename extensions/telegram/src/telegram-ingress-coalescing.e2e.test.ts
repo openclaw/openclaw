@@ -412,6 +412,7 @@ describe("Telegram durable ingress coalescing", () => {
     "combined text",
     "group",
     "forward",
+    "forwarded command",
     "album",
     "slash path",
     "leading slash path",
@@ -435,6 +436,7 @@ describe("Telegram durable ingress coalescing", () => {
       });
       useIngressTimers();
       const photo = kind === "album";
+      const forwarded = kind === "forward" || kind === "forwarded command";
       const fragment = kind === "shortened fragment";
       const originalText = fragment ? `${"x".repeat(4093)}fix` : "Friday";
       const editedText = fragment
@@ -443,10 +445,12 @@ describe("Telegram durable ingress coalescing", () => {
           ? "Check the config in /etc/openclaw"
           : kind === "leading slash path"
             ? "/tmp is the working directory"
-            : "Monday";
+            : kind === "forwarded command"
+              ? "/think high"
+              : "Monday";
       const original = photo
         ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
-        : kind === "forward"
+        : forwarded
           ? forwardedTextUpdate({ updateId: 701, messageId: 1, text: "Friday" })
           : textUpdate({ updateId: 701, messageId: 1, text: originalText });
       const message = {
@@ -468,7 +472,9 @@ describe("Telegram durable ingress coalescing", () => {
                   ? { entities: [{ type: "bold" as const, offset: 3993, length: 3 }] }
                   : kind === "leading slash path"
                     ? { entities: [{ type: "bot_command" as const, offset: 0, length: 4 }] }
-                    : {}),
+                    : kind === "forwarded command"
+                      ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
+                      : {}),
               }),
         },
       });
@@ -479,7 +485,7 @@ describe("Telegram durable ingress coalescing", () => {
         if (kind !== "single DM" && kind !== "group" && kind !== "leading slash path") {
           const second = photo
             ? photoUpdate({ updateId: 702, messageId: 2, caption: "Keep this" })
-            : kind === "forward"
+            : forwarded
               ? forwardedTextUpdate({ updateId: 702, messageId: 2, text: "Keep this" })
               : textUpdate({ updateId: 702, messageId: 2, text: fragment ? "ture" : "Keep this" });
           await monitor.admit(second);
@@ -491,7 +497,7 @@ describe("Telegram durable ingress coalescing", () => {
         await monitor.waitForIdle();
         expect(downstreamTurns).not.toHaveBeenCalled();
         const dispatched = captureNextDownstreamTurn();
-        await vi.advanceTimersByTimeAsync(kind === "forward" ? 1_000 : 300);
+        await vi.advanceTimersByTimeAsync(forwarded ? 1_000 : 300);
         const turn = await withinTest(dispatched, signal);
         await monitor.waitForDeferredClaims();
         expect(turn.RawBody).toBe(
@@ -503,6 +509,9 @@ describe("Telegram durable ingress coalescing", () => {
         );
         if (photo) {
           expect(turn.media).toHaveLength(2);
+        }
+        if (kind === "forwarded command") {
+          expect(turn.CommandInterpretationSuppressed).toBe(true);
         }
         await monitor.admit(edit(705, "Tuesday"));
         await monitor.waitForIdle();
