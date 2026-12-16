@@ -517,28 +517,40 @@ it("writes SQLite refreshes only to session_usage_* tables and retires legacy ca
       count: 1,
     });
 
-    // Seed legacy cache_entries usage scopes and verify retirement removes them while keeping unrelated scopes.
+    // Seed migrated and unmigrated legacy cache_entries usage scopes and verify retirement
+    // deletes migrated rows while preserving unmigrated rows and unrelated scopes.
     runOpenClawAgentWriteTransaction(
       ({ db: writeDb }) => {
-        for (const scope of [
-          "session-cost-usage-rollup-v3",
+        const insert = writeDb.prepare(
+          "INSERT INTO cache_entries (scope, key, value_json, blob, updated_at) VALUES (?, ?, ?, ?, ?)",
+        );
+        insert.run("session-cost-usage-rollup-v3", sessionFile, "{}", null, 1);
+        insert.run(
           "session-cost-usage-projection-v2",
+          `${sessionFile}\u00002026-09-01`,
+          "{}",
+          null,
+          1,
+        );
+        insert.run(
           "session-cost-usage-quarters-v1",
-          "unrelated-scope",
-        ]) {
-          writeDb
-            .prepare(
-              "INSERT INTO cache_entries (scope, key, value_json, blob, updated_at) VALUES (?, ?, ?, ?, ?)",
-            )
-            .run(scope, "legacy-key", "{}", null, 1);
-        }
+          `${sessionFile}\u00002026-09-01`,
+          "{}",
+          null,
+          1,
+        );
+        insert.run("session-cost-usage-rollup-v3", "unmigrated-key", "{}", null, 1);
+        insert.run("unrelated-scope", "keep-me", "{}", null, 1);
         expect(hasRetiredSessionCostUsageCacheEntriesInDatabase(writeDb)).toBe(true);
         retireLegacySessionCostUsageCacheInDatabase(writeDb);
         expect(hasRetiredSessionCostUsageCacheEntriesInDatabase(writeDb)).toBe(false);
       },
       { agentId },
     );
-    expect(cacheRows(db).map((row) => row.scope)).toEqual(["unrelated-scope"]);
+    expect(cacheRows(db).map((row) => [row.scope, row.key])).toEqual([
+      ["session-cost-usage-rollup-v3", "unmigrated-key"],
+      ["unrelated-scope", "keep-me"],
+    ]);
   });
 });
 

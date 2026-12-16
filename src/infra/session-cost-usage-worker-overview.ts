@@ -679,24 +679,32 @@ export async function projectUsageCostQuartersInWorker(params: {
         for (const instance of family) {
           if (index === through) {
             loaded.clear();
-            through = Math.min(index + 64, instances.length);
-            const windowKeys = paths
-              .slice(index, through)
-              .filter((key): key is string => key !== undefined);
-            windowDeferred = new Set<string>();
-            loaded = readSessionUsageSourceRowsInDatabase(db, {
-              rollupKeys: windowKeys,
-              pricingFingerprint: operation.pricingFingerprint,
-              startMs: operation.startMs,
-              endMs: operation.endMs,
-              includeUntimestamped: operation.includeUntimestamped,
-              budget: {
-                remainingBytes: USAGE_CACHE_READ_BYTES,
-                deferredPaths: windowDeferred,
-                deferredMetadata: new Map(),
-              },
-              throwIfCancelled: params.throwIfCancelled,
-            });
+            let windowSize = Math.min(64, instances.length - index);
+            for (;;) {
+              through = index + windowSize;
+              const windowKeys = paths
+                .slice(index, through)
+                .filter((key): key is string => key !== undefined);
+              windowDeferred = new Set<string>();
+              loaded = readSessionUsageSourceRowsInDatabase(db, {
+                rollupKeys: windowKeys,
+                pricingFingerprint: operation.pricingFingerprint,
+                startMs: operation.startMs,
+                endMs: operation.endMs,
+                includeUntimestamped: operation.includeUntimestamped,
+                budget: {
+                  remainingBytes: USAGE_CACHE_READ_BYTES,
+                  deferredPaths: windowDeferred,
+                  deferredMetadata: new Map(),
+                },
+                throwIfCancelled: params.throwIfCancelled,
+              });
+              if (windowDeferred.size === 0 || windowSize <= 1) {
+                break;
+              }
+              loaded.clear();
+              windowSize = Math.max(1, Math.floor(windowSize / 2));
+            }
             for (const entry of loaded.values()) {
               counts.refreshedAt = Math.max(counts.refreshedAt, entry.facts.scannedAt);
             }

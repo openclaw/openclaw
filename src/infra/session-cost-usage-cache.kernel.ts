@@ -45,15 +45,19 @@ const RETIRED_ROLLUP_SCOPES = [
   "session-cost-usage-rollup-v2",
   LEGACY_USAGE_COST_PARTITION_SCOPE,
 ];
-const SQLITE_RETIRED_ROLLUP_SCOPES = [
-  ...RETIRED_ROLLUP_SCOPES,
+const SQLITE_MIGRATED_ROLLUP_SCOPES = [
   ROLLUP_SCOPE,
   USAGE_COST_PARTITION_SCOPE,
   USAGE_COST_QUARTER_SCOPE,
 ];
 const ROLLUP_PRUNE_BATCH_SIZE = 32;
 
-type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries">;
+type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries"> & {
+  session_usage_sources: {
+    rollup_key: string;
+    rollup_facts: string | null;
+  };
+};
 
 export type SessionCostUsageRollupRow = {
   key: string;
@@ -379,9 +383,34 @@ function isRetiredSessionCostUsageCacheEntry(
   sqlite: boolean,
   eb: ExpressionBuilder<AgentCacheDatabase, "cache_entries">,
 ) {
-  return eb.or([
+  const base = [
     eb.and([eb("scope", "=", LEGACY_CACHE_SCOPE), eb("key", "=", LEGACY_CACHE_KEY)]),
-    eb("scope", "in", sqlite ? SQLITE_RETIRED_ROLLUP_SCOPES : RETIRED_ROLLUP_SCOPES),
+    eb("scope", "in", RETIRED_ROLLUP_SCOPES),
+  ];
+  if (!sqlite) {
+    return eb.or(base);
+  }
+  const sep = eb.fn<number>("instr", [eb.ref("cache_entries.key"), eb.val("\0")]);
+  const sourceKey = eb
+    .case()
+    .when(sep, ">", 0)
+    .then(
+      eb.fn<string>("substr", [eb.ref("cache_entries.key"), eb.val(1), eb(sep, "-", eb.val(1))]),
+    )
+    .else(eb.ref("cache_entries.key"))
+    .end();
+  return eb.or([
+    ...base,
+    eb.and([
+      eb("scope", "in", SQLITE_MIGRATED_ROLLUP_SCOPES),
+      eb.exists(
+        eb
+          .selectFrom("session_usage_sources as s")
+          .select("s.rollup_key")
+          .where("s.rollup_facts", "is not", null)
+          .where("s.rollup_key", "=", sourceKey),
+      ),
+    ]),
   ]);
 }
 

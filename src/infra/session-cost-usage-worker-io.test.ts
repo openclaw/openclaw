@@ -602,17 +602,22 @@ it("refreshes archives from their source and keeps the last usage of one that ca
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const legacy = JSON.parse(storedRollup(healthyKey).valueJson);
     legacy.checkpoint = { ...legacy.checkpoint, observedSize: 34 * 1024 * 1024, inode: 1 };
-    const writeEnvelope = database.db.prepare(
-      "UPDATE cache_entries SET value_json = ? WHERE key = ?",
+    const writeFacts = database.db.prepare(
+      "UPDATE session_usage_sources SET rollup_facts = ?, timed = 0 WHERE rollup_key = ?",
     );
-    writeEnvelope.run(JSON.stringify({ ...legacy, includesTimedUsage: undefined }), healthyKey);
-    writeEnvelope.run(
-      JSON.stringify({
-        ...JSON.parse(storedRollup(undecodableKey).valueJson),
-        includesTimedUsage: undefined,
-      }),
-      undecodableKey,
-    );
+    expect(
+      writeFacts.run(JSON.stringify({ ...legacy, includesTimedUsage: undefined }), healthyKey)
+        .changes,
+    ).toBe(1);
+    expect(
+      writeFacts.run(
+        JSON.stringify({
+          ...JSON.parse(storedRollup(undecodableKey).valueJson),
+          includesTimedUsage: undefined,
+        }),
+        undecodableKey,
+      ).changes,
+    ).toBe(1);
 
     const bytes = await fs.readFile(undecodable);
     bytes.write("oops", 0);

@@ -233,10 +233,12 @@ export function sessionUsageRollupFromRows(rows: SessionUsageRows): SessionUsage
   for (const row of rows.quarters) {
     const quarterModels = modelsByQuarter.get(row.quarter_time) ?? [];
     const missingCostByModel: Record<string, number> = {};
+    let accountedMissing = 0;
     const models = quarterModels.map((model) => {
       if (model.missing_cost_entries > 0) {
         const key = `${model.provider || "unknown"}/${model.model || "unknown"}`;
         missingCostByModel[key] = (missingCostByModel[key] ?? 0) + model.missing_cost_entries;
+        accountedMissing += model.missing_cost_entries;
       }
       return {
         ...(model.provider ? { provider: model.provider } : {}),
@@ -245,6 +247,11 @@ export function sessionUsageRollupFromRows(rows: SessionUsageRows): SessionUsage
         totals: totalsFromColumns(model),
       };
     });
+    if (row.missing_cost_entries > accountedMissing) {
+      missingCostByModel["unknown/unknown"] =
+        (missingCostByModel["unknown/unknown"] ?? 0) +
+        (row.missing_cost_entries - accountedMissing);
+    }
     const tools = (toolsByQuarter.get(row.quarter_time) ?? []).map((tool) => ({
       name: tool.tool,
       count: tool.calls,
