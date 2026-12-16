@@ -103,17 +103,27 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
       ),
     );
     const tight = await SessionManager.openModelContextAsync(scope, {
-      limits: { maxEvents: 4, maxBytes: 65536 },
+      limits: { maxEvents: 4, maxBytes: 65536, handoffRoute: "openai/test-model" },
     });
     expect(tight.buildSessionContext().messages).toContainEqual(
       expect.objectContaining({ role: "assistant", provider: "other", timestamp: 26 }),
     );
     expect(JSON.stringify(view(tight, 1200)?.messages[0])).toContain("[OpenClaw context handoff]");
     for (const maxEvents of [20, 27]) {
-      const limits = { maxEvents, maxBytes: 65536 };
+      const limits = { maxEvents, maxBytes: 65536, handoffRoute: "openai/test-model" };
       const first = readSessionTranscriptModelContext(scope, undefined, limits);
       expect(first.events.slice(1, 3)).toMatchObject([{ id: goal }, { id: media }]);
       expect(first.events.length).toBeLessThanOrEqual(limits.maxEvents + 1);
+      const warm = readSessionTranscriptModelContext(scope, undefined, {
+        ...limits,
+        handoffRoute: "other/test-model",
+      });
+      expect(warm.events).toEqual(
+        readSessionTranscriptModelContext(scope, undefined, {
+          maxEvents,
+          maxBytes: limits.maxBytes,
+        }).events,
+      );
       expect(readSessionTranscriptModelContext(scope, undefined, limits)).toEqual(first);
       const resident = await SessionManager.openBoundedAsync(scope, limits);
       const projected = await resident[sessionManagerReadInitialContext]();

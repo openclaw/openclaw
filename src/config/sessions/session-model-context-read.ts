@@ -85,7 +85,6 @@ function missingHandoffGoal(
       return row?.type === "message" ? [row.message] : [];
     }),
   );
-  let route: string | undefined;
   for (let index = selected.length - 1; index >= 0; index--) {
     const source = selected[index]!.entry;
     if (source.seq <= boundary) {
@@ -104,10 +103,9 @@ function missingHandoffGoal(
       continue;
     }
     const current = `${message.provider}/${message.model}`;
-    if (route && current !== route) {
+    if (current !== limits.handoffRoute) {
       break;
     }
-    route = current;
     const record = handoffRecord(message);
     if (!record) {
       continue;
@@ -242,7 +240,7 @@ export function projectSessionModelContext(
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
   if (
-    limits &&
+    limits?.handoffRoute &&
     !limits.toolResultOverflow &&
     (selected.length < requests.length || prepared?.prefix.count)
   ) {

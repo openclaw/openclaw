@@ -4,7 +4,8 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 const HISTORY_GUARD_BYTES = 16 * 1024 * 1024;
 
 export function resolveEmbeddedSessionContextLimits(
-  params: Pick<EmbeddedRunAttemptParams, "contextTokenBudget" | "operation">,
+  params: Pick<EmbeddedRunAttemptParams, "contextTokenBudget" | "operation"> &
+    Partial<Pick<EmbeddedRunAttemptParams, "provider" | "modelId">>,
 ): SessionModelContextLimits {
   if (params.operation === "settled-tool-finalization") {
     return {
@@ -16,5 +17,11 @@ export function resolveEmbeddedSessionContextLimits(
       toolResultOverflow: "omit",
     };
   }
-  return { maxBytes: HISTORY_GUARD_BYTES, maxEvents: 10_000 };
+  return {
+    maxBytes: HISTORY_GUARD_BYTES,
+    maxEvents: 10_000,
+    ...(params.provider && params.modelId
+      ? { handoffRoute: `${params.provider}/${params.modelId}` }
+      : {}),
+  };
 }

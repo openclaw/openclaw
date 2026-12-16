@@ -85,7 +85,7 @@ it.each([false, true])(
         readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
         readModelEntrySizes: sizing(entries.map(() => 100)),
       },
-      { maxBytes: 1000, maxEvents: 4 },
+      { maxBytes: 1000, maxEvents: 4, handoffRoute: "openai/test-model" },
     );
     expect(context.events.slice(-2)).toMatchObject([{ id: question.id }, { id: answer.id }]);
     expect(context.events).not.toContainEqual(expect.objectContaining({ id: "entry-0" }));

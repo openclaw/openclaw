@@ -40,10 +40,11 @@ export type SessionModelContextLimits = {
   maxBytes: number;
   maxEvents: number;
   toolResultOverflow?: "omit";
+  handoffRoute?: string;
 };
 
 export type SessionTranscriptContextSelection =
-  | { maxBytes: number; maxEvents: number }
+  | { maxBytes: number; maxEvents: number; handoffRoute?: string }
   | { compaction: true };
 
 export type SessionTranscriptModelContext = {

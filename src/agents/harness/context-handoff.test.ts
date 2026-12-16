@@ -11,6 +11,7 @@ import { projectSessionModelContext } from "../../config/sessions/session-model-
 import type { ContextEntry } from "../../config/sessions/session-model-context-window.js";
 import { normalizeAssistantReplayContent } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
+import { resolveEmbeddedSessionContextLimits } from "../embedded-agent-runner/run/session-context-limits.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   type ContextHandoffRecord,
@@ -170,7 +171,7 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
         readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
         readModelEntrySizes: (requests) => new Map(requests.map(({ entry }) => [entry, 100])),
       },
-      { maxBytes: 6400, maxEvents: 100 },
+      { maxBytes: 6400, maxEvents: 100, handoffRoute: B },
     );
     return context.events
       .filter(isIndexedSessionEntry)
@@ -228,6 +229,7 @@ function projectWindow(
   branch: AgentMessage[],
   maxEvents: number,
   entryId = (message: AgentMessage) => `id-${Reflect.get(message, "timestamp")}`,
+  route = B,
 ) {
   const entries: ContextEntry[] = branch.map((message, seq) => ({
     type: "message",
@@ -245,7 +247,14 @@ function projectWindow(
       readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
       readModelEntrySizes: (requests) => new Map(requests.map(({ entry }) => [entry, 100])),
     },
-    { maxBytes: 6400, maxEvents },
+    {
+      ...resolveEmbeddedSessionContextLimits({
+        provider: route.split("/")[0],
+        modelId: route.split("/")[1],
+      }),
+      maxBytes: 6400,
+      maxEvents,
+    },
   );
   return context.events
     .filter(isIndexedSessionEntry)
@@ -342,6 +351,25 @@ it("does not revive a handoff on a reply kept as reset history", () => {
   const retained = buildSessionContext(entries).messages;
   expect(retained.at(-1)).toMatchObject({ __openclaw: { contextHandoff: original.record } });
   expect(viewOf(retained, B)).toBeUndefined();
+});
+
+it("keeps the ordinary window when a warm model returns to a different model's handoff", () => {
+  const history = [
+    userTurn("goal"),
+    reply(A, "x".repeat(25000)),
+    ...exchange(A, 1, 20),
+    ...exchange(A, 2, 20),
+  ];
+  const switched = viewOf(history, B)!;
+  const branch = [
+    ...history,
+    userTurn("switch"),
+    withContextHandoff(reply(B, "answer"), switched.record!),
+  ];
+  const warm = projectWindow(branch, 6, undefined, A);
+  expect(viewOf(warm, A)).toBeUndefined();
+  expect(warm).toEqual(branch.slice(-6));
+  expect(projectWindow(branch, 6, undefined, B)[0]).toEqual(history[0]);
 });
 
 it("keeps both segments of the previous request when the goal would displace one", () => {
