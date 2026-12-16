@@ -591,10 +591,7 @@ describe("PostgreSQL conformance selection", () => {
         bundledPlanner: true,
         runNode: false,
         eventName: "pull_request",
-        changedPaths: [
-          "src/gateway/server.hooks.test.ts",
-          "src/gateway/server.plugin-reload-product-fixture.test-support.ts",
-        ],
+        changedPaths: ["src/gateway/server.hooks.test.ts"],
         targetFiles: ["scripts/test-database-conformance.mjs"],
         changedPlannerSource: `
         import { writeFileSync } from "node:fs";

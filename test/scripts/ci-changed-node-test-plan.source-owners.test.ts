@@ -112,11 +112,23 @@ describe("CI changed Node test plan", () => {
     "src/gateway/server.plugin-reload-product-fixture.test-support.ts",
     "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts",
   ])("retains a PostgreSQL consumer of private reload support: %s", (helper) => {
-    const consumer = "src/gateway/reload.postgres.test.ts";
+    const consumer = "src/reload/reload.postgres.test.ts";
     const cwd = createSourceFixture("changed-reload-postgres-", {
       [helper]: "export {};\n",
-      [consumer]: `import "./${path.basename(helper, ".ts")}.js";\n`,
+      [consumer]: `import "../gateway/${path.basename(helper, ".ts")}.js";\n`,
     });
+    const disconnected = createSourceFixture("unchanged-reload-postgres-", {
+      [helper]: "export {};\n",
+      [consumer]: "export {};\n",
+    });
+    expect(
+      resolveChangedNodeTestTargets([helper], {
+        cwd: disconnected,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+    ).not.toContain(consumer);
     const selectedTestTargets = resolveChangedNodeTestTargets([helper], {
       cwd,
       selectionMode: "aggressive",
