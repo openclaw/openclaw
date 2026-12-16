@@ -155,6 +155,7 @@ function startRecoveryRuntime() {
   initializeWith((host) => {
     host.ui.registerNavigation(navigation());
     host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+    host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
     host.ui.selectReplacement("workspace", "custom");
   });
   const runtime = runtimeFor(context);
@@ -174,31 +175,39 @@ it("keeps the pending catalog when recovery becomes ready but replaces it on acc
   expect(runtime.registrations("navigation")[0]?.host.recoveryStorage?.version).toBe(1);
 });
 
-it("reactivates plugin views when the first recovery account becomes ready", async () => {
-  const { runtime, client, sync } = startRecoveryRuntime();
-  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
-  const first = runtime.registrations("navigation")[0]!;
-  expect(first.host.recoveryStorage).toBeNull();
-  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
-  runtime.selectReplacement("workspace", null);
+it.each([null, "review/personal"])(
+  "keeps the workspace choice %s when the first recovery account becomes ready",
+  async (choice) => {
+    const { runtime, client, sync } = startRecoveryRuntime();
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    const first = runtime.registrations("navigation")[0]!;
+    expect(first.host.recoveryStorage).toBeNull();
+    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+    runtime.selectReplacement("workspace", choice);
+    const previous = runtime.selectedReplacement("workspace");
 
-  client.recoveryScopeReady = true;
-  sync();
-  expect(first.signal.aborted).toBe(true);
-  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
-  const second = runtime.registrations("navigation")[0]!;
-  expect(second.signal.aborted).toBe(false);
-  expect(second.host.recoveryStorage?.version).toBe(1);
-  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
-  sync();
-  expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
+    client.recoveryScopeReady = true;
+    sync();
+    expect(first.signal.aborted).toBe(true);
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    const second = runtime.registrations("navigation")[0]!;
+    expect(second.signal.aborted).toBe(false);
+    expect(second.host.recoveryStorage?.version).toBe(1);
+    expect(runtime.selectedReplacement("workspace")?.key ?? null).toBe(choice);
+    if (previous) {
+      expect(previous.signal.aborted).toBe(true);
+      expect(runtime.selectedReplacement("workspace")?.host).toBe(second.host);
+    }
+    sync();
+    expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
 
-  client.recoveryScope = "account-b";
-  sync();
-  await vi.waitFor(() =>
-    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom"),
-  );
-});
+    client.recoveryScope = "account-b";
+    sync();
+    await vi.waitFor(() =>
+      expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom"),
+    );
+  },
+);
 
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
   const first = { pluginId: "review", id: "incident", version: 1, label: "Incident" };

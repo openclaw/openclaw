@@ -80,6 +80,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly selected = new Map<
     ControlUiSurface,
     | { key: string; signal: AbortSignal; source: "user" | "plugin" }
+    | { key: string; signal: null; source: "user"; pluginId: string; deliveryIdentity: string }
     | { key: null; signal: null; source: "user" }
   >();
   private readonly listeners = new Set<() => void>();
@@ -372,6 +373,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           reports.push(report);
         }
       }
+      if (current()) {
+        this.clearSelections(null);
+      }
       this.publish();
       if (current() && reports.length) {
         try {
@@ -394,6 +398,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         if (this.loadingCatalog === "pending") {
           this.catalogStatus = "failed";
         }
+        this.clearSelections(null);
         this.loadingCatalog = null;
         this.reportError("host", error);
         this.publish();
@@ -481,24 +486,34 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       const previous = this.owners.get(descriptor.pluginId);
       this.loadingOwners.delete(owner);
       this.owners.set(descriptor.pluginId, complete);
-      if (previous) {
-        for (const [surface, selection] of this.selected) {
-          if (selection.key === null) {
+      for (const [surface, selection] of this.selected) {
+        if (selection.key === null) {
+          continue;
+        }
+        const id = selection.key.slice(descriptor.pluginId.length + 1);
+        if (selection.signal === null) {
+          if (selection.pluginId !== descriptor.pluginId) {
             continue;
           }
-          const id = selection.key.slice(descriptor.pluginId.length + 1);
-          if (
-            selection.signal.aborted ||
-            selection.signal !== previous.contributions.replacements.get(id)?.signal
-          ) {
-            continue;
-          }
-          const replacement = complete.contributions.replacements.get(id);
-          if (replacement?.value.surface === surface) {
-            this.selected.set(surface, { ...selection, signal: replacement.signal });
-          } else {
+          if (selection.deliveryIdentity !== complete.deliveryIdentity) {
             this.selected.delete(surface);
+            continue;
           }
+        } else if (
+          selection.signal.aborted ||
+          selection.signal !== previous?.contributions.replacements.get(id)?.signal
+        ) {
+          continue;
+        }
+        const replacement = complete.contributions.replacements.get(id);
+        if (replacement?.value.surface === surface) {
+          this.selected.set(surface, {
+            key: selection.key,
+            source: selection.source,
+            signal: replacement.signal,
+          });
+        } else {
+          this.selected.delete(surface);
         }
       }
       for (const [surface, selection] of selections) {
@@ -697,15 +712,15 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     owner.disposers.clear();
   }
 
-  private clearSelections(signal: AbortSignal): void {
+  private clearSelections(signal: AbortSignal | null): void {
     for (const [surface, selection] of this.selected) {
-      if (selection.signal === signal) {
+      if (selection.key !== null && selection.signal === signal) {
         this.selected.delete(surface);
       }
     }
   }
 
-  private retireOwners(keepBuiltIn = false): void {
+  private retireOwners(keepChoices = false): void {
     this.refreshGeneration += 1;
     this.catalogStatus = "pending";
     this.loadingCatalog = null;
@@ -714,7 +729,23 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.grantTimer = null;
     }
     const owners = [...this.owners.values(), ...this.loadingOwners];
-    if (!keepBuiltIn) {
+    if (keepChoices) {
+      for (const [surface, selection] of this.selected) {
+        if (selection.source !== "user" || selection.key === null) {
+          continue;
+        }
+        const view = this.selectedReplacement(surface);
+        if (view) {
+          this.selected.set(surface, {
+            key: selection.key,
+            signal: null,
+            source: "user",
+            pluginId: view.pluginId,
+            deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
+          });
+        }
+      }
+    } else {
       this.selected.clear();
     }
     this.owners.clear();
