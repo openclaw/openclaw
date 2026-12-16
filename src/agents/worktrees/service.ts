@@ -95,7 +95,7 @@ import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
 import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
 import { resolveManagedWorktreeRoot } from "./storage-root.js";
-import { collectWorktreeTemplates } from "./template-cache.js";
+import { collectRetiredWorktreeTemplates, collectWorktreeTemplates } from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
 import type {
@@ -880,6 +880,28 @@ export class ManagedWorktreeService {
       automatic: params.automatic,
     });
     Object.assign(progress.result, result);
+    const commitGuard = () => {
+      params.signal?.throwIfAborted();
+      params.commitGuard?.();
+    };
+    try {
+      if (await hasTemplatesAsync(this.env)) {
+        await collectRetiredWorktreeTemplates(
+          this.env,
+          {
+            signal: params.signal,
+            commitGuard,
+            admitRemoval: params.admitOrphanRemoval,
+            beforeRemoval: params.beforeOrphanRemoval,
+          },
+          (error, id) => progress.error("templates", error, id),
+        );
+      }
+    } catch (error) {
+      commitGuard();
+      progress.error("templates", error);
+      log.warn(`retired worktree template cleanup deferred: ${String(error)}`);
+    }
   }
 
   async gc(params: ManagedWorktreeGcParams = {}): Promise<ManagedWorktreeGcResult> {
@@ -969,6 +991,7 @@ export class ManagedWorktreeService {
               signal: params.signal,
               commitGuard: assertCurrent,
               beforeRemoval: params.beforeTemplateRemoval,
+              excludeRetired: true,
             },
             (error, id) => progress.error("templates", error, id),
           );
