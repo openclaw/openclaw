@@ -291,13 +291,16 @@ describe("new-session composer keyboard submission", () => {
       context,
     });
     const textarea = getComposerTextarea(composer);
+    replaceSlashCommands([skill("alpha_only")]);
     typeDraft(textarea, "/");
+    expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("/alpha_only");
     expect(request).toHaveBeenLastCalledWith(
       "commands.list",
       expect.objectContaining({ projectId: "project-alpha" }),
     );
     rerenderForProject("project-beta");
     typeDraft(textarea, "/");
+    expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("/alpha_only");
     expect(request).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenLastCalledWith(
       "commands.list",

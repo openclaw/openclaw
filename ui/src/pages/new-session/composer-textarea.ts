@@ -1,6 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
-import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
+import { refreshSlashCommands, resetSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
 import {
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
@@ -65,6 +65,9 @@ export function createNewSessionComposerTextarea() {
       control.skillMenu.reset();
       control.slashMenu.dispose();
       control.slashMenu.reset();
+      if (client) {
+        resetSlashCommands();
+      }
     },
     ownsSkillCommands(client: GatewayBrowserClient | null, scope: SkillCommandScope): boolean {
       return (
