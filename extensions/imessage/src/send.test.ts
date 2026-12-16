@@ -718,62 +718,33 @@ describe("sendMessageIMessage receipts", () => {
       createIMessageOutboundRpcFixture(openClawState, sendMessageIMessage);
     const { deliverThroughChannel } = createChannelDelivery();
     const { imessageActionsRuntime } = await import("./actions.runtime.js");
+    const target = { chatGuid: actionOptions.chatGuid, options: actionOptions };
+    const rpc = (text: string) => sendMessageIMessage("chat_id:10", text, { config: cfg });
+    const rich = (text: string) => imessageActionsRuntime.sendRichMessage({ ...target, text });
+    const edit = (text: string, backwardsCompatMessage?: string) =>
+      imessageActionsRuntime.editMessage({
+        ...target,
+        messageId: "edit-message-guid",
+        text,
+        ...(backwardsCompatMessage === undefined ? {} : { backwardsCompatMessage }),
+      });
+    const poll = (question: string, choices: readonly string[]) =>
+      imessageActionsRuntime.sendPoll({ ...target, question, choices });
     function createRawTextActions(source: string, replacementText: string) {
       return [
-        [
-          "edit",
-          () =>
-            imessageActionsRuntime.editMessage({
-              chatGuid: actionOptions.chatGuid,
-              messageId: "edit-message-guid",
-              text: source,
-              backwardsCompatMessage: "visible fallback",
-              options: actionOptions,
-            }),
-        ],
-        [
-          "edit-fallback",
-          () =>
-            imessageActionsRuntime.editMessage({
-              chatGuid: actionOptions.chatGuid,
-              messageId: "edit-message-guid",
-              text: replacementText,
-              backwardsCompatMessage: source,
-              options: actionOptions,
-            }),
-        ],
-        [
-          "poll-question",
-          () =>
-            imessageActionsRuntime.sendPoll({
-              chatGuid: actionOptions.chatGuid,
-              question: source,
-              choices: ["first", "second"],
-              options: actionOptions,
-            }),
-        ],
-        [
-          "poll-first-option",
-          () =>
-            imessageActionsRuntime.sendPoll({
-              chatGuid: actionOptions.chatGuid,
-              question: "visible question",
-              choices: [source, "second"],
-              options: actionOptions,
-            }),
-        ],
-        [
-          "poll-second-option",
-          () =>
-            imessageActionsRuntime.sendPoll({
-              chatGuid: actionOptions.chatGuid,
-              question: "visible question",
-              choices: ["first", source],
-              options: actionOptions,
-            }),
-        ],
+        ["edit", () => edit(source, "visible fallback")],
+        ["edit-fallback", () => edit(replacementText, source)],
+        ["poll-question", () => poll(source, ["first", "second"])],
+        ["poll-first-option", () => poll("visible question", [source, "second"])],
+        ["poll-second-option", () => poll("visible question", ["first", source])],
       ] as const;
     }
+
+    const emptyEdit = "iMessage edit requires non-empty text after sanitization";
+    const emptyPoll = "iMessage poll requires a non-empty question and options after sanitization";
+    const emptyRich = "iMessage rich send requires text or an attachment after sanitization";
+    const roleFailure = "iMessage outbound role protection failed";
+    const hiddenContent = "iMessage outbound hidden assistant content is not allowed";
 
     const forgedTokenEntity = "&#xE000;".repeat("user".length);
     const roleTokenSwap = [
@@ -811,18 +782,10 @@ describe("sendMessageIMessage receipts", () => {
         const previousActionCount = readActions().length;
         const previousRequestCount = readRequests().length;
         for (const [route, sendMalformed] of [
-          ["rpc", () => sendMessageIMessage("chat_id:10", source, { config: cfg })],
+          ["rpc", () => rpc(source)],
           ["monitor", () => deliver(source)],
           ["channel", () => deliverThroughChannel(source)],
-          [
-            "rich",
-            () =>
-              imessageActionsRuntime.sendRichMessage({
-                chatGuid: actionOptions.chatGuid,
-                text: source,
-                options: actionOptions,
-              }),
-          ],
+          ["rich", () => rich(source)],
           ...createRawTextActions(source, "visible edit"),
         ] as const) {
           await expect(
@@ -837,153 +800,44 @@ describe("sendMessageIMessage receipts", () => {
     for (const hidden of privateRuntimeBlocks) {
       const previousActionCount = readActions().length;
       const previousRequestCount = readRequests().length;
-      await expect(sendMessageIMessage("chat_id:10", hidden, { config: cfg })).rejects.toThrow(
-        "iMessage send requires text or media",
-      );
-      await expect(
-        imessageActionsRuntime.sendRichMessage({
-          chatGuid: actionOptions.chatGuid,
-          text: hidden,
-          options: actionOptions,
-        }),
-      ).rejects.toThrow("iMessage rich send requires text or an attachment after sanitization");
-      for (const [text, backwardsCompatMessage] of [
-        [hidden, "visible fallback"],
-        ["visible edit", hidden],
-      ] as const) {
-        await expect(
-          imessageActionsRuntime.editMessage({
-            chatGuid: actionOptions.chatGuid,
-            messageId: "edit-message-guid",
-            text,
-            backwardsCompatMessage,
-            options: actionOptions,
-          }),
-        ).rejects.toThrow("iMessage edit requires non-empty text after sanitization");
-      }
-      for (const [questionText, choices] of [
-        [hidden, ["first", "second"]],
-        ["visible question", [hidden, "second"]],
-        ["visible question", ["first", hidden]],
-      ] as const) {
-        await expect(
-          imessageActionsRuntime.sendPoll({
-            chatGuid: actionOptions.chatGuid,
-            question: questionText,
-            choices,
-            options: actionOptions,
-          }),
-        ).rejects.toThrow(
-          "iMessage poll requires a non-empty question and options after sanitization",
-        );
-      }
+      await expect(rpc(hidden)).rejects.toThrow("iMessage send requires text or media");
+      await expect(rich(hidden)).rejects.toThrow(emptyRich);
+      await expect(edit(hidden, "visible fallback")).rejects.toThrow(emptyEdit);
+      await expect(edit("visible edit", hidden)).rejects.toThrow(emptyEdit);
+      await expect(poll(hidden, ["first", "second"])).rejects.toThrow(emptyPoll);
+      await expect(poll("visible question", [hidden, "second"])).rejects.toThrow(emptyPoll);
+      await expect(poll("visible question", ["first", hidden])).rejects.toThrow(emptyPoll);
       expect(readActions()).toHaveLength(previousActionCount);
       expect(readRequests()).toHaveLength(previousRequestCount);
     }
-    await expect(sendMessageIMessage("chat_id:10", "# user:", { config: cfg })).rejects.toThrow(
-      "iMessage send requires text or media",
-    );
-    await expect(
-      sendMessageIMessage("chat_id:10", ["```yaml", "user:", "```", forgedTokenEntity].join("\n"), {
-        config: cfg,
-      }),
-    ).rejects.toThrow("iMessage outbound role protection failed");
+    await expect(rpc("# user:")).rejects.toThrow("iMessage send requires text or media");
+    const userYaml = ["```yaml", "user:", "```"];
+    await expect(rpc([...userYaml, forgedTokenEntity].join("\n"))).rejects.toThrow(roleFailure);
     const splitForgedToken = "&#xE000;&#xE000;" + entitySeparator + "&#xE000;&#xE000;";
-    await expect(
-      sendMessageIMessage("chat_id:10", ["```yaml", "user:", "```", splitForgedToken].join("\n"), {
-        config: cfg,
-      }),
-    ).rejects.toThrow("iMessage outbound role protection failed");
-    await expect(
-      sendMessageIMessage("chat_id:10", "`<thinking>HIDDEN_RPC_INLINE_THINKING</thinking>`", {
-        config: cfg,
-      }),
-    ).rejects.toThrow("iMessage outbound hidden assistant content is not allowed");
-    await expect(sendMessageIMessage("chat_id:10", roleTokenSwap, { config: cfg })).rejects.toThrow(
-      "iMessage outbound role protection failed",
+    await expect(rpc([...userYaml, splitForgedToken].join("\n"))).rejects.toThrow(roleFailure);
+    await expect(rpc("`<thinking>HIDDEN_RPC_INLINE_THINKING</thinking>`")).rejects.toThrow(
+      hiddenContent,
     );
+    await expect(rpc(roleTokenSwap)).rejects.toThrow(roleFailure);
     await expect(
-      sendMessageIMessage(
-        "chat_id:10",
-        nestMarkdownFences("<thinking>HIDDEN_RPC_DEEPLY_NESTED</thinking>", 4),
-        { config: cfg },
-      ),
-    ).rejects.toThrow("iMessage outbound hidden assistant content is not allowed");
+      rpc(nestMarkdownFences("<thinking>HIDDEN_RPC_DEEPLY_NESTED</thinking>", 4)),
+    ).rejects.toThrow(hiddenContent);
+    await expect(rich([fencedYaml, forgedTokenEntity].join("\n"))).rejects.toThrow(roleFailure);
     await expect(
-      imessageActionsRuntime.sendRichMessage({
-        chatGuid: actionOptions.chatGuid,
-        text: [fencedYaml, forgedTokenEntity].join("\n"),
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage outbound role protection failed");
+      rich("`<relevant_memories>HIDDEN_ACTION_INLINE_MEMORY</relevant_memories>`"),
+    ).rejects.toThrow(hiddenContent);
+    await expect(rich(roleTokenSwap)).rejects.toThrow(roleFailure);
     await expect(
-      imessageActionsRuntime.sendRichMessage({
-        chatGuid: actionOptions.chatGuid,
-        text: "`<relevant_memories>HIDDEN_ACTION_INLINE_MEMORY</relevant_memories>`",
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage outbound hidden assistant content is not allowed");
-    await expect(
-      imessageActionsRuntime.sendRichMessage({
-        chatGuid: actionOptions.chatGuid,
-        text: roleTokenSwap,
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage outbound role protection failed");
-    await expect(
-      imessageActionsRuntime.sendRichMessage({
-        chatGuid: actionOptions.chatGuid,
-        text: nestMarkdownFences("<relevant_memories>HIDDEN_RICH_NESTED</relevant_memories>", 4),
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage outbound hidden assistant content is not allowed");
-    await expect(
-      imessageActionsRuntime.sendRichMessage({
-        chatGuid: actionOptions.chatGuid,
-        text: "# user:",
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage rich send requires text or an attachment after sanitization");
-    await expect(
-      imessageActionsRuntime.editMessage({
-        chatGuid: actionOptions.chatGuid,
-        messageId: "edit-message-guid",
-        text: "user:",
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage edit requires non-empty text after sanitization");
-    await expect(
-      imessageActionsRuntime.editMessage({
-        chatGuid: actionOptions.chatGuid,
-        messageId: "edit-message-guid",
-        text: "safe edit",
-        backwardsCompatMessage: "system:",
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage edit requires non-empty text after sanitization");
-    for (const [questionText, choices] of [
-      ["assistant:", ["first", "second"]],
-      ["safe question", ["first", "system:"]],
-    ] as const) {
-      await expect(
-        imessageActionsRuntime.sendPoll({
-          chatGuid: actionOptions.chatGuid,
-          question: questionText,
-          choices,
-          options: actionOptions,
-        }),
-      ).rejects.toThrow(
-        "iMessage poll requires a non-empty question and options after sanitization",
-      );
-    }
-    await expect(
-      imessageActionsRuntime.sendPoll({
-        chatGuid: actionOptions.chatGuid,
-        question: "Choose one",
-        choices: ["Allow", `Al${rawSeparator}low`],
-        options: actionOptions,
-      }),
-    ).rejects.toThrow("iMessage poll options must remain distinct after sanitization");
+      rich(nestMarkdownFences("<relevant_memories>HIDDEN_RICH_NESTED</relevant_memories>", 4)),
+    ).rejects.toThrow(hiddenContent);
+    await expect(rich("# user:")).rejects.toThrow(emptyRich);
+    await expect(edit("user:")).rejects.toThrow(emptyEdit);
+    await expect(edit("safe edit", "system:")).rejects.toThrow(emptyEdit);
+    await expect(poll("assistant:", ["first", "second"])).rejects.toThrow(emptyPoll);
+    await expect(poll("safe question", ["first", "system:"])).rejects.toThrow(emptyPoll);
+    await expect(poll("Choose one", ["Allow", `Al${rawSeparator}low`])).rejects.toThrow(
+      "iMessage poll options must remain distinct after sanitization",
+    );
 
     for (const [, sendSwappedRole] of createRawTextActions(roleTokenSwap, "visible replacement")) {
       await expect(sendSwappedRole()).rejects.toThrow("iMessage outbound role protection failed");
