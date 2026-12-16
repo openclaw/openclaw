@@ -508,3 +508,42 @@ it.each([64, 8_000])(
     });
   },
 );
+
+it.each(["assistant", "toolResult"])("keeps hidden %s out of compact history", async (role) => {
+  await withHistoryState(async (state) => {
+    const readScope = historyTarget(state, "compact-coordination");
+    const run = { runId: "quiet" };
+    const tool = role === "toolResult";
+    const rows = [
+      {
+        role: "user",
+        content: "Report",
+        idempotencyKey: "quiet:user",
+        provenance: { kind: "inter_session", sourceTool: "sessions_send", sourceRole: "subagent" },
+      },
+      { role: "assistant", content: "NO_REPLY" },
+      tool
+        ? { role, content: "ok", toolCallId: "call", __openclaw: run }
+        : { role: "user", content: "Earlier question" },
+      { role: "user", content: "Question" },
+      { role: "assistant", content: "Reply", __openclaw: tool ? undefined : run },
+      ...Array.from({ length: 6 }, (_, i) => ({ role: "user", content: String(i) })),
+      ...Array.from({ length: 17 }, () => ({ role: "assistant", content: "NO_REPLY" })),
+    ];
+    await replaceTranscriptEvents(readScope, [
+      { type: "session", version: 3, id: readScope.sessionId },
+      ...rows.map((row, i) => messageEvent(String(i), row, i ? String(i - 1) : null)),
+    ]);
+    await waitForSessionTranscriptProjection(readScope);
+    const tail = await readIncrementalChatHistoryTail({
+      ...tailDefaults,
+      readScope,
+      max: 8,
+      toolResultMaxChars: 512,
+      maxBytes: 256 * 1024,
+    });
+    const first = tool ? ["3", "4"] : ["2", "3"];
+    expectMessageIds(tail.projected, [...first, "5", "6", "7", "8", "9", "10"]);
+    expect(tail.hasOlder).toBe(false);
+  });
+});

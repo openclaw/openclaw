@@ -7,6 +7,7 @@ import type {
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import {
   projectChatDisplayMessagesWithState,
@@ -309,6 +310,14 @@ const PLAIN_CHAT_FIELDS = new Set([
   "api",
 ]);
 
+function canResolveVisibility(message: unknown, readers: SessionTranscriptPageReader): boolean {
+  return (
+    readers.subagentCoordination !== undefined ||
+    asOptionalRecord(message)?.role === "user" ||
+    readSessionTranscriptRunId(message) === undefined
+  );
+}
+
 function isBoundedChatText(value: unknown, maxChars: number): boolean {
   const message = asOptionalRecord(value);
   if (!message || (message.role !== "user" && message.role !== "assistant")) {
@@ -506,7 +515,9 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   const unmeasuredPages: unknown[][] = [];
   let retained: unknown[] | undefined;
   const missing = params.max - result.projected.length;
-  const boundedText = (message: unknown) => isBoundedChatText(message, params.effectiveMaxChars);
+  const boundedText = (message: unknown) =>
+    isBoundedChatText(message, params.effectiveMaxChars) &&
+    canResolveVisibility(message, params.readers);
   let tryShortRefill =
     params.max === 8 &&
     params.maxBytes === 256 * 1024 &&
@@ -581,7 +592,9 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       const spareRow = asOptionalRecord(spare);
       probe =
         !asOptionalRecord(spareRow?.["__openclaw"])?.catalogDisplay &&
-        (spareRow?.role === "toolResult" || (spareRow?.role === "user" && boundedText(spare))) &&
+        (spareRow?.role === "toolResult"
+          ? canResolveVisibility(spare, params.readers)
+          : spareRow?.role === "user" && boundedText(spare)) &&
         isChatHistoryRecoveryUserBoundary(first) &&
         chunkRawMessages.slice(1).every(boundedText)
           ? project(combined, contextMessage)
