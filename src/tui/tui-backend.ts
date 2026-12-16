@@ -64,6 +64,8 @@ export type TuiPluginApproval = {
   request: {
     title: string;
     description?: string | null;
+    detail?: string | null;
+    hasReviewEvidence?: boolean;
     pluginId?: string | null;
     severity?: "info" | "warning" | "critical" | null;
     toolName?: string | null;
@@ -176,6 +178,7 @@ export type TuiBackend = {
     agentId?: string;
   }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[]; turnOnly?: true }>;
   loadHistory: (opts: TuiHistoryRequest) => Promise<unknown>;
+  startFirstRunWelcome?: (sessionKey: string) => Promise<{ started: boolean }>;
   loadImage?: (opts: TuiImageRequest) => Promise<TuiImageData>;
   listSessions: (opts?: SessionsListParams) => Promise<TuiSessionList>;
   describeSession: (

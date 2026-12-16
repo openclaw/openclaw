@@ -2304,7 +2304,6 @@ describe("GatewayClient connect auth payload", () => {
         "clear device token params",
       );
       expect(params.deviceId).toBeTypeOf("string");
-      expect(params).toHaveProperty("deviceId");
       expect(onReconnectPaused).toHaveBeenCalledWith({
         code: 1008,
         reason: "connect failed",

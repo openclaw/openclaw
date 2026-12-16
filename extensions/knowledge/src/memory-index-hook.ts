@@ -118,7 +118,7 @@ export async function readMemoryIndex(
     return pinned;
   }
   if (ctx.hookInvocation?.cacheOnly) {
-    throw new Error("timed out after 1000ms");
+    throw new Error("project memory budget exhausted; no pinned Knowledge index");
   }
   const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();

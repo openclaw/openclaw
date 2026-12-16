@@ -12,7 +12,7 @@ import {
 } from "./client.js";
 import { readCodexPluginConfig } from "./config-parsing.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
-import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { isCodexAppServerProxyLaunch, readCodexAppServerConfigOptions } from "./launch-args.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
 import {
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
@@ -38,6 +38,7 @@ function isModelInputType(value: string): value is ModelInputType {
 function codexAppServerModelsToCatalogEntries(
   models: readonly CodexAppServerModel[],
   runtime: string,
+  pinnedCatalog: boolean,
 ): ModelCatalogEntry[] {
   return models.map((model, providerOrder) => {
     const input = model.inputModalities.filter(isModelInputType);
@@ -52,6 +53,7 @@ function codexAppServerModelsToCatalogEntries(
       ...(input.length > 0 ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),
       compat: {
+        ...(pinnedCatalog && model.serviceTiers && { supportedServiceTiers: model.serviceTiers }),
         supportsReasoningEffort: model.supportedReasoningEfforts.length > 0,
         supportedReasoningEfforts: model.supportedReasoningEfforts,
       },
@@ -251,8 +253,15 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               (native?.mode === "oauth" || native?.mode === "token")
             ? native.mode
             : undefined;
+      const pinnedCatalog =
+        ownsLocalProcess &&
+        readCodexAppServerConfigOptions(start.args).some(
+          ({ name, value }) =>
+            (name === "-c" || name === "--config") &&
+            /^\s*model_catalog_json\s*=/u.test(value ?? ""),
+        );
       return {
-        entries: codexAppServerModelsToCatalogEntries(models, runtime),
+        entries: codexAppServerModelsToCatalogEntries(models, runtime, pinnedCatalog),
         outcomes: [
           {
             provider: "openai",

@@ -422,6 +422,24 @@ describe("doctor session transcript repair", () => {
     expect(receipts).toEqual([first, replay]);
   });
 
+  it("completes planned plugin repair during startup without historical session repair", async () => {
+    runPostSessionPluginDoctorStateRepairs.mockResolvedValueOnce({
+      changes: ["repaired plugin state"],
+      warnings: [],
+    });
+
+    await expect(
+      repair({
+        invocationPurpose: "startup",
+        postSessionPluginMigration: preparedPostSessionPluginMigration,
+        postSessionPluginMigrationPlanBound: true,
+      }),
+    ).resolves.toMatchObject({ outcome: "completed", changes: ["repaired plugin state"] });
+    expectOrder(runDoctorSessionSqlite, runPostSessionPluginDoctorStateRepairs);
+    expect(repairCanonicalSessionKeys).not.toHaveBeenCalled();
+    expect(repairLegacySessionWorktreeWorkspaces).not.toHaveBeenCalled();
+  });
+
   it.each([
     { code: "step-threw", shouldRepair: true },
     { code: "repair-not-authorized", shouldRepair: false },

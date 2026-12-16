@@ -33,6 +33,7 @@ import { NODE_SERVICE_KIND } from "./constants.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
 import { readScheduledTaskCommand, resolveTaskName } from "./schtasks-layout.js";
 import {
+  findForwardedGatewayAncestors,
   findInstalledGatewayChildPid,
   findInstalledProcessPid,
   getSnapshotProcessId,
@@ -129,6 +130,7 @@ async function resolveScheduledTaskGatewayOwnership(
       candidate.host === hostname() &&
       candidate.startedAt !== null &&
       readWindowsProcessStartTimeSync(candidate.pid, 5_000, ownerEnv) === candidate.startedAt);
+  const starts = new Map<number, number | null>();
   const pids = owner
     ? owner.port === port && hasCurrentProcessIdentity(owner) && isTaskSupervisor(owner.supervisor)
       ? [owner.pid]
@@ -143,10 +145,10 @@ async function resolveScheduledTaskGatewayOwnership(
       command,
       port,
       context?.probeHosts,
+      { pid: owner.pid, startedAt: owner.startedAt, starts },
     );
     pids.splice(0, pids.length, ...new Set([...captured, ...pids]));
   }
-  const starts = new Map<number, number | null>();
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   const exited = new Error("Captured Gateway task process exited before termination");
   const matchesOwner = (current: NonNullable<typeof owner>, pid?: number) =>
@@ -193,8 +195,11 @@ async function resolveScheduledTaskGatewayOwnership(
     exited,
     assertProcessCurrent,
     acquireTerminationExclusion() {
-      if (process.platform === "win32" && starts.size === 0) {
+      if (process.platform === "win32") {
         for (const pid of pids) {
+          if (starts.has(pid)) {
+            continue;
+          }
           starts.set(
             pid,
             pid === owner?.pid
@@ -253,12 +258,13 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   command: GatewayServiceCommandConfig | null,
   port: number,
   probeHosts?: readonly string[],
+  captured?: { pid: number; startedAt: number | null; starts: Map<number, number | null> },
 ): Promise<number[]> {
   const installedArguments = command?.programArguments;
   if (!installedArguments?.length) {
     return [];
   }
-  const snapshot = readWindowsProcessSnapshot();
+  const snapshot = readWindowsProcessSnapshot(undefined, captured ? "ancestors" : "inspect");
   if (process.platform === "win32" && snapshot) {
     const supervisorPid = findInstalledProcessPid(
       snapshot,
@@ -275,6 +281,13 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
     }
     if (supervisorPid) {
       return [supervisorPid];
+    }
+    if (captured) {
+      const ancestors = findForwardedGatewayAncestors(snapshot, installedArguments, captured);
+      for (const [pid, startedAt] of ancestors) {
+        captured.starts.set(pid, startedAt);
+      }
+      return [...ancestors.keys()].toReversed();
     }
     return [];
   }

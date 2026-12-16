@@ -141,10 +141,6 @@ export function createTelegramInboundBuffers({
     for (const entry of entries) {
       const media = await entry.hydrateMedia?.(mediaRuntime);
       if (media?.kind === "retry") {
-        releaseDispatchDedupeClaims(
-          mergeDispatchDedupeClaims(...entries.map((item) => item.dispatchDedupeClaims)),
-          media.error,
-        );
         throw media.error;
       }
       hydrated.push(media ? { ...entry, allMedia: media.allMedia } : entry);
@@ -287,6 +283,10 @@ export function createTelegramInboundBuffers({
         },
       }),
     onError: (error, items) => {
+      releaseDispatchDedupeClaims(
+        mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
+        error,
+      );
       const participants = spooledReplayParticipants(items);
       settleSpooledReplayParticipants(participants, { kind: "failed-retryable", error });
       runtime.error?.(danger(`telegram debounce flush failed: ${String(error)}`));

@@ -168,9 +168,9 @@ function expectViews(
   expect(f.activeSession.messages).toEqual(expected);
   expect(result.messagesSnapshot).toEqual(expected);
 }
-function expectAppended(before: unknown[], after: unknown[], added = 1) {
+function expectAppended(before: unknown[], after: unknown[]) {
   expect(after.slice(0, before.length)).toEqual(before);
-  expect(after).toHaveLength(before.length + added);
+  expect(after).toHaveLength(before.length + 1);
 }
 function expectNoteEntry(manager: SessionManager) {
   const entry = manager.getLeafEntry();

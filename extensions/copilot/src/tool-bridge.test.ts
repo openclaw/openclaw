@@ -94,6 +94,10 @@ function createTerminalTracker(runId: string) {
 
 const memoryArgs = { memoryId: "9e107d9d-3729-4ff5-a8c0-01d29c61f49d" };
 const directConfig = { tools: { toolSearch: false } };
+const coreToolFixtureConfig = {
+  plugins: { enabled: false },
+  tools: { web: { search: { enabled: false } } },
+};
 const searchAttempt = {
   config: { tools: { toolSearch: true } },
   runId: "run-tool-search",
@@ -245,7 +249,14 @@ describe("createCopilotToolBridge", () => {
           sessionId,
           workspaceDir,
           attemptParams: {
-            config: { tools: { fs: { workspaceOnly: true }, toolSearch: false } },
+            config: {
+              ...coreToolFixtureConfig,
+              tools: {
+                ...coreToolFixtureConfig.tools,
+                fs: { workspaceOnly: true },
+                toolSearch: false,
+              },
+            },
             onToolOutcome,
             isTurnTainted,
             runId: sessionId,
@@ -351,7 +362,7 @@ describe("createCopilotToolBridge", () => {
     await withTempDir("openclaw-copilot-policy-", async (workspaceDir) => {
       const result = await createBridge({
         attemptParams: {
-          config: {},
+          config: coreToolFixtureConfig,
           conversationToolPolicy: { deny: ["exec", "process", "write", "edit", "ask_user"] },
           runId: "policy-run",
           sessionKey: "agent:agent-1:policy-session",
@@ -363,13 +374,13 @@ describe("createCopilotToolBridge", () => {
         workspaceDir,
       });
       try {
-        const { tools } = result.promptToolPolicy.apply();
+        const { tools, callableToolNames } = result.promptToolPolicy.apply();
         expect(tools.map((tool) => tool.name)).toEqual(
-          expect.arrayContaining(["read", "apply_patch", "write"]),
+          expect.arrayContaining(["read", "apply_patch", "write", "ask_user"]),
         );
-        expect(tools.map((tool) => tool.name)).not.toContain("ask_user");
+        expect(callableToolNames).not.toContain("ask_user");
         const outputPath = path.join(workspaceDir, "denied.txt");
-        for (const denied of ["exec", "process", "write", "edit"]) {
+        for (const denied of ["exec", "process", "write", "edit", "ask_user"]) {
           await expect(
             invoke(sdkToolNamed(result, denied), {
               path: outputPath,
@@ -405,8 +416,9 @@ describe("createCopilotToolBridge", () => {
           agentId: "marketing",
           attemptParams: {
             config: {
+              ...coreToolFixtureConfig,
               agents: { entries: { main: { tools: { deny: ["write"] } }, marketing: {} } },
-              tools: { codeMode: false, toolSearch: false },
+              tools: { ...coreToolFixtureConfig.tools, codeMode: false, toolSearch: false },
             },
             sandboxAgentId,
             sandboxSessionKey: "global",

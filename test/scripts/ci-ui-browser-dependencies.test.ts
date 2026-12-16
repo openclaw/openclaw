@@ -14,6 +14,39 @@ import * as workflow from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+it.each([
+  ["ffmpeg ffprobe", "", 0],
+  ["", "ffmpeg ffprobe", 0],
+  ["ffprobe", "", 1],
+  ["ffmpeg", "", 1],
+] as const)(
+  "requires both media tools (present: %s, installed: %s)",
+  (present, installed, status) => {
+    const root = tempDirs.make("openclaw-media-tools-");
+    const tools = (names: string) => names.split(" ").filter(Boolean);
+    for (const name of tools(present)) {
+      workflow.writeExecutable(path.join(root, name), ["#!/bin/bash", "exit 0"]);
+    }
+    const result = workflow.runWorkflowShellScript(
+      `PATH=${workflow.quoteShell(root)}
+       sudo() {
+         echo "$*" >&2
+         if [[ "$2" == install ]]; then
+           for name in $INSTALL; do /bin/ln -s /bin/bash "$PATH/$name"; done
+         fi
+       }
+       ${readFileSync("scripts/ci-install-ui-media.sh", "utf8")}`,
+      { env: { ...process.env, INSTALL: installed }, linuxWorkflow: true },
+    );
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stderr).toBe(
+      present === "ffmpeg ffprobe"
+        ? ""
+        : "apt-get update\napt-get install -y --no-install-recommends ffmpeg\n",
+    );
+  },
+);
+
 it("installs WebKit once when its suites fit together and splits a WebKit-only selection", () => {
   const suites = [
     "ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts",
@@ -67,7 +100,6 @@ export default { test: {
     ],
     ["playwright", 'printf "playwright %s\\n" "$*" >> "$UI_BROWSER_INSTALLS"'],
     ["node", 'printf "%s\\n" "$@" > "$UI_BROWSER_ARGS"'],
-    // Keep the install's apt drop-in and mirror edits away from the host.
     ["id", "echo 1000"],
     [
       "sudo",
@@ -149,7 +181,6 @@ it.each([
   const actionPath = ".github/actions/setup-playwright-webkit/action.yml";
   expect(checkout.with?.ref).toBe("${{ inputs.workflow_sha }}");
   expect(checkout.with?.repository).toBe("${{ inputs.workflow_repository }}");
-  // Materialize only files admitted by Q's sparse checkout, not the selected target.
   const sparse = String(checkout.with?.["sparse-checkout"]).trim().split("\n");
   if (sparse.some((entry) => actionPath.startsWith(entry.slice(1)))) {
     const destination = local(path.join(String(checkout.with?.path), actionPath));
@@ -192,7 +223,6 @@ it.each([
       "apt-get",
       [
         'sources="$CASE_ROOT/apt/apt.conf.d/99openclaw-webkit-sources"',
-        // A third-party image repository rejects updates unless APT selects only Ubuntu.
         'grep -Fq "Dir::Etc::sourcelist \\"$CASE_ROOT/apt/sources.list.d/ubuntu.sources\\";" "$sources" &&',
         'grep -Fq "Dir::Etc::sourceparts \\"$RUNNER_TEMP/openclaw-webkit-apt-sourceparts-disabled\\";" "$sources" || { echo "403 unrelated image repository" >&2; exit 100; }',
         '[ "$1" != indextargets ] || printf "%s\\n" "mirror+file:$CASE_ROOT/apt/$MIRROR_FILE/" "https://packages.invalid/" "mirror+file:$CASE_ROOT/apt/$MIRROR_FILE/"',
@@ -232,7 +262,6 @@ it.each([
     "  *) exit 86 ;;",
     "esac",
   ]);
-  // Relocate only apt's filesystem boundary; execute the routed Q installer unchanged.
   const script = install.run ?? workflow.readPlaywrightWebkitInstall(install, root);
   const result = workflow.runWorkflowShellScript(
     script.replaceAll("/etc/apt/", local("apt") + path.sep),

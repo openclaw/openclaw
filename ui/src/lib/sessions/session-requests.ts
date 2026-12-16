@@ -156,14 +156,6 @@ export function sessionListQueryKey(options: SessionListOptions): string {
   return options.backgroundOnly ? `background:${key}` : key;
 }
 
-export async function requestSessionList(
-  client: SessionRequestClient,
-  options: SessionListOptions,
-  isCurrent: () => boolean,
-): Promise<SessionsListResult | null> {
-  return requestSessionListParams(client, buildSessionListParams(options), isCurrent);
-}
-
 const sessionWireRows = new WeakMap<
   SessionRequestClient,
   Map<string, { revision: string; sessions: SessionsListResult["sessions"] }>

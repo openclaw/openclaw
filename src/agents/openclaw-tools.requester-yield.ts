@@ -1,5 +1,11 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
-import { isCronRunSessionKey, isCronSessionKey } from "../sessions/session-key-utils.js";
+import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import {
+  isCronRunSessionKey,
+  isCronSessionKey,
+  isSubagentSessionKey,
+} from "../sessions/session-key-utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { listFinishedSessions, listRunningSessions } from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
@@ -22,6 +28,25 @@ export function isSchedulerOwnedRequesterYield(params: {
     isCronSessionKey(params.requesterSessionKey) ||
     params.scheduledToolTargets?.placement !== undefined
   );
+}
+
+export function createRequesterAcknowledgmentGate(params: {
+  requesterSessionKey?: string;
+  requesterTurnRunId?: string;
+  swarmCollector?: boolean;
+  scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
+}): (() => ReturnType<typeof claimSteeredUserInputAcknowledgmentGate>) | undefined {
+  const runId = params.requesterTurnRunId;
+  if (
+    !runId ||
+    params.swarmCollector === true ||
+    isSubagentSessionKey(params.requesterSessionKey) ||
+    isSchedulerOwnedRequesterYield(params)
+  ) {
+    return undefined;
+  }
+  return () =>
+    claimSteeredUserInputAcknowledgmentGate(findSessionControllerOperationByRunId(runId));
 }
 
 type YieldCompletionClaim = (
@@ -49,7 +74,7 @@ export function createRequesterYieldCallback(params: {
     return async () => {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
-        awaitExecsForYield(execs);
+        await awaitExecsForYield(execs);
         return isCronRunSessionKey(params.requesterSessionKey)
           ? { resumesInPlace: true }
           : { execWakeArmed: true };
@@ -96,7 +121,7 @@ export function createRequesterYieldCallback(params: {
     listFinishedSessions().filter(
       (session) => session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
     );
-  return async (intent) => {
+  const claimCompletion: YieldCompletionClaim = async (intent) => {
     const runtimeClaim = participationCeiling
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);
@@ -154,7 +179,7 @@ export function createRequesterYieldCallback(params: {
     if (completionClaimed || taskChildrenPending) {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
-        awaitExecsForYield(execs);
+        await awaitExecsForYield(execs, params.requesterTurnRunId);
         return { execWakeArmed: true };
       }
       if (taskChildrenPending || runtimeClaim === true || registryClaimed) {
@@ -175,5 +200,23 @@ export function createRequesterYieldCallback(params: {
       );
     }
     return pendingChildren.length > 0 ? { pendingChildren } : false;
+  };
+  return async (intent) => {
+    const result = await claimCompletion(intent);
+    if (
+      requesterSessionKey &&
+      (result === true ||
+        (typeof result === "object" && ("pendingChildren" in result || "execWakeArmed" in result)))
+    ) {
+      void import("./subagents/registry/subagent-registry-typing.js")
+        .then(({ startRequesterWaitTypingSafely }) =>
+          startRequesterWaitTypingSafely({
+            requesterSessionKey,
+            requesterAgentId: params.requesterAgentId,
+          }),
+        )
+        .catch(() => {});
+    }
+    return result;
   };
 }

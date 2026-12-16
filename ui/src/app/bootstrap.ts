@@ -301,7 +301,6 @@ export function bootstrapApplication(
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
-    getActiveSessionKey: () => gateway.snapshot.sessionKey || undefined,
     drainConfigWrites: () => runtimeConfig.waitForPendingWrites(),
     onUpdateFailure: (failure, admission) =>
       void openUpdateFailureTriage(context, failure, admission),
@@ -548,7 +547,9 @@ export function bootstrapApplication(
       shell = owner;
     },
     start: () => {
-      if (!startupLifecycle.signal.aborted) {
+      const { bootstrapToken, token, password } = gateway.connection;
+      const waitForHello = bootstrapToken && !token && !password && isDocumentGateway();
+      if (!startupLifecycle.signal.aborted && !waitForHello) {
         void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
       }
       const stopRouter = () => router.stop();

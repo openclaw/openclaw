@@ -41,6 +41,9 @@ export function createConfigPatchCoordinator(options: {
             return false;
           }
           const outcome = await patchConfig(state, resolved.options, onSubmitted);
+          if (outcome === "start-refusal-handled") {
+            return false;
+          }
           const patched = outcome === "saved";
           if (isCurrentConfigConnection(state, client, epoch)) {
             failedPatch = patched ? null : resolveOptions;

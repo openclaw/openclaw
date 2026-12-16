@@ -354,8 +354,6 @@ describe("openrouter provider hooks", () => {
     };
     const modelId = "acme/effort-model";
 
-    // A registry row exists, so a rebuilt row from missing capabilities would
-    // only lose prepared facts (#160758): decline and let the host keep it.
     const withPreparedRow = provider.resolveDynamicModel?.({
       provider: "openrouter",
       modelId,
@@ -363,7 +361,6 @@ describe("openrouter provider hooks", () => {
     } as never);
     expect(withPreparedRow).toBeUndefined();
 
-    // An unknown model still resolves dynamically so a missing-model run works.
     const withoutPreparedRow = provider.resolveDynamicModel?.({
       provider: "openrouter",
       modelId,

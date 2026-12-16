@@ -719,6 +719,9 @@ describe("cold current transcript lifecycle", () => {
       ...config,
       session: { ...config.session, maintenance: { coldStorage: { detachArchivedAfterDays: 1 } } },
     };
+    await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+      archivedTranscripts: 0,
+    });
     const stateDir = tempDirs.make("openclaw-detach-pins-");
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
       try {

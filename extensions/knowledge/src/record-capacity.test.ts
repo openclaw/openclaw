@@ -162,6 +162,7 @@ it("large full-record keyword matches keep ranking and label non-localized previ
 it("publication keeps auxiliary and descriptor limits through staging and retained copies", async () => {
   const f = await capacityFixture(tempDirs, 1000),
     files = new PublicationFiles(f.root);
+  const noop = () => {};
   const sources = "private/artifacts/sources/";
   const cases: [string, number, PublicationRole, string][] = [
     ["private/ontology.yaml", 65536, "auxiliary", "private/other.yaml"],
@@ -185,15 +186,15 @@ it("publication keeps auxiliary and descriptor limits through staging and retain
       stage: target + ".stage",
       backup: target + ".before",
     };
-    files.publish(change, () => {});
+    files.publishGroup([change], false, noop, noop);
     expect(files.read(target)).toBe(after);
     expect(() => files.exclusive(target + ".other", before + "x", role)).toThrow(/byte limit/);
     await writeFile(pathFor(f, target), after + "x");
     expect(() => files.read(target)).toThrow(/Unsafe/);
-    expect(() => files.publish(change, () => {})).toThrow(/Unsafe/);
+    expect(() => files.publishGroup([change], false, noop, noop)).toThrow(/Unsafe/);
     await writeFile(pathFor(f, target), after);
     await writeFile(pathFor(f, change.backup), before + "x");
-    expect(() => files.publish(change, () => {})).toThrow(/Unsafe/);
+    expect(() => files.publishGroup([change], false, noop, noop)).toThrow(/Unsafe/);
     const fresh = {
       ...change,
       path: freshPath,
@@ -202,9 +203,9 @@ it("publication keeps auxiliary and descriptor limits through staging and retain
       backup: target + ".fresh-before",
     };
     await writeFile(pathFor(f, fresh.stage), after + "x");
-    expect(() => files.publish(fresh, () => {})).toThrow(/Unsafe/);
+    expect(() => files.publishGroup([fresh], false, noop, noop)).toThrow(/Unsafe/);
     await writeFile(pathFor(f, fresh.stage), after);
-    files.publish(fresh, () => {});
+    files.publishGroup([fresh], false, noop, noop);
     expect(files.read(fresh.path)).toBe(after);
   }
   expect(() => files.exclusive("vault.json", "x".repeat(65537))).toThrow(/byte limit/);

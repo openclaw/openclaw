@@ -405,7 +405,19 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       if (event.target instanceof Element && event.target.closest(".app-toast-lane--top-right")) {
         return;
       }
-      if (opened() && !props.mobileHost && !docked()) {
+      if (
+        opened() &&
+        !props.mobileHost &&
+        !docked() &&
+        !event
+          .composedPath()
+          .some(
+            (target) =>
+              target instanceof Element &&
+              target.classList.contains("sidebar-region__right-runtime") &&
+              target.closest(".sidebar-region") === props.elements?.pane,
+          )
+      ) {
         panel.removeAttribute("data-instant");
         close();
       }
@@ -417,6 +429,9 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       opened() &&
       (!docked() || panel.contains(document.activeElement)) &&
       !event.defaultPrevented &&
+      !event
+        .composedPath()
+        .some((target) => target instanceof HTMLDialogElement && target.matches(":modal")) &&
       !progressMenu?.overlay.open
     ) {
       event.preventDefault();

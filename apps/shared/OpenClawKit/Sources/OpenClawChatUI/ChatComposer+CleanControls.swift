@@ -430,22 +430,27 @@ extension OpenClawChatComposer {
         // The phone opens the effort bar over the composer (ChatEffortBar). The chip always opens it; while
         // the bar's controls are locked it says why. A model with nothing to choose has no chip.
         ChatComposerPanelButton(panel: .effort, isFocused: self.isFocused) {
-            HStack(spacing: 3) {
-                CleanChatEffortGauge(
-                    angle: self.viewModel.composerInlineEffortAngle,
-                    speedBolt: ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection),
-                    accentProgress: self.viewModel.thinkingLevel == "ultra",
-                    width: CleanChatComposerMetrics.effortGaugeWidth,
-                    ink: CleanChatComposerMetrics.footerInk,
-                    needleInk: CleanChatComposerMetrics.footerStrongInk)
-                self.cleanPhoneMenuChevron
+            ChatComposerSection {
+                let ink = self.composerPanels?.panel == .effort
+                    ? CleanChatComposerMetrics.footerStrongInk
+                    : CleanChatComposerMetrics.footerInk
+                HStack(spacing: 3) {
+                    CleanChatEffortGauge(
+                        angle: self.viewModel.composerInlineEffortAngle,
+                        speedBolt: ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection),
+                        accentProgress: self.viewModel.thinkingLevel == "ultra",
+                        width: CleanChatComposerMetrics.effortGaugeWidth,
+                        ink: ink,
+                        needleInk: CleanChatComposerMetrics.footerStrongInk)
+                    self.cleanPhoneMenuChevron
+                }
+                .foregroundStyle(ink)
+                .padding(.leading, 7)
+                // Keep the glyphs trailing, but give the gauge its own full hit target before the mic.
+                .frame(minWidth: CleanChatComposerMetrics.controlTouchSize, alignment: .trailing)
+                .frame(height: self.cleanControlHeight)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(CleanChatComposerMetrics.footerInk)
-            .padding(.leading, 7)
-            // Keep the glyphs trailing, but give the gauge its own full hit target before the mic.
-            .frame(minWidth: CleanChatComposerMetrics.controlTouchSize, alignment: .trailing)
-            .frame(height: self.cleanControlHeight)
-            .contentShape(Rectangle())
         }
         // A model with speed options and no levels: the bar shows only Speed, and so does the chip.
         .accessibilityLabel(self.viewModel.showsThinkingPicker ? "Effort" : "Speed")
@@ -515,13 +520,11 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
-    /// while Talk or voice-note capture hides the chip.
+    /// The model chip opens sign-in itself when authentication blocks send. On the phone's clean composer the
+    /// status strip says so with Sign in, also while Talk or voice-note capture hides the chip, so no row.
     var showsModelSignInRow: Bool {
         #if os(iOS)
-        guard self.composerChrome == .clean else { return true }
-        if self.voiceNoteControl?.recorder.isRecording == true { return true }
-        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
+        self.composerChrome != .clean
         #else
         !self.usesDesktopModelMenu
         #endif
@@ -759,23 +762,14 @@ struct SlashPanelHeightKey: PreferenceKey {
     }
 }
 
-struct ChatNewSessionSlashOption: View {
-    let optionsPresented: Binding<Bool>
-    let dismissInput: () -> Void
-
-    var body: some View {
-        Divider()
-        Button {
-            self.optionsPresented.wrappedValue = true
-            self.dismissInput()
-        } label: {
-            Label("New session options…", systemImage: "slider.horizontal.3")
-                .font(OpenClawChatTypography.footnoteSemiBold)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 14)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("chat-new-session-options")
+extension View {
+    /// The card that lists suggestions right above the composer: "/" commands and "@" people.
+    func chatComposerSuggestionSurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return self
+            .background(.regularMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color.secondary.opacity(0.15), lineWidth: 0.5))
+            .clipShape(shape)
+            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 }

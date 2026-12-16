@@ -1,7 +1,58 @@
 import { describe, expect, it } from "vitest";
-import { resolveThinkingProfile } from "./provider-policy-api.js";
+import { resolveModelProfileClasses, resolveThinkingProfile } from "./provider-policy-api.js";
 
 describe("amazon-bedrock provider-policy-api", () => {
+  const cacheRoute = {
+    provider: "amazon-bedrock",
+    modelId: "anthropic.claude-sonnet-5",
+    runtime: "embedded",
+    task: "chat",
+    classes: ["fixture:other"],
+  } as const;
+  const cacheClass = "openclaw:amazon-bedrock-claude-cache";
+
+  it.each([
+    cacheRoute.modelId,
+    "anthropic.claude-opus-4.7-v1:0",
+    "anthropic.claude-opus-4.8-v1:0",
+    "us.anthropic.claude-opus-4.8-v1:0",
+    "global.anthropic.claude-opus-5",
+    "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "us-gov.anthropic.claude-sonnet-5-5",
+  ])("adds the Claude cache class just once for %s", (modelId) => {
+    const route = { ...cacheRoute, modelId };
+    const classes = [...cacheRoute.classes, cacheClass];
+    expect(resolveModelProfileClasses(route)).toEqual(classes);
+    expect(resolveModelProfileClasses({ ...route, classes })).toEqual(classes);
+  });
+
+  it.each([
+    { provider: "amazon-bedrock-custom" },
+    { runtime: "cli" },
+    { classes: ["openclaw:gpt-5-prompt"] },
+    { modelId: "amazon.nova-micro-v1:0" },
+    { modelId: "claude-sonnet-5" },
+    { modelId: "anthropic.claude-sonnet-5-v1:0/gpt-5.4" },
+    { modelId: "anthropic.claude-sonnet-5-v1preview" },
+    { modelId: "anthropic.claude-sonnet-5-v123abc" },
+    { modelId: "anthropic.claude-sonnet-5-20250929-preview" },
+    { catalogCanonicalModelId: "claude-sonnet-5-v1preview" },
+    { modelId: "anthropic.claude-opus-4-70" },
+    { modelId: "anthropic.claude-opus-4.80-v1:0" },
+    { modelId: "anthropic.claude-opus-4..8-v1:0" },
+    { modelId: "us.anthropic.claude-opus-4.8.v1:0" },
+    { modelId: "anthropic.claude-3-7-sonnet-20250219-v1:0" },
+    { modelId: "deployment", catalogCanonicalModelId: "claude-sonnet-5" },
+    { catalogCanonicalModelId: "claude-3-7-sonnet-20250219" },
+    { catalogCanonicalModelId: "" },
+    {
+      modelId: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/production",
+      catalogCanonicalModelId: "claude-sonnet-5",
+    },
+  ])("leaves unrelated, ambiguous and indirect routes alone %j", (overrides) => {
+    expect(resolveModelProfileClasses({ ...cacheRoute, ...overrides })).toBeUndefined();
+  });
+
   it("exposes adaptive thinking for Bedrock Claude 4.6 before runtime registration", () => {
     const profile = resolveThinkingProfile({
       provider: "amazon-bedrock",

@@ -45,6 +45,7 @@ import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand as updateStatus } from "./status.js";
 import { registerUpdateStatusWarningTests } from "./status.warnings.test-support.js";
+import * as refusedRestartRecovery from "./update-refused-restart-recovery.js";
 
 const runtime = vi.hoisted(() => ({
   log: vi.fn(),
@@ -364,6 +365,42 @@ it.each([
     expectOutput(drift[0]!.message);
   }
 });
+
+it.each(["late failure", "already reported", "not applicable"] as const)(
+  "reports refused restart recovery inspection once (%s)",
+  async (outcome) => {
+    const message = "Effective LaunchAgent service command could not be inspected.";
+    const nextAction = "Run openclaw triage to investigate the service.";
+    const { runId } = createUpdateRun({ trigger: "cli" });
+    finishUpdateRun(runId, { status: "failed", reason: "service-revalidation-failed", nextAction });
+    const recovery = vi.spyOn(refusedRestartRecovery, "resolveRefusedRestartRecovery");
+    if (outcome === "not applicable") {
+      recovery.mockResolvedValue(undefined);
+    } else {
+      recovery.mockRejectedValue(new Error(message));
+    }
+    if (outcome === "already reported") {
+      service.readCommand.mockRejectedValue(new Error(message));
+    }
+
+    await updateStatus({ json: true });
+    expect(jsonResult().lastRun).toMatchObject({ runId, origin: { nextAction } });
+    expect(recovery).not.toHaveBeenCalled();
+
+    const output = await textStatus();
+    expect(output).toContain("Next: " + nextAction);
+    expect(recovery).toHaveBeenCalledOnce();
+    expect(runtime.log.mock.calls.flat().filter((line) => line.includes(message))).toEqual(
+      outcome === "not applicable"
+        ? []
+        : [
+            (outcome === "already reported"
+              ? "service command unavailable: "
+              : "OpenClaw couldn’t check how to restart the Gateway: ") + message,
+          ],
+    );
+  },
+);
 
 it.each([false, true])("immutable coverage, not package updates (JSON: %s)", async (json) => {
   const immutable = {
