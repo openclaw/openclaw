@@ -1454,6 +1454,12 @@ against the current SQLite owners before the import can rename profiles.
       format, follow Doctor's intermediate-upgrade instructions before retrying.
     </Note>
 
+    Flat TTS provider settings move into `tts.providers` at the top level and in
+    Voice Call defaults. For channel and account overrides, use the channel's
+    supported schema. Feishu accepts `tts.providers.<provider>`. For old Discord
+    `voice.tts.<provider>` blocks, follow the
+    [intermediate upgrade steps](/gateway/doctor/config-migrations#retention-policy).
+
     Active migrations:
 
     | Legacy key                                                                                    | Current key                                                                 |
@@ -1474,8 +1480,6 @@ against the current SQLite owners before the import can rename profiles.
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |
     | TTS speaker fields `voice`/`voiceName`/`voiceId`                                                 | `speakerVoice`/`speakerVoiceId`                                              |
-    | `channels.<id>.tts.<provider>` / `channels.<id>.accounts.<accountId>.tts.<provider>` (all channels except Discord)                                          | `...tts.providers.<provider>`                                                |
-    | `channels.<id>.voice.tts.<provider>` / `channels.<id>.accounts.<accountId>.voice.tts.<provider>` (all channels except Discord)                          | `...voice.tts.providers.<provider>`                                          |
     | `plugins.entries.voice-call.config.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)     | `plugins.entries.voice-call.config.tts.providers.<provider>`                |
     | `plugins.entries.voice-call.config.tts.provider: "edge"` / `...tts.providers.edge`                | `provider: "microsoft"` / `...tts.providers.microsoft`                      |
     | `plugins.entries.voice-call.config.provider: "log"`                                              | `"mock"`                                                                      |
