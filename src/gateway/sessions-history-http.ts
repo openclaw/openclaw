@@ -453,7 +453,8 @@ async function serveAuthorizedSessionHistory(
   });
   let streamStopped = false;
   let streamQueue = Promise.resolve();
-  let queuedStreamWork = 0;
+  let streamQueueRunning = false;
+  const pendingStreamWork: (() => Promise<void>)[] = [];
   let streamWriteBlocked = false;
   let resumeStreamWrite: (() => void) | undefined;
   let pendingRefresh: (() => Promise<void>) | undefined;
@@ -512,6 +513,8 @@ async function serveAuthorizedSessionHistory(
       return;
     }
     streamStopped = true;
+    pendingStreamWork.length = 0;
+    pendingRefresh = undefined;
     handleStreamDrain();
     res.off("drain", handleStreamDrain);
     clearInterval(streamResources.heartbeat);
@@ -574,18 +577,36 @@ async function serveAuthorizedSessionHistory(
   if (isStreamClosed()) {
     return true;
   }
-  const queueStreamWork = (work: () => Promise<void>) => {
-    queuedStreamWork++;
-    streamQueue = streamQueue
-      .then(() => (isStreamClosed() ? undefined : work()))
-      .catch((error: unknown) => {
-        log.warn("session history SSE stream work failed; closing stream", { error });
-        closeStream();
-      })
-      .finally(() => {
-        queuedStreamWork--;
-      });
-  };
+  async function runStreamQueue() {
+    try {
+      while (!isStreamClosed()) {
+        const work = pendingStreamWork.shift();
+        if (!work) {
+          break;
+        }
+        await work();
+        if (streamWriteBlocked && pendingStreamWork.length > 0) {
+          pendingStreamWork.length = 0;
+          pendingRefresh = undefined;
+          queueStreamRefresh();
+        }
+      }
+    } catch (error) {
+      log.warn("session history SSE stream work failed; closing stream", { error });
+      closeStream();
+    } finally {
+      pendingStreamWork.length = 0;
+      streamQueueRunning = false;
+    }
+  }
+
+  function queueStreamWork(work: () => Promise<void>) {
+    pendingStreamWork.push(work);
+    if (!streamQueueRunning) {
+      streamQueueRunning = true;
+      streamQueue = runStreamQueue();
+    }
+  }
 
   const queueStreamRefresh = () => {
     if (pendingRefresh) {
@@ -614,7 +635,7 @@ async function serveAuthorizedSessionHistory(
   });
 
   streamResources.heartbeat = setInterval(() => {
-    if (queuedStreamWork === 0 && !streamWriteBlocked) {
+    if (!streamQueueRunning && !streamWriteBlocked) {
       queueStreamWork(() => publishStream(() => writeStreamChunk(": keepalive\n\n")));
     }
   }, 15_000);
@@ -658,7 +679,7 @@ async function serveAuthorizedSessionHistory(
       queueStreamRefresh();
       return;
     }
-    if (queuedStreamWork > 0 || streamWriteBlocked) {
+    if (streamWriteBlocked) {
       queueStreamRefresh();
       return;
     }

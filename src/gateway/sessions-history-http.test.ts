@@ -529,6 +529,35 @@ describe("session history HTTP endpoints", () => {
     }
   });
 
+  test("keeps writable history updates incremental without full-history refreshes", async () => {
+    const { storePath } = await seedSession({ text: "initial history" });
+    const refresh = vi.spyOn(sessionHistoryState.SessionHistorySseState.prototype, "refreshAsync");
+    try {
+      await withGatewayHistoryStream(async (stream) => {
+        const initial = await stream.next();
+        const lastSeq = expectDefined(
+          initial.messages?.at(-1)?.__openclaw?.seq,
+          "history sequence",
+        );
+        refresh.mockClear();
+        const ids: string[] = [];
+        for (let index = 0; index < 3; index++) {
+          ids.push(await appendText(storePath, `incremental history ${index}`));
+        }
+        for (let index = 0; index < ids.length; index++) {
+          await stream.expectMessage(
+            `incremental history ${index}`,
+            lastSeq + index + 1,
+            ids[index],
+          );
+        }
+        expect(refresh).not.toHaveBeenCalled();
+      });
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+
   test("releases a history stream closed while waiting for drain", async () => {
     const { storePath } = await seedSession({ text: "initial history" });
     const held = holdHistoryStreamWrites();
@@ -537,7 +566,7 @@ describe("session history HTTP endpoints", () => {
         await stream.expectTexts(["initial history"]);
         await appendText(storePath, "queued before disconnect");
         await new Promise<void>((resolve) => setImmediate(resolve));
-        held.response.destroy();
+        await stream.reader.cancel();
         await vi.waitFor(() => expect(held.response.listenerCount("drain")).toBe(0));
       });
     } finally {
