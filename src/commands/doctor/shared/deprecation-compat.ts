@@ -197,10 +197,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   julyDeprecatedCompatRecord("doctor-mcp-timeout-aliases", {
     owner: "config",
     introduced: "2026-07-18",
-    source: "mcp.servers.*.connectTimeout; connect_timeout; timeout",
+    source:
+      "connectTimeout, connect_timeout and timeout in mcp.servers.* and nodeHost.mcp.servers.*",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.mcp.ts",
-    replacement: "connectionTimeoutMs; requestTimeoutMs",
-    docsPath: "/cli/mcp",
+    replacement:
+      "Convert connection and request timeouts from seconds to connectionTimeoutMs and requestTimeoutMs. Existing millisecond values win.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
   }),
   julyDeprecatedCompatRecord("doctor-cron-webhook-fallback", {
     owner: "config",
@@ -265,12 +267,13 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-mcp-server-type-alias", "removal-pending", {
     owner: "config",
     introduced: "2026-04-27",
-    source: "mcp.servers.*.type",
+    source: "mcp.servers.*.type and nodeHost.mcp.servers.*.type",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.mcp.ts",
-    replacement: "mcp.servers.*.transport",
-    docsPath: "/cli/mcp",
+    replacement:
+      "Keep an explicit transport. Map http to streamable-http, preserve streamable-http and sse, and drop the stdio type on command servers.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
     notes:
-      "OpenClaw stores transport names; CLI backends receive their own type fields through runtime adapters.",
+      "Preserve the repair for supported upgrades with CLI-native server types. Runtime adapters supply the backend-specific type fields.",
   }),
   compatRecord("doctor-gateway-bind-host-aliases", "removal-pending", {
     owner: "gateway",
