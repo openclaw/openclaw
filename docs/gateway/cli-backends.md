@@ -17,7 +17,8 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 Local CLI processes use the native agent's permissions. A chat that requires
 sandboxing cannot switch to a host CLI. Backends that support exact MCP tool
 selection can retain workspace, permission, and optional sandbox restrictions by
-disabling native tools and using OpenClaw's guarded tools. Otherwise, an administrator
+disabling native file and command tools and using OpenClaw's guarded tools instead.
+Otherwise, an administrator
 can choose **Continue for this session** to use the native runtime's permissions;
 OpenClaw records that choice on the chat. Model-origin runtime changes cannot grant
 this consent. See [sandbox modes](/gateway/sandboxing/modes-scope-and-backend).
@@ -257,18 +258,28 @@ execution environment needs a task admitted for that scope.
 
 - The same list applies to ordinary turns, verified child completions, and cron
   turns in a session, so the tool definitions and cached prefix stay stable.
-  Changing the list keeps the native session; its next turn rebuilds the
-  cached prefix once. Upgrading from a release before `WebSearch` became the
-  default changes the launch tool list, so each existing `claude-cli`
-  conversation starts one fresh Claude Code session on its next turn
-  (`cli session reset: reason=prompt-tools`). OpenClaw keeps the chat history;
-  earlier turns reach the new session as a history notice rather than being
-  replayed, and that first turn pays a full prompt-cache write.
+  Changing only the native list keeps the native session while the OpenClaw MCP
+  tool names used for session reuse stay unchanged; its next turn uses the updated
+  tool definitions.
+- An upgrade that restores native search can start one fresh Claude Code session
+  for an existing optional-sandbox chat. For example, if the chat advertised
+  managed `web_search` through an automatically detected provider such as Brave,
+  with no `tools.web.search.provider` pin, selecting native `WebSearch` removes
+  that MCP tool. This changes the tool names used for session reuse. If the other
+  compatibility checks pass, the log reports `cli session reset` with
+  `reason=prompt-tools`. Later turns can resume the new native
+  session. The OpenClaw chat ID and stored messages are kept. Recovery of earlier
+  messages into the new native session follows the
+  [history account boundaries](#history-account-boundaries).
 - Managed isolation stays in force: Claude settings, hooks, plugins, slash
   commands, Chrome, and Claude-only MCP servers remain excluded, and scheduled
   wake-ups, cron creation, background shell commands, and monitors stay blocked.
-- Restricted senders, delegated execution, turns with an explicit tool cap, and
-  `tools.fs.workspaceOnly` still receive no native execution tools. Read-only
+- Restricted senders, delegated execution, turns with an explicit tool cap,
+  guarded permissions, node-command routing, and `tools.fs.workspaceOnly` still
+  receive no native execution tools. Optional sandboxed Claude turns can retain
+  only the server-side `WebSearch`, subject to the search policy below; native
+  file, shell, and orchestration tools remain excluded. Required sandboxes still
+  cannot launch a host CLI. Read-only
   discovery can remain available for their authorized MCP tools. A capped turn in a
   session that keeps native tools therefore launches with different tool definitions.
 - `WebSearch` is kept only while the agent's tool policy allows `web_search`
