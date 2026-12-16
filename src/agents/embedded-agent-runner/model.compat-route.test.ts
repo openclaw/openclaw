@@ -121,11 +121,12 @@ describe("model route compatibility", () => {
     async (scope) => {
       const fixture = createThinkingFixture();
       const { compat: _compat, thinkingLevelMap, ...row } = fixture.catalogModel;
+      const registryCompat: ModelCompatConfig = { ...catalogCompat, defaultThinkingLevel: "low" };
       for (const [route, registryFields, expected] of [
         [catalogRoute, {}, thinkingLevelMap],
         [customRoute, {}, undefined],
         [catalogRoute, { thinkingLevelMap: { max: null } }, { max: null }],
-        [catalogRoute, { compat: { ...catalogCompat, defaultThinkingLevel: "low" } }, undefined],
+        [catalogRoute, { compat: registryCompat }, undefined],
       ] as const) {
         const config = providerConfig(scope === "provider" ? route : { baseUrl: route.baseUrl }, [
           { ...configuredModel, reasoning: true, ...(scope === "model" ? { api: route.api } : {}) },
