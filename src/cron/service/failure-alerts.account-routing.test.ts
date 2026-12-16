@@ -215,6 +215,47 @@ it("persists primary and both failure account changes with the authorized defini
   });
 });
 
+it.each(["announce", "none"] as const)(
+  "moves inherited failure accounts with a %s report without moving pinned alerts",
+  async (mode) => {
+    await withCronGatewayState(async (fixture) => {
+      const delivery = {
+        mode: "announce",
+        channel: "slack",
+        to: "slack:C123",
+        accountId: "slack-reports",
+      } as const;
+      const target = { channel: "telegram", to: "telegram:42", accountId: "tg-reports" };
+      for (const field of ["failureAlert", "failureDestination"] as const) {
+        for (const route of [{}, { channel: "slack", to: "slack:C456" }]) {
+          const alert = { ...route, accountId: "slack-alerts" };
+          const job = await fixture.cron.add(
+            makeCronJob({
+              id: crypto.randomUUID(),
+              delivery: {
+                ...delivery,
+                ...(field === "failureDestination" ? { failureDestination: alert } : {}),
+              },
+              ...(field === "failureAlert" ? { failureAlert: alert } : {}),
+            }),
+          );
+          if (mode === "none") {
+            await fixture.cron.update(job.id, { delivery: { mode } });
+          }
+          await fixture.cron.update(job.id, { delivery: { ...target, mode: "announce" } });
+          const stored = await readJob(fixture, job.id);
+          if (!stored) {
+            throw new Error("Moved report was not persisted");
+          }
+          expect(resolveFailureAlert(fixture.state, stored)).toMatchObject(
+            route.channel ? alert : target,
+          );
+        }
+      }
+    });
+  },
+);
+
 it("clears the account when resuming muted reports on another channel", async () => {
   await withCronGatewayState(async (fixture) => {
     const job = await fixture.cron.add(makeCronJob({ delivery: primaryDelivery }));

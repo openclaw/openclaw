@@ -21,9 +21,7 @@ export function clearRetargetedCronDeliveryAccount(
   if (
     delivery &&
     delivery.accountId &&
-    patch &&
-    !("accountId" in patch) &&
-    ("channel" in patch || "to" in patch) &&
+    (!patch || !("accountId" in patch)) &&
     before?.channel &&
     before.channel !== "last" &&
     after?.channel &&
