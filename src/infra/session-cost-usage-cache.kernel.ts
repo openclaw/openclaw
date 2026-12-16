@@ -30,6 +30,7 @@ import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollupEnvelope,
   readUsageCostDeferredMetadata,
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_SCOPE as ROLLUP_SCOPE,
   type UsageCostFreshnessCheckpoint,
 } from "./session-cost-usage-rollup-codec.js";
@@ -53,6 +54,7 @@ type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries"> & {
   session_usage_sources: {
     rollup_key: string;
     rollup_facts: string | null;
+    rollup_updated_at: number;
   };
 };
 
@@ -388,6 +390,29 @@ function isRetiredSessionCostUsageCacheEntry(
     return eb.or(base);
   }
   const keyLen = eb.fn<number>("length", [eb.ref("cache_entries.key")]);
+  const keyPrefix = eb.fn<string>("substr", [
+    eb.ref("cache_entries.key"),
+    eb.val(1),
+    eb(keyLen, "-", eb.val(11)),
+  ]);
+  const hasValidReplacement = (
+    sub: ExpressionBuilder<
+      AgentCacheDatabase & { s: AgentCacheDatabase["session_usage_sources"] },
+      "cache_entries" | "s"
+    >,
+  ) =>
+    sub.and([
+      sub("s.rollup_updated_at", ">=", sub.ref("cache_entries.updated_at")),
+      sub(
+        sub.fn<string>("substr", [
+          "s.rollup_facts",
+          sub.val(1),
+          sub.val(USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length),
+        ]),
+        "in",
+        [...USAGE_COST_ROLLUP_FACTS_PREFIXES],
+      ),
+    ]);
   return eb.or([
     ...base,
     eb.and([
@@ -396,8 +421,8 @@ function isRetiredSessionCostUsageCacheEntry(
         eb
           .selectFrom("session_usage_sources as s")
           .select("s.rollup_key")
-          .where("s.rollup_facts", "is not", null)
-          .whereRef("s.rollup_key", "=", "cache_entries.key"),
+          .whereRef("s.rollup_key", "=", "cache_entries.key")
+          .where(hasValidReplacement),
       ),
     ]),
     eb.and([
@@ -411,22 +436,13 @@ function isRetiredSessionCostUsageCacheEntry(
         "=",
         ":",
       ),
+      eb(eb.fn<number>("json_valid", [keyPrefix]), "=", 1),
       eb.exists(
         eb
           .selectFrom("session_usage_sources as s")
           .select("s.rollup_key")
-          .where("s.rollup_facts", "is not", null)
-          .where((sub) =>
-            sub(
-              sub.fn<string>("json_quote", [sub.ref("s.rollup_key")]),
-              "=",
-              eb.fn<string>("substr", [
-                eb.ref("cache_entries.key"),
-                eb.val(1),
-                eb(keyLen, "-", eb.val(11)),
-              ]),
-            ),
-          ),
+          .where("s.rollup_key", "=", eb.fn<string>("json_extract", [keyPrefix, eb.val("$")]))
+          .where(hasValidReplacement),
       ),
     ]),
   ]);

@@ -834,7 +834,8 @@ export function readSessionUsageSourceRowsInDatabase(
       .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, modelsQuery)) {
       throwIfCancelled?.();
-      chargeRow(source_id, 192)?.rows.models.push(row);
+      const bytes = 192 + 2 * ((row.provider?.length ?? 0) + (row.model?.length ?? 0));
+      chargeRow(source_id, bytes)?.rows.models.push(row);
     }
     const liveAfterModels = liveAfterQuarters.filter((id) => bySourceId.has(id));
     if (liveAfterModels.length === 0) {
@@ -847,7 +848,8 @@ export function readSessionUsageSourceRowsInDatabase(
       .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, toolsQuery)) {
       throwIfCancelled?.();
-      chargeRow(source_id, 96)?.rows.tools.push(row);
+      const bytes = 96 + 2 * (row.tool?.length ?? 0);
+      chargeRow(source_id, bytes)?.rows.tools.push(row);
     }
   }
   return result;
