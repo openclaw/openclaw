@@ -75,6 +75,45 @@ it.each([
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
 });
 
+it("exempts only the Claude SDK task receipt comparisons in their parser", () => {
+  const root = tempDirs.make("openclaw-sdk-task-identity-");
+  const { write } = fixtureFiles(root);
+  const parser = "src/agents/cli-output-records.ts";
+  const adjacent = "src/agents/cli-output-stream.ts";
+  const external =
+    "const sameRun = !runId || !task?.runId || runId === task.runId;\n? receipt.runId === originRunId\n";
+  write(parser, "export {};\n");
+  write(adjacent, "export {};\n");
+  write("config/session-identity-allowlist.txt", "");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: root,
+      env: createNestedGitEnv(),
+      stdio: "ignore",
+    });
+  git("init");
+  git("add", ".");
+  git("commit", "-m", "fixture");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  write(parser, external);
+  expect(main(root, ["--base", "HEAD"]), JSON.stringify(errors.mock.calls)).toBe(0);
+  git("add", ".");
+  expect(main(root, ["--base", "HEAD", "--staged"])).toBe(0);
+  git("commit", "-m", "external protocol comparisons");
+  expect(main(root, ["--base", "HEAD"])).toBe(0);
+  write(parser, external + "entry.sessionId === previous.sessionId;\n");
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${parser}: 2 > 0`));
+  write(parser, external + "activeRun.runId === task.runId;\n");
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${parser}: 2 > 0`));
+  write(parser, external);
+  write(adjacent, external);
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacent}: 4 > 0`));
+});
+
 it("accepts a presence guard without allowing additional identity comparisons", () => {
   const root = tempDirs.make("openclaw-session-identity-");
   const { write } = fixtureFiles(root);

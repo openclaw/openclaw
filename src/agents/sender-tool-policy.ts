@@ -11,6 +11,7 @@ type SenderToolPolicyParams = {
   sessionKey?: string | null;
   messageProvider?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -28,6 +29,7 @@ export function resolveSenderToolPolicy(
   const sender = {
     messageProvider,
     senderId: params.senderId,
+    senderAliases: params.senderAliases,
     senderName: params.senderName,
     senderUsername: params.senderUsername,
     senderE164: params.senderE164,

@@ -272,6 +272,18 @@ it.each([
   {
     name: "installed cold catalog",
     targets: ["test/scripts/installed-profile-defaults.test.ts"],
+    config: "test/vitest/vitest.unit-fast-isolated.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "lint suppression scan",
+    targets: ["test/scripts/lint-suppressions.test.ts"],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
+    name: "DeepSeek catalog defaults",
+    targets: ["test/scripts/deepseek-profile-defaults.test.ts"],
     config: "test/vitest/vitest.tooling.config.ts",
     preset: "tooling",
   },
@@ -367,11 +379,12 @@ it("shares tooling workers across the cold-catalog CI shard", () => {
   const plans = [
     { configs: ["test/vitest/vitest.boundary.config.ts"] },
     {
+      configs: ["test/vitest/vitest.unit-fast-isolated.config.ts"],
+      includePatterns: ["test/scripts/installed-profile-defaults.test.ts"],
+    },
+    {
       configs: ["test/vitest/vitest.tooling.config.ts"],
-      includePatterns: [
-        "test/scripts/installed-profile-defaults.test.ts",
-        "test/scripts/runtime-process-build-graph.test.ts",
-      ],
+      includePatterns: ["test/scripts/runtime-process-build-graph.test.ts"],
     },
     {
       configs: ["test/vitest/vitest.tooling.config.ts"],
@@ -385,6 +398,42 @@ it("shares tooling workers across the cold-catalog CI shard", () => {
   expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
   expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
   plans[1]!.includePatterns!.push("test/scripts/unknown-catalog.test.ts");
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
+});
+
+it("shares tooling workers across the lint-suppression CI shard", () => {
+  const plans = [
+    "test/scripts/eager-import-closure.test.ts",
+    "test/scripts/plugin-sdk-surface-report.test.ts",
+    "test/scripts/runtime-process-build-graph.test.ts",
+    "test/scripts/lint-suppressions.test.ts",
+  ].map((file) => ({
+    configs: ["test/vitest/vitest.tooling.config.ts"],
+    includePatterns: [file],
+  }));
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
+  expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
+  plans[3]!.includePatterns.push("test/scripts/unknown-lint.test.ts");
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
+});
+
+it("shares tooling workers across the DeepSeek catalog CI shard", () => {
+  const plans = [
+    [
+      "test/scripts/deepseek-profile-defaults.test.ts",
+      "test/scripts/update-restart-module-outcome.test.ts",
+    ],
+    ["test/scripts/lint-suppressions.test.ts", "test/scripts/test-projects.test.ts"],
+    ["test/scripts/eager-import-closure.test.ts"],
+    ["test/scripts/plugin-sdk-surface-report.test.ts"],
+    ["test/scripts/runtime-process-build-graph.test.ts"],
+  ].map((includePatterns) => ({
+    configs: ["test/vitest/vitest.tooling.config.ts"],
+    includePatterns,
+  }));
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
+  expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
+  plans[0]!.includePatterns.push("test/scripts/unknown-catalog.test.ts");
   expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
 });
 

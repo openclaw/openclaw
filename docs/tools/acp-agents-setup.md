@@ -306,7 +306,9 @@ terminal app. The commands need an owner or an `operator.admin` connection:
 
 - `/acpx threads [filter]` lists up to 10 of the agent's sessions for the chat's
   working directory, with their titles, directories and update times. The filter
-  matches titles and session IDs.
+  matches titles and session IDs across pages until it finds 10 matches or reaches
+  the end of the agent's list. If a later page fails, the reply keeps any matches
+  already found and says the search did not finish.
 - `/acpx resume <session-id>` attaches the current chat to that session right
   away and confirms it. Later messages continue it with the agent's own history.
   OpenClaw does not resend this chat's earlier messages or its startup

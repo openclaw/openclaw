@@ -692,23 +692,30 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it("keeps Enter from sending the replaced prompt while a recalled prompt loads", async () => {
+it("keeps Enter and Send from submitting the old text while a recalled message loads", async () => {
   const recall = createDeferred<boolean>();
   const onSend = vi.fn();
   const { view, input, enter } = mountOwnedComposer({
     onSend,
+    canAbort: true,
+    stream: "A reply in progress",
+    onAbort: vi.fn(),
     onHistoryKeydown: () => recall.promise,
   });
   input("Previous short prompt");
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   const textarea = view.textarea();
   textarea.setSelectionRange(0, 0);
   textarea.dispatchEvent(
     new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
   );
   enter();
+  findPrimaryButton(view.container).click();
   expect(onSend).not.toHaveBeenCalled();
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(true));
+  expect(view.query(".chat-send-btn--stop")).toBeNull();
   recall.resolve(true);
-  await recall.promise;
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   enter();
   expect(onSend).toHaveBeenCalledOnce();
 });

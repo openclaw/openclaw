@@ -242,6 +242,9 @@ it.each<ThinkingCase>([
         } else {
           expect(requests[0]?.body).toMatchObject({ thinking: { type: expected } });
         }
+        if (expected === "enabled") {
+          expect(requests[0]?.body.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
+        }
         expect(requests[0]?.body).not.toHaveProperty("reasoning_effort");
       },
       undefined,
@@ -249,6 +252,36 @@ it.each<ThinkingCase>([
     );
   },
 );
+
+it("omits Messages cache markers even when the caller requests long retention", async () => {
+  await withTransport(async ({ call, requests }) => {
+    const stream = await call(
+      {
+        systemPrompt: "Synthetic reusable instructions.",
+        messages: [user],
+        tools: [
+          {
+            name: "probe",
+            description: "Synthetic probe",
+            parameters: Type.Object({ tag: Type.String() }),
+          },
+        ],
+      },
+      { reasoning: "medium", cacheRetention: "long", sessionId: "synthetic-cache-session" },
+    );
+    expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.path).toBe("/v1/messages");
+    const body = requests[0]?.body;
+    expect(body).toMatchObject({
+      thinking: { type: "enabled", budget_tokens: 1024 },
+      tools: [expect.objectContaining({ name: "probe" })],
+    });
+    expect(body?.system).toBeDefined();
+    expect(body?.messages).toBeDefined();
+    expect(JSON.stringify(body)).not.toContain('"cache_control"');
+  });
+});
 
 it("preserves a caller payload replacement's lower output cap", async () => {
   await withTransport(async ({ call, model, requests }) => {
