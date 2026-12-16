@@ -1,7 +1,9 @@
 /* @vitest-environment jsdom */
+import { fireEvent } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import {
   closeDevicePairSetup,
   createDevicePairSetupState,
@@ -12,6 +14,7 @@ import {
 import { createWaitingNodePairSetup } from "../../test-helpers/devices-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { DevicePairSetup, type DevicePairSetupProps } from "./view-pairing.tsx";
 
@@ -44,6 +47,32 @@ const expectEnabled = (view: PairingView) =>
   );
 
 describe("device pairing dialog", () => {
+  it("keeps SSH details after verification fails", async () => {
+    const config = createRuntimeConfigCapability(createApplicationGateway().gateway);
+    onTestFinished(() => config.dispose());
+    vi.spyOn(config, "patchFromSnapshot").mockRejectedValue(new Error("SSH check failed"));
+    const view = mountSolid(() => (
+      <Pairing lifecycle={{ phase: "selection", access: "full" }} sshConfig={config} />
+    ));
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    const fields = [
+      [view.getByRole("textbox", { name: "Machine name" }), "Lab"],
+      [view.getByRole("textbox", { name: "Host name or IP address" }), "lab.example.com"],
+      [view.getByRole("spinbutton", { name: "Port" }), "2222"],
+      [view.getByRole("textbox", { name: "SSH username" }), "operator"],
+    ] as const;
+    for (const [field, value] of fields) {
+      fireEvent.input(field, { target: { value } });
+    }
+    flush();
+    view.getByRole("button", { name: "Verify and save" }).click();
+    await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+    for (const [field, value] of fields) {
+      expect(field).toHaveProperty("value", value);
+    }
+  });
+
   it("checks the existing setup status and retires the pending read on close", async () => {
     const status = createDeferred<{
       completion: { setupId: string; access: "full"; deviceName: string };

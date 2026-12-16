@@ -57,6 +57,21 @@ Related:
 - [Exec tool](/tools/exec)
 - [Exec approvals](/tools/exec-approvals)
 
+## SSH machines
+
+To run individual commands on a computer without installing OpenClaw there, save it as an SSH machine.
+The remote account needs a working SSH login and `/bin/sh`. OpenClaw uses the account's existing files and permissions.
+It does not copy your workspace or keep a shell open between calls.
+
+1. On the computer running OpenClaw, make sure its service account can sign in with an SSH key without a password prompt. Use a real host name or IP address. OpenClaw uses an isolated SSH configuration, so aliases from your personal SSH config do not apply.
+2. Verify the host key with the person who manages the machine. Add the verified key to the service account's `known_hosts`. If a key changes, verify the replacement before updating that file.
+3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `tools.exec.machines`.
+4. Start a new chat and ask "How much disk space is left on Lab?" Check the SSH machine name in the command row. Expand a saved machine under **SSH machines** to edit or remove it.
+
+The corresponding `exec` call is `{ "machine": "Lab", "command": "df -h" }`. Use automatic routing without a sandbox or a device binding. An unknown name never falls back to local execution. Omit environment overrides, elevation, terminal, and background options.
+
+Saving a machine makes it available to eligible agents. Command rules still apply. Full access can run commands directly. When approval is required, it applies to one call. A paired device's saved approvals do not authorize SSH commands. If SSH times out, check the remote machine before retrying because the command may still be running.
+
 ## Channel and subagent context
 
 Nodes advertising `system.run.execution-context.v1` receive optional

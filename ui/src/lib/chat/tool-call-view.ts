@@ -1,7 +1,11 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
-import { resolveExecCode, resolveExecTitle } from "../../../../src/agents/tool-display-exec.js";
+import {
+  execMachineLabel,
+  resolveExecCode,
+  resolveExecTitle,
+} from "../../../../src/agents/tool-display-exec.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import {
@@ -492,6 +496,7 @@ function buildToolCallView(
       kind,
       title: COMMAND_TOOL_NAMES.has(key) ? resolveExecTitle(args) : undefined,
       command: shellWrapper?.[2] ?? command,
+      target: key === "exec" ? execMachineLabel(args) : undefined,
       code: resolveExecCode(args),
     };
   }

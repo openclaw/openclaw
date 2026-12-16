@@ -101,7 +101,7 @@ export type AgentToolsConfig = Omit<
   "toolsBySender" | "exec" | "elevated"
 > & {
   toolsBySender?: GroupToolPolicyBySenderConfig;
-  exec?: ExecToolConfig;
+  exec?: Omit<ExecToolConfig, "machines">;
   elevated?: {
     enabled?: boolean;
     allowFrom?: AgentElevatedAllowFromConfig;

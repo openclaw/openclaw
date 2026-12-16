@@ -209,6 +209,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "tools.exec.reviewer.thinking": "Exec Reviewer Thinking",
   "tools.exec.reviewer.fastMode": "Exec Reviewer Fast Mode",
   "tools.exec.reviewer.timeoutMs": "Exec Reviewer Timeout (ms)",
+  "tools.exec.machines": "SSH machines",
   "tools.exec.node": "Exec Node Binding",
   "tools.updatePlan": "Enable Structured Plan Tool",
   "tools.toolSearch": "Tool Search",

@@ -15,6 +15,7 @@ import {
 } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { readPresenceEntries } from "../../app/user-profile.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -647,6 +648,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       canAdmin,
       roleAllowsAdmin,
       configForm: bindingConfig(config),
+      sshConfig: canAdmin && gatewayBinding.connected ? context.runtimeConfig : undefined,
       ...devicePolicyViewProps(devices, config, canRead && gatewayBinding.connected),
       execApprovalsSnapshot: approvalsSnapshot(),
       execApprovalsTarget,
@@ -700,6 +702,18 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     <openclaw-devices-page>
       <SettingsPageHeader
         title={titleForRoute("devices", t)}
+        actions={
+          <button
+            class="btn"
+            title={
+              view().connected && !view().canPairDevice ? t("devices.pairing.adminRequired") : ""
+            }
+            disabled={!view().connected || !view().canPairDevice}
+            onClick={() => view().onDevicePairSetupOpen()}
+          >
+            <Icon name="plus" /> {t("devices.pairing.button")}
+          </button>
+        }
         subtitle={
           <>
             {subtitleForRoute("devices", t)}{" "}

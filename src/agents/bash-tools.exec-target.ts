@@ -6,7 +6,7 @@ import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 
 export type ExecTargetDefaults = Pick<
   ExecToolDefaults,
-  "host" | "sandbox" | "sandboxRequired" | "machines" | "node" | "nodeCwd" | "participationRoot"
+  "host" | "sandbox" | "sandboxRequired" | "config" | "node" | "nodeCwd" | "participationRoot"
 >;
 
 export function availableExecMachines(defaults?: ExecTargetDefaults) {
@@ -20,7 +20,7 @@ export function availableExecMachines(defaults?: ExecTargetDefaults) {
   ) {
     return undefined;
   }
-  return defaults?.machines;
+  return defaults?.config?.tools?.exec?.machines;
 }
 
 export function resolveRequestedExecTarget(params: {

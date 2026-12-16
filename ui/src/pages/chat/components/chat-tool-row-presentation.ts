@@ -5,6 +5,7 @@ import {
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
+import { execMachineLabel } from "../../../../../src/agents/tool-display-exec.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { PATCH_TOOL_NAMES, resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
@@ -110,14 +111,17 @@ export function toolOperationLabel(
   if (input.kind === "command") {
     const command = typeof args?.command === "string" ? args.command : undefined;
     if (command?.trim()) {
-      return outcome === "running"
-        ? t("chat.toolCards.runningCommand", { command: commandPreview(command) })
-        : t(
-            outcome === "succeeded" || (outcome === "failed" && card.exitCode !== undefined)
-              ? "chat.toolCards.ranCommand"
-              : "chat.toolCards.runCommand",
-            { command: commandPreview(command) },
-          );
+      const machine = call.name === "exec" ? execMachineLabel(args) : undefined;
+      const label =
+        outcome === "running"
+          ? t("chat.toolCards.runningCommand", { command: commandPreview(command) })
+          : t(
+              outcome === "succeeded" || (outcome === "failed" && card.exitCode !== undefined)
+                ? "chat.toolCards.ranCommand"
+                : "chat.toolCards.runCommand",
+              { command: commandPreview(command) },
+            );
+      return machine ? `${machine} · ${label}` : label;
     }
     if (
       call.name.trim().toLowerCase() === "exec" &&

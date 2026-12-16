@@ -1,6 +1,7 @@
 import type { EnvironmentSummary, SystemInfoResult } from "@openclaw/gateway-protocol";
 import type { PresenceEntry } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
+import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import type {
   DevicesPageDataState,
   InventoryRemovalRequest,
@@ -35,6 +36,7 @@ export type DevicesProps = Omit<
   canAdmin: boolean;
   roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
+  sshConfig?: RuntimeConfigCapability;
   savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;

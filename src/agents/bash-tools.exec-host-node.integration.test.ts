@@ -351,7 +351,9 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
 it("asks once for the named SSH machine without using a paired device or its grants", async () => {
   const tool = createExecTool({
     mode: "auto",
-    machines: { lab: { target: "operator@lab.example" } },
+    config: {
+      tools: { exec: { machines: { lab: { host: "lab.example", user: "operator", port: 22 } } } },
+    },
     sessionKey: request.sessionKey,
     agentId: request.agentId,
   });

@@ -268,7 +268,7 @@ describe("devices execution settings", () => {
     });
     const section = getSection(container, "Device binding");
     expect(section.querySelector("select")).toBeNull();
-    expect(section.textContent).toContain("No devices can run commands yet.");
+    expect(section.textContent).toContain("No paired devices can run commands yet.");
   });
 
   it("waits for the first node inventory before saying no device can run commands", () => {
@@ -279,10 +279,10 @@ describe("devices execution settings", () => {
       execApprovalsSnapshot: approvalSnapshot(),
     });
     expect(getSection(container, "Device binding").textContent).not.toContain(
-      "No devices can run commands yet.",
+      "No paired devices can run commands yet.",
     );
     expect(approvalSection(container).textContent).not.toContain(
-      "No devices support command approvals yet.",
+      "No paired devices support command approvals yet.",
     );
   });
 

@@ -27,6 +27,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import "../../styles/devices.css";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
+import { SshMachines } from "./ssh-machines.tsx";
 import { ExecApprovals, resolveExecApprovalsState } from "./view-exec-approvals.tsx";
 import { DeviceInventory } from "./view-inventory-readiness.tsx";
 import {
@@ -73,6 +74,9 @@ export function DevicesView(props: DevicesProps) {
           </InlineAlert>
         ) : undefined}
         <DeviceInventory {...props} />
+        <Show when={props.sshConfig && props.savedConfig}>
+          {(saved) => <SshMachines config={props.sshConfig!} saved={saved()} />}
+        </Show>
         <PolicyRead
           read={props.execApprovalsRead}
           title={t("devices.execApprovals.title")}

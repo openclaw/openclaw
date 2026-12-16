@@ -554,6 +554,13 @@ export function resolveExecCode(args: unknown): string | undefined {
   return undefined;
 }
 
+export function execMachineLabel(args: unknown): string | undefined {
+  const machine = asRecord(args)?.machine;
+  return typeof machine === "string" && machine.trim()
+    ? `SSH · ${sliceUtf16Safe(sanitizeTerminalText(machine).trim(), 0, 48)}`
+    : undefined;
+}
+
 export function resolveExecDetail(
   args: unknown,
   options?: { detailMode?: ToolDetailMode },
@@ -564,6 +571,10 @@ export function resolveExecDetail(
   }
 
   const title = options?.detailMode === "raw" ? undefined : resolveExecTitle(record);
+  const machine = execMachineLabel(record);
+  if (machine && typeof record.command === "string") {
+    return `${machine} · ${title ?? compactRawCommand(record.command)}`;
+  }
   const nodeName =
     record.host === "node" && typeof record.node === "string" && record.node.trim()
       ? record.node.trim()

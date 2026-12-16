@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
@@ -714,6 +715,27 @@ export const configHandlers: GatewayRequestHandlers = {
     });
     if (!preparedSecretsSnapshot) {
       return;
+    }
+    for (const [name, settings] of Object.entries(validatedConfig.tools?.exec?.machines ?? {})) {
+      if (isDeepStrictEqual(settings, snapshot.config.tools?.exec?.machines?.[name])) {
+        continue;
+      }
+      const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
+      const checked = await runSshMachineCommand({
+        machine: { name, settings },
+        argv: ["/bin/sh", "-c", ":"],
+        timeoutMs: 10_000,
+      }).catch(() => undefined);
+      if (!checked?.success) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          checked?.hostKeyFailed
+            ? "SSH host key verification failed. Check the saved host key before retrying."
+            : "Couldn’t connect over SSH. Check the address, username, and SSH access.",
+        );
+        return;
+      }
     }
     const allowedAgentRosterRemovals: string[] = [];
     const sourceEntries = sourceConfig.agents?.entries;

@@ -173,8 +173,9 @@ describe("removed exec timeout field", () => {
 
 describe("SSH machine selection", () => {
   it("offers only saved names and rejects other destinations before dispatch", async () => {
-    const machines = { lab: { target: "operator@lab.example" } };
-    const tool = createLazyExecTool({ machines });
+    const machines = { lab: { host: "lab.example", user: "operator", port: 22 } };
+    const config = { tools: { exec: { machines } } };
+    const tool = createLazyExecTool({ config });
     expect(tool.parameters).toMatchObject({ properties: { machine: { enum: ["lab"] } } });
     expect(createLazyExecTool().parameters).not.toHaveProperty("properties.machine");
     for (const machine of ["", "operator@lab.example", "constructor"]) {
@@ -182,7 +183,7 @@ describe("SSH machine selection", () => {
         /machine unavailable/,
       );
     }
-    const bound = createLazyExecTool({ machines, node: "desk" });
+    const bound = createLazyExecTool({ config, node: "desk" });
     await expect(bound.execute("bound", { command: "exit 99", machine: "lab" })).rejects.toThrow(
       /machine unavailable/,
     );
