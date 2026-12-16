@@ -15,7 +15,11 @@ import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+  return {
+    ...actual,
+    execFileSync: vi.fn(actual.execFileSync),
+    spawnSync: vi.fn(actual.spawnSync),
+  };
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -24,8 +28,12 @@ beforeEach(() => {
   delete env.GIT_CONFIG;
   delete env.GIT_CONFIG_PARAMETERS;
   for (const name of new Set([...Object.keys(process.env), ...Object.keys(env)])) {
-    if (name.startsWith("GIT_")) {
-      vi.stubEnv(name, env[name]);
+    const key = name.toUpperCase();
+    if (key.startsWith("GIT_")) {
+      vi.stubEnv(
+        name,
+        key === "GIT_CONFIG" || key === "GIT_CONFIG_PARAMETERS" ? undefined : env[key],
+      );
     }
   }
 });
@@ -169,12 +177,30 @@ it("caps Git workers while preserving an explicit single-worker setting", () => 
   git(root, ["config", "grep.threads", "1"]);
   write("alternate-config", "[grep]\nthreads = 8\n");
   write("invalid-config", "not a Git configuration\n");
-  for (const file of ["alternate-config", "invalid-config"]) {
-    vi.stubEnv("GIT_CONFIG", path.join(root, file));
-    vi.mocked(spawnSync).mockClear();
-    expect(main(root, ["--staged"])).toBe(0);
-    expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain("--threads=1");
+  for (const name of ["GIT_CONFIG", "Git_Config"]) {
+    for (const file of ["alternate-config", "invalid-config"]) {
+      vi.stubEnv("GIT_CONFIG", undefined);
+      vi.stubEnv("Git_Config", undefined);
+      vi.stubEnv(name, path.join(root, file));
+      vi.mocked(execFileSync).mockClear();
+      vi.mocked(spawnSync).mockClear();
+      expect(main(root, ["--staged"])).toBe(0);
+      expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain("--threads=1");
+      const lookup = vi
+        .mocked(execFileSync)
+        .mock.calls.find(([, args]) => Array.isArray(args) && args[0] === "config");
+      expect(lookup !== undefined).toBe(true);
+      expect(
+        Object.keys(lookup?.[2]?.env ?? {}).filter((key) => key.toUpperCase() === "GIT_CONFIG"),
+      ).toEqual([]);
+    }
   }
+  vi.stubEnv("GIT_CONFIG", undefined);
+  vi.stubEnv("Git_Config", undefined);
+  git(root, ["config", "grep.threads", "bad"]);
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(main(root, ["--staged"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining("bad numeric config value"));
 });
 
 it("blocks added sites, reads the index, ignores the owner, and demands shrinking removed sites", () => {
