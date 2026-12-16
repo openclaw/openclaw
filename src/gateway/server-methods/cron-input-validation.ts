@@ -185,6 +185,8 @@ export async function assertValidCronUpdatePatch(params: {
         },
       },
       params.currentJob,
+      nextJob,
+      params.patch,
     );
     retargetAccounts(params.currentJob, nextJob, params.patch);
   }

@@ -25,6 +25,7 @@ import { cronFailureAlertRoutingPatched } from "./delivery-merge.js";
 import { prepareCronAccountRetargeting } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
+import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
 import {
   consumeRuntimeAuthorityMutationOptions,
@@ -34,6 +35,7 @@ import {
   cronPatchTouchesDeliveryResolution,
   resolveConfiguredChannelsForValidation,
 } from "./jobs-validation.js";
+import { applyDeclarativeJobSpec, applyJobPatch } from "./jobs.js";
 import {
   getPendingCronSessionCleanup,
   locked,
@@ -159,10 +161,28 @@ export async function add(
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
     const declaredJob = state.store && findDeclaredCronJob(state.store, mutation);
-    const retargetAccounts =
-      declaredJob && !opts?.keepDeclarationFor && !declaredJob.pluginCommand && !opts?.pluginCommand
-        ? await prepareCronAccountRetargeting(state, declaredJob)
-        : undefined;
+    let retargetAccounts: Awaited<ReturnType<typeof prepareCronAccountRetargeting>> | undefined;
+    if (
+      declaredJob?.failureAlert &&
+      declaredJob.failureAlert.accountId &&
+      !opts?.keepDeclarationFor &&
+      !declaredJob.pluginCommand &&
+      !opts?.pluginCommand
+    ) {
+      const routingJob = cloneCronJobForMutation(declaredJob);
+      applyDeclarativeJobSpec(routingJob, mutation.input, {
+        ...mutation.options,
+        defaultAgentId: mutationSnapshot.scheduler?.config.defaultAgentId,
+        cronConfig: mutationSnapshot.scheduler?.config.cronConfig,
+        configuredChannels: mutationSnapshot.scheduler?.config.configuredChannels,
+        scheduledToolPolicy: mutation.options.scheduledToolPolicy ?? undefined,
+        enabledExplicit: opts?.enabledExplicit === true,
+        nowMs: mutationSnapshot.nowMs,
+      });
+      retargetAccounts = await prepareCronAccountRetargeting(state, declaredJob, routingJob, {
+        delivery: mutation.input.delivery,
+      });
+    }
     const plan = await prepareCronJobMutation(
       state,
       source,
@@ -342,9 +362,27 @@ async function updateLoadedJob(params: {
     nowMs: now,
     scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
   };
-  const retargetAccounts = retargetRequested
-    ? await prepareCronAccountRetargeting(state, job)
-    : undefined;
+  let retargetAccounts: Awaited<ReturnType<typeof prepareCronAccountRetargeting>> | undefined;
+  if (retargetRequested) {
+    const routingJob = cloneCronJobForMutation(job);
+    if (opts?.adoptPersonalOwner) {
+      routingJob.owner = opts.adoptPersonalOwner;
+    }
+    applyJobPatch(routingJob, patch, {
+      ...mutation.options,
+      defaultAgentId: mutationSnapshot.scheduler?.config.defaultAgentId,
+      cronConfig: mutationSnapshot.scheduler?.config.cronConfig,
+      configuredChannels: mutationSnapshot.scheduler?.config.configuredChannels,
+      scheduleValidationNowMs: now,
+    });
+    if (opts?.sourceConversation) {
+      routingJob.sourceConversation = opts.sourceConversation;
+    }
+    if (opts?.bindSourceConversation) {
+      routingJob.sourceConversation = { ...opts.bindSourceConversation };
+    }
+    retargetAccounts = await prepareCronAccountRetargeting(state, job, routingJob, patch);
+  }
   const plan = await prepareCronJobMutation(
     state,
     source,

@@ -280,36 +280,96 @@ it.each(["announce", "none"] as const)(
 
 it("uses the remembered alert channel without guessing unknown routes", async () => {
   await withCronGatewayState(async (fixture) => {
-    const target = { channel: "telegram", to: "telegram:42", accountId: "tg-reports" };
-    for (const channel of ["slack", "telegram", "webchat", undefined]) {
-      fixture.state.deps.resolveOriginDeliveryContext = async () =>
-        channel ? { channel, to: "42" } : undefined;
+    const scenarios: {
+      channel?: string;
+      destinationChannel?: string;
+      dormantChannel?: string;
+      accountId: string;
+    }[] = [
+      { channel: "slack", accountId: "tg-reports" },
+      { channel: "telegram", accountId: "alert-bot" },
+      { channel: "webchat", accountId: "alert-bot" },
+      { accountId: "alert-bot" },
+      { channel: "slack", destinationChannel: "telegram", accountId: "tg-reports" },
+      { channel: "telegram", dormantChannel: "slack", accountId: "alert-bot" },
+      { channel: "slack", dormantChannel: "telegram", accountId: "tg-reports" },
+    ];
+    for (const scenario of scenarios) {
+      const sessionKey = "agent:main:remembered-report";
+      const destinationSessionKey = scenario.destinationChannel
+        ? "agent:main:moved-report"
+        : sessionKey;
+      fixture.state.deps.resolveOriginDeliveryContext = async (origin) => {
+        const channel =
+          origin.sessionKey === destinationSessionKey && scenario.destinationChannel
+            ? scenario.destinationChannel
+            : scenario.channel;
+        return channel ? { channel, to: channel === "slack" ? "channel:C123" : "42" } : undefined;
+      };
+      const target = {
+        mode: "announce" as const,
+        channel: scenario.destinationChannel ? "last" : "telegram",
+        to: "42",
+        accountId: "tg-reports",
+      };
       for (const field of ["failureAlert", "failureDestination"] as const) {
         const alert = { accountId: "alert-bot" };
         const job = await fixture.cron.add(
           makeCronJob({
             id: crypto.randomUUID(),
-            sessionKey: "agent:main:remembered-report",
+            sessionKey,
             delivery: {
-              mode: "announce",
-              channel: "last",
-              to: "42",
+              mode: scenario.dormantChannel ? "none" : "announce",
+              channel: scenario.dormantChannel ?? "last",
+              to:
+                (scenario.dormantChannel ?? scenario.channel) === "slack"
+                  ? "channel:C123"
+                  : "42",
               ...(field === "failureDestination" ? { failureDestination: alert } : {}),
             },
             ...(field === "failureAlert" ? { failureAlert: alert } : {}),
           }),
         );
-        await fixture.cron.update(job.id, { delivery: target });
+        await fixture.cron.update(job.id, {
+          delivery: target,
+          sessionKey: destinationSessionKey,
+        });
         const stored = await readJob(fixture, job.id);
         if (!stored) {
           throw new Error("Moved report was not persisted");
         }
-        expect(resolveFailureAlert(fixture.state, stored)).toMatchObject({
+        expect.soft(resolveFailureAlert(fixture.state, stored)).toMatchObject({
           ...target,
-          accountId: channel === "slack" ? "tg-reports" : "alert-bot",
+          accountId: scenario.accountId,
         });
       }
     }
+  });
+});
+
+it("allows an explicit agent to repair a report without an ambient owner", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const created = await fixture.cron.add(
+      makeCronJob({
+        delivery: { mode: "announce", channel: "slack", to: "channel:C123" },
+        failureAlert: { accountId: "slack-alerts" },
+      }),
+    );
+    const currentJob = await readJob(fixture, created.id);
+    if (!currentJob) {
+      throw new Error("Report was not persisted");
+    }
+    const target = { channel: "telegram", to: "42", accountId: "tg-reports" };
+    const preview = await assertValidCronUpdatePatch({
+      cfg: {
+        ...fixture.cfg,
+        agents: { ...fixture.cfg.agents, entries: { main: {}, other: {} } },
+      },
+      currentJob,
+      patch: { agentId: "main", delivery: target },
+    });
+    expect(preview.agentId).toBe("main");
+    expect(resolveFailureAlert(fixture.state, preview)).toMatchObject(target);
   });
 });
 
