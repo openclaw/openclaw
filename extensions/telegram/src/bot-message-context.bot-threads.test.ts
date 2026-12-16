@@ -69,7 +69,7 @@ async function receive(bot: Bot, message: NonNullable<Update["message"]>) {
   expect(runtimeError).not.toHaveBeenCalled();
 }
 
-async function createTopic(cfg: OpenClawConfig, creatorToken?: string) {
+async function createTopic(cfg: OpenClawConfig, creatorToken?: string, agentId = "main") {
   apiResponses.set("createForumTopic", {
     ok: true,
     result: { message_thread_id: 99, name: "Bot topic", icon_color: 7322096 },
@@ -79,13 +79,32 @@ async function createTopic(cfg: OpenClawConfig, creatorToken?: string) {
     ...(creatorToken ? { token: creatorToken } : {}),
   });
   await expect(
-    getTopicMetadata(groupChat.id, 99, resolveStorePath(cfg.session?.store, { agentId: "main" })),
+    getTopicMetadata(groupChat.id, 99, resolveStorePath(cfg.session?.store, { agentId })),
   ).resolves.toMatchObject({
     creatorUserId: creatorToken ? 123456789 : telegramBotInfoForTest.id,
   });
 }
 
 describe("Telegram bot-created topic mention policy", () => {
+  it("admits forum photos under the current account owner after binding reload", async () => {
+    const bound = (agentId: string): OpenClawConfig => ({
+      ...config({ requireMention: true, requireMentionInBotThreads: false }),
+      session: { store: path.join(path.dirname(storePath), "{agentId}", "sessions.json") },
+      agents: { entries: { "agent-a": {}, "agent-b": {} } },
+      bindings: [{ agentId, match: { channel: "telegram", accountId: "default" } }],
+    });
+    const bot = await createBot(false, true, bound("agent-a"));
+    const after = bound("agent-b");
+    publishTelegramTestConfig(after);
+    await createTopic(after, undefined, "agent-b");
+    await receive(bot, { ...topicMessage(""), text: undefined, photo });
+    expect(apiCalls).toHaveBeenCalledWith("getFile", expect.anything());
+    expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+      TopicName: "Bot topic",
+      SessionKey: "agent:agent-b:telegram:group:-10042001:topic:99",
+    });
+  });
+
   it("accepts text and media in its created topic after reopen while keeping parent and sender gates", async () => {
     const cfg = config({
       requireMention: true,
