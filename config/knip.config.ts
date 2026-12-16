@@ -545,6 +545,7 @@ const repositoryScriptEntries = [
   "scripts/ios-screenshot-evidence.mjs!",
   "scripts/ios-release-cut.ts!",
   "scripts/ios-release-plan.ts!",
+  "scripts/ios-simulator-capabilities.ts!",
   // Android Fastlane invokes this planner and its pre-upload validation by path.
   "scripts/android-release-plan.ts!",
   "scripts/ios-release-signing.mts!",

@@ -4,6 +4,9 @@
   "description": "xAI provider for Grok models, Grok web and X search, code execution, speech, and media generation.",
   "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
+  "configContracts": {
+    "compatibilityMigrationPaths": ["tools.web.x_search"]
+  },
   "doctorContract": {
     "configRepair": true
   },

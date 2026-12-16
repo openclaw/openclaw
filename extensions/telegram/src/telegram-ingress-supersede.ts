@@ -35,6 +35,9 @@ function isTelegramSessionResetCommand(rawText: string, botUsername?: string): b
 function extractUpdateText(update: unknown): string {
   const root = asOptionalObjectRecord(update);
   for (const msg of telegramUpdateMessages(root)) {
+    if (msg.forward_origin != null) {
+      return "";
+    }
     const text = readStringField(msg, "text") ?? readStringField(msg, "caption");
     if (text !== undefined) {
       return text;
