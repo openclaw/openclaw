@@ -34,9 +34,6 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
   if (!host.connected || !context) {
     return false;
   }
-  if (host.sidebarAgentsMode === "roster" && host.sessionData.rosterLoadFailed) {
-    return true;
-  }
   const sessions = context.sessions;
   const rootsSettled =
     !sessions.state.loading &&
@@ -69,6 +66,9 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
     return false;
   }
   if (host.sidebarAgentsMode === "roster") {
+    if (host.sessionData.rosterLoadFailed) {
+      return true;
+    }
     const roster = host.sessionData.rosterSnapshot;
     return Boolean(
       roster &&

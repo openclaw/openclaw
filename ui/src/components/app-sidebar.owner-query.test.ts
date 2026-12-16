@@ -14,6 +14,7 @@ import {
 } from "../test-helpers/agent-sidebar.test-support.ts";
 import { selectSessionMenuValue } from "../test-helpers/app-sidebar-menu.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
+import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
 const mine = () =>
@@ -181,12 +182,33 @@ it("releases a cached roster on import failure and retries the live list", async
     const failure = vi
       .spyOn(chunks, "retryControlUiImport")
       .mockRejectedValueOnce(new Error("Roster unavailable"));
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const parent = "agent:main:mine";
+    vi.spyOn(owner, "childSessionParents").mockReturnValue(new Set([parent]));
+    const child = createDeferred<SessionsListResult>();
+    const client = context.gateway.snapshot.client!;
+    const request = client.request.bind(client);
+    const reads = vi
+      .spyOn(client, "request")
+      .mockImplementation((method, params) =>
+        method === "sessions.list" && Reflect.get(params as object, "spawnedBy") === parent
+          ? child.promise
+          : request(method, params),
+      );
+    const loading = owner.sessionData.loadChildSessions(parent);
     sidebar.sidebarAgentsMode = "roster";
     sidebar.restoreSidebarSnapshot(sidebarBootSnapshot(captureBootRoster(context.sessions.state)));
     sidebar.sessionData.synchronize();
     sidebar.invalidate();
     await settle();
     failure.mockRestore();
+    expect(owner.sessionData.rosterLoadFailed).toBe(true);
+    expect(owner.sessionData.loadingChildSessionKeys.has(parent)).toBe(true);
+    expect(owner.sidebarSnapshotSettled()).toBe(false);
+    expect(sidebar.sidebarSnapshot).not.toBeNull();
+    child.resolve(sessionsResult([], 2));
+    await loading;
+    reads.mockRestore();
     await vi.waitFor(() => expect(sidebar.sidebarSnapshot).toBeNull());
     const retry = () => sidebar.querySelector<HTMLButtonElement>(".sidebar-agent-roster__link");
     await vi.waitFor(() => expect(retry()).not.toBeNull());
