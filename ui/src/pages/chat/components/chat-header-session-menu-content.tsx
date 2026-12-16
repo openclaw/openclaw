@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, merge, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, merge, onSettled, Show } from "solid-js";
 import { serializeSidebarEntry } from "../../../app-navigation.ts";
 import { isNativeLocalGateway } from "../../../app/native-editor-locality.runtime.ts";
 import { resolveSidebarSessionParentKey } from "../../../components/app-sidebar-session-parent.ts";
@@ -73,6 +73,7 @@ const VIEW_SETTINGS = [
 ] as const;
 
 export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
+  const [versionsOpen, setVersionsOpen] = createSignal(false);
   const sessionDataMemo = new ChatPaneHeaderMemo<SessionMenuData>();
   const reasonsMemo = new ChatPaneHeaderMemo<Partial<Record<HeaderMenuActionKind, string>>>();
   const groupsMemo = new ChatPaneHeaderMemo<string[]>();
@@ -179,6 +180,35 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   const props = merge(() => inputs.menuProps, panePresentation, header.props);
   const controls = inputs.controls;
   const presented = () => inputs.presented;
+  const versionsDemand = createMemo(
+    () => ({
+      presented: presented(),
+      compact: props.compact,
+      available: Boolean(props.versions),
+      active: props.compact ? inputs.compactView === "versions" : versionsOpen(),
+      scopeKey: props.versions?.scopeKey,
+      onOpen: props.versions?.onOpen,
+    }),
+    {
+      equals: (a, b) =>
+        a.presented === b.presented &&
+        a.compact === b.compact &&
+        a.available === b.available &&
+        a.active === b.active &&
+        a.scopeKey === b.scopeKey &&
+        a.onOpen === b.onOpen,
+    },
+  );
+  // A visible Versions surface must renew demand after its connection changes;
+  // opening the surrounding session menu alone never requests the tree.
+  createEffect(versionsDemand, (demand) => {
+    if (!demand.presented || !demand.available || demand.compact) {
+      setVersionsOpen(false);
+    }
+    if (demand.presented && demand.available && demand.active) {
+      demand.onOpen?.();
+    }
+  });
   const onAction = (action: HeaderMenuAction) => {
     if (props.onAction && props.onAction(action) !== false) {
       return;
@@ -398,6 +428,28 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
           {t("chat.sessionHeader.versionsHelp")}
         </div>,
       ),
+      ...(versions.disabledReason
+        ? [content("versions-disabled", <div role="status">{versions.disabledReason}</div>)]
+        : []),
+      ...(versions.query?.status === "error"
+        ? [
+            { id: "versions-error", label: versions.query.message, disabled: true },
+            ...(versions.onRetry
+              ? [{ id: "versions-retry", label: t("common.retry"), closeOnSelect: false }]
+              : []),
+          ]
+        : versions.branches.length === 0
+          ? [
+              {
+                id: "versions-status",
+                label:
+                  versions.query?.status === "ready"
+                    ? t("chat.sessionHeader.versionsEmptyTitle")
+                    : t("common.loading"),
+                disabled: true,
+              },
+            ]
+          : []),
       ...versions.branches.map((branch): MenuItem => {
         const relativeTime = formatRelativeTimestamp(Date.parse(branch.updatedAt ?? ""), {
           fallback: "",
@@ -442,15 +494,13 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     ];
   }
   function versionsGroup(versions: HeaderMenuVersions): MenuItem {
-    const item = group(
-      "versions",
-      t("chat.sessionHeader.branches"),
-      "history",
-      versions.branches.length < 2 || Boolean(versions.disabledReason),
-    );
-    return versions.disabledReason
-      ? { ...item, attributes: { title: versions.disabledReason } }
-      : item;
+    const item = group("versions", t("chat.sessionHeader.branches"), "history");
+    return {
+      ...item,
+      onBeforeShow: () => props.versions?.onOpen?.(),
+      onOpenChange: setVersionsOpen,
+      attributes: versions.disabledReason ? { title: versions.disabledReason } : undefined,
+    };
   }
   function group(
     viewName: "view" | "sharing" | "versions",
@@ -485,7 +535,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         ...(props.bubbleModeEnabled || viewActions().length
           ? [group("view", t("chat.view.menu"), "eye")]
           : []),
-        ...(props.versions ? [versionsGroup(props.versions)] : []),
+        ...(props.versions &&
+        (!props.versions.hidden || versionsOpen() || inputs.compactView === "versions")
+          ? [versionsGroup(props.versions)]
+          : []),
       ];
     }
     const board = props.boardWidgetMenu;
@@ -542,7 +595,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         : []),
       ...quickActions().filter((entry) => entry.id === "quick:open-split-view"),
       group("view", t("chat.view.menu"), "eye"),
-      ...(props.versions ? [versionsGroup(props.versions)] : []),
+      ...(props.versions &&
+      (!props.versions.hidden || versionsOpen() || inputs.compactView === "versions")
+        ? [versionsGroup(props.versions)]
+        : []),
       viewDivider,
       ...view.primary(),
       primaryDivider,
@@ -604,6 +660,8 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         view.prepareView(managementView);
       } else if (nextView === "sharing" && !props.sharing?.openDisabledReason) {
         props.sharing?.onOpen();
+      } else if (nextView === "versions") {
+        props.versions?.onOpen?.();
       }
       onSettled(() => actions.focusCurrentView());
       return;
@@ -645,6 +703,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     }
     if (value.startsWith("version:")) {
       props.versions?.onSelect(value.slice("version:".length));
+      return;
+    }
+    if (value === "versions-retry") {
+      props.versions?.onRetry?.();
       return;
     }
     if (value.startsWith("view:")) {

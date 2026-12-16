@@ -74,3 +74,77 @@ base bundle as both `--bundle-dir` and `--compare-bundle-dir` for an A/A control
 
 Results are written before Gateway teardown. A teardown that exceeds its budget
 is recorded in `gateway.cleanup` and does not discard the measurement.
+
+## Branch demand workload
+
+`--scenario branch-demand --variant baseline|candidate` runs four independent
+fresh-browser observations against the full Gateway and UI built from the
+current checkout. Each of four synthetic conversations has an alternate branch;
+setup verifies that through the real branches API before opening a browser.
+The scenario never installs the paging probe, so it does not retain a previous
+pane or message through a global probe, animation callback, or observer.
+
+Run at least five serial baseline/candidate pairs in ABAB order, using the same
+committed workload, Node/browser versions, machine, seed size and build flags.
+Invoke this command from each variant's full-build checkout; do not point one
+Gateway at the other variant's UI. This scenario accepts only one bundle and
+one pair per invocation. Use separate output directories for every pair/variant.
+
+```sh
+node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
+  --scenario branch-demand --variant candidate --messages 30000 \
+  --output .artifacts/branch-demand/pair-1-candidate
+```
+
+Each observation records these phases, identified by conversation and RPC ID:
+
+1. Cold-browser open at the tail through the real dashboard handoff (server branch cache is warmed by fixture verification).
+2. Switch A to B through the sidebar, then return B to A. Only the return is
+   labelled warm; two panes remain below the retained-pane capacity of three.
+3. Persist a final message with `chat.inject` before any Versions interest and
+   wait for that text to render. This measures persisted injection, not provider
+   generation.
+4. Open the session menu, then activate its Versions submenu with real input.
+   Reopen Versions after its first result; this phase proves ready-result reuse.
+   Concurrent request deduplication has separate owner regression coverage.
+5. Persist another final message while Versions is observed and wait for the
+   refreshed list.
+
+The candidate must send zero `sessions.branches.list` requests during cold open,
+switching, warm return, the unobserved final, or opening the surrounding menu;
+exactly one for first Versions demand, zero for ready reopen, and one after the
+observed final. Every counted request must finish successfully. Baseline runs
+record their eager calls without enforcing candidate-only expectations. Failed
+assertions or browser samples exit nonzero after writing their available results.
+
+Aggregate the four independent observations from each of at least five pairs:
+at least twenty observations per phase and variant. Report branch RPC count and
+decoded response bytes, plus cold and warm latency separately (p50 and p95).
+Report browser heap observations with their phase and host load. Any worsened user-facing
+p50 or p95 needs explicit owner assessment and acceptance in the PR; a regression
+over twenty percent is a hard stop until explained and accepted; an aggregate average must not hide a slower cold or warm cohort.
+This workload proves the Chromium request boundary. It does not establish
+Firefox RSS, bounded explicit enumeration, or retained-memory cleanup; those
+remain separate campaign proof.
+
+Aggregate the exact report files after the ten full-stack invocations:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
+  --branch-results path/to/base-1/results.json,path/to/head-1/results.json,... \
+  --output .artifacts/branch-demand/summary
+```
+
+Supply actual comma-separated report paths, not the illustrative ellipsis. The
+aggregator rejects failed samples and cohorts below twenty, emits p50/p95 and
+RPC/byte totals for each variant/phase, and exits nonzero for a latency regression
+over twenty percent. Preserve per-run reports so machine/build and pair order can
+be checked independently. The final observed message must become the refreshed
+active leaf with matching headline, not merely appear in the transcript.
+
+Run separate profiled baseline/candidate invocations with
+`--profile-branch-phase warm-return` (or `versions-open` / `observed-final`). They
+retain the existing engine CPU/script/layout metrics and source-mapped CPU
+profile tables. Profiled reports are rejected by timing aggregation. Keep the
+profile run on the same qualified host/runtime, outside the five timing pairs;
+use it to identify the hot owner rather than infer CPU cost from RPC counts.

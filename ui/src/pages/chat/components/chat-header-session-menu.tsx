@@ -34,6 +34,7 @@ import type {
 } from "./chat-header-session-menu-mobile.tsx";
 import type { HeaderMenuSessionAction, HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 import type { ChatSessionSharingProps } from "./chat-session-sharing-shared.tsx";
+import type { ChatSessionVersionsMobileProps } from "./chat-session-versions-mobile.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -46,6 +47,11 @@ export type HeaderMenuVersions = {
   branches: readonly SessionBranch[];
   disabledReason: string | null;
   onSelect: (leafEntryId: string) => void;
+  scopeKey?: string;
+  hidden?: boolean;
+  query?: ChatSessionVersionsMobileProps["query"];
+  onOpen?: () => void;
+  onRetry?: () => void;
 };
 export type HeaderMenuProps = {
   session: SessionMenuData;

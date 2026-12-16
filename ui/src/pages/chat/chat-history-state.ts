@@ -33,7 +33,7 @@ export type ChatBranchesQueryState =
   | { readonly status: "error"; readonly message: string };
 
 type ChatBranchesQueryReceipt = {
-  readonly isCurrent: () => boolean;
+  readonly scopeKey: string;
   readonly query: ChatBranchesQueryState;
 };
 
@@ -81,6 +81,8 @@ type ChatHistoryPaneRequests = {
   historyVersion: number;
   branchVersion: number;
   branchQuery: ChatBranchesQueryReceipt | undefined;
+  branchInterest?: string;
+  branchDataScope?: string;
   subscriptionGeneration: number;
   pendingApprovalReplay?: { generation: number; events: Map<string, SessionApprovalEvent> };
   subscriptionReady?: Promise<boolean>;

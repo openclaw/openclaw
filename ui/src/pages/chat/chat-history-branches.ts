@@ -7,6 +7,30 @@ import {
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { chatHistoryRequests, type ChatBranchesQueryState } from "./chat-history-state.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
+
+const branchClients = new WeakMap<object, number>();
+let nextBranchClient = 0;
+
+function branchDataScope(state: ChatState): string | undefined {
+  if (!state.client) {
+    return undefined;
+  }
+  let clientId = branchClients.get(state.client);
+  if (clientId === undefined) {
+    clientId = ++nextBranchClient;
+    branchClients.set(state.client, clientId);
+  }
+  return JSON.stringify([
+    clientId,
+    resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }),
+  ]);
+}
+
+export function chatBranchesScopeKey(state: ChatState): string | undefined {
+  const dataScope = branchDataScope(state);
+  return dataScope && JSON.stringify([state.connectionEpoch, dataScope]);
+}
 
 const pendingBranchLoads = new WeakMap<
   ChatState,
@@ -28,24 +52,51 @@ export function invalidateChatBranches(state: ChatState): void {
   state.chatBranchesConnectionEpoch = null;
 }
 
-export function displayedChatSessionBranches(
-  state: Pick<ChatState, "chatBranches" | "chatBranchesSessionKey" | "sessionKey">,
-): SessionBranch[] {
-  return areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey)
+export function displayedChatSessionBranches(state: ChatState): SessionBranch[] {
+  return state.client &&
+    chatHistoryRequests(state).branchDataScope === branchDataScope(state) &&
+    areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey)
     ? (state.chatBranches ?? [])
     : [];
 }
 
 export function getChatBranchesQueryState(state: ChatState): ChatBranchesQueryState {
   const receipt = chatHistoryRequests(state).branchQuery;
-  return receipt?.isCurrent() ? receipt.query : { status: "idle" };
+  return receipt && receipt.scopeKey === chatBranchesScopeKey(state)
+    ? receipt.query
+    : { status: "idle" };
 }
 
 export function canLoadChatBranches(state: ChatState): boolean {
   return Boolean(state.sessions?.listBranches && state.client && state.connected);
 }
 
-export async function loadChatBranches(state: ChatState): Promise<void> {
+export function loadChatBranches(
+  state: ChatState,
+  options: { retry?: boolean } = {},
+): Promise<void> {
+  const requests = chatHistoryRequests(state);
+  const scopeKey = chatBranchesScopeKey(state);
+  if (scopeKey) {
+    requests.branchInterest = scopeKey;
+  }
+  const query = getChatBranchesQueryState(state);
+  if (!options.retry && (query.status === "ready" || query.status === "error")) {
+    return Promise.resolve();
+  }
+  return requestChatBranches(state);
+}
+
+export function refreshChatBranches(state: ChatState): Promise<void> {
+  // Hidden-pane retirement and invalidation keep interest, but a new connection
+  // or conversation must earn its own demand before enumerating the full tree.
+  const scopeKey = chatBranchesScopeKey(state);
+  return scopeKey && chatHistoryRequests(state).branchInterest === scopeKey
+    ? requestChatBranches(state)
+    : Promise.resolve();
+}
+
+async function requestChatBranches(state: ChatState): Promise<void> {
   const { sessions, client, sessionKey, connectionEpoch } = state;
   const listBranches = sessions?.listBranches;
   if (!listBranches || !canLoadChatBranches(state)) {
@@ -56,15 +107,17 @@ export async function loadChatBranches(state: ChatState): Promise<void> {
     return pending.promise;
   }
   const requests = chatHistoryRequests(state);
+  const scopeKey = chatBranchesScopeKey(state)!;
   const version = ++requests.branchVersion;
   const agentParams = scopedAgentParamsForSession(state, sessionKey);
   const isScopeCurrent = () =>
     state.client === client &&
     state.connected &&
     state.connectionEpoch === connectionEpoch &&
+    chatBranchesScopeKey(state) === scopeKey &&
     visibleSessionMatches(state, sessionKey, agentParams.agentId);
   const isCurrent = () => requests.branchVersion === version && isScopeCurrent();
-  requests.branchQuery = { isCurrent, query: { status: "loading" } };
+  requests.branchQuery = { scopeKey, query: { status: "loading" } };
   const promise = (async () => {
     try {
       const branches = await listBranches.call(sessions, sessionKey, agentParams);
@@ -74,12 +127,15 @@ export async function loadChatBranches(state: ChatState): Promise<void> {
         }
         state.chatBranchesSessionKey = sessionKey;
         state.chatBranchesConnectionEpoch = connectionEpoch;
-        requests.branchQuery = { isCurrent: isScopeCurrent, query: { status: "ready" } };
+        // Retained rows survive a transient disconnect without retaining the old
+        // client. Account/agent replacement cannot display another scope's rows.
+        requests.branchDataScope = branchDataScope(state);
+        requests.branchQuery = { scopeKey, query: { status: "ready" } };
       }
     } catch (error) {
       if (isCurrent()) {
         requests.branchQuery = {
-          isCurrent: isScopeCurrent,
+          scopeKey,
           query: { status: "error", message: formatUiError(error) },
         };
       }

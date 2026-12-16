@@ -67,6 +67,7 @@ export type MenuItem = {
   trigger?: JSX.Element;
   closeOnSelect?: boolean;
   onBeforeShow?(event: Event): void;
+  onOpenChange?(open: boolean): void;
   render?: (attributes: MenuItemBindings) => JSX.Element;
 };
 export type MenuEntry =
@@ -582,6 +583,7 @@ export function Menu(props: BranchProps): JSX.Element {
                         onSelect={props.onSelect}
                         onNavigate={props.onNavigate}
                         onBeforeShow={(event) => item().onBeforeShow?.(event)}
+                        onOpenChange={(open) => item().onOpenChange?.(open)}
                         onEscape={(event) => props.onEscape?.(event) ?? false}
                       >
                         {item().content}

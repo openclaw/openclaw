@@ -21,7 +21,7 @@ import {
   projectDetailsOutputs,
   type DetailsOutputsBinding,
 } from "./chat-details-outputs-binding.ts";
-import { loadChatBranches, retireChatBranchRequests } from "./chat-history-branches.ts";
+import { refreshChatBranches, retireChatBranchRequests } from "./chat-history-branches.ts";
 import {
   chatHistoryRequests,
   getAcceptedChatHistorySession,
@@ -604,7 +604,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           !areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey) ||
           state.chatBranchesConnectionEpoch !== state.connectionEpoch
         ) {
-          void loadChatBranches(state);
+          void refreshChatBranches(state);
         }
       }
       this.refreshSwarmRoster();

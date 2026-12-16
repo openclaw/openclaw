@@ -1,4 +1,12 @@
-import { For, Show, createDeferred, createMemo, createSignal, onSettled } from "solid-js";
+import {
+  For,
+  Show,
+  createDeferred,
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+} from "solid-js";
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
@@ -144,6 +152,14 @@ function MobileHostContent(
     };
   });
   const route = () => props.host.destination.page?.details;
+  const versionsDemand = createMemo(
+    () =>
+      props.presented && route()?.kind === "versions" && props.bindings?.versions
+        ? { scopeKey: props.bindings.versions.scopeKey, onOpen: props.bindings.versions.onOpen }
+        : undefined,
+    { equals: (a, b) => a?.scopeKey === b?.scopeKey && a?.onOpen === b?.onOpen },
+  );
+  createEffect(versionsDemand, (demand) => demand?.onOpen?.());
   const activePeople = createMemo(() =>
     props.host.open && route()?.kind === "people"
       ? props.bindings?.peopleMentions?.activate
@@ -332,6 +348,7 @@ function MobileHostContent(
               open(destination, t("sessionProgressCard.composerTitle"));
               break;
             case "versions":
+              props.bindings?.versions?.onOpen?.();
               open(destination, t("chat.sessionHeader.branches"));
               break;
             case "publication":

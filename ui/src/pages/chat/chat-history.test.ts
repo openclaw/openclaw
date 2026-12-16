@@ -12,6 +12,7 @@ import {
   rewindChatHistory,
   switchChatHistoryBranch,
 } from "./chat-history-actions.ts";
+import { loadChatBranches } from "./chat-history-branches.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -307,7 +308,7 @@ it("retries branch metadata after a reconnect read fails", async () => {
   );
   state.chatBranchesSessionKey = state.sessionKey;
   state.chatBranchesConnectionEpoch = state.connectionEpoch - 1;
-  await loadChatHistory(state);
+  await loadChatBranches(state);
   expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch - 1);
   await loadChatHistory(state);
   expect(state.chatBranchesSessionKey).toBe(state.sessionKey);

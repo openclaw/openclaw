@@ -9,6 +9,8 @@ import { profileDirectory } from "../../../lib/profile-directory.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
 import { createSessionOwnerMenuHarness } from "../../../test-helpers/session-owner-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "../chat-history-branches.ts";
+import { makeChatHost } from "../chat-host.test-support.ts";
 import type { HeaderMenuAction } from "../chat-pane-session-menu-contract.ts";
 import { createPaneHeaderWorkspaceFixture, createTestChatPane } from "../chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
@@ -578,4 +580,82 @@ it("emits terminal continuation only while the current Gateway is connected", as
   onAction.mockClear();
   await select(disconnected, "continue-in-terminal");
   expect(onAction).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "requests unknown Versions only on activation, compact=%s",
+  async (compact) => {
+    const list = vi.fn().mockResolvedValue({
+      branches: [
+        { leafEntryId: "first", headline: "First", messageCount: 1, active: true },
+        { leafEntryId: "second", headline: "Second", messageCount: 1, active: false },
+      ],
+    });
+    const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
+    const menu = await mountMenu({ compact }, false);
+    const onOpen = () => {
+      void loadChatBranches(state).then(publish);
+    };
+    function publish() {
+      const query = getChatBranchesQueryState(state);
+      menu.versions = {
+        branches: state.chatBranches ?? [],
+        query: query.status === "idle" ? { status: "loading" } : query,
+        scopeKey: String(state.connectionEpoch),
+        disabledReason: null,
+        onOpen,
+        onSelect: vi.fn(),
+      };
+    }
+    publish();
+    await openMenu(menu);
+    expect(list).not.toHaveBeenCalled();
+    await select(menu, compact ? "compact:open-versions" : "submenu:versions");
+    await waitForSolid(() => expect(list).toHaveBeenCalledOnce());
+    await waitForSolid(() => expect(menu.textContent).toContain("Second"));
+    state.connectionEpoch += 1;
+    publish();
+    await waitForSolid(() => expect(list).toHaveBeenCalledTimes(2));
+    press(panel(menu), "Escape");
+    await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
+    state.connectionEpoch += 1;
+    publish();
+    await menu.updateComplete;
+    expect(list).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("keeps the first empty Versions result visible, then hides its known-empty trigger", async () => {
+  const onOpen = vi.fn();
+  const menu = await mountMenu(
+    {
+      versions: {
+        branches: [],
+        query: { status: "loading" },
+        scopeKey: "one",
+        disabledReason: "Offline",
+        onOpen,
+        onSelect: vi.fn(),
+      },
+    },
+    false,
+  );
+  await openMenu(menu);
+  expect(onOpen).not.toHaveBeenCalled();
+  const trigger = item(menu, "Versions");
+  expect(trigger.disabled).toBe(false);
+  expect(trigger.title).toBe("Offline");
+  trigger.click();
+  await menu.updateComplete;
+  menu.versions = { ...menu.versions!, hidden: true, query: { status: "ready" } };
+  await waitForSolid(() =>
+    expect(submenu(trigger).textContent).toContain("No earlier versions yet."),
+  );
+  expect(trigger.isConnected).toBe(true);
+  press(panel(menu), "Escape");
+  await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
+  await openMenu(menu);
+  await waitForSolid(() =>
+    expect(menu.querySelector('[data-value="submenu:versions"]')).toBeNull(),
+  );
 });

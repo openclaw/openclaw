@@ -6,8 +6,11 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import {
   displayedChatSessionBranches,
+  chatBranchesScopeKey,
+  getChatBranchesQueryState,
   invalidateChatBranches,
   loadChatBranches,
+  refreshChatBranches,
   retireChatBranchRequests,
 } from "./chat-history-branches.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -130,16 +133,16 @@ describe("chat branch freshness", () => {
   it("keeps unchanged and failed branch reads idle, then publishes recovered branch changes", async () => {
     const original = branch("original-reply", true);
     const { state } = createSessionEventState([original]);
-    const published = observeBranchMenu(state);
     const listBranches = vi
       .mocked(state.sessions.listBranches)
       .mockResolvedValueOnce([{ ...original }])
       .mockRejectedValueOnce(new Error("Branch read failed"));
     await loadChatBranches(state);
+    const published = observeBranchMenu(state);
     flush();
     expect(published).toEqual([[original]]);
     invalidateChatBranches(state);
-    await loadChatBranches(state);
+    await loadChatBranches(state, { retry: true });
     flush();
     expect(state.chatBranches).toEqual([original]);
     expect(state.chatBranchesConnectionEpoch).toBeNull();
@@ -147,7 +150,7 @@ describe("chat branch freshness", () => {
 
     const recovered = { ...original, headline: "Recovered reply", messageCount: 3 };
     listBranches.mockResolvedValueOnce([recovered]);
-    await loadChatBranches(state);
+    await loadChatBranches(state, { retry: true });
     flush();
     expect(state.chatBranches).toEqual([recovered]);
     expect(state.chatBranchesConnectionEpoch).toBe(1);
@@ -164,9 +167,9 @@ describe("chat branch freshness", () => {
       const original = branch();
       const replacement = { ...branch("replacement-reply", true), headline: "Replacement reply" };
       const { request, state } = createSessionEventState([original]);
-      const listBranches = vi
-        .mocked(state.sessions.listBranches)
-        .mockResolvedValue([replacement, original]);
+      const listBranches = vi.mocked(state.sessions.listBranches).mockResolvedValueOnce([original]);
+      await loadChatBranches(state);
+      listBranches.mockClear().mockResolvedValue([replacement, original]);
       const history = createDeferred<{ messages: []; sessionId: string }>();
       let pending: ReturnType<typeof loadChatHistory> | undefined;
       if (historyPending) {
@@ -218,5 +221,89 @@ describe("chat branch freshness", () => {
     await loadChatBranches(state);
     expect(state.chatBranches).toEqual([replacement, original]);
     expect(listBranches).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not enumerate seeded branches on ordinary history, events, or reveal", async () => {
+    const { state } = createSessionEventState([branch()]);
+    await loadChatHistory(state);
+    persistedMessage(state, "assistant");
+    await loadChatHistory(state);
+    await refreshChatBranches(state);
+    expect(state.sessions.listBranches).not.toHaveBeenCalled();
+    expect(getChatBranchesQueryState(state).status).toBe("idle");
+    expect(displayedChatSessionBranches(state)).toEqual([]);
+  });
+
+  it("reuses explicit ready demand and refreshes it after hidden invalidation", async () => {
+    const { state } = createSessionEventState();
+    vi.mocked(state.sessions.listBranches).mockResolvedValue([branch()]);
+    await loadChatBranches(state);
+    await loadChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+    retireChatBranchRequests(state);
+    invalidateChatBranches(state);
+    await refreshChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps offline rows but requires explicit demand for a new connection epoch", async () => {
+    const { state } = createSessionEventState();
+    const rows = [branch()];
+    vi.mocked(state.sessions.listBranches).mockResolvedValue(rows);
+    await loadChatBranches(state);
+    state.connected = false;
+    retireChatBranchRequests(state);
+    expect(displayedChatSessionBranches(state)).toEqual(rows);
+    state.connected = true;
+    state.connectionEpoch += 1;
+    await refreshChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+    expect(getChatBranchesQueryState(state).status).toBe("idle");
+    await loadChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not publish old-client or old-agent rows through a reused main alias", async () => {
+    const { state } = createSessionEventState();
+    state.sessionKey = "main";
+    state.settings.gatewayUrl = "ws://test.invalid";
+    state.assistantAgentId = "first";
+    vi.mocked(state.sessions.listBranches).mockResolvedValue([branch()]);
+    await loadChatBranches(state);
+    expect(displayedChatSessionBranches(state)).toHaveLength(1);
+    state.assistantAgentId = "second";
+    expect(displayedChatSessionBranches(state)).toEqual([]);
+    await refreshChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+    state.assistantAgentId = "first";
+    state.client = createTestGatewayClient(vi.fn());
+    expect(displayedChatSessionBranches(state)).toEqual([]);
+    expect(getChatBranchesQueryState(state).status).toBe("idle");
+    await refreshChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+  });
+
+  it("fences a pending read when legacy recovery scope resolves and accepts renewed demand", async () => {
+    const { state } = createSessionEventState();
+    state.settings.gatewayUrl = "ws://test.invalid";
+    let recoveryScope: string | undefined;
+    Object.defineProperty(state.client!, "recoveryScope", { get: () => recoveryScope });
+    const pending = createDeferred<SessionBranch[]>();
+    vi.mocked(state.sessions.listBranches)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue([branch("current", true)]);
+    const before = chatBranchesScopeKey(state);
+    const first = loadChatBranches(state);
+    recoveryScope = "resolved-account";
+    expect(chatBranchesScopeKey(state)).not.toBe(before);
+    expect(getChatBranchesQueryState(state).status).toBe("idle");
+    await refreshChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+    pending.resolve([branch("stale", true)]);
+    await first;
+    expect(displayedChatSessionBranches(state)).toEqual([]);
+    await loadChatBranches(state);
+    expect(displayedChatSessionBranches(state)).toEqual([branch("current", true)]);
+    expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
   });
 });

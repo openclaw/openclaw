@@ -8,7 +8,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { refreshChatBranches } from "./chat-history-branches.ts";
 import { hydrateChatHistory } from "./chat-history-hydration.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
@@ -130,7 +130,7 @@ export async function loadChatHistory(
           (!areUiSessionKeysEquivalent(state.chatBranchesSessionKey, sessionKey) ||
             state.chatBranchesConnectionEpoch !== connectionEpoch)
         ) {
-          void loadChatBranches(state);
+          void refreshChatBranches(state);
         }
         setChatHistoryLoad(state, {
           phase: "committed",
