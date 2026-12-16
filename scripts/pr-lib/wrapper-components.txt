@@ -223,6 +223,7 @@ scripts/crabbox-untrusted-bootstrap.sh
 scripts/generate-kysely-types.mts
 scripts/lib/arg-utils.mts
 scripts/lib/arg-utils.runtime.mjs
+scripts/lib/auto-reply-test-plan.mts
 scripts/lib/bundled-plugin-paths.mjs
 scripts/lib/changed-extensions.mts
 scripts/lib/changed-path-facts.mjs
