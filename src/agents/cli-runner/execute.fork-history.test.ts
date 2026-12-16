@@ -338,12 +338,12 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         workspaceDir: dir,
       }),
     );
-    const retry = (code?: string) =>
+    const retry = (code?: string, reason: "session_expired" | "timeout" = "session_expired") =>
       runCliRecovery({
         context,
         executeAttempt: async (sessionId, options) => {
           if (sessionId) {
-            throw new FailoverError("cannot resume fork", { reason: "session_expired", code });
+            throw new FailoverError("cannot resume fork", { reason, code });
           }
           return executePreparedCliRun(
             {
@@ -362,8 +362,12 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         finishDeliveredFailure: async () => undefined,
         onTerminalFailure: async () => {},
       });
-    for (const code of ["cli_resume_at_unsupported", undefined]) {
-      await retry(code);
+    for (const [code, reason] of [
+      ["cli_resume_at_unsupported", "session_expired"],
+      [undefined, "session_expired"],
+      ["cli_no_output_timeout", "timeout"],
+    ] as const) {
+      await retry(code, reason);
       const replacement = execute.mock.calls.at(-1)?.[0];
       const imageReference = rejected.freshForkImageContext?.match(/\[Image message \d+\]/u)?.[0];
       assert(imageReference);
@@ -403,10 +407,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         },
       },
       undefined,
-      {
-        forkImages: unavailable.forkImages,
-        freshForkImageContext: unavailable.freshForkImageContext,
-      },
+      { forkImages: unavailable.forkImages },
     );
     const unavailableRequest = execute.mock.lastCall?.[0];
     expect(unavailableRequest?.promptContext?.appendContext).toContain(
