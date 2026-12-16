@@ -70,13 +70,13 @@ Notes:
   text, speech, image, and future media providers as OpenClaw adds those
   capability contracts.
 
-If your speech provider accepts request model aliases that differ from its
-resolved config keys, implement `resolveModelOverride(overrides)`. Reuse the
+If your speech provider accepts `model` or `modelId` request aliases that differ
+from its resolved config keys, implement `resolveModelOverride(overrides)`. Reuse the
 same pure, synchronous resolver in synthesis: return the non-empty model
 selected from the request, or `undefined` when the request does not override
 the configured model. Preserve your alias precedence and blank-value rules;
-do not perform I/O or inspect credentials in this hook. The retry loop uses
-this decision before readiness and synthesis preparation to keep a displaced
+do not read other request fields, perform I/O, or inspect credentials in this
+hook. The retry loop uses this decision before readiness and synthesis preparation to keep a displaced
 configured fallback available, even when the pin names the same model.
 Without the hook, a non-empty request `model` or `modelId` counts as an
 override only when the resolved config has a non-empty value at that key.
