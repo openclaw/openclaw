@@ -465,6 +465,10 @@ final class ControlChannel {
             return issue.message
         }
 
+        if let issue = MacOpenClawIDConnectionIssue.current(error) {
+            return issue.message
+        }
+
         let mode = ConnectionModeResolver.resolve(root: configRoot).mode
 
         if let authIssue = RemoteGatewayAuthIssue(error: error) {
