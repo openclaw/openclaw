@@ -172,7 +172,9 @@ it.each([
         job.result = result;
       }
       const respond = vi.fn();
-      await invokeUpdateRun({}, respond, { update: { channel: "beta" } });
+      // `update --channel beta` saved the file; the runtime snapshot has not reloaded yet.
+      await fs.writeFile(resolveConfigPath(), JSON.stringify({ update: { channel: "beta" } }));
+      await invokeUpdateRun({}, respond, { update: { channel: "stable" } });
       expect(respond).toHaveBeenCalledWith(
         true,
         expect.objectContaining({ runId: `ocm:${job.id}`, ok: true }),

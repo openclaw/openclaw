@@ -11,6 +11,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { readRunExecutionGrant } from "./admitted-run-context.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
@@ -392,7 +393,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
       readOnly: false,
       permissionMode: "read-only",
     });
-    expect(capturedCall?.permissionMode).toBe("read-only");
+    expect(readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
     expect(admittedReadOnly).toBe(true);
   });
 
@@ -403,7 +404,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
       readOnly: true,
       permissionMode: "full",
     });
-    expect(capturedCall?.permissionMode).toBe("read-only");
+    expect(readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
   });
 
   it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {

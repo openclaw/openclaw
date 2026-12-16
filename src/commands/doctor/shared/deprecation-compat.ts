@@ -430,10 +430,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-talk-provider-shape", "removal-pending", {
     owner: "tts",
     introduced: "2026-04-26",
-    source: "legacy talk provider scalar fields and provider/provider ids",
+    source: "legacy talk speech fields and unnormalized provider ids",
     migration: "src/commands/doctor/shared/legacy-talk-config-normalizer.ts",
-    replacement: "talk.providers.<provider>",
-    docsPath: "/tools/tts",
+    replacement: "talk.providers.<provider> for speech settings and talk.provider to select one",
+    docsPath: "/gateway/doctor/config-migrations",
+    notes:
+      "v2026.4.2 could persist the five speech fields directly under talk. Preserve them until the ElevenLabs plugin can fill missing provider values. Ambiguous maps require a provider choice.",
   }),
   compatRecord("doctor-legacy-tools-by-sender", "removal-pending", {
     owner: "tools",
