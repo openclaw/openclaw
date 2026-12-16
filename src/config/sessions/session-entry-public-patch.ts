@@ -73,13 +73,12 @@ function clearGenerationPrivateFieldsForRotatedSessionPatch(
 function preserveForkConversationScope(
   persistedEntry: InternalSessionEntry,
   publicPatch: Partial<SessionEntry>,
-): Partial<SessionEntry> {
+): Partial<InternalSessionEntry> {
   const persisted = persistedEntry.forkSource;
   const patched = publicPatch.forkSource;
   if (
     !persisted?.conversationScope ||
     !patched ||
-    patched.conversationScope ||
     patched.sessionKey !== persisted.sessionKey ||
     patched.sessionId !== persisted.sessionId
   ) {

@@ -103,7 +103,7 @@ test("Fork from here records the room, so a job owned by that fork keeps the roo
   );
   expect(scheduled.groupPolicy).toEqual({ deny: ["exec"] });
 
-  // Plugins read the lineage without the room, and writing that read back keeps it.
+  // Plugins read the lineage without the room, and replacing the entry with that read keeps it.
   const pluginEntry = await getSessionEntryAsync({ storePath, sessionKey: forkKey });
   expect(pluginEntry?.forkSource).toEqual({
     sessionKey: room,
@@ -113,9 +113,10 @@ test("Fork from here records the room, so a job owned by that fork keeps the roo
   await prepareSessionEntryPatch({
     storePath,
     sessionKey: forkKey,
-    prepare: (entry) => ({ forkSource: entry.forkSource, label: "renamed" }),
+    replaceEntry: true,
+    prepare: (entry) => ({ ...entry, label: "renamed" }),
   });
-  expect(
-    loadSessionEntry({ sessionKey: forkKey, storePath })?.forkSource?.conversationScope,
-  ).toEqual(scope);
+  const replaced = loadSessionEntry({ sessionKey: forkKey, storePath });
+  expect(replaced?.label).toBe("renamed");
+  expect(replaced?.forkSource?.conversationScope).toEqual(scope);
 });

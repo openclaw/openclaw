@@ -305,16 +305,7 @@ type SessionEntryCore = SessionEntryProvenance &
     participants?: SessionParticipant[];
     participantCount?: number;
     createdAt?: number;
-    forkSource?: {
-      sessionKey: string;
-      sessionId: string;
-      entryId?: string;
-      /**
-       * Room a Gateway fork belongs to, recorded once when the fork is created. Scheduled runs it
-       * owns apply that room's tool policy, as they do in the room's own session.
-       */
-      conversationScope?: SessionConversationScope;
-    };
+    forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
     previousSessionId?: string;
     forkedFromParent?: boolean;
     spawnDepth?: number;
@@ -511,7 +502,17 @@ export type SessionParticipantToolGrants = {
   grants: SessionParticipantToolGrant[];
 };
 
-export type InternalSessionEntryCore = SessionEntryCore & {
+/** Fork lineage as stored. Public entries carry only the SessionEntry fields. */
+export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource"]> & {
+  /**
+   * Room a Gateway fork belongs to, recorded once when the fork is created. Scheduled runs it
+   * owns apply that room's tool policy, as they do in the room's own session.
+   */
+  conversationScope?: SessionConversationScope;
+};
+
+export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
+  forkSource?: InternalSessionForkSource;
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;
     agentName: string;

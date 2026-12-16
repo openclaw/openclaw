@@ -2,7 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import { resolveForkConversationScope } from "../../sessions/session-conversation-scope.js";
-import type { InternalSessionEntryCore, SessionEntry } from "./types.js";
+import type {
+  InternalSessionEntry,
+  InternalSessionEntryCore,
+  InternalSessionForkSource,
+  SessionEntry,
+} from "./types.js";
 
 export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
   forkRequesterUserEntryId?: string;
@@ -19,9 +24,9 @@ export function sessionEntryForkedFromParent(
  * parent key names, else the parent's own recorded room.
  */
 export function buildSessionForkSource(
-  parent: { sessionKey: string; entry: Pick<SessionEntry, "sessionId" | "forkSource"> },
+  parent: { sessionKey: string; entry: Pick<InternalSessionEntry, "sessionId" | "forkSource"> },
   entryId?: string,
-): NonNullable<SessionEntry["forkSource"]> {
+): InternalSessionForkSource {
   const conversationScope = resolveForkConversationScope(
     parent.sessionKey,
     parent.entry.forkSource?.conversationScope,
