@@ -18,7 +18,7 @@ import {
 } from "../../daemon/service-types.js";
 import { GATEWAY_UPDATE_EXECUTOR_CONTRACT } from "../../daemon/service-update-authority.js";
 import { resolveGatewayService } from "../../daemon/service.js";
-import { findSystemdGatewayScope } from "../../daemon/systemd-scope.js";
+import { readSystemdUserGatewayCommand } from "../../daemon/systemd-scope.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   assertGatewayServiceMutationAllowed,
@@ -321,19 +321,13 @@ export async function runUpdatedInstallGatewayCommand(
   );
   const commandEnv = resolveGatewayServiceInspectionIdentity(requestedEnv);
   if (commandEnv !== requestedEnv) {
-    const target = await findSystemdGatewayScope(commandEnv, "user");
-    const command =
-      target &&
-      (await resolveGatewayService().readCommand(commandEnv, {
-        requireEffective: true,
-        systemdReadTarget: target,
-      }));
+    const user = await readSystemdUserGatewayCommand(commandEnv);
     assertGatewayServiceMutationAllowed(
       "manage the gateway service during update",
       requestedEnv,
       undefined,
-      target && command
-        ? { unitName: target.unitName, savedUnit: command.environment?.OPENCLAW_SYSTEMD_UNIT }
+      user
+        ? { unitName: user.unitName, savedUnit: user.command.environment?.OPENCLAW_SYSTEMD_UNIT }
         : undefined,
     );
     assertCurrent();

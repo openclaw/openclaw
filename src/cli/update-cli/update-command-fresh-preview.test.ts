@@ -129,7 +129,7 @@ describe("update command admission with fresh state", () => {
   it("previews a converted installation without changing its release ownership", async () => {
     const { prefix, selected, manifest, frontend, launcher, slot } = createNpmRelease();
     fixture.root = selected;
-    await markForwarding(frontend, launcher, prefix);
+    await markForwarding(frontend, launcher);
     const bytes = fs.readFileSync(manifest);
     const status = () => checkUpdateStatus({ root: slot, includeRegistry: false });
     await expect(status()).resolves.toMatchObject({
@@ -160,7 +160,7 @@ describe("update command admission with fresh state", () => {
       ],
     });
 
-    await markForwarding(frontend, manifest, prefix);
+    await markForwarding(frontend, manifest);
     await expect(status()).resolves.toMatchObject({ packageManager: "unknown" });
     fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });

@@ -1167,6 +1167,18 @@ async function findMarkerOwnedSystemSystemdUnit(
   return found;
 }
 
+export async function readSystemdUserGatewayCommand(env: GatewayServiceEnv) {
+  const target = await findSystemdGatewayScope(env, "user");
+  if (!target) {
+    return null;
+  }
+  const command = await readSystemdServiceExecStart(env, {
+    requireEffective: true,
+    systemdReadTarget: target,
+  });
+  return command && { unitName: target.unitName, command };
+}
+
 export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",

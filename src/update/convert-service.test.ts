@@ -120,7 +120,7 @@ it("leaves the package entrypoints alone when the named user service starts its 
     kind: "command",
     command: installed,
   });
-  mocks.readCommand.mockResolvedValue(installed);
+  vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockResolvedValue(installed);
   await attachLauncher({ runningRoot: root, prefix, env, convertService: false });
   await expect(fs.stat(path.join(root, ".openclaw-launcher"))).rejects.toMatchObject({
     code: "ENOENT",
