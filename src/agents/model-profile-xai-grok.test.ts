@@ -31,6 +31,8 @@ const pluginRoot = path.resolve(import.meta.dirname, "../../extensions/xai");
 const modelId = "grok-4.3";
 const profileId = "openclaw/xai-grok-4-3";
 const route = { provider: "xai", modelId, wireModelId: modelId, runtime: "openclaw" };
+const frontierIds = ["grok-4.5", "grok-4.6", "grok-4.7"];
+const frontierProfileId = "openclaw/xai-grok-frontier";
 const low = { requestedLevel: "low", level: "low", supported: true };
 
 async function loadXaiCatalog() {
@@ -89,7 +91,7 @@ function select(options: Parameters<typeof resolveThinkingSelectionForModel>[0] 
   });
 }
 
-describe("Grok 4.3 profile ownership", () => {
+describe("Grok catalog profile ownership", () => {
   it("authors the embedded Grok 4.3 default without restricting the wire ID", () => {
     const profile = parseAgentProfileV2Yaml(
       readFileSync(path.join(pluginRoot, "model-profiles/grok-4-3.yml"), "utf8"),
@@ -132,7 +134,12 @@ describe("Grok 4.3 profile ownership", () => {
     { runtime: "claude-cli" },
     { modelId: "grok-4.3-preview" },
     { modelId: "grok-latest" },
-    { modelId: "grok-4.7" },
+    { modelId: "grok-4.5-latest" },
+    { modelId: "grok-build-latest" },
+    { modelId: "grok-4.6-latest" },
+    { modelId: "grok-4.7-latest" },
+    { modelId: "grok-4.7-preview" },
+    { modelId: "grok-4.8" },
   ])("does not claim a different route %j", (overrides) => {
     const candidate = prepareCandidateModelProfile({ ...route, ...overrides });
     expect(candidate.modelProfile.resolved.profileId).toBe("openclaw/base");
@@ -186,7 +193,7 @@ describe("Grok 4.3 profile ownership", () => {
     });
   });
 
-  it("preserves the complete standalone catalog while marking only the admitted row", () => {
+  it("preserves the complete standalone catalog while marking only the admitted rows", () => {
     expect(structuredClone(fixture.catalog)).toEqual(fixture.standalone);
     expect(fixture.standalone.models.find((row) => row.id === modelId)?.compat).toEqual({
       thinkingLevels: ["off", "minimal", "low", "medium", "high"],
@@ -196,13 +203,120 @@ describe("Grok 4.3 profile ownership", () => {
       expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
     }
     for (const row of fixture.catalog.models) {
-      expect(hasProfileDefaultOrigin(row.compat)).toBe(row.id === modelId);
+      expect(hasProfileDefaultOrigin(row.compat)).toBe(
+        row.id === modelId || frontierIds.includes(row.id),
+      );
     }
   });
 
   describe.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "%s profile requests",
     (hook) => {
+      async function expectRequest(
+        row: typeof fixture.row,
+        reasoning: "off" | "low" | "medium" | "high",
+        effort: "none" | "low" | "medium" | "high",
+      ) {
+        const before = JSON.stringify(fixture.catalog);
+        const id = row.id;
+        const model = expectDefined(
+          fixture.provider.normalizeResolvedModel?.({
+            provider: "xai",
+            modelId: id,
+            model: row,
+          }),
+          "normalized Grok model",
+        );
+        const wrapped = expectDefined(
+          fixture.provider[hook]?.({ provider: "xai", modelId: id, model, streamFn: streamSimple }),
+          "registered xAI stream wrapper",
+        );
+        let captured: Record<string, unknown> | undefined;
+        const stream = await wrapped(
+          model,
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          {
+            apiKey: "fixture",
+            cacheRetention: "none",
+            reasoning,
+            onPayload: (payload) => {
+              captured = asOptionalRecord(structuredClone(payload));
+              throw new Error("stop after payload capture");
+            },
+          },
+        );
+        await stream.result();
+        expect(captured).toMatchObject({ model: id, stream: true, store: false });
+        expect(captured?.reasoning).toEqual(
+          effort === "none" ? { effort } : { effort, summary: "auto" },
+        );
+        expect(captured?.include).toEqual(["reasoning.encrypted_content"]);
+        expect(JSON.stringify(captured)).not.toContain("openclaw/xai-");
+        expect(JSON.stringify(fixture.catalog)).toBe(before);
+      }
+
+      it.each(frontierIds)(
+        "sends the catalog default for %s only on an admitted row",
+        async (id) => {
+          const inline = expectDefined(
+            buildInlineProviderModels({ xai: fixture.catalog }).find((entry) => entry.id === id),
+            id,
+          );
+          const row = completeInlineProviderModel(inline, fixture.catalog);
+          const target = { ...route, modelId: id, wireModelId: id };
+          const preparedModelProfile = prepareCandidateModelProfile(target);
+          const { resolved } = preparedModelProfile.modelProfile;
+          expect(resolved.profileId).toBe(frontierProfileId);
+          expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+            profileId: frontierProfileId,
+            inherited: false,
+          });
+          const crossing = prepareCandidateModelProfile({ ...route, modelId: id });
+          expect(crossing.modelProfile.resolved.profileId).toBe(frontierProfileId);
+          const input = { model: id, catalog: [row], preparedModelProfile };
+          const high = { requestedLevel: "high", level: "high", supported: true };
+          expect(select(input)).toStrictEqual({ ...high, requestedProfileDefault: true });
+          expect(select({ ...input, preparedModelProfile: undefined })).toStrictEqual(high);
+          const alternate = prepareThinkingProfileFixture({
+            ...target,
+            runtime: "embedded",
+            level: "medium",
+          });
+          const selected = { ...input, preparedModelProfile: alternate };
+          expect(select({ ...selected, catalog: [structuredClone(row)] })).toStrictEqual(high);
+          expect(select({ ...selected, agentRuntime: "claude-cli" })).toStrictEqual(high);
+          expect(
+            select({
+              ...input,
+              preparedModelProfile: prepareCandidateModelProfile({
+                ...target,
+                wireModelId: id + "-latest",
+              }),
+            }),
+          ).toStrictEqual(high);
+          const listed = { ...row, compat: { supportedReasoningEfforts: ["low", "high"] } };
+          expect(select({ ...selected, catalog: [listed] })).toStrictEqual(high);
+          const changed = select(selected);
+          expect(changed).toStrictEqual({
+            requestedLevel: "medium",
+            level: "medium",
+            supported: true,
+            requestedProfileDefault: true,
+          });
+          const explicit = select({ ...selected, level: "low" });
+          expect(explicit).toStrictEqual(low);
+          for (const [choice, effort] of [
+            [select(input), "high"],
+            [changed, "medium"],
+            [explicit, "low"],
+          ] as const) {
+            const reasoning = choice.level;
+            assert(reasoning === "low" || reasoning === "medium" || reasoning === "high");
+            await expectRequest(row, reasoning, effort);
+          }
+        },
+      );
+
       it.each([
         [undefined, "low", "low"],
         [undefined, "high", "high"],
@@ -211,7 +325,6 @@ describe("Grok 4.3 profile ownership", () => {
       ] as const)(
         "serializes explicit %s with profile %s as %s",
         async (level, profileDefault, effort) => {
-          const before = JSON.stringify(fixture.catalog);
           const selection = select({
             level,
             preparedModelProfile:
@@ -225,40 +338,7 @@ describe("Grok 4.3 profile ownership", () => {
           });
           const reasoning = selection.level;
           assert(reasoning === "low" || reasoning === "high" || reasoning === "off");
-          const model = expectDefined(
-            fixture.provider.normalizeResolvedModel?.({
-              provider: "xai",
-              modelId,
-              model: fixture.row,
-            }),
-            "normalized Grok model",
-          );
-          const wrapped = expectDefined(
-            fixture.provider[hook]?.({ provider: "xai", modelId, model, streamFn: streamSimple }),
-            "registered xAI stream wrapper",
-          );
-          let captured: Record<string, unknown> | undefined;
-          const stream = await wrapped(
-            model,
-            { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-            {
-              apiKey: "fixture",
-              cacheRetention: "none",
-              reasoning,
-              onPayload: (payload) => {
-                captured = asOptionalRecord(structuredClone(payload));
-                throw new Error("stop after payload capture");
-              },
-            },
-          );
-          await stream.result();
-          expect(captured).toMatchObject({ model: modelId, stream: true, store: false });
-          expect(captured?.reasoning).toEqual(
-            effort === "none" ? { effort } : { effort, summary: "auto" },
-          );
-          expect(captured?.include).toEqual(["reasoning.encrypted_content"]);
-          expect(JSON.stringify(captured)).not.toContain(profileId);
-          expect(JSON.stringify(fixture.catalog)).toBe(before);
+          await expectRequest(fixture.row, reasoning, effort);
         },
       );
     },

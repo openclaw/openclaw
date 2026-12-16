@@ -18,6 +18,14 @@ export type ProfileSource = readonly [
       }
     | {
         provider: string;
+        canonicalModelId: string | readonly string[];
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        fallback: "defaultThinkingLevel";
+        classId?: never;
+        pluginOnly?: never;
+      }
+    | {
+        provider: string;
         classId: string;
         fallback: "cacheRetention" | "defaultThinkingLevel";
         pluginOnly?: true;
@@ -25,6 +33,7 @@ export type ProfileSource = readonly [
     | {
         provider: string;
         task: "speech-synthesis";
+        voice?: false;
         classId?: string;
         speed?: readonly [number, number];
         language?: true;

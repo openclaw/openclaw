@@ -173,6 +173,26 @@ describe("telegram ingress supersede policy", () => {
     ).toBe(false);
   });
 
+  it("requires group admission even for a configured command grant", async () => {
+    const groupAuth = authFor({
+      groupPolicy: "open",
+      groupAllowFrom: [OWNER_ID],
+      groups: { "-2002": {} },
+    });
+    groupAuth.cfg.commands = { allowFrom: { telegram: [OWNER_ID] } };
+    const predicate = supersedeFor(groupAuth);
+    expect(
+      await predicate(candidate("/reset", OWNER_ID, group), pending(OWNER_ID, group)),
+    ).toBe(false);
+    const admittedGroup = { ...group, chatId: -2002 };
+    expect(
+      await predicate(
+        candidate("/reset", OWNER_ID, admittedGroup),
+        pending(OWNER_ID, admittedGroup),
+      ),
+    ).toBe(true);
+  });
+
   it("gates command supersede on authorized sender", async () => {
     expect(await shouldSupersede(candidate("/new"), pending())).toBe(true);
     expect(

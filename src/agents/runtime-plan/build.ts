@@ -23,8 +23,10 @@ import {
   normalizeProviderToolSchemas,
 } from "../embedded-agent-runner/tool-schema-runtime.js";
 import { resolveModelCyberAccessProgramDefault } from "../model-catalog-access-programs.js";
+import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "../model-profile-prompt.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { AgentTool } from "../runtime/index.js";
+import { formatNativeModelProfilePrompt } from "../system-prompt-contribution.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
 import type {
@@ -197,6 +199,10 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
     : resolveTransportProfile();
+  // Capture the prompt identity independently. A later transport lookup must
+  // never fill an explicitly deferred native prompt.
+  const promptProfile = modelProfile?.resolved;
+  let nativeContribution: ReturnType<typeof resolveModelProfilePrompt> | null;
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -331,6 +337,22 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       provider: params.provider,
       modelId: params.modelId,
       textTransforms: providerTextTransforms,
+      formatModelProfileInstructions(instructions) {
+        if (!promptProfile) {
+          return instructions;
+        }
+        // Prepare only for additive native carriers. Cache absence as well as
+        // filtered guidance without invoking the transport owner's prompt hooks.
+        if (nativeContribution === undefined) {
+          nativeContribution =
+            resolveModelProfilePrompt(
+              prepareModelProfilePrompt(promptProfile),
+              config,
+              promptProfile.context.providerId,
+            ) ?? null;
+        }
+        return formatNativeModelProfilePrompt(nativeContribution ?? undefined, instructions);
+      },
       resolveSystemPromptContribution(context, prepared) {
         return resolveProviderSystemPromptContribution({
           ...systemPromptParams(context),

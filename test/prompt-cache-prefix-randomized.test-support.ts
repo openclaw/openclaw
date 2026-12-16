@@ -373,7 +373,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         });
       }
       const settle = async () => {
-        await waitForGatewayActiveWork(20_000);
+        const { drained } = await waitForGatewayActiveWork(20_000);
         let count = -1;
         for (let rounds = 0; count !== seen.length && rounds < 20; rounds++) {
           count = seen.length;
@@ -381,6 +381,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             setTimeout(resolve, 1_500);
           });
         }
+        return { drained, stable: count === seen.length, seenCount: seen.length };
       };
       const send = async (sessionKey: string, message: string, attachments?: unknown[]) => {
         const started = await (chatClient ?? client).request<{ runId?: string }>("chat.send", {
@@ -398,9 +399,19 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         seen.push(
           `send ${sessionKey} ${message}: ${JSON.stringify(started)} ${JSON.stringify(waited)}`,
         );
-        await settle();
+        return settle();
       };
-      const until = async (predicate: () => boolean) => {
+      const until = async (
+        predicate: () => boolean,
+        settled: Awaited<ReturnType<typeof settle>>,
+      ) => {
+        if (settled.drained && settled.stable && settled.seenCount === seen.length && predicate()) {
+          const { drained } = await waitForGatewayActiveWork(0);
+          if (drained && settled.seenCount === seen.length && predicate()) {
+            return;
+          }
+        }
+
         const deadline = Date.now() + 60_000;
         while (!predicate()) {
           expect(Date.now(), seen.join("\n")).toBeLessThan(deadline);
@@ -438,24 +449,37 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             case "imageToolResult":
               await send(TARGET, `STEP-IMAGE-TOOL ${step}`);
               break;
-            case "execWake":
-              await send(TARGET, `STEP-EXEC ${step}`);
-              await until(() =>
-                target.slice(before).some((r) => lastMessage(r.request).includes("exec-finished")),
+            case "execWake": {
+              const settled = await send(TARGET, `STEP-EXEC ${step}`);
+              await until(
+                () =>
+                  target
+                    .slice(before)
+                    .some((r) => lastMessage(r.request).includes("exec-finished")),
+                settled,
               );
               break;
-            case "subagent":
-              await send(TARGET, `STEP-SPAWN ${step}`);
-              await until(() =>
-                target.slice(before).some((r) => lastMessage(r.request).includes("child-done")),
+            }
+            case "subagent": {
+              const settled = await send(TARGET, `STEP-SPAWN ${step}`);
+              await until(
+                () =>
+                  target.slice(before).some((r) => lastMessage(r.request).includes("child-done")),
+                settled,
               );
               break;
-            case "interSession":
-              await send(SENDER, `forward a ping ${step}`);
-              await until(() =>
-                target.slice(before).some((r) => lastMessage(r.request).includes("INTER-SESSION")),
+            }
+            case "interSession": {
+              const settled = await send(SENDER, `forward a ping ${step}`);
+              await until(
+                () =>
+                  target
+                    .slice(before)
+                    .some((r) => lastMessage(r.request).includes("INTER-SESSION")),
+                settled,
               );
               break;
+            }
             case "skillAdded": {
               const skillDir = path.join(fixture.workspaceDir, "skills", `probe-skill-${step}`);
               await fs.mkdir(skillDir, { recursive: true });

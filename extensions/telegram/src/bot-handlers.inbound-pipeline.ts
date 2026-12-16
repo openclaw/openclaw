@@ -235,9 +235,12 @@ export function createTelegramInboundPipeline({
             nativeCommandNames: handlerParams.nativeCommandNames,
           });
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
+      const rawText = normalizedMsg.forward_origin
+        ? undefined
+        : (normalizedMsg.text ?? normalizedMsg.caption);
       const bypassTextBuffer =
-        isTelegramControlLaneText({ rawText: messageText, botUsername }) ||
-        isBtwRequestText(messageText, { botUsername });
+        isTelegramControlLaneText({ rawText, botUsername }) ||
+        isBtwRequestText(rawText, { botUsername });
       const abortControlAuthorized =
         isAbortControlMessage && senderId
           ? resolveTelegramCommandIngressAuthorization({

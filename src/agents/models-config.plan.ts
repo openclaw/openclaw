@@ -279,6 +279,7 @@ async function resolveProvidersForModelsJson(params: {
     implicit: implicitProviders,
     explicit: declarations,
     sourceModelFields,
+    owners: context.pluginMetadataSnapshot?.owners,
   });
   return { providers, declarations, sourceModelFields };
 }
@@ -337,6 +338,7 @@ function reconcilePluginModels(
   current: ProviderConfig,
   sources: ConfiguredModelSources,
   inheritedRoutes: InheritedRoutes,
+  owners: PluginMetadataSnapshot["owners"] | undefined,
   fresh?: { config: ProviderConfig; sourceModelFields: SourceModelFields },
 ) {
   const configured = new Map((fresh?.config ?? current).models?.map((model) => [model.id, model]));
@@ -400,7 +402,12 @@ function reconcilePluginModels(
   const { models } = mergeProviderModels(
     { ...saved, models: retained },
     { ...current, models: [...configured.values()] },
-    { providerId: id, modelIdMatching: "exact", sourceModelFields: fresh?.sourceModelFields },
+    {
+      providerId: id,
+      modelIdMatching: "exact",
+      sourceModelFields: fresh?.sourceModelFields,
+      owners,
+    },
   );
   if (fresh) {
     return models;
@@ -490,6 +497,7 @@ export async function planOpenClawModelsJson(params: {
       existingProviders,
       secretRefManagedProviders,
       declarations,
+      owners: context.pluginMetadataSnapshot?.owners,
     });
   }
   const mergedProviders = mergeSavedProviders(normalizedProviders, generatedCatalogProviders);
@@ -515,6 +523,7 @@ export async function planOpenClawModelsJson(params: {
         current,
         configuredModelSources,
         inheritedRoutes,
+        context.pluginMetadataSnapshot?.owners,
         fresh ? { config, sourceModelFields } : undefined,
       );
       mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };
