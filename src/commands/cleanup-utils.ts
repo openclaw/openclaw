@@ -347,6 +347,10 @@ async function removePathPreserving(
     }
     return { ok: true };
   } catch (err) {
+    if (opts?.configFile && hasNodeErrorCode(err, "ENOENT")) {
+      runtime.log(`Not found: ${displayLabel}`);
+      return { ok: true };
+    }
     runtime.error(`Failed to remove ${displayLabel}: ${String(err)}`);
     return { ok: false };
   }
