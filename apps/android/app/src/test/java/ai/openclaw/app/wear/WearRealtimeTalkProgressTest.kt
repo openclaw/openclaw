@@ -35,7 +35,7 @@ class WearRealtimeTalkProgressTest {
       val progress =
         WearRealtimeTalkProgress(
           connecting = row[0] != "-",
-          outputActive = row[1] != "-",
+          outputState = if (row[1] != "-") WearRealtimeOutputState.Playing else WearRealtimeOutputState.Idle,
           openConsults = if (row[2] != "-") setOf(consult) else emptySet(),
           pendingReply = WearRealtimeReply.Admitted(null).takeIf { row[3] != "-" },
         )
@@ -53,7 +53,7 @@ class WearRealtimeTalkProgressTest {
   fun `output answers the awaited reply`() {
     val waiting = WearRealtimeTalkProgress(pendingReply = WearRealtimeReply.Admitted(null))
 
-    assertEquals(WearRealtimeTalkProgress(outputActive = true), waiting.outputQueued())
+    assertEquals(WearRealtimeTalkProgress(outputState = WearRealtimeOutputState.Playing), waiting.outputQueued())
     assertEquals(WearRealtimeTalkProgress(), waiting.outputQueued().outputDrained())
   }
 

@@ -1209,7 +1209,7 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
-  fun `transcripts preserve active consult and playback progress`() =
+  fun `transcript feedback follows playback and earlier consult settlement`() =
     runTest {
       var failToolCall = false
       var failSubmit = false
@@ -1260,7 +1260,7 @@ class WearRealtimeTalkControllerTest {
         assertEquals(label, WearRealtimeTalkStatus.THINKING, status())
         controller.handleGatewayEvent("chat", consultCompletion("run-$index", "final", " "))
         runCurrent()
-        assertEquals(label, WearRealtimeTalkStatus.LISTENING, status())
+        assertEquals(label, WearRealtimeTalkStatus.THINKING, status())
       }
 
       consultCalled().let { index ->
@@ -1271,7 +1271,7 @@ class WearRealtimeTalkControllerTest {
         controller.handleGatewayEvent("chat", consultCompletion("run-$index", "final", "Lost"))
         runCurrent()
         failSubmit = false
-        assertEquals(label, WearRealtimeTalkStatus.LISTENING, status())
+        assertEquals(label, WearRealtimeTalkStatus.THINKING, status())
       }
 
       failToolCall = true
@@ -1281,22 +1281,43 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
-  fun `an interrupted response ending preserves the next direct question`() =
+  fun `a new question survives an in-flight watch clear and the interrupted response end`() =
     runTest {
-      val row = TransitionRow(this, "new transcript before interrupted response ends")
-      assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
-      with(row) {
-        relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
-        relay("""{"relaySessionId":"relay-1","type":"clear","reason":"barge-in","talkEvent":{"type":"output.audio.done","turnId":"interrupted-turn","payload":{"reason":"barge-in"},"final":true}}""", WearRealtimeTalkStatus.LISTENING)
-        relay(USER_TURN, WearRealtimeTalkStatus.THINKING)
-        relay(
-          """{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.cancelled","turnId":"interrupted-turn","final":true}}""",
-          WearRealtimeTalkStatus.THINKING,
+      val releaseClear = CompletableDeferred<Unit>()
+      var clearStarted = false
+      val appendedFrames = mutableListOf<String>()
+      val controller =
+        testTalkController(
+          sendGatewayFrame = { method, _, _, _ -> appendedFrames += method },
+          sendWatchFrame = { _, type, _ ->
+            if (type == WearRealtimeAudioFrameType.CLEAR_OUTPUT) {
+              clearStarted = true
+              releaseClear.await()
+            }
+          },
         )
-        relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
-        playbackEnds(WearRealtimeTalkStatus.LISTENING)
-      }
-      assertTrue(row.controller.stop("watch-a"))
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      controller.handleGatewayEvent("talk.event", relayAudio())
+      runCurrent()
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"clear","reason":"barge-in","talkEvent":{"type":"output.audio.done","turnId":"interrupted-turn","final":true}}""")
+      runCurrent()
+      assertTrue(clearStarted)
+      controller.handleGatewayEvent("talk.event", USER_TURN)
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.cancelled","turnId":"interrupted-turn","final":true}}""")
+      controller.appendAudio("watch-a", ByteArray(2))
+      runCurrent()
+      assertTrue(controller.snapshot.value.speaking)
+      assertTrue(appendedFrames.isEmpty())
+
+      releaseClear.complete(Unit)
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", relayAudio())
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
     }
 
   @Test
@@ -1313,6 +1334,13 @@ class WearRealtimeTalkControllerTest {
         relay("""{"relaySessionId":"relay-1","type":"responseStarted","turnId":"direct-2"}""", WearRealtimeTalkStatus.THINKING)
         relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
         playbackEnds(WearRealtimeTalkStatus.LISTENING)
+        relay(consultToolCall("call-1"), WearRealtimeTalkStatus.THINKING)
+        agentRunEnds("run-1", "final", "Done", WearRealtimeTalkStatus.THINKING)
+        relay(consultResult("call-1", turnId = "result-turn"), WearRealtimeTalkStatus.THINKING)
+        submitReturns("call-1", WearRealtimeTalkStatus.THINKING)
+        relay("""{"relaySessionId":"relay-1","type":"responseStarted","turnId":"reply-turn"}""", WearRealtimeTalkStatus.THINKING)
+        relay("""{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.ended","turnId":"result-turn"}}""", WearRealtimeTalkStatus.THINKING)
+        relay("""{"relaySessionId":"relay-1","type":"audioDone","talkEvent":{"type":"turn.ended","turnId":"reply-turn"}}""", WearRealtimeTalkStatus.LISTENING)
       }
       assertTrue(row.controller.stop("watch-a"))
     }
@@ -1492,12 +1520,13 @@ class WearRealtimeTalkControllerTest {
         relay(relayAudio(), speaking)
         playbackEnds(listening)
       }
-      row("final user transcript while a consult is open") {
+      row("a direct question while an earlier consult is open") {
         relay(consultToolCall("call-1"), thinking)
         relay(USER_TURN, thinking)
         agentRunEnds("run-1", "error", null, thinking)
-        submitReturns("call-1", listening)
-        relay(USER_TURN, thinking)
+        submitReturns("call-1", thinking)
+        relay(relayAudio(), speaking)
+        playbackEnds(listening)
       }
       row("final user transcript during playback") {
         relay(relayAudio(), speaking)
@@ -1604,7 +1633,7 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
-  fun `a late transcript of an open consult cannot leave agent working after the consults end`() =
+  fun `a question received during an older consult keeps working feedback`() =
     runTest {
       val row = TransitionRow(this, "late transcript after another consult's delivered result")
       assertTrue(row.controller.start("watch-a", "session-a", "attempt-a", "de"))
@@ -1619,7 +1648,9 @@ class WearRealtimeTalkControllerTest {
         playbackEnds(WearRealtimeTalkStatus.THINKING)
         relay(USER_TURN, WearRealtimeTalkStatus.THINKING)
         agentRunEnds("run-2", "error", null, WearRealtimeTalkStatus.THINKING)
-        submitReturns("call-2", WearRealtimeTalkStatus.LISTENING)
+        submitReturns("call-2", WearRealtimeTalkStatus.THINKING)
+        relay(relayAudio(), WearRealtimeTalkStatus.SPEAKING)
+        playbackEnds(WearRealtimeTalkStatus.LISTENING)
       }
       assertTrue(row.controller.stop("watch-a"))
     }
