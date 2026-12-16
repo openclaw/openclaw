@@ -43,9 +43,10 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
   const content = (result as { content?: unknown })?.content;
   if (Array.isArray(content)) {
     return content.map((block) => {
-      const embedded = ContentBlockSchema.safeParse(readMcpEmbeddedBlobResource(block));
-      if (embedded.success && embedded.data.type === "resource") {
-        return embedded.data;
+      const embedded = readMcpEmbeddedBlobResource(block);
+      const resource = embedded ? ContentBlockSchema.safeParse(embedded) : undefined;
+      if (resource?.success) {
+        return resource.data;
       }
       const parsed = ContentBlockSchema.safeParse(block);
       if (parsed.success && MCP_LOOPBACK_CONTENT_TYPES.has(parsed.data.type)) {
