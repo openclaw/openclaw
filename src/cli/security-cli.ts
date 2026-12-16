@@ -100,8 +100,9 @@ export function registerSecurityCli(program: Command) {
           if (!snapshot || snapshot.valid) {
             return true;
           }
-          const { collectHooksRootPathFinding } = await import("../security/audit-extra.sync.js");
-          const finding = collectHooksRootPathFinding(snapshot.sourceConfig.hooks);
+          const { collectInvalidHooksPathFinding } =
+            await import("../security/audit-extra.sync.js");
+          const finding = collectInvalidHooksPathFinding(snapshot.sourceConfig.hooks);
           if (!finding) {
             return true;
           }

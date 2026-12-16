@@ -78,7 +78,7 @@ preserves those runtime pins and fallbacks in default and per-agent scopes.
 ## Inbound webhook base paths
 
 Enabled inbound hooks must use a dedicated subpath. Doctor backs up the config
-and removes a root-equivalent `hooks.path`, restoring the default `/hooks` without
+and removes an invalid `hooks.path`, restoring the default `/hooks` without
 changing the token or other hook settings. Update external senders to use
 `/hooks`, or set a different dedicated path. Valid paths and disabled hooks are
 left unchanged.

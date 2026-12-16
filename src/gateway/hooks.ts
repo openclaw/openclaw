@@ -9,7 +9,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds, tryResolveAgentOperationAgentId } from "../agents/agent-scope-config.js";
 import { listChannelPlugins } from "../channels/plugins/index.js";
-import { normalizeHooksBasePath, ROOT_HOOKS_PATH_MESSAGE } from "../config/hooks-base-path.js";
+import { INVALID_HOOKS_PATH_MESSAGE, normalizeHooksBasePath } from "../config/hooks-base-path.js";
 import {
   getAuthoredConfigSecretRef,
   getResolvedConfigEnvSecretRef,
@@ -99,8 +99,8 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
     throw new UnresolvedHooksTokenError();
   }
   const basePath = normalizeHooksBasePath(cfg.hooks?.path);
-  if (basePath === "/") {
-    throw new Error(ROOT_HOOKS_PATH_MESSAGE);
+  if (basePath === null) {
+    throw new Error(INVALID_HOOKS_PATH_MESSAGE);
   }
   const mappings = resolveHookMappings(cfg.hooks);
   const defaultAgentId = tryResolveAgentOperationAgentId(cfg);

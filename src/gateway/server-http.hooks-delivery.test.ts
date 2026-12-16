@@ -118,6 +118,45 @@ describe("hook request delivery normalization", () => {
     setActivePluginRegistry(emptyRegistry);
   });
 
+  test("delivers a wake webhook at a dedicated nested path", async () => {
+    const hooksConfig = resolveHooksConfig({
+      hooks: { enabled: true, path: "/api/hooks/", token: "hook-secret" },
+    });
+    if (!hooksConfig) {
+      throw new Error("Expected enabled hooks");
+    }
+    const { readJsonBody } = await vi.importActual<typeof import("./hooks.js")>("./hooks.js");
+    readJsonBodyMock.mockImplementationOnce(readJsonBody);
+    const { handler, dispatchWakeHook } = createDeliveryHandler({ hooksConfig });
+    const server = createServer((req, res) => {
+      void handler(req, res).then((handled) => {
+        if (!handled) {
+          res.writeHead(404).end();
+        }
+      });
+    });
+    const origin = await listenLoopback(server);
+    try {
+      const response = await fetch(origin + "/api/hooks/wake", {
+        method: "POST",
+        headers: { Authorization: "Bearer hook-secret", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Nested hook" }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ok: true });
+      expect(dispatchWakeHook).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "Nested hook" }),
+        "main",
+        expect.any(Function),
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+
   test("does not claim /tools/invoke with a dedicated hooks base path", async () => {
     const hooksConfig = resolveHooksConfig({
       hooks: { enabled: true, path: "/hooks/", token: "test-hook-token" },

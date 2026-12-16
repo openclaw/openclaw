@@ -6,8 +6,8 @@ import {
   resolveGatewayPortWithDefault,
 } from "../../../config/gateway-control-ui-origins.js";
 import {
+  INVALID_HOOKS_PATH_MESSAGE,
   normalizeHooksBasePath,
-  ROOT_HOOKS_PATH_MESSAGE,
 } from "../../../config/hooks-base-path.js";
 import {
   createLegacyConfigRule,
@@ -43,19 +43,19 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY: LegacyConfigMigrationSpec
     legacyRules: [
       createLegacyConfigRule(
         ["hooks", "path"],
-        ROOT_HOOKS_PATH_MESSAGE + ".",
+        INVALID_HOOKS_PATH_MESSAGE + ".",
         (value, root) =>
-          getRecord(root.hooks)?.enabled === true && normalizeHooksBasePath(value) === "/",
+          getRecord(root.hooks)?.enabled === true && normalizeHooksBasePath(value) === null,
       ),
     ],
     apply: (raw, changes) => {
       const hooks = getRecord(raw.hooks);
-      if (hooks?.enabled !== true || normalizeHooksBasePath(hooks.path) !== "/") {
+      if (hooks?.enabled !== true || normalizeHooksBasePath(hooks.path) !== null) {
         return;
       }
       delete hooks.path;
       changes.push(
-        "Reset root-equivalent hooks.path to the default /hooks. Update external hook senders to use /hooks.",
+        "Reset invalid hooks.path to the default /hooks. Update external hook senders to use /hooks.",
       );
     },
   },

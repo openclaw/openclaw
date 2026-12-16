@@ -345,17 +345,18 @@ export function collectSyncedFolderFindings(params: {
   return findings;
 }
 
-export function collectHooksRootPathFinding(
+export function collectInvalidHooksPathFinding(
   hooks: OpenClawConfig["hooks"],
 ): SecurityAuditFinding | undefined {
-  if (hooks?.enabled !== true || normalizeHooksBasePath(hooks.path) !== "/") {
+  if (hooks?.enabled !== true || normalizeHooksBasePath(hooks.path) !== null) {
     return undefined;
   }
   return {
     checkId: "hooks.path_root",
     severity: "critical",
-    title: "Hooks base path resolves to '/'",
-    detail: "A root hooks base path would shadow other HTTP endpoints.",
+    title: "Hooks base path is not a dedicated URL path",
+    detail:
+      "A root path can shadow other HTTP endpoints; a path that changes during URL parsing can miss webhook deliveries.",
     remediation: "Use a dedicated path like '/hooks'.",
   };
 }
@@ -414,9 +415,9 @@ export function collectHooksHardeningFindings(
     });
   }
 
-  const rootPathFinding = collectHooksRootPathFinding(cfg.hooks);
-  if (rootPathFinding) {
-    findings.push(rootPathFinding);
+  const invalidPathFinding = collectInvalidHooksPathFinding(cfg.hooks);
+  if (invalidPathFinding) {
+    findings.push(invalidPathFinding);
   }
 
   const allowRequestSessionKey = cfg.hooks?.allowRequestSessionKey === true;

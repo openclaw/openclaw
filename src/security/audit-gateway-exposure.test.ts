@@ -525,7 +525,7 @@ function auditSecretReuse(
 }
 
 describe("security audit hooks ingress findings", () => {
-  it.each(["/", "//", "///", "  //  "])("flags a root-equivalent hooks path %j", (path) => {
+  it.each(["/", "//", "///", "  //  ", "/hooks/.."])("flags an invalid hooks path %j", (path) => {
     const findings = collectHooksHardeningFindings({ hooks: { ...baseHooks, path } }, {});
     expect(getFinding(findings, "hooks.path_root")).toMatchObject({ severity: "critical" });
   });
