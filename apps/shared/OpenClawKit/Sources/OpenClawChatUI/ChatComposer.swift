@@ -400,6 +400,11 @@ struct OpenClawChatComposer: View {
             .onChange(of: self.isRequestedDictationReady, initial: true) { _, ready in
                 guard ready, let control = self.dictationControl else { return }
                 self.viewModel.isDictationStartRequested = false
+                #if os(iOS)
+                self.showsPermissionsSheet = false
+                self.addSheetBranchFocusOwner = nil
+                self.dismissAttachmentCapture()
+                #endif
                 ChatDictationActions.start(control, task: self.$dictationTask, viewModel: self.viewModel)
             }
             .onChange(of: ObjectIdentifier(self.viewModel)) { _, _ in

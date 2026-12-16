@@ -11,16 +11,28 @@ extension OpenClawSnapshotUITests {
         try self.verifyWarmVoiceInputDismissesChatSheet("share")
     }
 
-    private func verifyWarmVoiceInputDismissesChatSheet(_ sheet: String) throws {
+    func testWarmVoiceInputDismissesComposerAddSheet() throws {
+        try self.verifyWarmVoiceInputDismissesChatSheet("composer-add") { app in
+            let add = app.buttons["chat-attachment-picker"]
+            XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            add.tap()
+            return app.buttons["chat-composer-add-close"]
+        }
+    }
+
+    private func verifyWarmVoiceInputDismissesChatSheet(
+        _ sheet: String,
+        open: ((XCUIApplication) -> XCUIElement)? = nil) throws
+    {
         XCUIApplication().resetAuthorizationStatus(for: .microphone)
         let draft = "Keep this draft"
-        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
-            "--openclaw-shared-chat-fixture",
-            "--openclaw-open-\(sheet)-sheet",
-            "--openclaw-composer-text", draft,
-        ])
+        var arguments = ["--openclaw-shared-chat-fixture", "--openclaw-composer-text", draft]
+        if open == nil {
+            arguments.append("--openclaw-open-\(sheet)-sheet")
+        }
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: arguments)
         let app = try XCTUnwrap(self.app)
-        let dialog = app.descendants(matching: .any)["chat-\(sheet)-sheet"].firstMatch
+        let dialog = open?(app) ?? app.descendants(matching: .any)["chat-\(sheet)-sheet"].firstMatch
         XCTAssertTrue(dialog.waitForExistence(timeout: 10))
         self.attachScreenshot(named: "voice-input-\(sheet)-before")
 
