@@ -650,11 +650,13 @@ export function filterSessionEntries(
       continue;
     }
     const effectiveOwner =
-      (!params.pageOnly && !unread) ||
+      (!params.pageOnly &&
+        (!unread ||
+          opts.includeOwnerSessionCounts ||
+          opts.includePeople ||
+          opts.involvingProfileId)) ||
       ownerId ||
-      profileRelation?.relationship === "owned" ||
-      opts.includePeople ||
-      opts.involvingProfileId
+      profileRelation?.relationship === "owned"
         ? projectOwner(entry, identities, cfg, configuredAgentIds)?.actor
         : undefined;
     if (
@@ -710,12 +712,6 @@ export function filterSessionEntries(
     if (facetsOnly) {
       continue;
     }
-    if (unread) {
-      if (entry.archivedAt === undefined && deriveSessionUnread(entry)) {
-        unread.add(target.agentId);
-      }
-      continue;
-    }
     if (
       ownerSessionCounts &&
       entry.archivedAt === undefined &&
@@ -745,6 +741,12 @@ export function filterSessionEntries(
         );
         activityPulse.buckets[bucket] = (activityPulse.buckets[bucket] ?? 0) + 1;
       }
+    }
+    if (unread) {
+      if (entry.archivedAt === undefined && deriveSessionUnread(entry)) {
+        unread.add(target.agentId);
+      }
+      continue;
     }
     if (
       ownerFirstActorId &&

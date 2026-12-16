@@ -762,7 +762,7 @@ it("summarizes visible unread agents before pagination without returning session
       markedUnreadAt: 30,
     });
     const client = identifiedClient(ada);
-    const read = () =>
+    const read = (overrides: Partial<SessionsListParams> = {}) =>
       listSessions({
         client,
         context,
@@ -772,9 +772,26 @@ it("summarizes visible unread agents before pagination without returning session
           rowMode: "sidebar",
           configuredAgentsOnly: true,
           excludeDock: true,
+          ...overrides,
         },
       });
     expect(await read()).toMatchObject({ sessions: [], unreadAgentIds: ["work"], hasMore: false });
+    const aggregates = {
+      includeOwnerSessionCounts: true,
+      activityPulseBoundaries: [0, Date.now() + 1],
+    };
+    const { ownerSessionCounts, activityPulse } = await read({
+      ...aggregates,
+      unreadAgentsOnly: false,
+    });
+    expect(ownerSessionCounts?.length).toBeGreaterThan(0);
+    expect(activityPulse?.sessions).toBeGreaterThan(0);
+    expect(await read(aggregates)).toMatchObject({
+      sessions: [],
+      unreadAgentIds: ["work"],
+      ownerSessionCounts,
+      activityPulse,
+    });
     const prepares = vi.spyOn(DatabaseSync.prototype, "prepare");
     expect((await read()).unreadAgentIds).toEqual(["work"]);
     expect(prepares).not.toHaveBeenCalled();
