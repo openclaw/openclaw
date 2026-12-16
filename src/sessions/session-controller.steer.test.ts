@@ -223,14 +223,8 @@ function revocableAuthority(message: string) {
   };
 }
 
-it("reports a promoted queue row while it waits without granting tool interruption", async () => {
-  const release = createDeferredCore();
-  const { input } = startTurn({
-    queueMessage: async ({ onQueueAccepted }) => {
-      onQueueAccepted?.(true);
-      await release.promise;
-    },
-  });
+it("prioritizes the retained row when the backend cannot interrupt a tool in place", async () => {
+  const { input, operation, injected } = startTurn();
   const source = createQueueTestRun({ prompt: "Change the label" });
   bindSessionControllerSource(input, source);
   expect(enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false)).toBe(
@@ -245,16 +239,13 @@ it("reports a promoted queue row while it waits without granting tool interrupti
         options: { assertCurrent },
       }),
   };
+  expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+  expect(operation.abortSignal.aborted).toBe(true);
+  expect(input.abortSignal.aborted).toBe(false);
+  expect(input.mailbox.priority).toBe(input);
+  expect(injected).toEqual([]);
   expect(readSessionControllerSteerNow(input)).toBeUndefined();
-  try {
-    expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
-    expect(await sendSessionControllerSteerNow(input)).toMatchObject({ status: "settled" });
-    expect(readSessionControllerSteerNow(input)).toEqual({ status: "blocked", tools: [] });
-  } finally {
-    release.resolve();
-    await input.injection?.settled;
-  }
-  expect(readSessionControllerSteerNow(input)).toBeUndefined();
+  expect(await sendSessionControllerSteerNow(input)).toMatchObject({ status: "settled" });
 });
 
 describe("submitSessionControllerSteer", () => {

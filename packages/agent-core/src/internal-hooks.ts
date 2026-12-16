@@ -1,3 +1,4 @@
+import type { AgentToolPendingInput } from "./tool-execution-context.js";
 import type {
   AgentLoopConfig,
   AgentMessage,
@@ -146,7 +147,7 @@ export type InternalSteeringQueueObserver = {
   drainContext?: () => AgentMessage[];
   reserve: (messages: readonly AgentMessage[]) => () => void;
   onChange?: () => void;
-  subscribe?: (listener: () => void) => () => void;
+  toolInput?: AgentToolPendingInput;
 };
 const steeringQueueObserverByCallback = new WeakMap<
   InternalSteeringGetter,

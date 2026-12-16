@@ -113,6 +113,7 @@ export class Agent {
     (event: AgentEvent, signal: AbortSignal) => Promise<void> | void
   >();
   private readonly steeringQueue: PendingMessageQueue;
+  private readonly afterTool = new WeakSet<AgentMessage>();
   private readonly followUpQueue: PendingMessageQueue;
   private toolRepeatState: ToolRepeatState = createToolRepeatState();
   private readonly toolInterruptions = new ToolInterruptions();
@@ -185,6 +186,11 @@ export class Agent {
     this.prepareNextTurnWithContext = options.prepareNextTurnWithContext;
     this.steeringQueue = new PendingMessageQueue(options.steeringMode ?? "one-at-a-time");
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
+    this.steeringQueue.subscribe(() => {
+      if (this.hasInterruptingInput()) {
+        this.toolInterruptions.interrupt();
+      }
+    });
     this.sessionId = options.sessionId;
     this.thinkingBudgets = options.thinkingBudgets;
     this.transport = options.transport ?? "auto";
@@ -224,16 +230,18 @@ export class Agent {
   }
 
   admitSteeringMessage(message: AgentMessage, timing?: "after-tool"): () => void {
-    const notify = this.steeringQueue.admit(message);
-    if (timing === "after-tool" || isOpenClawSystemUpdateMessage(message)) {
-      return notify;
+    if (timing === "after-tool") {
+      this.afterTool.add(message);
+    } else {
+      this.afterTool.delete(message);
     }
-    return () => {
-      if (this.steeringQueue.hasPending((pending) => pending === message)) {
-        this.toolInterruptions.interrupt();
-      }
-      notify();
-    };
+    return this.steeringQueue.admit(message);
+  }
+
+  private hasInterruptingInput(): boolean {
+    return this.steeringQueue.hasPending(
+      (message) => !this.afterTool.has(message) && !isOpenClawSystemUpdateMessage(message),
+    );
   }
 
   cancelSteeringMessage(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {
@@ -443,7 +451,10 @@ export class Agent {
       {
         peek: () => this.steeringQueue.peek(),
         hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
-        subscribe: (listener) => this.steeringQueue.subscribe(listener),
+        toolInput: {
+          hasPending: () => this.hasInterruptingInput(),
+          subscribe: (listener) => this.steeringQueue.subscribe(listener),
+        },
         drainContext: () => [
           ...this.steeringQueue.drainContext(),
           ...this.followUpQueue.drainContext(),

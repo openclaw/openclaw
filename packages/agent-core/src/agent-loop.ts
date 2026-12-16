@@ -732,15 +732,11 @@ async function prepareToolCallEntry(
     );
   }
   const inputQueue = getInternalSteeringQueueObserver(batch.config.getSteeringMessages);
-  const subscribeInput = inputQueue?.subscribe;
   const execution = await prepareToolCallExecution(
     preparation,
     {
       assistantMessage: batch.assistantMessage,
-      pendingInput:
-        inputQueue && subscribeInput
-          ? { hasPending: () => inputQueue.peek().length > 0, subscribe: subscribeInput }
-          : undefined,
+      pendingInput: inputQueue?.toolInput,
       toolCall: preparation.toolCall,
       hasUnobservedAsyncToolResults:
         batch.hasUnobservedAsyncToolResults ||
