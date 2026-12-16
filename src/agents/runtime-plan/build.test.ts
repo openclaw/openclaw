@@ -372,11 +372,10 @@ describe("AgentRuntimePlan", () => {
         modelProfile: undefined,
         providerRuntimeHandle: handle,
       });
-      const render = plan.prompt.formatModelProfileInstructions;
-      expect(render?.("Caller")).toBe(
+      expect(plan.prompt.formatModelProfileInstructions?.("Caller")).toBe(
         cleared ? "Caller" : "Supplied style.\n\nSupplied instructions.\n\nCaller",
       );
-      expect(render?.("Next")).toBe(
+      expect(plan.prompt.formatModelProfileInstructions?.("Next")).toBe(
         cleared ? "Next" : "Supplied style.\n\nSupplied instructions.\n\nNext",
       );
       expect(deferred.prompt.formatModelProfileInstructions?.("Caller")).toBe("Caller");
