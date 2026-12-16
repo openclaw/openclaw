@@ -272,7 +272,9 @@ export async function getTopicMetadata(
   if (creators) {
     await hydrateTopicStoreState(creators);
   }
-  const creator = creators?.store.get(key);
+  const creator = creators?.store.get(key)?.creatorUserId !== undefined
+    ? await updateTopicMetadata(chatId, threadId, {}, owner)
+    : undefined;
   const topic =
     observation || state.store.has(key)
       ? await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation)
@@ -282,8 +284,8 @@ export async function getTopicMetadata(
       ? { updatedAt: creator.updatedAt, ...topic, creatorUserId: creator.creatorUserId }
       : topic;
   if (entry?.iconCustomEmojiId === "") {
-    const { iconCustomEmojiId: _cleared, ...topic } = entry;
-    return topic;
+    const { iconCustomEmojiId: _cleared, ...visible } = entry;
+    return visible;
   }
   return entry;
 }
@@ -303,15 +305,14 @@ export async function recordTopicCreation(
   observation?: "observe",
 ): Promise<void> {
   const owner = telegramForumCreatorScope(chatId, scope);
-  if (owner && creation.creatorUserId !== undefined) {
-    const { creatorUserId, ...metadata } = creation;
+  const { creatorUserId, ...metadata } = creation;
+  if (owner && creatorUserId !== undefined) {
     await updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
-    creation = metadata;
   }
   await updateTopicMetadata(
     chatId,
     threadId,
-    { ...creation, closed: false },
+    { ...(owner ? metadata : creation), closed: false },
     scope,
     "creation",
     observation,

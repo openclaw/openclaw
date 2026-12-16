@@ -715,18 +715,39 @@ describe("Telegram physical send acceptance over HTTP", () => {
         editForumTopicTelegram("123", 77, { cfg: shared, api: bot.api, accountId, name });
       await rename("work", "Planning");
       expect(await getSessionEntryAsync(scope)).toEqual(before);
-      const route = { channel: "telegram", accountId: "work", to: "telegram:123", threadId: "77" };
+      const route = { channel: "telegram", accountId: "work", peerId: "123", threadId: "77" };
       const foreign = await getSessionEntryAsync({ ...scope, threadTitleFor: route });
       expect(foreign?.topicName).toBeUndefined();
       expect(foreign?.topicNameSource).toBeUndefined();
       await rename("alerts", "On call");
-      expect(
-        await getSessionEntryAsync({ ...scope, threadTitleFor: { ...route, accountId: "alerts" } }),
-      ).toMatchObject({
-        topicName: "On call",
-        delivery: before?.delivery,
-        updatedAt: before?.updatedAt,
-      });
+      for (const address of [
+        { target: "123", threadId: 77 },
+        { target: "telegram:123:topic:77" },
+      ]) {
+        const outbound = await telegramPlugin.messaging!.resolveOutboundSessionRoute!({
+          cfg: shared,
+          agentId: "main",
+          accountId: "alerts",
+          ...address,
+        });
+        expect(outbound?.to).toBe("telegram:123:topic:77");
+        expect(outbound?.peer.id).toBe("123");
+        expect(outbound?.threadId).toBe(77);
+        const entry = await getSessionEntryAsync({
+          ...scope,
+          threadTitleFor: {
+            channel: "telegram",
+            accountId: "alerts",
+            peerId: outbound!.peer.id,
+            threadId: outbound!.threadId!,
+          },
+        });
+        expect(entry).toMatchObject({
+          topicName: "On call",
+          delivery: before?.delivery,
+          updatedAt: before?.updatedAt,
+        });
+      }
       expect(requests.map((request) => request.method)).toEqual([
         "editForumTopic",
         "editForumTopic",

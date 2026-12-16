@@ -346,12 +346,12 @@ describe("session-store-runtime", () => {
     const threadTitleFor = {
       channel: "telegram",
       accountId: "default",
-      to: "telegram:456",
+      peerId: "456",
       threadId: "77",
     };
     const scope = { sessionKey, storePath, threadTitleFor };
     expect((await getSessionEntryAsync(scope))?.topicName).toBe("Saved");
-    for (const other of [{ accountId: "work" }, { to: "telegram:457" }, { threadId: "78" }]) {
+    for (const other of [{ accountId: "work" }, { peerId: "457" }, { threadId: "78" }]) {
       const entry = await getSessionEntryAsync({
         ...scope,
         threadTitleFor: { ...threadTitleFor, ...other },
@@ -360,6 +360,18 @@ describe("session-store-runtime", () => {
       expect(entry?.topicName).toBeUndefined();
       expect(entry?.displayName).toBeUndefined();
     }
+    await seedSessionEntry(sessionKey, {
+      sessionId: "unknown-owner",
+      updatedAt: Date.now(),
+      topicName: "Unassigned",
+      displayName: "Local label",
+      delivery: normalizeSessionDeliveryState({
+        origin: { provider: "telegram", chatType: "direct", to: "telegram:456", threadId: 77 },
+      }),
+    });
+    const unattributed = await getSessionEntryAsync(scope);
+    expect(unattributed?.topicName).toBeUndefined();
+    expect(unattributed?.displayName).toBe("Local label");
   });
 
   it.each([
