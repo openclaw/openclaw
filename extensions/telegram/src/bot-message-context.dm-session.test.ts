@@ -367,9 +367,11 @@ describe("Telegram recorded session destinations", () => {
     { title: "Family", replayed: "Draft title", retry: false },
     { title: "Family", replayed: "Family", retry: false },
     { title: "New Thread", replayed: "New Thread", retry: true },
+    { title: "New Thread", replayed: "Draft title", retry: true },
+    { title: "New Thread", replayed: "On call", implicit: false, retry: false },
   ])(
-    "keeps an upgraded $title separate from a delayed implicit $replayed",
-    async ({ title, replayed, retry }) => {
+    "keeps an upgraded $title separate from a delayed creation called $replayed",
+    async ({ title, replayed, retry, implicit = true }) => {
       cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
       const generate = vi
         .spyOn(replyRuntime, "generateConversationLabel")
@@ -382,7 +384,11 @@ describe("Telegram recorded session destinations", () => {
         bot,
         serviceMessage({
           ...topic,
-          forum_topic_created: { name: replayed, is_name_implicit: true, icon_color: 7322096 },
+          forum_topic_created: {
+            name: replayed,
+            ...(implicit ? { is_name_implicit: true as const } : {}),
+            icon_color: 7322096,
+          },
         }),
       );
       await receive(bot, { ...commandMessage("Continue"), chat, ...topic });
@@ -390,6 +396,8 @@ describe("Telegram recorded session destinations", () => {
       expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabelSource).toBeUndefined();
       if (retry) {
         await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+        await receive(bot, { ...commandMessage("One more"), chat, ...topic });
+        expect(entry(privateTopicKey)?.topicName).toBe("Invoice review");
       } else {
         await receive(bot, { ...commandMessage("One more"), chat, ...topic });
         expect(entry(privateTopicKey)?.topicName).toBe(title);

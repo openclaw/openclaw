@@ -25,8 +25,15 @@ import {
 const topicContext = (RawBody: string, ThreadLabel: string, accountId = "default", extra = {}) =>
   createContext({
     accountId,
+    topicName: ThreadLabel,
     topicNameSource: ThreadLabel === "New Thread" ? "automatic" : "explicit",
-    ctxPayload: { ...createContext().ctxPayload, RawBody, ThreadLabel, ...extra },
+    ctxPayload: {
+      ...createContext().ctxPayload,
+      RawBody,
+      ThreadLabel,
+      ThreadLabelSource: ThreadLabel === "New Thread" ? "automatic" : "explicit",
+      ...extra,
+    },
   });
 const replyWith = (text: string) =>
   dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
@@ -226,10 +233,12 @@ describeTelegramDispatch("DM topic label recovery", () => {
       const bot = createBot();
       const edit = vi.spyOn(bot.api, "editForumTopic");
       const context = createContext({
+        topicName: topic.topicName,
         topicNameSource: topic.nameSource,
         ctxPayload: {
           ...createContext().ctxPayload,
           ThreadLabel: topic.topicName,
+          ThreadLabelSource: topic.nameSource,
           RawBody: "Resume",
         },
       });
