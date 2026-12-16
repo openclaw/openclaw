@@ -1329,35 +1329,40 @@ describe("Codex app-server supervised branch lifecycle", () => {
     }
   });
 
-  it("does not fork an empty source that becomes active during pagination", async () => {
-    const attempt = createThreadLifecycleParams();
-    await seedPendingSupervisionBinding(attempt);
-    let listed = false;
-    const request = createLifecycleRequest(async (method: string) => {
-      if (method === "thread/read") {
-        const thread = sourceThread({
-          threadId: sourceThreadId,
-          status: listed ? "active" : "idle",
-        });
-        return { thread: { ...thread, historyMode: "paginated" } };
-      }
-      if (method === "thread/turns/list") {
-        listed = true;
-        return { data: [] };
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-    await expect(
-      startOrResumeThread({ ...lifecycleOptions(attempt), client: { request } as never }),
-    ).rejects.toThrow("source changed after Continue");
-    expect(request.mock.calls.map(([method]) => method)).toEqual([
-      "config/read",
-      "configRequirements/read",
-      "thread/read",
-      "thread/turns/list",
-      "thread/read",
-    ]);
-  });
+  it.each(["active", "completed"])(
+    "does not fork an empty source when a turn becomes %s during pagination",
+    async (status) => {
+      const attempt = createThreadLifecycleParams();
+      const identity = await seedPendingSupervisionBinding(attempt);
+      const before = testCodexAppServerBindingStore.read(identity);
+      let refreshes = 0;
+      const request = createLifecycleRequest(async (method: string) => {
+        if (method === "thread/read") {
+          const thread = sourceThread({
+            threadId: sourceThreadId,
+            status: ++refreshes > 1 && status === "active" ? "active" : "idle",
+          });
+          return { thread: { ...thread, historyMode: "paginated" } };
+        }
+        if (method === "thread/turns/list") {
+          return { data: refreshes > 1 ? [{ id: "new", status: "completed", items: [] }] : [] };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      await expect(
+        startOrResumeThread({ ...lifecycleOptions(attempt), client: { request } as never }),
+      ).rejects.toThrow("source changed");
+      expect(testCodexAppServerBindingStore.read(identity)).toEqual(before);
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "config/read",
+        "configRequirements/read",
+        "thread/read",
+        "thread/turns/list",
+        "thread/read",
+        ...(status === "completed" ? ["thread/turns/list"] : []),
+      ]);
+    },
+  );
 
   it("replays only the frozen paginated turn before a supervised send", async () => {
     const attempt = createThreadLifecycleParams();

@@ -352,7 +352,48 @@ it("releases a queued Continue after a page deadline without importing partial h
   expect(f.createSessionEntry).not.toHaveBeenCalled();
   expect(importHistory).not.toHaveBeenCalled();
   await expect(f.continue()).resolves.toMatchObject({ disposition: "forked" });
+  expect(listTurnPage).toHaveBeenCalledTimes(3);
+});
+
+it.each(["legacy", "paginated"] as const)(
+  "refuses a nonempty %s source without a terminal turn",
+  async (historyMode) => {
+    const turn = { id: "running", status: "inProgress", items: [] };
+    const readThread = vi.fn(async (_id: string, includeTurns?: boolean) =>
+      idleThread({
+        historyMode,
+        status: { type: "notLoaded" },
+        turns: includeTurns ? [turn] : [],
+      }),
+    );
+    const listTurnPage = vi.fn(async () => ({ data: [turn] }));
+    const listItemPage = vi.fn(async () => ({ data: [] }));
+    const f = adoptionFixture(
+      {},
+      createEligibleControl({ readThread, listTurnPage, listItemPage }),
+    );
+    await expect(f.continue()).rejects.toThrow("no terminal turn");
+    expect(f.createSessionEntry).not.toHaveBeenCalled();
+    expect(importHistory).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects an empty selection if a turn finished during the status refresh", async () => {
+  let reads = 0;
+  const readThread = vi.fn(async () => {
+    reads++;
+    return idleThread({ historyMode: "paginated" });
+  });
+  const listTurnPage = vi.fn(async () => ({
+    data: reads > 1 ? [{ id: "new", status: "completed", items: [] }] : [],
+  }));
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  await expect(f.continue()).rejects.toThrow("source changed");
   expect(listTurnPage).toHaveBeenCalledTimes(2);
+  expect(listItemPage).not.toHaveBeenCalled();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
 });
 
 it("does not import a source that becomes active during pagination", async () => {

@@ -32,10 +32,21 @@ export async function readCodexSupervisionHistory(
   const readTurn = createCodexHistoryTailReader(thread);
   let importing = false;
   let latestUserMessageCount: number | undefined;
-  const result = async () => ({
-    thread: { ...(requiresIdle ? await read(false) : thread), turns: turns.toReversed() },
-    latestUserMessageCount,
-  });
+  const result = async () => {
+    const current = requiresIdle ? await read(false) : thread;
+    // Metadata has no turn watermark. A turn can start and finish between the
+    // empty page and the status refresh. Confirm once under the same read budget.
+    if (requiresIdle && !turns.length && current.status?.type !== "active") {
+      for await (const page of turnPages()) {
+        if (page.length) {
+          throw new Error(
+            "Codex source changed during the history read. Reopen the source session and retry.",
+          );
+        }
+      }
+    }
+    return { thread: { ...current, turns: turns.toReversed() }, latestUserMessageCount };
+  };
   for await (const page of turnPages()) {
     for (const turn of page) {
       if (typeof purpose === "object" && !importing) {

@@ -298,6 +298,13 @@ async function continueLocalCodexSessionInner(
     try {
       const spawnedCwd = sourceThread.cwd?.trim() || undefined;
       const pendingLastTurnId = codexLastTerminalTurnId(sourceThread, boundCatalogSessionId);
+      // An empty boundary tells the first send to reject every nonempty source.
+      // Do not commit that binding while its only turn is still running.
+      if (!pendingLastTurnId && sourceThread.turns?.length) {
+        throw new Error(
+          "Codex history has no terminal turn. Wait for the current turn to finish and retry Continue.",
+        );
+      }
       const marker: CodexSupervisionMarker = {
         sourceThreadId: sourceThread.id,
         ...(params.sourceHomeId ? { sourceHomeId: params.sourceHomeId } : {}),
