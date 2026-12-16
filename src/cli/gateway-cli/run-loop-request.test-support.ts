@@ -34,9 +34,8 @@ function deferredCall<T = void>() {
 const nativeReply = systemdReply("90s");
 
 async function loadInstallationReplacement() {
-  const { classifyGatewayStaleInstall, getGatewayInstallationReplacement } =
-    await import("../../gateway/stale-install.js");
-  return async (message: string, code: "ENOENT" | "ERR_MODULE_NOT_FOUND" = "ENOENT") => {
+  const { classifyGatewayStaleInstall } = await import("../../gateway/stale-install.js");
+  return (message: string, code: "ENOENT" | "ERR_MODULE_NOT_FOUND" = "ENOENT") => {
     const missingChunk = new URL("../../gateway/missing-runtime.js", import.meta.url);
     classifyGatewayStaleInstall(
       Object.assign(new Error(message), {
@@ -44,8 +43,6 @@ async function loadInstallationReplacement() {
         ...(code === "ENOENT" ? { path: fileURLToPath(missingChunk) } : { url: missingChunk.href }),
       }),
     );
-    // A missing chunk records the replacement after an asynchronous install-complete check.
-    await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
   };
 }
 
@@ -309,7 +306,11 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
           () => settle.mock.calls.length === 1,
           "Stop did not join update owner",
         );
-        await replace("replaced runtime while updater is held");
+        replace("replaced runtime while updater is held");
+        // A missing chunk records the replacement after an asynchronous install-complete check.
+        const { getGatewayInstallationReplacement } =
+          await import("../../gateway/stale-install.js");
+        await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
         expect(admissionClosed()).toBe(true);
         expectCallCount(1, captureStop, settle);
         expectCallCount(0, close, runtime.exit);
@@ -342,7 +343,7 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
           nextHelper.release();
         },
         async ({ signal, close, runtime, exited, replace }) => {
-          await replace("package replaced while updater is finalizing");
+          replace("package replaced while updater is finalizing");
           expect(
             await Promise.race([helper.entered.then(() => "helper"), closing.promise]),
             "Gateway closed before helper joined",
@@ -416,7 +417,7 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
               "Stop did not capture update",
             );
             const replaceInstallation = await loadInstallationReplacement();
-            await replaceInstallation("replaced runtime");
+            replaceInstallation("replaced runtime");
             expect(start).toHaveBeenCalledTimes(phase === "beginBoot" ? 0 : 1);
             expect(runtime.exit).not.toHaveBeenCalled();
             startup.release();
@@ -467,7 +468,7 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
           () => {},
           async ({ signal, start, exited, replace, close }) => {
             if (replaced) {
-              await replace("Cannot find module", "ERR_MODULE_NOT_FOUND");
+              replace("Cannot find module", "ERR_MODULE_NOT_FOUND");
             } else {
               signal("SIGUSR2")();
             }
@@ -529,8 +530,8 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             signal("SIGUSR2")();
             await closing.entered;
           }
-          await replace("Cannot find module", "ERR_MODULE_NOT_FOUND");
-          expect(admissionClosed()).toBe(true);
+          replace("Cannot find module", "ERR_MODULE_NOT_FOUND");
+          await vi.waitFor(() => expect(admissionClosed()).toBe(true));
           await closing.entered;
           expect(close).toHaveBeenCalledOnce();
           expect(runtime.exit).not.toHaveBeenCalled();
