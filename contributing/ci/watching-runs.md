@@ -32,6 +32,21 @@ listing itself is unavailable, the job writes a notice and fails.
 The replay uses the latest retained attempt, not a reconstruction of overwritten
 attempts. A quiet report does not prove main is green.
 
+## Lint phase timings
+
+Admitted native/Bun comparisons in CI include a stderr timing line keyed by the existing leaf ID:
+
+```text
+[oxlint:timing] id=core:0 native_ms=123 parity_ms=45
+```
+
+Both values are elapsed wall time in milliseconds, including subprocess startup
+and output draining. Parity time also includes diagnostic comparison. The line
+appears only when the native and Bun results match and the diagnostic evidence
+is complete. A missing line is not a zero-duration measurement. Diagnostic
+payloads, exit status and selected checks are unchanged; timings do not establish
+CPU use or billing savings.
+
 ## Watching pull request CI
 
 From a source checkout with an authenticated `gh` CLI, wait for one exact

@@ -121,7 +121,6 @@ export function runSqliteIntegrityCheckSync(check: SqliteIntegrityCheck): void {
 export function runSqliteIntegrityOperationSync<T>(
   operation: SqliteIntegrityOperation<T>,
   beforeResume?: () => void,
-  repairIntegrityError?: (check: SqliteIntegrityCheck, error: unknown) => boolean,
   runCheck = runSqliteIntegrityCheckSync,
 ): T {
   beforeResume?.();
@@ -134,18 +133,6 @@ export function runSqliteIntegrityOperationSync<T>(
       failure = { error };
     }
     beforeResume?.();
-    if (failure && repairIntegrityError) {
-      const original = failure.error;
-      try {
-        if (repairIntegrityError(step.value, original)) {
-          failure = undefined;
-        }
-      } catch (repairError) {
-        if (original instanceof Error) {
-          original.message += ` Startup FTS repair failed: ${String(repairError)}`;
-        }
-      }
-    }
     step = failure ? operation.throw(failure.error) : operation.next();
   }
   return step.value;

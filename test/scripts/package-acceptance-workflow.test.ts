@@ -42,6 +42,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowExpression,
   evaluateWorkflowRunner,
+  runWorkflowCommand,
   runWorkflowShellScript,
   testNodeExecPath,
 } from "./ci-workflow.test-support.js";
@@ -3039,10 +3040,9 @@ ${functions}
     events: () => readFileSync(eventsPath, "utf8").trim().split("\n"),
     outputs,
     summary: () => readFileSync(join(root, "summary"), "utf8"),
-    run: (step: WorkflowStep, env: NodeJS.ProcessEnv = {}) =>
-      spawnSync("bash", ["--noprofile", "--norc", "-c", step.run ?? ""], {
+    run: (step: WorkflowStep, env: NodeJS.ProcessEnv = {}) => {
+      const result = runWorkflowCommand("bash", ["--noprofile", "--norc", "-c", step.run ?? ""], {
         cwd: root,
-        encoding: "utf8",
         timeout: 10_000,
         env: {
           PATH: process.env.PATH,
@@ -3091,7 +3091,14 @@ ${functions}
           ...overrides,
           ...env,
         },
-      }),
+      });
+      if (result.status === null) {
+        throw new Error(
+          `Release publish fixture terminated by signal ${result.signal ?? "unknown"}\n${result.stdout}${result.stderr}`,
+        );
+      }
+      return result;
+    },
   };
 }
 
@@ -6267,6 +6274,16 @@ esac
     expect(result.status, name).toBe(1);
     expect(result.stderr).toContain("Publication requires authenticated P admission");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reports a terminated release fixture with its signal and output",
+    () => {
+      const fixture = createReleasePublishFixture();
+      expect(() => fixture.run({ run: 'printf "fixture-ready\\n"; kill -TERM "$$"' })).toThrow(
+        /signal SIGTERM[\s\S]*fixture-ready/u,
+      );
+    },
+  );
 
   it.each([
     {
@@ -9563,7 +9580,7 @@ test "$package_manager" = "pnpm@12.1.0"
       "release_execution_plan",
     ];
     expect(decision.uses).toBe(
-      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58",
+      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b",
     );
     expect(drain.uses).toBe(decision.uses);
     expect(decision.with?.mode).toBe("decision");

@@ -17,6 +17,7 @@ import {
 import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
@@ -507,6 +508,7 @@ export async function prepareEmbeddedAttemptHistory(
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
+    beforePrompt: scheduledNoticePrompt(attempt.runId),
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     messages: activeSession.messages,

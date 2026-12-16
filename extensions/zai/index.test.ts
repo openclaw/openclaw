@@ -125,7 +125,14 @@ describe("zai provider plugin", () => {
   });
 
   it("applies Z.AI effort policy to each direct completion request", async () => {
-    for (const modelId of ["glm-5.3", "glm-5.2", "glm-5.1"]) {
+    for (const modelId of [
+      "glm-5.3",
+      "glm-5.3-flash",
+      "glm-5.3-flashx",
+      "glm-5.3-flashx-legal",
+      "glm-5.2",
+      "glm-5.1",
+    ]) {
       const capture = await createStreamCapture({ modelId }, true);
       for (const reasoning of [undefined, "off", "low", "high", "max"] as const) {
         const payload = capture(undefined, { reasoning });
@@ -145,6 +152,29 @@ describe("zai provider plugin", () => {
       }
     }
   });
+
+  it.each(["glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"])(
+    "leaves raw %s omission untouched until a level is selected",
+    async (modelId) => {
+      const row = buildZaiCatalogModels().find(({ id }) => id === modelId);
+      assert(row);
+      const model: Model<"openai-completions"> = {
+        ...row,
+        provider: "zai",
+        api: "openai-completions",
+        baseUrl: modelFields.baseUrl,
+        input: row.input.filter((kind) => kind === "text" || kind === "image"),
+      };
+      const raw = await createStreamCapture({ model });
+      const baseline = raw();
+      expect(baseline.tool_stream).toBe(true);
+      expect(baseline).not.toHaveProperty("reasoning_effort");
+      for (const thinkingLevel of ["low", "high", "max"] as const) {
+        const send = await createStreamCapture({ model, thinkingLevel });
+        expect(send()).toMatchObject({ reasoning_effort: thinkingLevel, tool_stream: true });
+      }
+    },
+  );
 
   it("keeps GLM-5.4 simple and managed requests aligned at the selected level", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
