@@ -83,6 +83,15 @@ const profileSources = /** @type {const} */ ([
       segmentation: "endpointing",
     },
   ],
+  [
+    "AMAZON_BEDROCK_CLAUDE",
+    "extensions/amazon-bedrock/model-profiles/claude.yml",
+    {
+      provider: "amazon-bedrock",
+      classId: "openclaw:amazon-bedrock-claude-cache",
+      fallback: "cacheRetention",
+    },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   [
     "VYDRA_SPEECH",

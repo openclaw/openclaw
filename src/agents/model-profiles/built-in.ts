@@ -17,6 +17,7 @@ import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "../model-selection-profile-classes.js";
+import { AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE } from "./amazon-bedrock-claude-cache.generated.js";
 import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generated.js";
 import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
 import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
@@ -54,6 +55,7 @@ const hostBindings: readonly HostBinding[] = [
   [GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE, { canonicalModelId: "gemini-4-argon" }],
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
+  [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
   [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
