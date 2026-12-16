@@ -1336,9 +1336,10 @@ receipt coverage and the deprecated synchronous writer path can be removed
 after its stable-release migration period.
 
 Bundled accepted-input completion writes use the async pending-input owner. The
-deprecated synchronous recorder SDK retains native completion until the next
-Plugin SDK major. Public receipt
-reads, catalog pages and titles, terminal fallback-model reads, and durable
+deprecated synchronous recorder still commits before returning through
+December 31, 2026. [Migrate completion callbacks](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#sessionmanager-extension-persistence-and-replay)
+before the first January 2027 stable release. Public receipt reads, catalog pages
+and titles, terminal fallback-model reads, and durable
 post-lifecycle counts use the existing read workers. Catalog pages retain raw
 event identity and payload byte bounds. Durable lifecycle deletion also uses the
 worker when initializer rollback or harness cleanup is present; initializer
@@ -5060,8 +5061,10 @@ through the existing readers before assembling its permission posture. Each
 construction and permission refresh reads current policy from its captured
 physical store; there is no run-wide approvals snapshot. Source and run authority
 are rechecked after preparation, and unavailable approval state still blocks execution.
-Bundled tool factories await preparation; released synchronous harness factories
-remain deprecated SDK compatibility paths until the next Plugin SDK major.
+Bundled tool factories await preparation. Released synchronous harness factories
+retain their return types through December 31, 2026. Switch to the
+[async factories](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#reply-observer-and-harness-preparation)
+before the first January 2027 stable release.
 Schemas, stored bytes, permissions, retention, and update behavior are unchanged.
 
 Channel pairing allowlist preparation uses the existing shared-state reader.
@@ -6165,9 +6168,11 @@ replacement use the same worker, retaining the original physical store across
 network waits. Catalog replacement batches its writes in one transaction, and
 model-runtime close joins accepted refreshes before database retirement.
 
-The synchronous keyed-store SDK and its callback mutations remain available under
-the released `v2026.9.8` contract until the next Plugin SDK major. The deprecated
-OpenRouter synchronous capability getter also retains its cold persisted read;
+Synchronous keyed stores retain the `v2026.9.8` commit-before-return contract
+through December 31, 2026. Before the first January 2027 stable release, switch
+to [keyed state V2](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#keyed-state) and replace
+`update` and `deleteIf` callbacks with `observe` and `compareAndApply`.
+The deprecated OpenRouter synchronous capability getter retains its cold persisted read;
 bundled model resolution uses the awaited loader and memory-only getter. Context
 engine activation already joins worker cleanup on runtime paths; its synchronous
 cleanup remains for the released provider-catalog SDK and CLI onboarding. These
@@ -6590,9 +6595,10 @@ custody until its disposition settles. Recorder and database cleanup owners join
 accepted work before releasing their resources. Source receipts stay distinct
 from collected transcript messages, and processing completion remains distinct
 from transcript consumption. Incognito uses the memory actor. Bundled durable
-callers complete through the worker. Host-created durable recorders retain the deprecated
-synchronous completion adapter and immediate transaction semantics until the next
-Plugin SDK major; it warns on use. Plugin-supplied legacy callbacks remain accepted.
+callers complete through the worker. Through December 31, 2026, host-created durable
+recorders warn on synchronous completion and commit before returning. Await
+`completeProcessingAsync` before publishing completion. The first January 2027
+stable release retires the synchronous adapter. Plugin-supplied legacy callbacks remain accepted.
 Confirmed worker receipts publish custody under the current owner
 without rereading a native handle's mutation revision: an independent committed
 write does not invalidate that receipt. Schemas, stored
