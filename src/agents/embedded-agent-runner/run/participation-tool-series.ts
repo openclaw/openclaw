@@ -58,7 +58,14 @@ export function selectSessionToolPolicyDigest(
     }
   }
   const limits = prepared?.toolSearchControlsEnabled
-    ? { toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit }
+    ? {
+        toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit,
+        // Two presentations can advertise the same limits but expose different schemas.
+        // Authored selectors are already in the policy. Keep ordinary pin bytes stable.
+        ...(config?.tools?.toolSearch === undefined && prepared.toolSearchConfig.include
+          ? { toolSearchInclude: prepared.toolSearchConfig.include }
+          : {}),
+      }
     : budget && { codeModeExecBudget: budget };
   const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, limits);
   if (!participationCeiling || (!activeOwnerConfig() && hasPin(shared))) {

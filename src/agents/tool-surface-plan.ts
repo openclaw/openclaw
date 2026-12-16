@@ -7,7 +7,7 @@ import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
-import type { ToolSearchConfig } from "./tool-search-protocol.js";
+import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
 import type { CatalogTool } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
@@ -163,11 +163,17 @@ export function applyAgentToolSurfaceCatalog({
   const directToolNames = codeModeControlsEnabled
     ? ["message", "ask_user"]
     : ["message", "ask_user", "progress_card"];
-  if (
-    !codeModeControlsEnabled &&
-    !toolSearchConfig.include &&
-    catalogParams.config?.tools?.toolSearch === undefined
-  ) {
+  const implicitSearch = catalogParams.config?.tools?.toolSearch === undefined;
+  // Policy can admit search without dispatch. Don't hide direct tools behind
+  // a compact profile when the model would have no way to invoke them.
+  const deferOptional =
+    toolSearchConfig.include &&
+    (!implicitSearch ||
+      toolSearchConfig.mode === "directory" ||
+      catalogParams.tools.some(
+        (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME && isAgentToolExecutionAvailable(tool),
+      ));
+  if (!codeModeControlsEnabled && !deferOptional && implicitSearch) {
     if (
       catalogParams.tools.some(
         (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),
@@ -182,7 +188,7 @@ export function applyAgentToolSurfaceCatalog({
   if (
     !catalogParams.catalogRef?.sessionPinnedToolNames &&
     (codeModeControlsEnabled ||
-      (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude))
+      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude))
   ) {
     directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }

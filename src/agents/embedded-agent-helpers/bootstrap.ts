@@ -313,7 +313,8 @@ function profileFileLimit(
   ) {
     return undefined;
   }
-  return budget.defaults.files[file.name as keyof ModelProfileWorkspaceContext["files"]];
+  const limits: Readonly<Partial<Record<string, number>>> = budget.defaults.files;
+  return limits[file.name];
 }
 
 export function buildBootstrapContextFiles(

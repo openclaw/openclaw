@@ -4,6 +4,8 @@ import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
+import { createToolSearchTools } from "./tool-search.js";
 import {
   prepareAgentToolSurfacePresentation,
   resolveAgentToolSurfacePlan,
@@ -161,6 +163,28 @@ it("defers optional direct schemas for small models on the host and worker", () 
     expect(restricted.callableToolNames).not.toContain("automations");
   }
 });
+
+it.each([false, true])(
+  "keeps direct tools reachable without dispatch (prepared=%s)",
+  (prepared) => {
+    const runtimePlan = smallModelPlan();
+    const presentation = prepareAgentToolSurfacePresentation({
+      runtimePlan,
+      model,
+      toolsEnabled: true,
+      forceDirectMessageTool: false,
+      isRawModelRun: false,
+    });
+    const runtime = createRuntime(prepared ? { presentation, config: {} } : { runtimePlan });
+    const controls = createToolSearchTools({ catalogRef: runtime.toolSearchCatalogRef });
+    const admitted = filterToolsByPolicy([...controls, ...localTools.map(createStubTool)], {
+      deny: ["dispatch_action"],
+    });
+    const names = runtime.compactTools(admitted).tools.map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(localTools));
+    expect(names).not.toContain("dispatch_action");
+  },
+);
 
 it.each([true, false])("keeps Lean %s independent of the small catalog", (enabled) => {
   const runtimePlan = smallModelPlan();

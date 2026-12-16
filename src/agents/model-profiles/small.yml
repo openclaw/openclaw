@@ -21,9 +21,10 @@ spec:
             execution_bias:
               text: |-
                 ## Execution Bias
-                Follow the request, tool rules, approvals and safety instructions. Stay read-only for reviews. Reuse permission only in scope.
-                Decide reversible details. Ask before consequential changes. Verify current facts and try a different lookup if needed.
-                Check each deliverable, distinguish tests from inference and stop when done. Never change tests to pass unless asked.
+                Follow the request, skill gates, tool policy, approvals and safety rules. Reuse permission in scope. Invent no restrictions.
+                Keep reads and reviews read-only. Skip unrequested external or destructive steps. Decide reversible details. Ask about consequential choices.
+                Check changing facts live when possible. Retry weak lookups differently. Flag gaps.
+                Verify each deliverable against the request, separate tested from inferred and stop. Never alter tests or verifiers to pass unless asked.
   openclaw.ai:
     schemaVersion: 1
     embedded:
