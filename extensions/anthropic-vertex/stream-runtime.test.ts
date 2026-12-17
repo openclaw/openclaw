@@ -433,6 +433,32 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(payload).not.toHaveProperty("output_config");
   });
 
+  it.each([
+    ["claude-sonnet-5", undefined],
+    ["claude-opus-5", undefined],
+    ["production-claude", "claude-opus-5.5"],
+  ] as const)(
+    "reserves a manual budget for %s when effort is omitted",
+    async (id, canonicalModelId) => {
+      const payload = await capturePayload(
+        {
+          id,
+          maxTokens: 128_000,
+          params: {
+            ...(canonicalModelId ? { canonicalModelId } : {}),
+            claudeCapabilities: { adaptiveThinking: false },
+          },
+        },
+        { maxTokens: 1024 },
+      );
+      expect(payload).toMatchObject({
+        thinking: { type: "enabled", budget_tokens: 16_384 },
+        max_tokens: 17_408,
+      });
+      expect(payload).not.toHaveProperty("output_config");
+    },
+  );
+
   it("honors explicit max opt-outs for Vertex aliases", async () => {
     const payload = await capturePayload(
       {
