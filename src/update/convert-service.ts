@@ -10,7 +10,6 @@ import {
   gatewayServiceCommandMatchesRoot,
   gatewayServiceCommandUsesTree,
   resolveServiceEntrypointIndex,
-  resolveSystemdScopeFromServicePath,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
 import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js";
@@ -51,11 +50,14 @@ export async function stageReleaseService(params: {
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }
+  const source = command.sourcePath?.replaceAll("\\", "/");
   if (
     (process.platform === "win32" &&
       probeScheduledTaskExists(resolveTaskName(params.env)) === false) ||
-    command.sourcePath?.startsWith("/Library/LaunchDaemons/") ||
-    resolveSystemdScopeFromServicePath(command.sourcePath) === "system"
+    source?.startsWith("/Library/LaunchDaemons/") ||
+    source?.startsWith("/etc/systemd/") ||
+    source?.startsWith("/usr/lib/systemd/") ||
+    source?.startsWith("/lib/systemd/")
   ) {
     return;
   }

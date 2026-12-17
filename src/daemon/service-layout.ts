@@ -113,7 +113,7 @@ export async function inspectGatewayServiceInstallationDrift(
   return { serviceRoot, activeRoot: activeRootReal, serviceVersion, activeVersion };
 }
 
-export function resolveSystemdScopeFromServicePath(
+function resolveSystemdScopeFromServicePath(
   sourcePath: string | undefined,
 ): "user" | "system" | undefined {
   const normalized = sourcePath?.replaceAll("\\", "/") ?? "";
