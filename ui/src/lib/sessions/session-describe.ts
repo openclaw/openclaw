@@ -150,15 +150,13 @@ export function createSessionDescribeReads(host: {
       if (reads.size === 0) {
         return;
       }
-      const completeAncestors = Array.isArray(
-        parseSessionChangedEvent(payload)?.[1].ancestorSessions,
-      );
-      if (!completeAncestors) {
+      const primary = parseSessionChangedEvent(payload);
+      if (!primary || !Array.isArray(primary[1].ancestorSessions)) {
         reads.clear();
         return;
       }
       const targets = sessionChangedSnapshots(payload).flatMap((snapshot) => {
-        const target = parseSessionChangedEvent(snapshot);
+        const target = snapshot === payload ? primary : parseSessionChangedEvent(snapshot);
         return target && !target[0].isAncestorReference ? [target] : [];
       });
       if (!targets.length) {
