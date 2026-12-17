@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
 import { testing } from "../../scripts/bench-gateway-concurrency.ts";
+import { GatewayBenchResponseError } from "../../scripts/lib/gateway-bench-probes.ts";
 
 type Request = { id: string; method: string };
 let server: WebSocketServer | undefined;
@@ -149,8 +150,8 @@ describe("benchmark RPC failure timing", () => {
       );
     });
     await expect(socket.client.request("health", {})).resolves.toEqual({ ready: true });
-    await expect(socket.client.request("chat.inject", {})).rejects.toThrow(
-      "chat.inject failed: fixture rejected",
-    );
+    const refusal = await socket.client.request("chat.inject", {}).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(GatewayBenchResponseError);
+    expect(refusal).toMatchObject({ message: "chat.inject failed: fixture rejected" });
   });
 });

@@ -5,7 +5,6 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import { Client } from "pg";
 import { buildMockOpenAiResponsesProvider } from "../../src/gateway/test-openai-responses-model.js";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
@@ -17,6 +16,20 @@ import {
   type GatewayBenchRuntimeOptions,
 } from "./gateway-bench-runtime.ts";
 import {
+  classifyStopProviderClose,
+  observeStopReply,
+  readStopEvidence,
+  pollStopEvidence,
+  releaseStopLock,
+  stopError,
+  stopReadCoverage,
+  StopDatabase,
+  StopObservationGroup,
+  type StopReply,
+  type StopRead,
+  type StopQueryRecord,
+} from "./gateway-bench-stop-evidence.ts";
+import {
   diffPostgresWork,
   normalizePostgresWork,
   selectStopHostWindow,
@@ -27,12 +40,14 @@ type StopConnection = {
   request: GatewayRpc;
   close(): void;
   waitClosed(): Promise<void>;
+  setDeadlineAt(value: number): void;
 };
 type StopEvent = { event: string; payload?: unknown };
 type StopRow = { sid: string; status: string | null; run: string | null; writer: string | null };
 type Drain = { status: string; writeCustody: { phase: string; count: number }[] };
 type StopSample = {
   phase: "warmup" | "sample";
+  admission: "setup" | "stop-requested";
   holdMs: number;
   runId: string;
   sessionId: string;
@@ -41,9 +56,37 @@ type StopSample = {
   providerCloses: number;
   abortedEvents: number;
   rpcCounts: Record<string, number>;
-  observerQueries: number;
+  providerOpen: number;
+  providerClosures: {
+    at: number;
+    phase: "setup" | "observation" | "cleanup";
+    premature: boolean;
+  }[];
+  observationEnded: boolean;
+  startupReads: StopRead<StopRow>[];
+  durableReads: StopRead<StopRow>[];
+  appendReads: StopRead<{ session_id: string; event_id: string }[]>[];
+  waiterReads: StopRead<
+    {
+      pid: number;
+      blockers: number[];
+      insert: boolean;
+      wait_event: string | null;
+      waited_ms: number | null;
+    }[]
+  >[];
+  releaseWitness?: StopSample["waiterReads"][number];
+  durableCoverage?: ReturnType<typeof stopReadCoverage>;
+  queryRecords?: StopQueryRecord[];
+  queryScope?: { begin: number; end: number; description: string };
+  failures: { operation: string; error: string }[];
+  cleanupFailures: { operation: string; error: string }[];
+  postgresSnapshots?: {
+    before: ReturnType<typeof normalizePostgresWork>;
+    after: ReturnType<typeof normalizePostgresWork>;
+  };
   timestamps: Record<string, number>;
-  reply?: { ok: boolean; error?: string };
+  reply?: StopReply;
   blocker?: {
     holder: number;
     waiter: number;
@@ -92,6 +135,29 @@ export async function runGatewayStopBenchmark(
   const samples: StopSample[] = [];
   const errors: string[] = [];
   const phases: string[] = [];
+  const setupTimings: Record<string, { issuedAt: number; completedAt?: number; error?: string }> =
+    {};
+  const timedSetup = async <T>(name: string, action: () => Promise<T>): Promise<T> => {
+    const timing: { issuedAt: number; completedAt?: number; error?: string } = {
+      issuedAt: performance.now(),
+    };
+    setupTimings[name] = timing;
+    try {
+      return await action();
+    } catch (error) {
+      timing.error = stopError(error);
+      throw error;
+    } finally {
+      timing.completedAt = performance.now();
+    }
+  };
+  const cleanupWork = async (name: string, action: () => Promise<unknown>) => {
+    try {
+      await action();
+    } catch (error) {
+      errors.push(`cleanup ${name}: ${stopError(error)}`);
+    }
+  };
   const cleanup = {
     gatewayJoined: false,
     providerClosed: false,
@@ -133,14 +199,19 @@ export async function runGatewayStopBenchmark(
   try {
     await using resources = new AsyncDisposableStack();
     const prefix = "stopbench_" + randomUUID().replaceAll("-", "").slice(0, 12);
-    const observer = new Client({ connectionString: dsn, application_name: prefix + "-observer" });
-    await observer.connect();
-    resources.defer(async () => {
-      await observer.end();
-      cleanup.observerClosed = true;
-    });
+    const observer = new StopDatabase(dsn, prefix + "-observer", controller.signal, deadlineAt);
+    resources.defer(() =>
+      cleanupWork("observer", async () => {
+        await observer.close();
+        cleanup.observerClosed = true;
+      }),
+    );
+    await timedSetup("databaseConnect", () => observer.connect());
     const owners = (
-      await observer.query<{ nonce: string }>("SELECT nonce FROM public.session_proof_owner")
+      await observer.query<{ nonce: string }>(
+        "fixture-owner",
+        "SELECT nonce FROM public.session_proof_owner",
+      )
     ).rows;
     assert(
       owners.length === 1 && owners[0]?.nonce === nonce,
@@ -149,6 +220,7 @@ export async function runGatewayStopBenchmark(
     phases.push("database-ownership-verified");
     const configuration = (
       await observer.query<{ version: string; planning: string; utility: string }>(
+        "statistics-config",
         "SELECT current_setting('server_version') AS version,current_setting('pg_stat_statements.track_planning') AS planning,current_setting('pg_stat_statements.track_utility') AS utility",
       )
     ).rows[0];
@@ -158,10 +230,11 @@ export async function runGatewayStopBenchmark(
     );
     databaseVersion = configuration.version;
     const role = prefix + "_gateway";
-    await observer.query(`CREATE ROLE "${role}" LOGIN SUPERUSER`);
+    await observer.query("create-statistics-role", `CREATE ROLE "${role}" LOGIN SUPERUSER`);
     const roleOid = Number(
       (
         await observer.query<{ oid: string }>(
+          "statistics-role",
           "SELECT oid::text AS oid FROM pg_roles WHERE rolname=$1",
           [role],
         )
@@ -171,12 +244,14 @@ export async function runGatewayStopBenchmark(
     const snapshot = async () => {
       const info = (
         await observer.query<{ reset: string; dealloc: number }>(
+          "statistics-identity",
           "SELECT stats_reset::text AS reset,dealloc::float8 AS dealloc FROM pg_stat_statements_info",
         )
       ).rows[0];
       assert(info, "PostgreSQL statistics identity unavailable");
       const rows = (
         await observer.query<PostgresStatementRow>(
+          "statistics-snapshot",
           "SELECT queryid::text AS queryid,query,calls::float8 AS calls,rows::float8 AS rows,total_plan_time AS plan_ms,total_exec_time AS exec_ms FROM pg_stat_statements WHERE userid=$1 AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND toplevel",
           [roleOid],
         )
@@ -206,30 +281,41 @@ export async function runGatewayStopBenchmark(
       }
       const sample = active;
       sample.providerRequests++;
+      sample.providerOpen++;
       sample.timestamps.providerReceived = performance.now();
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(": pending\n\n");
       res.once("close", () => {
-        if (!res.writableFinished && !shuttingDown) {
+        sample.providerOpen--;
+        const at = performance.now();
+        const phase = classifyStopProviderClose(
+          sample.timestamps.issue,
+          at,
+          shuttingDown || sample.observationEnded || controller.signal.aborted,
+        );
+        sample.providerClosures.push({ at, phase, premature: !res.writableFinished });
+        if (!res.writableFinished && phase === "observation") {
           sample.providerCloses++;
-          sample.timestamps.providerClosed = performance.now();
+          sample.timestamps.providerClosed = at;
         }
       });
     });
-    resources.defer(async () => {
-      shuttingDown = true;
-      provider.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        provider.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
+    resources.defer(() =>
+      cleanupWork("provider", async () => {
+        shuttingDown = true;
+        provider.closeAllConnections();
+        await new Promise<void>((resolve, reject) => {
+          provider.close((error) => {
+            if (error) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
         });
-      });
-      cleanup.providerClosed = true;
-    });
+        cleanup.providerClosed = true;
+      }),
+    );
     await new Promise<void>((resolve, reject) => {
       provider.once("error", reject);
       provider.listen(0, "127.0.0.1", resolve);
@@ -247,92 +333,102 @@ export async function runGatewayStopBenchmark(
       ["--import", new URL("./gateway-bench-stop-observer.mts", import.meta.url).href],
       options,
     );
-    const fixture = await createOpenClawTestInstance({
-      name: prefix,
-      signal: controller.signal,
-      entrypoint: [path.resolve(options.entry)],
-      gatewayCommandPrefix: [command.command, ...command.args],
-      env: {
-        OPENCLAW_BENCH_POSTGRES_CONNECTION: connection.href,
-        OPENCLAW_BENCH_STOP_OBSERVATIONS: observationDirectory,
-        OPENCLAW_BENCH_STOP_CPU_PROFILE: options.profileOutput ? "1" : undefined,
-        OPENCLAW_NO_RESPAWN: "1",
-        OPENCLAW_SKIP_CRON: "1",
-        OPENCLAW_SKIP_CHANNELS: "1",
-        OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-      },
-      config: {
-        database: {
-          engine: "postgres",
-          postgres: {
-            connection: {
-              source: "env",
-              provider: "default",
-              id: "OPENCLAW_BENCH_POSTGRES_CONNECTION",
+    const fixture = await timedSetup("fixturePreparation", () =>
+      createOpenClawTestInstance({
+        name: prefix,
+        signal: controller.signal,
+        entrypoint: [path.resolve(options.entry)],
+        gatewayCommandPrefix: [command.command, ...command.args],
+        env: {
+          OPENCLAW_BENCH_POSTGRES_CONNECTION: connection.href,
+          OPENCLAW_BENCH_STOP_OBSERVATIONS: observationDirectory,
+          OPENCLAW_BENCH_STOP_CPU_PROFILE: options.profileOutput ? "1" : undefined,
+          OPENCLAW_NO_RESPAWN: "1",
+          OPENCLAW_SKIP_CRON: "1",
+          OPENCLAW_SKIP_CHANNELS: "1",
+          OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+        },
+        config: {
+          database: {
+            engine: "postgres",
+            postgres: {
+              connection: {
+                source: "env",
+                provider: "default",
+                id: "OPENCLAW_BENCH_POSTGRES_CONNECTION",
+              },
+              schemaPrefix: prefix,
             },
-            schemaPrefix: prefix,
           },
-        },
-        agents: {
-          defaults: {
-            skipBootstrap: true,
-            model: { primary: model.modelRef },
-            models: { [model.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
+          agents: {
+            defaults: {
+              skipBootstrap: true,
+              model: { primary: model.modelRef },
+              models: { [model.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
+            },
+            entries: { main: {} },
           },
-          entries: { main: {} },
+          models: { mode: "replace", providers: { [model.providerId]: model.config } },
+          gateway: { mode: "local" },
+          browser: { enabled: false },
+          cron: { enabled: false },
         },
-        models: { mode: "replace", providers: { [model.providerId]: model.config } },
-        gateway: { mode: "local" },
-        browser: { enabled: false },
-        cron: { enabled: false },
-      },
-    });
+      }),
+    );
     phases.push("fixture-created");
     const owned = { child: fixture.child };
-    resources.defer(async () => {
-      await fixture.cleanup();
-      cleanup.gatewayJoined = true;
-      gatewayExit = {
-        exitCode: owned.child?.exitCode ?? null,
-        signal: owned.child?.signalCode ?? null,
-      };
-    });
+    resources.defer(() =>
+      cleanupWork("gateway", async () => {
+        shuttingDown = true;
+        await fixture.cleanup();
+        cleanup.gatewayJoined = true;
+        gatewayExit = {
+          exitCode: owned.child?.exitCode ?? null,
+          signal: owned.child?.signalCode ?? null,
+        };
+      }),
+    );
     delete fixture.env.VITEST;
     delete fixture.env.NODE_ENV;
-    await fixture.startGateway();
+    await timedSetup("gatewayStartup", () => fixture.startGateway());
     phases.push("gateway-started");
     owned.child = fixture.child;
     gatewayPid = owned.child?.pid;
     assert(gatewayPid !== undefined, "Gateway process identity unavailable");
-    const client = await options.connect({
-      port: Number(new URL(fixture.url).port),
-      token: fixture.gatewayToken,
-      deadlineAt,
-      onEvent(event) {
-        if (
-          event.event !== "chat" ||
-          !active ||
-          !event.payload ||
-          typeof event.payload !== "object"
-        ) {
-          return;
-        }
-        const payload = event.payload as Record<string, unknown>;
-        if (
-          payload.runId === active.runId &&
-          payload.sessionKey === active.sessionKey &&
-          payload.state === "aborted"
-        ) {
-          active.abortedEvents++;
-          active.timestamps.publicAborted = performance.now();
-        }
-      },
-    });
-    resources.defer(async () => {
-      client.close();
-      await client.waitClosed();
-      cleanup.clientClosed = true;
-    });
+    const client = await timedSetup("authenticatedConnection", () =>
+      options.connect({
+        port: Number(new URL(fixture.url).port),
+        token: fixture.gatewayToken,
+        deadlineAt,
+        onEvent(event) {
+          if (
+            event.event !== "chat" ||
+            !active ||
+            !event.payload ||
+            typeof event.payload !== "object"
+          ) {
+            return;
+          }
+          const payload = event.payload as Record<string, unknown>;
+          if (
+            payload.runId === active.runId &&
+            payload.sessionKey === active.sessionKey &&
+            payload.state === "aborted"
+          ) {
+            active.abortedEvents++;
+            active.timestamps.publicAborted = performance.now();
+          }
+        },
+      }),
+    );
+    resources.defer(() =>
+      cleanupWork("client", async () => {
+        shuttingDown = true;
+        client.close();
+        await client.waitClosed();
+        cleanup.clientClosed = true;
+      }),
+    );
     phases.push("client-connected");
     const controlProfile = async (action: "start" | "stop", sequence: number) => {
       const request = path.join(observationDirectory, `${gatewayPid}.profile-request.json`);
@@ -376,6 +472,7 @@ export async function runGatewayStopBenchmark(
       const other = key + "-other";
       const sample: StopSample = {
         phase,
+        admission: "setup",
         holdMs: phase === "warmup" ? 0 : options.holdMs,
         runId: randomUUID(),
         sessionId: "",
@@ -384,7 +481,15 @@ export async function runGatewayStopBenchmark(
         providerCloses: 0,
         abortedEvents: 0,
         rpcCounts: {},
-        observerQueries: 0,
+        providerOpen: 0,
+        providerClosures: [],
+        observationEnded: false,
+        startupReads: [],
+        durableReads: [],
+        appendReads: [],
+        waiterReads: [],
+        failures: [],
+        cleanupFailures: [],
         timestamps: { setup: performance.now() },
       };
       samples.push(sample);
@@ -399,6 +504,7 @@ export async function runGatewayStopBenchmark(
       if (!schema) {
         const rows = (
           await observer.query<{ table_schema: string }>(
+            "schema-identity",
             "SELECT table_schema FROM information_schema.tables WHERE table_name='session_nodes' AND starts_with(table_schema,$1)",
             [prefix],
           )
@@ -408,9 +514,9 @@ export async function runGatewayStopBenchmark(
         schema = '"' + rows[0]!.table_schema + '"';
       }
       const row = async (): Promise<StopRow> => {
-        sample.observerQueries++;
         const rows = (
           await observer.query<StopRow>(
+            "target-row",
             `SELECT current_session_id AS sid,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'lifecycleRunId' AS writer FROM ${schema}.session_nodes WHERE session_key=$1`,
             [key],
           )
@@ -430,57 +536,97 @@ export async function runGatewayStopBenchmark(
         async () => sample.providerRequests,
         (count) => count === 1,
       );
-      sample.before = await row();
-      assert.equal(sample.before.writer, sample.runId);
-      assert.notEqual(sample.before.status, "killed");
+      sample.before = await pollStopEvidence({
+        read: row,
+        accepts: (value) => value.writer === sample.runId && value.status !== "killed",
+        reads: sample.startupReads,
+        signal: controller.signal,
+        deadlineAt,
+      });
+      sample.timestamps.startupDurable = performance.now();
       let profiling = false;
-      if (options.profileOutput && phase === "sample") {
-        await controlProfile("start", 1);
-        profiling = true;
-      }
       const windowBegin = monotonicMicros();
       const beforeWork = await snapshot();
-      const control = new Client({ connectionString: dsn, application_name: prefix + "-holder" });
-      await control.connect();
+      const control = new StopDatabase(
+        dsn,
+        prefix + "-" + phase + "-holder",
+        controller.signal,
+        deadlineAt,
+      );
+      const waiterReader = new StopDatabase(
+        dsn,
+        prefix + "-" + phase + "-waiter",
+        controller.signal,
+        deadlineAt,
+      );
+      const appendReader = new StopDatabase(
+        dsn,
+        prefix + "-" + phase + "-append",
+        controller.signal,
+        deadlineAt,
+      );
+      const observations = new StopObservationGroup(controller.signal);
+      const waiterPolling = new AbortController();
       let locked = false;
-      let injection: Promise<{ messageId: string }> | undefined;
       let release: Promise<void> | undefined;
       let suspension: string | undefined;
+      let suspensionRequested = false;
       const suspensionRequestId = randomUUID();
       try {
-        await control.query("BEGIN");
+        await control.connect();
+        await waiterReader.connect();
+        await appendReader.connect();
+        if (options.profileOutput && phase === "sample") {
+          await controlProfile("start", 1);
+          profiling = true;
+        }
+        await control.query("begin-holder", "BEGIN");
         locked = true;
         const holders = (
           await control.query<{ pid: number }>(
+            "lock-holder",
             `SELECT pg_backend_pid() AS pid FROM ${schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
             [otherId],
           )
         ).rows;
         assert.equal(holders.length, 1);
         const holder = holders[0]!.pid;
-        injection = rpc("chat.inject", {
-          sessionKey: other,
-          message: "Synthetic unrelated held insert.",
+        const injection = observations.start("inject", async () => {
+          sample.timestamps.appendIssued = performance.now();
+          try {
+            const reply = await rpc<{ messageId: string }>("chat.inject", {
+              sessionKey: other,
+              message: "Synthetic unrelated held insert.",
+            });
+            sample.timestamps.appendReply = performance.now();
+            return reply;
+          } catch (error) {
+            sample.timestamps.appendRejected = performance.now();
+            throw error;
+          }
         });
-        void injection.catch(() => {});
-        const readWaiters = async () => {
-          sample.observerQueries++;
-          return (
-            await observer.query<{
+        const readWaiters = async () =>
+          (
+            await waiterReader.query<{
               pid: number;
               blockers: number[];
               insert: boolean;
               wait_event: string | null;
               waited_ms: number | null;
             }>(
+              "blocker-witness",
               "SELECT a.pid,pg_blocking_pids(a.pid) AS blockers,(a.query ~* 'insert') AS insert,a.wait_event,(SELECT extract(epoch FROM clock_timestamp()-min(l.waitstart))*1000 FROM pg_locks l WHERE l.pid=a.pid AND NOT l.granted)::float8 AS waited_ms FROM pg_stat_activity a WHERE a.application_name=$1 AND $2=ANY(pg_blocking_pids(a.pid))",
               [application, holder],
             )
           ).rows;
-        };
-        const waiters = await poll(
-          readWaiters,
-          (rows) => rows.length === 1 && rows[0]?.waited_ms !== null,
+        const waiters = await observations.start("initial-waiter", () =>
+          pollStopEvidence({
+            read: readWaiters,
+            accepts: (rows) => rows.length === 1 && rows[0]?.waited_ms !== null,
+            reads: sample.waiterReads,
+            signal: observations.signal,
+            deadlineAt,
+          }),
         );
         assert.deepEqual(waiters[0]!.blockers, [holder]);
         assert.equal(waiters[0]!.insert, true);
@@ -491,58 +637,107 @@ export async function runGatewayStopBenchmark(
           waitEvent: waiters[0]!.wait_event,
           initialWaitedMs: waiters[0]!.waited_ms,
         };
+        assert.equal(sample.providerRequests, 1);
+        assert.equal(sample.providerOpen, 1, "Provider stream closed before Stop issue");
+        assert.equal(sample.providerClosures.length, 0, "Provider closed during setup");
         sample.timestamps.issue = performance.now();
-        release = delay(sample.holdMs).then(async () => {
-          const last = await readWaiters();
-          assert.equal(last.length, 1);
-          assert.equal(last[0]!.pid, sample.blocker!.waiter);
-          assert.deepEqual(last[0]!.blockers, [holder]);
-          assert(typeof last[0]!.waited_ms === "number" && last[0]!.waited_ms >= 0);
-          sample.blocker!.beforeReleaseWaitedMs = last[0]!.waited_ms;
-          sample.timestamps.releaseIssued = performance.now();
-          await control.query("ROLLBACK");
-          locked = false;
-          sample.timestamps.released = performance.now();
+        sample.admission = "stop-requested";
+        const stoppedRequest = observeStopReply(
+          rpc("chat.abort", {
+            sessionKey: key,
+            runId: sample.runId,
+            userInitiated: true,
+          }),
+          sample.runId,
+        );
+        sample.timestamps.releaseScheduled = sample.timestamps.issue + sample.holdMs;
+        release = observations.start("release", () =>
+          releaseStopLock({
+            scheduledAt: sample.timestamps.releaseScheduled!,
+            signal: controller.signal,
+            timestamps: sample.timestamps,
+            release: async () => {
+              waiterPolling.abort();
+              sample.releaseWitness = sample.waiterReads.findLast(
+                (read) => read.completedAt <= sample.timestamps.releaseIssued! && read.matched,
+              );
+              const witness = sample.releaseWitness?.value?.[0];
+              sample.blocker!.beforeReleaseWaitedMs = witness?.waited_ms ?? undefined;
+              await control.query("release-holder", "ROLLBACK");
+              locked = false;
+            },
+          }),
+        );
+        void observations.start("waiter-history", async () => {
+          const signal = AbortSignal.any([observations.signal, waiterPolling.signal]);
+          try {
+            while (!signal.aborted) {
+              await readStopEvidence(
+                readWaiters,
+                (rows) =>
+                  rows.length === 1 &&
+                  rows[0]?.pid === sample.blocker?.waiter &&
+                  rows[0]?.blockers.length === 1 &&
+                  rows[0]?.blockers[0] === holder,
+                sample.waiterReads,
+              );
+              await delay(20, undefined, { signal });
+            }
+          } catch (error) {
+            if (!waiterPolling.signal.aborted || controller.signal.aborted) {
+              throw error;
+            }
+          }
         });
-        void release.catch(() => {});
-        const stopped = rpc<{ aborted: boolean; runIds: string[] }>("chat.abort", {
-          sessionKey: key,
-          runId: sample.runId,
-          userInitiated: true,
-        }).then(
-          (reply) => {
-            sample.timestamps.reply = performance.now();
-            assert.equal(reply.aborted, true);
-            assert(reply.runIds.includes(sample.runId));
-            sample.reply = { ok: true };
-          },
-          (error: unknown) => {
-            sample.timestamps.reply = performance.now();
-            sample.reply = { ok: false, error: reportError(error) };
-          },
-        );
-        const durable = poll(
-          row,
-          (value) => value.status === "killed" && value.run === sample.runId,
-        ).then((value) => {
-          sample.timestamps.durable = performance.now();
-          return value;
+        void observations.start("stop-reply", async () => {
+          sample.reply = await stoppedRequest;
+          sample.timestamps.replySettled = sample.reply.settledAt;
+          if (sample.reply.receivedAt !== undefined) {
+            sample.timestamps.reply = sample.reply.receivedAt;
+          }
         });
-        const cancelled = poll(
-          async () => sample.providerCloses === 1 && sample.abortedEvents === 1,
-          Boolean,
+        void observations.start("durable-terminal", async () => {
+          await pollStopEvidence({
+            read: row,
+            accepts: (value) => value.status === "killed" && value.run === sample.runId,
+            reads: sample.durableReads,
+            signal: observations.signal,
+            deadlineAt,
+          });
+          sample.timestamps.durable = sample.durableReads.at(-1)!.completedAt;
+        });
+        void observations.start("public-cancellation", () =>
+          pollStopEvidence({
+            read: async () => sample.providerCloses === 1 && sample.abortedEvents === 1,
+            accepts: Boolean,
+            reads: [],
+            signal: observations.signal,
+            deadlineAt,
+          }),
         );
-        await Promise.all([stopped, durable, cancelled, release]);
-        const appended = await injection;
-        assert.equal(
-          (
-            await observer.query(
-              `SELECT 1 FROM ${schema}.transcript_event_identities WHERE session_id=$1 AND event_id=$2`,
-              [otherId, appended.messageId],
-            )
-          ).rows.length,
-          1,
-        );
+        void observations.start("append-visibility", async () => {
+          const appended = await injection;
+          await pollStopEvidence({
+            read: async () =>
+              (
+                await appendReader.query<{ session_id: string; event_id: string }>(
+                  "append-row",
+                  `SELECT session_id,event_id FROM ${schema}.transcript_event_identities WHERE session_id=$1 AND event_id=$2`,
+                  [otherId, appended.messageId],
+                )
+              ).rows,
+            accepts: (rows) => rows.length === 1,
+            reads: sample.appendReads,
+            signal: controller.signal,
+            deadlineAt,
+          });
+          sample.timestamps.appendDurable = sample.appendReads.at(-1)!.completedAt;
+        });
+        await observations.settle();
+        sample.failures.push(...observations.failures);
+        sample.timestamps.observationsJoined = performance.now();
+        suspensionRequested = true;
+        sample.timestamps.drainIssued = performance.now();
         suspension = (
           await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
             requestId: suspensionRequestId,
@@ -560,8 +755,10 @@ export async function runGatewayStopBenchmark(
         );
         sample.timestamps.ready = performance.now();
         sample.final = await row();
+        const afterWork = await snapshot();
+        sample.postgres = diffPostgresWork(beforeWork, afterWork);
+        sample.postgresSnapshots = { before: beforeWork, after: afterWork };
         sample.window = { begin: windowBegin, end: monotonicMicros() };
-        sample.postgres = diffPostgresWork(beforeWork, await snapshot());
         if (profiling) {
           sample.cpuProfile = await controlProfile("stop", 2);
           profiling = false;
@@ -571,31 +768,108 @@ export async function runGatewayStopBenchmark(
         assert.equal(sample.providerRequests, 1);
         assert.equal(sample.providerCloses, 1);
         assert.equal(sample.abortedEvents, 1);
-      } finally {
-        try {
-          if (profiling) {
-            await controlProfile("stop", 2).catch((error: unknown) =>
-              errors.push(reportError(error)),
-            );
-          }
-          try {
-            await release;
-          } finally {
-            if (locked) {
-              await control.query("ROLLBACK");
-            }
-          }
-          await injection?.catch(() => {});
-          if (suspension) {
-            await rpc("gateway.suspend.resume", { suspensionId: suspension });
-          }
-        } finally {
-          await control.end();
+        assert(
+          sample.timestamps.publicAborted! >= sample.timestamps.issue!,
+          "Public abort preceded Stop issue",
+        );
+        assert(sample.reply && sample.reply.kind !== "no-reply", "No Stop reply observed");
+        if (phase === "warmup") {
+          assert(sample.reply.ok, "Warmup Stop was not successful");
         }
+      } catch (error) {
+        for (const failure of observations.failures) {
+          if (!sample.failures.includes(failure)) {
+            sample.failures.push(failure);
+          }
+        }
+        sample.failures.push({ operation: "sample", error: stopError(error) });
+      } finally {
+        sample.observationEnded = true;
+        observations.stop();
+        waiterPolling.abort();
+        const finish = async (operation: string, work: () => Promise<unknown>) => {
+          try {
+            await work();
+          } catch (error) {
+            sample.cleanupFailures.push({ operation, error: stopError(error) });
+          }
+        };
+        await finish("release-join", async () => {
+          await release;
+        });
+        if (locked) {
+          await finish("holder-rollback", async () => {
+            await control.query("cleanup-holder", "ROLLBACK", undefined, true);
+            locked = false;
+          });
+        }
+        await finish("holder-close", () => control.close());
+        await observations.settle();
+        for (const failure of observations.failures) {
+          if (!sample.failures.includes(failure)) {
+            sample.failures.push(failure);
+          }
+        }
+        if (profiling) {
+          await finish("profile-stop", () => controlProfile("stop", 2));
+        }
+        client.setDeadlineAt(performance.now() + 10_000);
+        if (suspensionRequested && !suspension) {
+          await finish("reconcile-suspension", async () => {
+            suspension = (
+              await client.request<{ suspensionId: string }>(
+                "gateway.suspend.prepare",
+                {
+                  requestId: suspensionRequestId,
+                  drain: true,
+                  terminalPolicy: "preserve",
+                },
+                5_000,
+              )
+            ).suspensionId;
+          });
+        }
+        if (suspension) {
+          await finish("resume", () =>
+            client.request("gateway.suspend.resume", { suspensionId: suspension }, 5_000),
+          );
+        }
+        client.setDeadlineAt(deadlineAt);
+        await finish("waiter-close", () => waiterReader.close());
+        await finish("append-close", () => appendReader.close());
+        sample.queryRecords = [
+          ...observer.queries.filter((query) => query.issuedAt >= sample.timestamps.setup!),
+          ...control.queries,
+          ...waiterReader.queries,
+          ...appendReader.queries,
+        ].toSorted((a, b) => a.issuedAt - b.issuedAt);
+        sample.queryScope = {
+          begin: sample.timestamps.setup!,
+          end: performance.now(),
+          description:
+            "All controller PostgreSQL statements from sample setup through cleanup; includes polling, counters, holder and append visibility; excludes connect/end",
+        };
+        if (
+          sample.timestamps.issue !== undefined &&
+          sample.timestamps.releaseIssued !== undefined
+        ) {
+          sample.durableCoverage = stopReadCoverage(
+            sample.durableReads,
+            sample.timestamps.issue,
+            sample.timestamps.releaseIssued,
+          );
+        }
+      }
+      if (sample.failures.length || sample.cleanupFailures.length) {
+        errors.push(
+          ...sample.failures.map((entry) => `${entry.operation}: ${entry.error}`),
+          ...sample.cleanupFailures.map((entry) => `cleanup ${entry.operation}: ${entry.error}`),
+        );
+        break;
       }
     }
   } catch (error) {
-    errors.push(reportError(error));
+    errors.unshift(reportError(error));
   } finally {
     clearTimeout(timer);
     process.off("SIGINT", cancel);
@@ -634,11 +908,12 @@ export async function runGatewayStopBenchmark(
     errors.push("Stop benchmark cleanup was not complete and graceful");
   }
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     scenario: "postgres-stop-cancel",
     valid: errors.length === 0,
     errors,
     phases,
+    setupTimings,
     cache: options.warm ? "after-one-cancellation" : "first-cancellation",
     pollIntervalMs: 20,
     samples,
@@ -651,6 +926,11 @@ export async function runGatewayStopBenchmark(
     hostBefore,
     hostAfter: readGatewayBenchHostCounters(),
     databaseVersion,
+    attributionComplete:
+      samples.length > 0 &&
+      samples.every(
+        (sample) => sample.postgres?.coverage.complete && sample.host?.coverage.complete,
+      ),
     phaseAttribution:
       "host reservation/worker events, sampled process and main-thread resources, per-role server planning/execution/explicit COMMIT totals, and observed row-origin lock waits; layers are not additive",
     diagnosticProfiling: Boolean(options.profileOutput),

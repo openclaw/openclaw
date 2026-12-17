@@ -18,13 +18,25 @@ import {
   LIVE_GATEWAY_MODEL_ID,
   redactLiveBenchmarkText,
 } from "../../scripts/lib/gateway-bench-live.ts";
-import { readGatewayMemory } from "../../scripts/lib/gateway-bench-probes.ts";
+import {
+  GatewayBenchResponseError,
+  readGatewayMemory,
+} from "../../scripts/lib/gateway-bench-probes.ts";
 import {
   controlGatewayProfile,
   measureGatewayCpuUsage,
   readGatewayCpuProfile,
   readGatewayHeapProfile,
 } from "../../scripts/lib/gateway-bench-profile.ts";
+import {
+  classifyStopProviderClose,
+  observeStopReply,
+  pollStopEvidence,
+  releaseStopLock,
+  stopReadCoverage,
+  StopDatabase,
+  StopObservationGroup,
+} from "../../scripts/lib/gateway-bench-stop-evidence.ts";
 import {
   diffPostgresWork,
   normalizePostgresWork,
@@ -2269,6 +2281,7 @@ describe("Stop benchmark phase accounting", () => {
         { queryId: "2", kind: "commit", calls: 1, rows: 0, planMs: 0, execMs: 1 },
         { queryId: "3", kind: "advisory", calls: 1, rows: 1, planMs: 0, execMs: 5 },
       ],
+      coverage: { complete: false, missing: ["write"], scope: expect.any(String) },
       explicitCommitOnly: true,
       executionIncludesServerWaits: true,
       additiveAcrossLayers: false,
@@ -2346,6 +2359,30 @@ describe("Stop benchmark phase accounting", () => {
       requestedWindow: { begin: 110, end: 210 },
     });
   });
+  it("distinguishes absent worker timing and wide resource brackets from coverage", () => {
+    expect(selectStopHostWindow(capture(), 246, 110, 210).coverage).toMatchObject({
+      complete: false,
+      missing: ["openclaw.worker.task.queueMs"],
+    });
+    const both = capture();
+    const input = {
+      ...both,
+      events: [
+        ...both.events,
+        { channel: "openclaw.worker.task", atMonotonicMicros: 160, queueMs: 0 },
+      ],
+    };
+    expect(selectStopHostWindow(input, 246, 110, 210).coverage.complete).toBe(true);
+    const wide = {
+      ...input,
+      resources: input.resources.map((point, index) =>
+        Object.assign({}, point, { atMonotonicMicros: index * 300_000 }),
+      ),
+    };
+    expect(selectStopHostWindow(wide, 246, 110, 210).coverage.missing).toContain(
+      "resource-sampling-gap",
+    );
+  });
   it.each([
     ["pid", { pid: 247 }],
     ["worker", { threadId: 1 }],
@@ -2400,3 +2437,185 @@ it.skipIf(process.platform !== "linux")(
     }
   },
 );
+
+describe("Stop benchmark evidence validity", () => {
+  it("reports missing counter and worker classes instead of measured zero", () => {
+    const empty = normalizePostgresWork(1, "reset", 0, []);
+    expect(diffPostgresWork(empty, empty).coverage).toMatchObject({
+      complete: false,
+      missing: ["read", "write", "advisory", "commit"],
+    });
+  });
+  it("distinguishes a received refusal from timeout or disconnection", async () => {
+    const positive = await observeStopReply(
+      Promise.resolve({ aborted: true, runIds: ["run"] }),
+      "run",
+    );
+    expect(positive).toMatchObject({ kind: "positive", ok: true, receivedAt: expect.any(Number) });
+    for (const request of [
+      () => Promise.resolve({ aborted: false, runIds: [] }),
+      () => Promise.resolve({ aborted: true, runIds: ["other"] }),
+      () => Promise.reject(new GatewayBenchResponseError("refused")),
+    ]) {
+      expect(await observeStopReply(request(), "run")).toMatchObject({
+        kind: "negative",
+        ok: false,
+        receivedAt: expect.any(Number),
+      });
+    }
+    for (const error of [new Error("timeout"), new Error("disconnected")]) {
+      const result = await observeStopReply(Promise.reject(error), "run");
+      expect(result).toMatchObject({ kind: "no-reply", ok: false, settledAt: expect.any(Number) });
+      expect(result.receivedAt).toBeUndefined();
+    }
+  });
+  it("waits for durable startup and keeps both query bounds", async () => {
+    const reads: Array<{
+      issuedAt: number;
+      completedAt: number;
+      matched: boolean;
+      value?: string;
+    }> = [];
+    let invocation = 0;
+    const value = await pollStopEvidence({
+      read: async () => (++invocation === 1 ? "pending" : "run"),
+      accepts: (row) => row === "run",
+      reads,
+      signal: new AbortController().signal,
+      deadlineAt: performance.now() + 1_000,
+    });
+    expect(value).toBe("run");
+    expect(reads.map((read) => read.matched)).toEqual([false, true]);
+    for (const read of reads) {
+      expect(read.completedAt).toBeGreaterThanOrEqual(read.issuedAt);
+    }
+    expect(reads[1]!.issuedAt).toBeGreaterThanOrEqual(reads[0]!.completedAt);
+  });
+  it("marks a baseline polling gap across release indeterminate", () => {
+    const sparse = [
+      { issuedAt: 1, completedAt: 3, matched: false },
+      { issuedAt: 1800, completedAt: 1801, matched: true },
+    ];
+    expect(stopReadCoverage(sparse, 0, 1750).baselineCoverage).toBe("indeterminate");
+    const covered = Array.from({ length: 88 }, (_, i) => ({
+      issuedAt: 20 * i,
+      completedAt: 20 * i + 2,
+      matched: false,
+    }));
+    covered.push({ issuedAt: 1760, completedAt: 1762, matched: true });
+    expect(stopReadCoverage(covered, 0, 1750)).toMatchObject({
+      baselineCoverage: "covered-bound-only",
+      lastNegativeBeforeRelease: { issuedAt: 1740 },
+      commitObservationBounds: { after: 1740, by: 1762 },
+      exactCommitTime: false,
+    });
+    expect(
+      stopReadCoverage([{ issuedAt: 30, completedAt: 32, matched: true }], 0, 1750)
+        .candidateVisibleBeforeRelease,
+    ).toBe(true);
+    expect(stopReadCoverage([], 0, 1750).baselineCoverage).toBe("indeterminate");
+  });
+  it("preserves injection failure and joins a pending observation", async () => {
+    const group = new StopObservationGroup(new AbortController().signal);
+    const pending = createDeferred();
+    let joined = false;
+    const injection = group.start("inject", async () => {
+      throw new Error("original injection failure");
+    });
+    void group.start("pending-row", async () => {
+      await pending.promise;
+      joined = true;
+    });
+    await expect(injection).rejects.toThrow("original injection failure");
+    expect(group.signal.aborted).toBe(true);
+    let finished = false;
+    const completion = group.settle().then(() => {
+      finished = true;
+    });
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    pending.resolve();
+    await completion;
+    expect(joined).toBe(true);
+    expect(group.failures[0]).toMatchObject({
+      operation: "inject",
+      error: expect.stringContaining("original injection failure"),
+    });
+  });
+  it("releases on schedule independently of a pending diagnostic read", async () => {
+    const read = createDeferred();
+    let readSettled = false;
+    const diagnostic = read.promise.then(() => {
+      readSettled = true;
+    });
+    const timestamps: Record<string, number> = {};
+    let released = false;
+    await releaseStopLock({
+      scheduledAt: performance.now(),
+      signal: new AbortController().signal,
+      timestamps,
+      release: async () => {
+        released = true;
+      },
+    });
+    expect(released).toBe(true);
+    expect(readSettled).toBe(false);
+    expect(timestamps.released).toBeGreaterThanOrEqual(timestamps.releaseIssued!);
+    read.resolve();
+    await diagnostic;
+  });
+  it.each([
+    [undefined, 1, false, "setup"],
+    [2, 1, false, "setup"],
+    [2, 3, false, "observation"],
+    [2, 4, true, "cleanup"],
+  ] as const)("attributes provider close %s/%s/%s", (issue, at, cleanup, expected) => {
+    expect(classifyStopProviderClose(issue, at, cleanup)).toBe(expected);
+  });
+
+  it("owns a PostgreSQL socket aborted before connection begins", async () => {
+    const controller = new AbortController();
+    const database = new StopDatabase(
+      "postgresql://postgres@127.0.0.1:1/session_proof",
+      "not-connected",
+      controller.signal,
+      performance.now() + 1000,
+    );
+    controller.abort(new Error("fixture cancelled before connect"));
+    await expect(database.connect()).rejects.toThrow("fixture cancelled before connect");
+    await database.close();
+  });
+  it("cancels a PostgreSQL handshake and joins the connection", async () => {
+    const peers = new Set<Socket>();
+    const server = createRawServer((socket) => {
+      peers.add(socket);
+      socket.once("close", () => peers.delete(socket));
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    const controller = new AbortController();
+    const database = new StopDatabase(
+      `postgresql://postgres@127.0.0.1:${address.port}/session_proof`,
+      "test",
+      controller.signal,
+      performance.now() + 1000,
+    );
+    const connection = database.connect();
+    const rejected = expect(connection).rejects.toThrow();
+    controller.abort();
+    try {
+      await rejected;
+      await database.close();
+    } finally {
+      for (const peer of peers) {
+        peer.destroy();
+      }
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+});

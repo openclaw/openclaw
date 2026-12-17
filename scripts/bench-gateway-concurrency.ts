@@ -57,6 +57,7 @@ import {
   gatewayAffinityMatches,
 } from "./lib/gateway-bench-load-resources.ts";
 import {
+  GatewayBenchResponseError,
   type GatewayMemorySample,
   type GatewayRpc,
   getFreePort,
@@ -1404,7 +1405,7 @@ async function connectGateway(
         response.error && typeof response.error === "object" && "message" in response.error
           ? String(response.error.message)
           : JSON.stringify(response.error);
-      throw new Error(`${method} failed: ${message}`);
+      throw new GatewayBenchResponseError(`${method} failed: ${message}`);
     }
     return response.payload as T;
   };

@@ -124,6 +124,16 @@ export function diffPostgresWork(before: PostgresWorkSnapshot, after: PostgresWo
   assert(previous.size === 0, "PostgreSQL statistics lost statement identities");
   return {
     statements: result,
+    coverage: {
+      complete: ["read", "write", "advisory", "commit"].every((required) =>
+        result.some((entry) => entry.kind === required && entry.calls > 0),
+      ),
+      missing: ["read", "write", "advisory", "commit"].filter(
+        (required) => !result.some((entry) => entry.kind === required && entry.calls > 0),
+      ),
+      scope:
+        "positive role-scoped statement deltas; zero or absent classes are unavailable, not measured zero work",
+    },
     explicitCommitOnly: true,
     executionIncludesServerWaits: true,
     additiveAcrossLayers: false,
@@ -212,8 +222,46 @@ export function selectStopHostWindow(capture: unknown, pid: number, begin: numbe
     return (row.atMonotonicMicros as number) >= begin && (row.atMonotonicMicros as number) <= end;
   });
   assert(events.length > 0, "No host work observations in the window");
+  const coveredResources = resources.filter(
+    (point) =>
+      point.atMonotonicMicros >= before.atMonotonicMicros &&
+      point.atMonotonicMicros <= after.atMonotonicMicros,
+  );
+  const maximumResourceGapMs = Math.max(
+    ...coveredResources
+      .slice(1)
+      .map(
+        (point, index) =>
+          (point.atMonotonicMicros - coveredResources[index]!.atMonotonicMicros) / 1000,
+      ),
+  );
+  const missing: string[] = [];
+  for (const [channel, field] of [
+    ["openclaw.agent-database.reservation", "queueWaitMs"],
+    ["openclaw.worker.task", "queueMs"],
+  ]) {
+    if (
+      !events.some((entry) => {
+        const event = entry as Record<string, unknown>;
+        return event.channel === channel && nonnegative(event[field!]);
+      })
+    ) {
+      missing.push(channel! + "." + field!);
+    }
+  }
+  if (maximumResourceGapMs > 250) {
+    missing.push("resource-sampling-gap");
+  }
   return {
     events,
+    coverage: {
+      complete: missing.length === 0,
+      missing,
+      maximumResourceGapMs,
+      maximumAllowedResourceGapMs: 250,
+      beginBracketGapMs: (begin - before.atMonotonicMicros) / 1000,
+      endBracketGapMs: (after.atMonotonicMicros - end) / 1000,
+    },
     cpuMicros: cpu,
     mainThreadCpuMicros: mainThreadCpu,
     sampledPeakRssBytes: Math.max(
