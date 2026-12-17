@@ -424,8 +424,8 @@ extension OpenClawSnapshotUITests {
         let allow = alert.buttons["Allow"].firstMatch
         XCTAssertTrue(allow.wait(for: \.isHittable, toEqual: true, timeout: 8))
         allow.tap()
-        let finish = app.buttons["Finish voice note"]
-        XCTAssertTrue(finish.waitForExistence(timeout: 8))
+        let discard = app.buttons["Cancel voice note"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 8))
 
         let title = app.descendants(matching: .any).matching(identifier: "chat-header-title")
             .matching(NSPredicate(format: "label == %@", "Compare nonstop flights from San Francisco to Lisbon"))
@@ -441,25 +441,10 @@ extension OpenClawSnapshotUITests {
         edge.press(forDuration: 0.05, thenDragTo: edgeEnd)
         XCTAssertTrue(title.exists, "Edge-back must also keep the child route while recording")
         XCTAssertFalse(toolSheet.exists)
-        self.waitForHittable(true, of: finish)
+        self.waitForHittable(true, of: discard)
         self.attachScreenshot(named: "subagent-edge-back-recording")
-        finish.tap()
-        let voiceNote = app.staticTexts["Voice note"]
-        XCTAssertTrue(voiceNote.waitForExistence(timeout: 8))
-        XCTAssertTrue(finish.waitForNonExistence(timeout: 5))
-        // This offline fixture cannot persist the attachment in a durable session draft.
-        XCTAssertFalse(back.isEnabled)
-        backCenter.tap()
-        XCTAssertTrue(title.exists, "Back must keep the child route with an unsaved attachment")
-        edge.press(forDuration: 0.05, thenDragTo: edgeEnd)
-        XCTAssertTrue(voiceNote.exists, "Edge-back must also preserve the unsaved attachment")
-        XCTAssertTrue(title.exists)
-        XCTAssertFalse(toolSheet.exists)
-        let removeVoiceNote = app.buttons.matching(NSPredicate(
-            format: "label BEGINSWITH %@", "Remove attachment: voice-note-")).firstMatch
-        XCTAssertTrue(removeVoiceNote.waitForExistence(timeout: 5))
-        removeVoiceNote.tap()
-        XCTAssertTrue(voiceNote.waitForNonExistence(timeout: 5))
+        discard.tap()
+        XCTAssertTrue(discard.waitForNonExistence(timeout: 5))
         self.waitForEnabled(back)
         edge.press(forDuration: 0.05, thenDragTo: edgeEnd)
         XCTAssertTrue(back.waitForNonExistence(timeout: 5))

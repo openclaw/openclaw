@@ -152,6 +152,11 @@ public final class OpenClawVoiceNoteRecorder {
         self.elapsedSeconds = 0
     }
 
+    func restoreUnsentRecording(_ recording: OpenClawVoiceNoteRecording) {
+        guard self.state == .staging(recording: recording) else { return }
+        self.state = .finished(recording: recording)
+    }
+
     /// Requests permission if needed and starts a new recording.
     @discardableResult
     public func start() async -> Bool {

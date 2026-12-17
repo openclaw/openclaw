@@ -752,8 +752,19 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             makeDurableAttachmentViewModel(transport: transport, outbox: outbox)
         }
 
-        await viewModel.addVoiceNoteAttachment(fileURL: fileURL, durationSeconds: 21.2)
-        await viewModel.send()?.value
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let other = await MainActor.run {
+            let attachment = OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "other.pdf", mimeType: "application/pdf", preview: nil)
+            viewModel.input = "Keep this draft"
+            viewModel.attachments = [attachment]
+            return attachment.id
+        }
+        let accepted = await viewModel.sendVoiceNote(.init(fileURL: fileURL, durationSeconds: 21.2))
+        XCTAssertTrue(accepted)
+        let draft = await MainActor.run { (viewModel.input, viewModel.attachments.map(\.id)) }
+        XCTAssertEqual(draft.0, "Keep this draft")
+        XCTAssertEqual(draft.1, [other])
         await capture.sent.waitUntilEntered()
         let attachmentCount = await capture.count()
         XCTAssertEqual(attachmentCount, 1)

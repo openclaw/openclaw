@@ -341,18 +341,33 @@ extension OpenClawChatViewModel {
             self.endAttachmentStaging()
         }
 
+        guard let attachment = await self.readVoiceNote(fileURL, duration: normalizedDuration, preparation: preparation)
+        else { return }
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        self.stageAttachment(attachment, limits: limits, preparation: preparation)
+    }
+
+    func sendVoiceNote(_ recording: OpenClawVoiceNoteRecording) async -> Bool {
+        let session = self.currentSessionSnapshot()
+        guard let attachment = await self.readVoiceNote(recording.fileURL, duration: recording.durationSeconds),
+              self.canSendSeparateAttachment else { return false }
+        return await self.sendSeparateAttachment(attachment, in: session)
+    }
+
+    private func readVoiceNote(
+        _ fileURL: URL, duration: Double, preparation: UUID? = nil) async -> OpenClawPendingAttachment?
+    {
         let data: Data
         do {
             data = try await Task.detached(priority: .userInitiated) {
                 try Data(contentsOf: fileURL)
             }.value
         } catch {
-            // The recording is deleted once read, so the tile offers no retry, only another recording.
             chatUILogger.error("voice note read failed: \(error.localizedDescription, privacy: .public)")
             self.reportAttachmentFailure(
                 String(localized: "Couldn’t attach voice note. Try recording again."),
                 preparation: preparation)
-            return
+            return nil
         }
 
         guard data.count <= Self.maxAttachmentBytes else {
@@ -362,21 +377,17 @@ extension OpenClawChatViewModel {
                     ? String(localized: "Voice note exceeds the 5 MB attachment limit")
                     : String(localized: "Voice note is over the 5 MB limit. Record a shorter one."),
                 preparation: preparation)
-            return
+            return nil
         }
 
-        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
-        self.stageAttachment(
-            OpenClawPendingAttachment(
-                url: nil,
-                data: data,
-                fileName: fileURL.lastPathComponent,
-                mimeType: "audio/mp4",
-                preview: nil,
-                durationSeconds: normalizedDuration,
-                id: preparation ?? UUID()),
-            limits: limits,
-            preparation: preparation)
+        return OpenClawPendingAttachment(
+            url: nil,
+            data: data,
+            fileName: fileURL.lastPathComponent,
+            mimeType: "audio/mp4",
+            preview: nil,
+            durationSeconds: duration,
+            id: preparation ?? UUID())
     }
 
     func loadAttachments(
