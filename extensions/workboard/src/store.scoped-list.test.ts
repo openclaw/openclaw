@@ -558,6 +558,26 @@ describe("Workboard list latency guards", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  test("bounds the sessionKey card list cache", async () => {
+    const { store } = setup();
+    const tracked = (
+      store as unknown as {
+        store: { entries: (...args: unknown[]) => unknown };
+      }
+    ).store;
+    const read = vi.spyOn(tracked, "entries");
+    for (let index = 0; index < 64; index++) {
+      await store.listCards(undefined, `agent:main:dashboard:cap-${index}`);
+    }
+    expect(read).toHaveBeenCalledTimes(64);
+    await store.listCards(undefined, "agent:main:dashboard:cap-64");
+    expect(read).toHaveBeenCalledTimes(65);
+    await store.listCards(undefined, "agent:main:dashboard:cap-64");
+    expect(read).toHaveBeenCalledTimes(65);
+    await store.listCards(undefined, "agent:main:dashboard:cap-0");
+    expect(read).toHaveBeenCalledTimes(66);
+  });
+
   test("overview reads keep labels, attempts, and metadata without hydrating activity events", async () => {
     const { store, stores } = setup();
     const card = fixtureCard("overview-card", {

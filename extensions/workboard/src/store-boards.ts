@@ -35,6 +35,8 @@ import { normalizeBoardId, normalizeBoardIdRequired } from "./store-normalizers.
 import { readCards } from "./store-read.js";
 import { WorkboardStoreRuntime } from "./store-runtime.js";
 
+const CARD_LIST_CACHE_LIMIT = 64;
+
 function emptyBoardSummary(id: string): WorkboardBoardSummary {
   return { id, total: 0, active: 0, archived: 0, byStatus: {} };
 }
@@ -153,6 +155,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
           throw error;
         });
       if (writeToken !== undefined && cacheKey !== undefined) {
+        if (this.cardLists.size >= CARD_LIST_CACHE_LIMIT) {
+          const oldest = this.cardLists.keys().next().value;
+          if (oldest !== undefined) {
+            this.cardLists.delete(oldest);
+          }
+        }
         this.cardLists.set(cacheKey, pending);
       }
       return pending;

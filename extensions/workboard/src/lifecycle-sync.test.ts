@@ -567,12 +567,12 @@ describe("Workboard lifecycle service", () => {
     const card = await createLinkedCard(store, { status: "running", sessionKey });
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const list = store.list.bind(store);
-    using read = vi.spyOn(store, "list");
+    const listOverview = store.listOverview.bind(store);
+    using read = vi.spyOn(store, "listOverview");
     read.mockImplementationOnce(async () => {
       entered.resolve();
       await release.promise;
-      return list();
+      return listOverview();
     });
     const original = managedService(async () => lifecycleSnapshot());
     const replacement = managedService(async () => lifecycleSnapshot());
