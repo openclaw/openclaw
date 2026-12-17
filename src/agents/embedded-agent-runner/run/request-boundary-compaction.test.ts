@@ -62,6 +62,7 @@ import {
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
+import { prepareAgentCompactionWork } from "../../sessions/compaction/preparation.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -594,6 +595,44 @@ describe("history guard compaction at the request boundary", () => {
       ).not.toHaveProperty("qualityDegraded");
     },
   );
+
+  it("retains adjacent model and thinking state after a guarded checkpoint and reopen", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 0);
+    await writer.appendCustomEntryAsync("archived-metadata", { text: "x".repeat(70_000) });
+    const modelId = await writer.appendModelChange(guardModel.provider, "retained-model");
+    const thinkingId = await writer.appendThinkingLevelChange("high");
+    await writer.appendMessageAsync({ role: "user", content: "Continue here", timestamp: 20 });
+    const manager = await open(scope);
+    await manager.loadCompactionHistory();
+    const work = prepareAgentCompactionWork(manager.getBranch(), {
+      itemId: "guarded-checkpoint",
+      mode: "auto",
+      settings: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 1 },
+      historyGuard: { maxBytes: 65_536, maxEvents: 40, checkpointBytes: 4_096 },
+    });
+    if (work.status !== "prepared") {
+      throw new Error("Expected guarded checkpoint preparation");
+    }
+    expect(work.preparation.firstKeptEntryId).toBe(modelId);
+    await manager.appendCompactionAsync(
+      checkpointText({ Goal: "Preserve earlier history." }),
+      work.preparation.firstKeptEntryId,
+      work.preparation.tokensBefore,
+    );
+    const reopened = await open(scope);
+    expect(reopened.getBranch().map((entry) => entry.id)).toEqual(
+      expect.arrayContaining([modelId, thinkingId]),
+    );
+    expect(reopened.buildSessionContext()).toMatchObject({
+      thinkingLevel: "high",
+      model: { provider: guardModel.provider, modelId: "retained-model" },
+    });
+    expect(reopened.getHistoryGuardPressure({ maxBytes: 65_536, maxEvents: 40 })).toEqual({
+      shouldCompact: false,
+      historyDropped: false,
+    });
+  });
 
   it("rolls through repeated growth and reloads without losing an unsummarized slice", async () => {
     const { scope } = await stored();

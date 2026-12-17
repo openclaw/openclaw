@@ -348,6 +348,8 @@ export function findCutPointFromFacts(
     }
     cutIndex = fittingCut;
   }
+  let storedTailBytes = 0;
+  let storedTailEvents = 0;
   if (constraints?.storedHistory) {
     const stored = constraints.storedHistory;
     let retainedBytes = 0;
@@ -362,6 +364,8 @@ export function findCutPointFromFacts(
       }
       if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {
         fittingCut = i;
+        storedTailBytes = retainedBytes;
+        storedTailEvents = retainedEvents;
       }
     }
     cutIndex = fittingCut;
@@ -374,20 +378,27 @@ export function findCutPointFromFacts(
     throw new Error("compaction cut point does not reference a session entry");
   }
   const startsTurn = cutEntry.isTurnStart;
-  if (!constraints?.storedHistory) {
-    while (cutIndex > startIndex) {
-      const prevEntry = entries[cutIndex - 1];
-      if (!prevEntry) {
-        break;
-      }
-      if (prevEntry.type === "compaction" || prevEntry.type === "reset") {
-        break;
-      }
-      if (prevEntry.type === "message" || prevEntry.hasMessage) {
-        break;
-      }
-      cutIndex--;
+  while (cutIndex > startIndex) {
+    const prevEntry = entries[cutIndex - 1];
+    if (!prevEntry) {
+      break;
     }
+    if (prevEntry.type === "compaction" || prevEntry.type === "reset") {
+      break;
+    }
+    if (prevEntry.type === "message" || prevEntry.hasMessage) {
+      break;
+    }
+    if (constraints?.storedHistory) {
+      const stored = constraints.storedHistory;
+      const bytes = storedTailBytes + (stored.entryBytes.get(prevEntry.id) ?? 0);
+      if (bytes > stored.maxBytes || storedTailEvents + 1 > stored.maxEvents) {
+        break;
+      }
+      storedTailBytes = bytes;
+      storedTailEvents++;
+    }
+    cutIndex--;
   }
   const turnStartIndex = startsTurn
     ? -1
