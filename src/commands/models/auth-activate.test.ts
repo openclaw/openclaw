@@ -8,7 +8,6 @@ vi.mock("../../system-agent/setup-inference.js", () => ({
   activateSetupInference: async () => ({
     ok: true,
     modelRef: "sample/chat",
-    latencyMs: 1,
     lines: ["Connection verified"],
   }),
 }));
