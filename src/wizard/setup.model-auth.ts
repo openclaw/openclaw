@@ -23,6 +23,51 @@ export type SetupModelAuthCandidate = {
   persistAuthProfiles: PreparedAuthChoiceResult["persistAuthProfiles"];
 };
 
+async function resolveExpiredSignInProviderIds(params: {
+  config: OpenClawConfig;
+  agentId?: string;
+  agentDir?: string;
+  workspaceDir?: string;
+}): Promise<ReadonlySet<string>> {
+  const [
+    { resolveDefaultModelAuthStatus },
+    { ensureAuthProfileStoreWithoutExternalProfilesAsync },
+    { prepareOAuthRefreshConfigured },
+    { buildAuthHealthSummary },
+  ] = await Promise.all([
+    import("../commands/auth-choice.model-check.js"),
+    import("../agents/auth-profiles/store-runtime.js"),
+    import("../agents/auth-profiles/oauth-provider-operations.js"),
+    import("../agents/auth-health.js"),
+  ]);
+  const modelAuth = await resolveDefaultModelAuthStatus(params.config, {
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+  });
+  if (modelAuth.status !== "missing") {
+    return new Set();
+  }
+  const provider = normalizeProviderId(modelAuth.provider);
+  const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, {
+    allowKeychainPrompt: false,
+  });
+  const health = buildAuthHealthSummary({
+    store,
+    cfg: params.config,
+    providers: [provider],
+    oauthRefreshConfigured: await prepareOAuthRefreshConfigured(
+      Object.entries(store.profiles).filter(
+        ([, credential]) => normalizeProviderId(credential.provider) === provider,
+      ),
+      params.config,
+      params.workspaceDir,
+    ),
+  });
+  return new Set(
+    health.providers.filter((entry) => entry.status === "expired").map((entry) => entry.provider),
+  );
+}
+
 async function resolveAuthChoiceModelSelectionPolicy(params: {
   authChoice: string;
   config: OpenClawConfig;
@@ -132,6 +177,7 @@ export async function runSetupModelAuthStep(params: {
     | (typeof import("../commands/auth-choice-prompt.js"))["isKeepCurrentAuthChoice"]
     | undefined;
   let detectedProviderIds: ReadonlySet<string> | undefined;
+  let expiredSignInProviderIds: ReadonlySet<string> | undefined;
   let utilityStage: Omit<SetupModelAuthCandidate, "config"> | undefined;
   const target = resolveOnboardingSetupTarget(params.config, params.pendingAgent);
   if (authChoiceFromPrompt) {
@@ -144,11 +190,19 @@ export async function runSetupModelAuthStep(params: {
     ]);
     promptAuthChoiceGrouped = promptAuthChoice;
     isKeepCurrentAuthChoice = isKeepCurrentChoice;
-    detectedProviderIds = await detectAvailableSetupProviderIds({
-      config: nextConfig,
-      workspaceDir: target.workspaceDir,
-      env,
-    });
+    [detectedProviderIds, expiredSignInProviderIds] = await Promise.all([
+      detectAvailableSetupProviderIds({
+        config: nextConfig,
+        workspaceDir: target.workspaceDir,
+        env,
+      }),
+      resolveExpiredSignInProviderIds({
+        config: nextConfig,
+        agentId: target.agentId,
+        agentDir: params.agentDir ?? target.agentDir,
+        workspaceDir: target.workspaceDir,
+      }),
+    ]);
   }
   while (true) {
     if (authChoiceFromPrompt) {
@@ -159,6 +213,7 @@ export async function runSetupModelAuthStep(params: {
         workspaceDir: target.workspaceDir,
         allowKeepCurrentProvider: true,
         detectedProviderIds,
+        expiredSignInProviderIds,
       });
     }
     if (authChoice === undefined) {

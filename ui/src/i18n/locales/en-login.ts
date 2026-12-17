@@ -90,10 +90,12 @@ const enLogin = {
       },
       verifiedUserRequired: {
         title: "Verified identity required",
-        summary: "Couldn’t verify your identity. Device and setup tokens don’t identify a person.",
-        stepIdentity: "Sign in through the trusted proxy or Tailscale to verify your identity.",
+        summary:
+          "This Gateway requires a verified sign-in for this connection. Device and setup tokens don’t identify a person.",
+        stepIdentity:
+          "Open OpenClaw through your sign-in proxy or Tailscale Serve, if your Gateway is set up for it.",
         stepSharedSecret:
-          "For trusted local admin access, use the shared Gateway token or password.",
+          "If you’re authorized to administer this Gateway and it accepts a shared token or password, open Change, enter it in Gateway secret, and choose Connect.",
       },
       accessDenied: {
         title: "No access to this Gateway",
@@ -109,12 +111,12 @@ const enLogin = {
         passwordTitle: "This Gateway expects its password",
         summary: "Couldn’t connect to {host}. Enter its token or password to continue.",
         stepPaste:
-          "On the computer running OpenClaw, run openclaw gateway auth-token --show. Paste its token into Gateway secret.",
+          "If you manage this Gateway and it uses a token, run openclaw gateway auth-token --show in an interactive terminal on its computer. Paste the token into Gateway secret.",
         stepProfile:
           "Example for the work profile: openclaw --profile work gateway auth-token --show",
         stepPassword: "Type the configured Gateway password into Gateway secret.",
         stepGenerate:
-          "If no token is configured, run openclaw doctor --generate-gateway-token on the gateway host.",
+          "If you manage this Gateway, generate a token only after confirming it uses token mode and has no token configured. Run openclaw doctor --generate-gateway-token on its computer. If Doctor configures a token, restart the Gateway and run the token lookup again.",
         stepConnect: "Click Connect again after updating the Gateway secret.",
       },
       deviceTokenRepair: {
@@ -127,7 +129,7 @@ const enLogin = {
         summary:
           "Couldn’t connect with this token or password. Check that it belongs to this Gateway and try again.",
         stepDashboard:
-          "On the computer running OpenClaw, run openclaw dashboard --no-open for a fresh link, or openclaw gateway auth-token --show to recover the token.",
+          "If you manage this Gateway, run openclaw dashboard --no-open on its computer. OpenClaw tries to copy a one-time pairing link. If this Gateway uses a token, you can instead run openclaw gateway auth-token --show there in an interactive terminal.",
         stepReplace: "Replace the Gateway secret with the token for this Gateway URL.",
       },
       bootstrapInvalid: {
@@ -140,11 +142,12 @@ const enLogin = {
           "If the browser or clipboard is unavailable, run openclaw dashboard --json --browser-only on the computer running OpenClaw and open its browserUrl in this browser.",
       },
       trustedProxy: {
-        title: "Proxy authentication required",
-        summary: "Couldn’t verify your proxy sign-in. Sign in through the proxy to continue.",
+        title: "Proxy sign-in failed",
+        summary:
+          "The Gateway didn’t accept this connection. If you’re already using the sign-in proxy or need its address, ask an admin for help.",
         stepSignIn: "Open OpenClaw through the sign-in proxy, not the Gateway directly.",
         stepHeaders:
-          "Ask an admin to check identity headers, required-header forwarding on WebSocket upgrade requests, and your account access.",
+          "Ask an admin to check your account access and whether the Gateway trusts the proxy. The proxy must forward the identity header and any other required headers on WebSocket upgrade requests.",
         stepNoToken: "A Gateway token cannot replace proxy authentication.",
       },
       rateLimited: {
@@ -195,13 +198,13 @@ const enLogin = {
           "Check the Gateway URL. If the Gateway uses HTTPS, use its wss:// address. If the address is already correct, open Show details.",
       },
       insecure: {
-        title: "Secure browser context required",
-        summary:
-          "Couldn’t connect over HTTP because this browser needs a secure page to identify itself.",
+        title: "Secure access requirements",
+        pluginTitle: "This plugin needs a secure page",
+        summary: "Couldn’t connect because the Gateway requires this browser to identify itself.",
         stepHttps:
-          "Use HTTPS/Tailscale Serve, or open http://127.0.0.1:18789 on the computer running OpenClaw.",
+          "If this page isn’t secure, use the Control UI’s HTTPS address (for example, through Tailscale Serve) or, on the computer running OpenClaw, this Gateway’s loopback address (localhost).",
         stepAvoidDisable:
-          "Don’t use a remote HTTP URL. A token or password can’t replace browser device identity.",
+          "Changing the Gateway secret won’t help this browser identify itself. Use HTTPS instead of a remote HTTP address.",
       },
       remotePluginFrame: {
         title: "Not available over remote access",
@@ -209,12 +212,14 @@ const enLogin = {
           "This plugin page opens in an isolated frame that OpenClaw ID remote access can’t carry. Open it from the Gateway’s own address instead.",
       },
       origin: {
-        title: "Browser origin not allowed",
+        title: "Page address not allowed",
         summary:
           "Couldn’t connect because this page’s address isn’t allowed. Ask an admin to allow it.",
-        stepAllowedOrigins: "Add this browser origin to gateway.controlUi.allowedOrigins.",
-        stepFullOrigin: "Use full origins such as http://localhost:5173, not wildcard patterns.",
-        stepRestart: "Once the allowed origins change takes effect, choose Connect.",
+        stepAllowedOrigins:
+          "If this is the right address, ask a Gateway admin to check Web App Allowed Origins (gateway.controlUi.allowedOrigins).",
+        stepFullOrigin:
+          "Use the scheme and host, plus the port if needed (for example, http://localhost:5173). Don’t include a path or wildcard.",
+        stepRestart: "Once the admin confirms the change is active, choose Connect.",
       },
       protocol: {
         title: "Incompatible versions",

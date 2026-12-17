@@ -969,6 +969,31 @@ describe("workboard tools", () => {
     );
   });
 
+  it("claims an already counted running card without granting another owner slot", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const tools = toolSet(store);
+    const running = { status: "running", agentId: "main" };
+    await runTool(tools, "create", { title: "Other work", ...running });
+    const target = await runTool(tools, "create", { title: "Current work", ...running });
+    const { id } = target.card as { id: string };
+    const claimed = await runTool(tools, "claim", { id });
+    expect(claimed.card).toMatchObject({
+      status: "running",
+      metadata: { claim: { ownerId: "main" } },
+    });
+    await runTool(tools, "heartbeat", { id, token: claimed.token });
+    await expect(executeTool(tools, "claim", { id })).rejects.toThrow("already claimed");
+
+    const queued = await store.create({ title: "New work", status: "todo", agentId: "main" });
+    const other = await store.create({ title: "Other owner", status: "running", agentId: "other" });
+    for (const card of [queued, other]) {
+      await expect(executeTool(tools, "claim", { id: card.id })).rejects.toThrow(
+        "Owner main already has active Workboard work.",
+      );
+      expect(await store.get(card.id)).toEqual(card);
+    }
+  });
+
   it("returns an actionable tool input error when claiming a blocked dependent card", async () => {
     const store = createWorkboardSqliteTestStore();
     const parent = await store.create({ title: "Completed parent", status: "done" });

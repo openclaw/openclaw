@@ -172,9 +172,9 @@ An administrator can **transfer to team**, changing management ownership while
 retaining the original author. Sharing and transfer do not move files or change
 the skill's stable ID. Profile merges retain existing revision paths.
 
-Use the skill picker or returned command identity when invoking a managed
-skill. Different owners can use the same friendly name without one skill
-silently replacing another.
+Use the skill picker, the generated command name, or `/skill <slug>` to invoke a managed skill.
+An exact command or skill name takes precedence over an import slug. If several visible skills share the slug, use the generated command name.
+Renaming a library entry changes its alias, and removing the entry drops the alias. Existing sessions keep their selected revision and generated command name.
 
 <Warning>
 A shared Gateway remains [one trust domain](/start/multiplayer#one-trust-boundary).
@@ -323,7 +323,8 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+referenced `SKILL.md` before acting. A Skill Library import slug also works as a `$<slug>` reference when it contains at least one lowercase letter and uniquely matches an eligible skill. Exact command and skill names take precedence.
+Turning off a bundled or workspace skill for one
 chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
 A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or
@@ -463,8 +464,9 @@ publish and sync.
   </Accordion>
   <Accordion title="Secret injection scope">
     `skills.entries.*.env` and `skills.entries.*.apiKey` inject secrets into the
-    **host** process for that agent turn only — not into the sandbox. Keep
-    secrets out of prompts and logs.
+    commands and CLI backends that agent turn starts on the **host** only — not
+    into the sandbox and not into the Gateway process itself. Keep secrets out of
+    prompts and logs.
   </Accordion>
 </AccordionGroup>
 
@@ -769,15 +771,16 @@ When an agent run starts, OpenClaw:
     rules, allowlists, and config overrides.
   </Step>
   <Step title="Injects env and API keys">
-    `skills.entries.<key>.env` and `skills.entries.<key>.apiKey` are applied to
-    `process.env` for the duration of the run.
+    `skills.entries.<key>.env` and `skills.entries.<key>.apiKey` are added to
+    the environment of commands and CLI backends the run starts. The Gateway's
+    own `process.env` is not changed.
   </Step>
   <Step title="Builds the system prompt">
     Eligible skills are compiled into a compact XML block and injected into the
     system prompt.
   </Step>
-  <Step title="Restores the environment">
-    After the run ends, the original environment is restored.
+  <Step title="Drops the overrides">
+    After the run ends, child processes started later no longer receive them.
   </Step>
 </Steps>
 

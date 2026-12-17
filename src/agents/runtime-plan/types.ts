@@ -1,4 +1,5 @@
-import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
+import type { CacheRetention, ModelThinkingLevel } from "@openclaw/llm-core/types";
+import type { AgentProfileV2Origin } from "agentprofiles";
 import type { TSchema } from "typebox";
 import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type {
@@ -167,6 +168,11 @@ export type AgentRuntimeDeliveryPlan = {
     | undefined;
 };
 
+export type AgentRuntimeCachePreference = Readonly<{
+  retention: CacheRetention;
+  origin?: AgentProfileV2Origin;
+}>;
+
 export type AgentRuntimePlan = {
   resolvedRef: AgentRuntimeResolvedRef;
   readonly modelProfile?: PreparedModelProfile;
@@ -179,6 +185,8 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
+    /** Add only the selected profile's guidance to the current native envelope. */
+    formatModelProfileInstructions?(instructions: string): string;
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
       prepared?: { modelProfile: PreparedModelProfile | undefined },
@@ -214,6 +222,11 @@ export type AgentRuntimePlan = {
     }) => ModelFallbackResultClassification;
   };
   transport: {
+    resolveCachePreference?(target: {
+      provider: string;
+      modelId: string;
+      model: AgentRuntimeModel;
+    }): AgentRuntimeCachePreference | undefined;
     extraParams: Record<string, unknown>;
     resolveExtraParams(params?: {
       extraParamsOverride?: Record<string, unknown>;

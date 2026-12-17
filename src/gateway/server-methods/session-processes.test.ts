@@ -1,11 +1,11 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { addSession } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { sessionProcessHandlers } from "./session-processes.js";
@@ -46,17 +46,12 @@ it.each([
       record.processActivity = { resultSettled: false, lastOutputAtMs: record.startedAt };
       addSession(record);
       const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
-      const dispatch = async (method: string, params: Record<string, unknown>) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { type: "req", id: method, method, params },
+      const dispatch = (method: string, params: Record<string, unknown>) => {
+        return dispatchAuthorizationRequest(method, params, {
           context,
           client: viewer,
-          respond,
-          isWebchatConnect: () => false,
           extraHandlers: sessionProcessHandlers,
         });
-        return respond;
       };
       const listed = await dispatch("sessions.processes.list", { key });
       const stopped = await dispatch("sessions.processes.stop", {

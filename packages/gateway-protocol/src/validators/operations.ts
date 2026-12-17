@@ -153,6 +153,10 @@ export const validateSystemInfoResult = createProtocolValidator(
   S.SystemInfoResultSchema,
   Checks.isSystemInfoResult,
 );
+export const validateSystemsHistoryParams = createProtocolValidator(
+  S.SystemsHistoryParamsSchema,
+  Checks.isSystemsHistoryParams,
+);
 export { validatePresenceQueryParams } from "../schema/presence.js";
 export const validatePresenceQueryResult = createProtocolValidator(
   S.PresenceQueryResultSchema,

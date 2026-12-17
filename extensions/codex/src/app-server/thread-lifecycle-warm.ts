@@ -403,6 +403,12 @@ export async function tryReuseCodexLiveThread(
         kind: "ready",
         binding: {
           ...binding,
+          admittedModelIdentity: options.admittedNativeThread
+            ? {
+                model: options.admittedNativeThread.model ?? undefined,
+                modelProvider: options.admittedNativeThread.modelProvider ?? undefined,
+              }
+            : undefined,
           preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
           preparedInstructionSources: reuseInstructionSources(creationPolicy?.instructionSources),
           lifecycle: { action: "resumed" },
@@ -634,11 +640,32 @@ export async function tryReuseCodexLiveThread(
       throw error;
     }
     assertWarmOwner();
-    if (
-      ephemeralPolicy &&
-      ephemeralPolicy.refreshableInstructions !== params.refreshableInstructions
-    ) {
+    const refreshesInstructions =
+      ephemeralPolicy !== undefined &&
+      ephemeralPolicy.refreshableInstructions !== params.refreshableInstructions;
+    if (refreshesInstructions) {
       try {
+        if (!incognito && binding.threadPolicyFingerprint !== undefined) {
+          const invalidated = await lifecycleTiming.measure("warm-thread-invalidate-policy", () =>
+            params.bindingStore.mutate(
+              bindingIdentity,
+              {
+                kind: "patch",
+                threadId: binding.threadId,
+                patch: { threadPolicyFingerprint: undefined },
+              },
+              assertWarmOwner,
+              params.authority,
+            ),
+          );
+          if (!invalidated) {
+            throw new CodexThreadBindingConflictError(
+              binding.threadId,
+              "refreshing reused thread instructions",
+            );
+          }
+          assertWarmOwner();
+        }
         await refreshCodexThreadInstructions({
           client: params.client,
           threadId: binding.threadId,
@@ -667,6 +694,8 @@ export async function tryReuseCodexLiveThread(
       modelProvider,
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
+      webSearchThreadConfigFingerprint: options.webSearchThreadConfigFingerprint,
+      ...(refreshesInstructions ? { threadPolicyFingerprint: undefined } : {}),
     };
     const committed =
       incognito ||
@@ -711,6 +740,12 @@ export async function tryReuseCodexLiveThread(
       binding: {
         ...binding,
         ...(!incognito ? bindingPatch : {}),
+        admittedModelIdentity: nativeThread
+          ? {
+              model: nativeThread.model ?? undefined,
+              modelProvider: nativeThread.modelProvider ?? undefined,
+            }
+          : undefined,
         liveThreadConfigFingerprint,
         liveThreadEphemeralPolicy,
         liveThreadOwnership: retainedThread,

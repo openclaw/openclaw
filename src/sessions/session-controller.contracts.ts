@@ -323,6 +323,7 @@ export type ReplyRunCompletionObservation = {
 
 export type ReplyRunAdmissionBarrier = {
   settled: Promise<void>;
+  subscribeSettled: (listener: () => void) => () => void;
   source: ReplyRunAdmissionSource;
   sources: Map<OpenClawAgentDatabaseIdentity | undefined, ReplyRunAdmissionSource>;
 };
@@ -507,7 +508,7 @@ export type SessionControllerInput = {
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
   }>;
-  phase: "preparing" | "waiting" | "injecting" | "claimed" | "consumed";
+  phase: "preparing" | "waiting" | "injecting" | "claimed" | "replying" | "consumed";
   readonly injectionOrder: {
     readonly resolved: boolean;
     settled: Promise<boolean>;
@@ -554,6 +555,13 @@ export type SessionControllerInput = {
   retirementPending?: boolean;
   payload: "unbound" | "ready" | "summary";
 };
+
+export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
+  return (
+    (input.phase !== "replying" || input.retirementRequested === true) &&
+    !input.claim?.operation?.admissionRetired
+  );
+}
 
 export type SessionControllerMailboxClaim = {
   readonly mailbox: SessionControllerMailbox;
@@ -604,6 +612,8 @@ export type SessionControllerMailbox = {
 
 export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
+  /** Sender ceiling of the admitted run, kept for restart recovery. */
+  permissionCeiling?: SessionPermissionMode;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };

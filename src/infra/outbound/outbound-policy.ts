@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
+import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
@@ -170,25 +171,50 @@ export function enforceCrossContextPolicy(params: {
     }
   }
   const threadId = normalizeOptionalString(params.args.threadId);
+  const threading = getChannelPlugin(params.channel)?.threading;
   if (
     threadId &&
-    (params.action === "send" || params.action === "poll" || params.action === "thread-reply")
+    (params.action === "send" ||
+      params.action === "upload-file" ||
+      params.action === "poll" ||
+      params.action === "thread-reply" ||
+      // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
+      // side-band topic channels resolve sticker topics from provider-specific params.
+      (params.action === "sticker" && Boolean(threading?.isThreadAddressedByTarget)))
   ) {
     target =
-      getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
+      threading?.resolveCurrentChannelId?.({
         to: target ?? currentTarget,
         threadId,
       }) ?? target;
   }
-  if (
-    !target ||
-    !isCrossContextTarget({ channel: params.channel, target, toolContext: params.toolContext })
-  ) {
+  // A plugin's native destination alias names the chat its handler acts on even next to
+  // a target (Telegram topic chatId), so it must pass the same check on its own.
+  const { target: _target, to: _to, ...aliasArgs } = params.args;
+  const aliasSpec = getChannelPlugin(params.channel)?.actions?.messageActionTargetAliases?.[
+    params.action
+  ];
+  const aliasTarget = aliasSpec
+    ? resolveActionDeliveryTargetAlias(params.action, aliasArgs, {
+        channel: params.channel,
+        aliasSpec,
+      })
+    : undefined;
+  const deniedTarget = [target, aliasTarget].find(
+    (candidate): candidate is string =>
+      candidate !== undefined &&
+      isCrossContextTarget({
+        channel: params.channel,
+        target: candidate,
+        toolContext: params.toolContext,
+      }),
+  );
+  if (!deniedTarget) {
     return;
   }
 
   throw new MessageActionDeniedError(
-    `Cross-context messaging denied: action=${params.action} target="${target}" while bound to "${currentTarget}" (channel=${params.channel}).`,
+    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).`,
     "message_cross_context_denied",
     "message-cross-context:target",
   );

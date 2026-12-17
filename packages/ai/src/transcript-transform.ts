@@ -104,6 +104,7 @@ function transformAssistant<TApi extends Api>(
   toolCallIdMap: Map<string, string>,
   thinkingReplay: ReturnType<typeof prepareModelBoundThinkingReplay>,
   toolArgumentReplay: "normalized" | "raw",
+  preserveUnsignedThinking: boolean,
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
 ): AssistantHistoryMessage {
   const replayMode = thinkingReplay({
@@ -112,11 +113,8 @@ function transformAssistant<TApi extends Api>(
     modelId: message.model,
     responseModelId: message.responseModel,
   });
-  const sameModel =
-    replayMode === "preserve" ||
-    (message.provider === model.provider &&
-      message.api === model.api &&
-      message.model === model.id);
+  const sameProviderApi = message.provider === model.provider && message.api === model.api;
+  const sameModel = replayMode === "preserve" || (sameProviderApi && message.model === model.id);
   const blocks =
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
@@ -139,7 +137,15 @@ function transformAssistant<TApi extends Api>(
       if (!block.thinking?.trim()) {
         return [];
       }
-      return sameModel ? block : { type: "text" as const, text: block.thinking };
+      // Native transports may retain a separate reasoning field across model switches.
+      // Never carry model-bound signatures or redactions under that opt-in.
+      if (
+        sameModel ||
+        (preserveUnsignedThinking && sameProviderApi && block.thinkingSignature === undefined)
+      ) {
+        return block;
+      }
+      return { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
       return !sameModel
@@ -184,11 +190,16 @@ function transformAssistant<TApi extends Api>(
 export function transformMessages<TApi extends Api>(
   messages: Message[],
   model: Model<TApi>,
-  normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
+  replay?:
+    | ((id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string)
+    | { preserveUnsignedThinkingForApi: TApi },
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
   toolArgumentReplay: "normalized" | "raw" = "normalized",
   immutable?: AiTransportHost["immutableData"],
 ): Message[] {
+  const normalizeToolCallId = typeof replay === "function" ? replay : undefined;
+  const preserveUnsignedThinking =
+    typeof replay === "object" && replay.preserveUnsignedThinkingForApi === model.api;
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
   const asyncOwners = new Map<string, AssistantHistoryMessage>();
@@ -272,6 +283,7 @@ export function transformMessages<TApi extends Api>(
         toolCallIdMap,
         thinkingReplay,
         toolArgumentReplay,
+        preserveUnsignedThinking,
         normalizeToolCallId,
       );
       flushToolCalls();
