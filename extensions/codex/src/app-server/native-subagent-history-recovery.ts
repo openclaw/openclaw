@@ -108,8 +108,6 @@ export class CodexNativeSubagentHistoryRecovery {
     const needsInitial =
       options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion;
     const forkedFromId = readString(thread, "forkedFromId");
-    // A fork can start with inherited parent turns. Only original child history
-    // can identify a previously unbound assignment after its run ID changes.
     const initialTurnId = forkedFromId
       ? undefined
       : readString(

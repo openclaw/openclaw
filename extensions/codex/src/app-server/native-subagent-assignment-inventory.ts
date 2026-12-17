@@ -28,8 +28,6 @@ type Restoration = {
   timer?: NodeJS.Timeout;
 };
 
-// Version 1 writers moved updates to the tail. Codex predecessor IDs and
-// observed turn order take precedence over that stored order.
 function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[] {
   const result = [...entries];
   const slots = new Map<string, number[]>();
@@ -44,8 +42,6 @@ function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[]
     }
     const rows = indices.map((index) => entries[index]!);
     const byTurn = new Map(rows.map((row) => [row.nativeTurnId, row]));
-    // An unbound spawn reserves the first reply even when a later task
-    // was imported first. Let history establish its turn before matching a wait.
     const initial = rows.find((row) => !row.nativeTurnId && !row.recordedCompletion);
     const ordered: Pending[] = initial ? [initial] : [];
     const seen = new Set(ordered);
@@ -113,7 +109,8 @@ function observedAssignments(rows: readonly Pending[], recovery: ThreadRecovery)
   for (const id of order) {
     const row = id && byTurn.get(id);
     if (row) {
-      confirmed.push(row);
+      const { runId, childThreadId, nativeParentThreadId, nativeTurnId, owner } = row;
+      confirmed.push({ runId, childThreadId, nativeParentThreadId, nativeTurnId, owner });
     }
   }
   return confirmed;
@@ -131,8 +128,6 @@ function needsTurnOrder(entry: Pending, recovery: ThreadRecovery): boolean {
   if (!entry.nativeTurnId || entry.recordedCompletion) {
     return false;
   }
-  // A steer can return a submission ID without creating a new turn.
-  // Only set it aside if its predecessor ended and the ID is still absent.
   const prior = entry.submission?.predecessorNativeTurnId;
   if (!prior) {
     return true;
@@ -156,8 +151,6 @@ function recoveryConflict(
   const first = recovery.initialTurnId;
   const peers = pending.filter((other) => other !== row && sameWorker(other, row));
   const unbound = (entry: Pending) => !entry.nativeTurnId && !entry.recordedCompletion;
-  // A metadata-only read cannot clear a competing initial claim. A fork
-  // has no such claim on its inherited history.
   if (!first && !recovery.forkedFromId && !row.recordedCompletion && peers.some(unbound)) {
     return "assignment";
   }
@@ -167,14 +160,10 @@ function recoveryConflict(
       ? peers.some(unbound)
       : unbound(row) && peers.some((other) => other.nativeTurnId === first))
   ) {
-    // After a completed or failed first turn, only the claimants are ambiguous.
-    // An interruption can still continue under the next turn ID.
     const state = recovery.observedPendingTurns.find((turn) => turn.turnId === first)?.state;
     return state === "completed" || state === "failed" ? "assignment" : "worker";
   }
 
-  // Another owner can retire a candidate during the read. Its position
-  // still matters to a wait that arrived before that retirement.
   if (
     !row.nativeTurnId ||
     row.recordedCompletion ||
@@ -182,8 +171,6 @@ function recoveryConflict(
   ) {
     return undefined;
   }
-  // A resumed turn can have a new ID under the same saved run. Match
-  // positions exactly as the ordered queue does.
   const confirmed = (entry: Pending) => order && findPendingAssignment(order, entry);
   const known = confirmed(row);
   if (
@@ -220,6 +207,7 @@ function findPendingAssignment(
 
 export class CodexNativeSubagentAssignmentInventory {
   private readonly restorations = new Map<ParentState, Restoration>();
+  private readonly verifiedTurns = new WeakMap<ParentState, Restoration["turnOrder"]>();
   private readonly writes = new Map<ParentState, Promise<void>>();
   private readonly snapshots = new WeakMap<ChildState, string>();
   private readonly acknowledged = new WeakSet<ChildState>();
@@ -459,8 +447,9 @@ export class CodexNativeSubagentAssignmentInventory {
         custody: owner.completionCustody.retain(),
         attempt: 0,
         refresh: true,
-        turnOrder: new Map(),
+        turnOrder: this.verifiedTurns.get(state) ?? new Map(),
       };
+      this.verifiedTurns.set(state, batch.turnOrder);
       this.restorations.set(state, batch);
     }
     batch.refresh = true;
@@ -513,6 +502,16 @@ export class CodexNativeSubagentAssignmentInventory {
             batch,
           );
         const savedRows = ordered(assignments);
+        if (!batch.failed) {
+          for (const [id, proof] of batch.turnOrder) {
+            const remaining = proof.filter((entry) => findPendingAssignment(savedRows, entry));
+            if (remaining.length > 1) {
+              batch.turnOrder.set(id, remaining);
+            } else {
+              batch.turnOrder.delete(id);
+            }
+          }
+        }
         const queue = savedRows.filter(
           (entry) =>
             !retries ||
@@ -542,8 +541,6 @@ export class CodexNativeSubagentAssignmentInventory {
             ?.find((entry) => entry.runId === saved.runId);
           const assignment =
             retry?.nativeTurnId && retry.nativeTurnId !== saved.nativeTurnId ? retry : saved;
-          // An imported result has its own evidence. Still check its parent,
-          // assignment and conflicting claims before restoring it.
           if (blocked.has(childThreadId) && !assignment.recordedCompletion) {
             defer(assignment);
             continue;
@@ -582,8 +579,6 @@ export class CodexNativeSubagentAssignmentInventory {
             !scanned.has(saved)
           ) {
             const confirmed = observedAssignments(worker, recovery);
-            // A shorter read can lose earlier positions. Keep the larger proof
-            // when possible and never concatenate disconnected snapshots.
             const previous = batch.turnOrder.get(childThreadId);
             if (
               confirmed.length > 1 &&

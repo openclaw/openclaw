@@ -137,8 +137,7 @@ function holdHistory(
   return { entered: entered.promise, history };
 }
 
-async function pauseRecovery(f: Inventory, first?: History) {
-  const client = createClient();
+async function pauseRecovery(f: Inventory, first?: History, client = createClient()) {
   const { entered, history } = holdHistory(client, { first });
   const parent = await f.register(client);
   await Promise.race([
@@ -1171,7 +1170,6 @@ describe("native pending assignment inventory through registered monitor admissi
   ])("settles a live $status wait if the client closes before the turn ends", async (state) => {
     const { f, client, parent } = await startAssignment();
     await observeWait(client, "wait", state);
-    // The server reports the wait before the separate child turn notification.
     client.close();
     await parent.unregister();
     const afterClose = await f.assignments();
@@ -1218,6 +1216,8 @@ describe("native pending assignment inventory through registered monitor admissi
     "detached",
     "early wait",
     "late wait",
+    "second registration wait",
+    "other client wait",
     "follow-up",
     "saved predecessor",
     "retired wait",
@@ -1328,6 +1328,24 @@ describe("native pending assignment inventory through registered monitor admissi
       }
       if (mode === "late wait") {
         await wait();
+      }
+      if (mode === "second registration wait" || mode === "other client wait") {
+        const peer = await pauseRecovery(
+          f,
+          undefined,
+          mode === "other client wait" ? createClient() : client,
+        );
+        try {
+          await wait();
+          peer.history.resolve(full);
+          await peer.parent.ready;
+        } finally {
+          peer.history.resolve(full);
+          await peer.parent.unregister();
+          if (peer.client !== client) {
+            peer.client.close();
+          }
+        }
       }
       if (mode.endsWith("follow-up")) {
         await submitFollowup(client);
@@ -1811,7 +1829,7 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["initial first", "recorded first", "wait after registration"])(
+  it.each(["initial first", "recorded first", "wait after registration", "retired before retry"])(
     "uses turn history for an ambiguous recorded result (%s)",
     async (order) => {
       const f = await fixture();
@@ -1825,7 +1843,7 @@ describe("native pending assignment inventory through registered monitor admissi
       try {
         parent.bindTurn("parent-turn");
         const wait = () => observeWait(client, "wait", { status: "completed", message });
-        const late = order === "wait after registration";
+        const late = order === "wait after registration" || order === "retired before retry";
         if (!late) {
           await wait();
         }
@@ -1835,6 +1853,10 @@ describe("native pending assignment inventory through registered monitor admissi
         await parent.ready;
         if (late) {
           await wait();
+        }
+        if (order === "retired before retry") {
+          await consumeAssignment(f, first, f.newBindingStore());
+          expect(await f.assignments()).toEqual([recorded]);
         }
         client.setThreadRead(
           "child-thread",

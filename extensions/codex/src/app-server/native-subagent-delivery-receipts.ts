@@ -88,8 +88,6 @@ export class CodexNativeSubagentDeliveryReceipts {
     return false;
   }
 
-  // A wait can outlive an assignment removed by another owner. Only
-  // positions captured by the same wait still compete with this result.
   pendingPeers(runId: string): ReadonlySet<string> {
     const position = this.positions.get(runId);
     const peers = new Set<string>();
@@ -97,8 +95,6 @@ export class CodexNativeSubagentDeliveryReceipts {
       if (!position || !candidates) {
         continue;
       }
-      // A delayed alias can initially cover more than one worker. Once
-      // bound, only positions on that path can consume the wait.
       const named = candidates.filter((entry) => entry.paths.has(agentPath));
       const matches = named.length ? named : candidates;
       if (!matches.includes(position)) {
@@ -324,14 +320,10 @@ export class CodexNativeSubagentDeliveryReceipts {
       );
       const match = eligible[0];
       const id = match && live.get(match);
-      // A metadata-only restore registers a child before its answer is
-      // known. Only an active turn can settle a wait without result evidence.
       receipt.requiresResult ||= Boolean(
         (match && !match.outcome) || (canSettleEarly && (!id || !canSettleEarly(id))),
       );
-      // Codex wait names the worker, not the turn. Once its saved runs
-      // retire, a later turn can reuse both the path and the reply text.
-      if (match && eligible.every(({ outcome }) => outcome?.result === undefined)) {
+      if (match && match.outcome?.result === undefined) {
         receipt.candidates ??= eligible;
       }
       if (

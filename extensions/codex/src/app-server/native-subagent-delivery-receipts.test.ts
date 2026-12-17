@@ -110,7 +110,21 @@ describe("native subagent delivery receipts", () => {
       { runId: "second", childThreadId },
     ]);
     expect(receipts.observe(waitReceipt("later", "next"))).toEqual([]);
-    expect(receipts.reserve([])).toEqual(["second"]);
+    expect(receipts.reserve([])).toEqual([]);
+    expect(receipts.observe(waitReceipt("later", "fresh"))).toEqual(["second"]);
+  });
+
+  it("limits an ambiguous wait to the reserved predecessor and known successor", () => {
+    const receipts = new CodexNativeSubagentDeliveryReceipts();
+    const childThreadId = "child-thread";
+    const first = { runId: "first", childThreadId };
+    const second = { runId: "second", childThreadId };
+    receipts.reserve([first, second]);
+    receipts.record("second", [childThreadId], "same");
+    expect(receipts.observe(waitReceipt("same"))).toEqual([]);
+    receipts.reserve([{ runId: "other", childThreadId }, first, second]);
+    expect(receipts.record("other", [childThreadId], "same")).toEqual([]);
+    expect(receipts.record("first", [childThreadId], "different")).toEqual(["second"]);
   });
 
   it("preserves an earlier position for a path receipt on a second failed scan", () => {
