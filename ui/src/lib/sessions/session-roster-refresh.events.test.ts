@@ -642,6 +642,53 @@ describe("session roster event traffic", () => {
     },
   );
 
+  it("uses displayed membership for expanded sidebar renames without changing worker reads", async () => {
+    const child = makeRow("moved", 1, {
+      sidebarParentKey: "agent:main:target",
+      isMain: false,
+      childOwnerSessionKeys: [],
+    });
+    const parent = makeRow("target", 1, {
+      isMain: false,
+      childOwnerSessionKeys: [],
+      sidebarMoves: { added: [child.key], removed: [] },
+    });
+    const worker = { spawnedBy: parent.key, includeGlobal: false, includeUnknown: false };
+    const branch = { ...worker, source: "sidebar" as const, sidebarChildren: true as const };
+    let removed = false;
+    const reads = { branch: 0, worker: 0 };
+    const { sessions, watch, emit, listRows } = fixture(async (_, params) => {
+      if (!Reflect.get(params ?? {}, "spawnedBy")) {
+        return sessionsResult([parent, child]);
+      }
+      const displayed = Reflect.get(params ?? {}, "sidebarChildren");
+      reads[displayed ? "branch" : "worker"]++;
+      const rows = displayed && !removed ? [child] : [];
+      return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
+    });
+    for (const query of [branch, worker]) {
+      watch(query);
+      await sessions.refreshList(query);
+    }
+    emit(snapshot({ ...parent, updatedAt: 2, label: "New parent name" }));
+    await advance(6000);
+    expect(reads).toEqual({ branch: 1, worker: 1 });
+    emit(
+      snapshot(
+        { ...child, updatedAt: 3, label: "New child name" },
+        { ancestorSessions: [{ ...parent, updatedAt: 3 }] },
+      ),
+    );
+    await advance(6000);
+    expect(reads.branch).toBe(1);
+    expect(listRows(branch)?.[0]?.label).toBe("New child name");
+    expect(listRows(worker)).toEqual([]);
+    removed = true;
+    emit(snapshot({ ...child, sidebarParentKey: undefined, sidebarRoot: true, updatedAt: 4 }));
+    await advance(6000);
+    expect(reads.branch).toBe(2);
+    expect(listRows(branch)).toEqual([]);
+  });
   it("keeps child windows on row events but refills when the Gateway retires an owner", async () => {
     const parent = makeRow("parent", 1, {
       isMain: false,

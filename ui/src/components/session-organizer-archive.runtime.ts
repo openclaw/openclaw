@@ -6,7 +6,10 @@ import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-o
 import { formatUiError } from "../lib/format-error.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { sessionAccessRowForBatch } from "../lib/session-method-access.ts";
-import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
+import {
+  childSessionListQuery,
+  fetchChildSessionRows,
+} from "../lib/sessions/child-session-data.ts";
 import { customSnoozeStorageKey, rememberCustomSnooze } from "../lib/sessions/custom-snooze.ts";
 import { fetchPagedSessionRows } from "../lib/sessions/paged-session-rows.ts";
 import { expectedPlacement, expectedSessionPlacement } from "../lib/sessions/patch.ts";
@@ -130,8 +133,7 @@ async function collectArchiveTree(
     }
     const children = await fetchChildSessionRows({
       sessions: scope.sessions,
-      parentKey: row.key,
-      sidebarChildren: true,
+      query: { ...childSessionListQuery(row.key), sidebarChildren: true },
       isCurrent,
     });
     if (!children || !isCurrent()) {

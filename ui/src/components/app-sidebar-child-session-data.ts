@@ -4,12 +4,8 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
-import {
-  CHILD_SESSION_ROSTER_PAGE_SIZE,
-  fetchChildSessionRows,
-} from "../lib/sessions/child-session-data.ts";
+import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
-import type { SessionArchivedFilter } from "../lib/sessions/navigation.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -45,8 +41,7 @@ export type SidebarChildSessionRead = {
 };
 
 export type SidebarChildSessionQuery = {
-  sidebarChildren?: true;
-  archivedFilter?: SessionArchivedFilter;
+  scope: Parameters<typeof fetchChildSessionRows>[0]["query"];
   observation?: ReturnType<SessionCapability["observeList"]>;
   result?: SessionsListResult;
   loading?: boolean;
@@ -307,7 +302,6 @@ export function applySidebarChildSessionSnapshot(
     sessions: SessionCapability;
     parentKey: string;
     query: SidebarChildSessionQuery;
-    involvingMe: true | undefined;
     retry: boolean;
     isCurrent: () => boolean;
     captureChildRead: () => SidebarChildSessionRead;
@@ -359,7 +353,7 @@ export function applySidebarChildSessionSnapshot(
         owner.requestSessionDataUpdate();
       }
     }
-    const involved = params.involvingMe && owner.involvedChildRowsByParent[parentKey];
+    const involved = query.scope.involvingMe && owner.involvedChildRowsByParent[parentKey];
     if (involved) {
       const current = sessions.projectRows(involved);
       if (current.some((row, index) => row !== involved[index])) {
@@ -383,11 +377,7 @@ export function applySidebarChildSessionSnapshot(
     try {
       const rows = await fetchChildSessionRows({
         sessions,
-        parentKey,
-        involvingMe: params.involvingMe,
-        archivedFilter: query.archivedFilter,
-        sidebarChildren: query.sidebarChildren,
-        pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
+        query: query.scope,
         isCurrent,
         initialResult,
       });
@@ -408,7 +398,7 @@ export function applySidebarChildSessionSnapshot(
         parentKey,
         projectedRows,
       );
-      if (params.involvingMe) {
+      if (query.scope.involvingMe) {
         owner.involvedChildRowsByParent = {
           ...owner.involvedChildRowsByParent,
           [parentKey]: projectedRows,

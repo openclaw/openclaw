@@ -752,8 +752,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private currentChildQuery(parentKey: string) {
     const query = this.childSessionQueries.get(parentKey);
     return query &&
-      Boolean(query.sidebarChildren) === this.movedParents.has(parentKey) &&
-      query.archivedFilter === childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter())
+      Boolean(query.scope.sidebarChildren) === this.movedParents.has(parentKey) &&
+      query.scope.archivedFilter ===
+        childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter())
       ? query
       : undefined;
   }
@@ -791,7 +792,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       ...(involvingMe ? { involvingMe } : {}),
     };
     this.childSessionQueries.get(parentKey)?.observation?.dispose();
-    const query: SidebarChildSessionQuery = { archivedFilter, sidebarChildren };
+    const query: SidebarChildSessionQuery = { scope };
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
       this.inputs.isConnected &&
@@ -804,7 +805,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         sessions,
         parentKey,
         query,
-        involvingMe,
         retry,
         isCurrent,
         captureChildRead: () => this.lineage.captureChildRead(scope),

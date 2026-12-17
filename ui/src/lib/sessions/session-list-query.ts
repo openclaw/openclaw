@@ -19,6 +19,7 @@ import {
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
+  sidebarChildren,
 } from "./session-key.ts";
 import {
   buildSessionListParams,
@@ -157,14 +158,27 @@ export function canApplySessionListSnapshot(
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (snapshot === payload) {
-        const children = source.childSessions;
+        const raw = source.childSessions;
+        if (raw !== undefined && !Array.isArray(raw)) {
+          return false;
+        }
+        let children: readonly unknown[] | undefined = raw;
+        if (options.sidebarChildren && source.sidebarMoves) {
+          const moves = asOptionalRecord(source.sidebarMoves);
+          if (!Array.isArray(moves?.added) || !Array.isArray(moves.removed)) {
+            return false;
+          }
+          children = sidebarChildren({
+            childSessions: raw,
+            sidebarMoves: { added: moves.added, removed: moves.removed },
+          });
+        }
         if (
           options.subagentView ||
           !complete ||
           result.hasMore !== false ||
           !Array.isArray(source.childOwnerSessionKeys) ||
-          (children !== undefined && !Array.isArray(children)) ||
-          (source.isMain === true && children === undefined) ||
+          (source.isMain === true && raw === undefined) ||
           (children ?? []).length !== result.sessions.length
         ) {
           return false;
@@ -368,8 +382,11 @@ export function canApplySessionListSnapshot(
               existing.classification !== "heartbeat"
             )))) ||
       (parent &&
-        (!existing.childOwnerSessionKeys?.includes(parent) ||
-          !next.childOwnerSessionKeys?.includes(parent))) ||
+        (options.sidebarChildren &&
+        (next.sidebarRoot || next.sidebarParentHidden || next.sidebarParentKey)
+          ? next.sidebarParentKey !== parent
+          : !existing.childOwnerSessionKeys?.includes(parent) ||
+            !next.childOwnerSessionKeys?.includes(parent))) ||
       (options.hasBoard !== undefined &&
         (existing.hasBoard !== options.hasBoard || next.hasBoard !== options.hasBoard)) ||
       (options.boardFace !== undefined &&
