@@ -3010,7 +3010,6 @@ describe("FRV watch", () => {
       expect(result).toMatchObject({ complete: true });
       if (blocks) {
         expect(result).toMatchObject({
-          complete: true,
           blockers: [
             expect.objectContaining({
               blocker: true,
