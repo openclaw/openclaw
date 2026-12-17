@@ -591,7 +591,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
     activeAuthLabel: activeAuthLabelValue,
   });
   const selectedAuthLabelValue = args.selectedUnavailableReason
-    ? `${modelRefs.selected.provider} ${args.selectedUnavailableReason} · run openclaw models auth login --provider ${modelRefs.selected.provider}`
+    ? `${modelRefs.selected.provider} ${args.selectedUnavailableReason} · run openclaw models auth login --provider ${modelRefs.selected.provider}${args.agentId ? ` --agent ${args.agentId}` : ""}`
     : preferActiveAuthLabel
       ? activeAuthLabelValue
       : (rawSelectedAuthLabelValue ??

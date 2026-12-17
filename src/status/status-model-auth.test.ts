@@ -15,21 +15,26 @@ import { createStatusModelResolver } from "./status-model-auth.js";
 
 it("reports an expired selected sign-in with a recovery command", async () => {
   const result = await statusAuth({
-    config: {},
+    config: {
+      auth: { order: { openai: ["openai:private@example.test"] } },
+      agents: { list: [{ id: "main" }, { id: "research" }] },
+    },
     runtimeId: "openclaw",
     profiles: {
       "openai:private@example.test": oauthProfile({ refreshExpiresAt: 1 }),
+      "openai:unused": oauthProfile(),
     },
   });
   expect(result.authLabel).toBe("sign-in expired");
   const text = buildStatusMessage({
     modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.4" }),
     agent: { model: "openai/gpt-5.4" },
+    agentId: "research",
     modelAuth: result.authLabel,
     selectedUnavailableReason: result.unavailableReason,
   });
   expect(text).toContain(
-    "🔑 Auth: openai sign-in expired · run openclaw models auth login --provider openai",
+    "🔑 Auth: openai sign-in expired · run openclaw models auth login --provider openai --agent research",
   );
   expect(text).toContain("🌐 Endpoint: selected unavailable");
   expect(text).not.toContain("private@example.test");
