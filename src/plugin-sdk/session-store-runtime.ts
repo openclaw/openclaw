@@ -350,7 +350,13 @@ export function resolveTranscriptSessionKeyBySessionId(
 
 export { resolveTranscriptSessionKeyBySessionIdAsync } from "../config/sessions/session-accessor.js";
 
-function applyPluginSessionFields(entry: InternalSessionEntry, input: Partial<SessionEntry>) {
+function applyPluginSessionFields(
+  entry: InternalSessionEntry,
+  input: Partial<SessionEntry> | null,
+) {
+  if (!input) {
+    return null;
+  }
   const { patch, editCopiedTitleSource } = projectPluginSessionEntryPatch(input);
   return preserveGenerationPrivateFields(entry, patch, editCopiedTitleSource);
 }
@@ -367,13 +373,12 @@ export async function patchSessionEntry(
   const entry = await patchAccessorSessionEntry(
     toSessionAccessScope(params),
     async (internalEntry, context) => {
-      const persistedEntry = internalEntry;
       const patch = await params.update(projectPluginSessionEntry(internalEntry), {
         existingEntry: context.existingEntry
           ? projectPluginSessionEntry(context.existingEntry)
           : undefined,
       });
-      return applyPluginSessionFields(persistedEntry, patch);
+      return applyPluginSessionFields(internalEntry, patch);
     },
     {
       ...sessionEntryCommitGuardOptions(
@@ -402,7 +407,7 @@ export async function prepareSessionEntryPatch(
       if (params.authority?.kind === "host") {
         params.authority.assertCurrent();
       }
-      return patch ? applyPluginSessionFields(existing, patch) : null;
+      return applyPluginSessionFields(existing, patch);
     },
     sessionEntryPatchOptions(params),
   );
@@ -510,11 +515,7 @@ export async function updateSessionStoreEntry(
     { sessionKey: params.sessionKey, storePath: params.storePath },
     async (internalEntry) => {
       const patch = await params.update(projectPluginSessionEntry(internalEntry));
-      if (!patch) {
-        return null;
-      }
-      const persistedEntry = internalEntry;
-      return applyPluginSessionFields(persistedEntry, patch);
+      return applyPluginSessionFields(internalEntry, patch);
     },
     {
       skipMaintenance: params.skipMaintenance,

@@ -122,7 +122,9 @@ export function projectPluginSessionEntry(
       result.topicNameRoute = route;
     }
   }
-  if (threadTitleFor || (result.topicName && result.topicNameRoute !== undefined)) {
+  const blankDirectTopic =
+    !result.topicName && (!kind || kind === "direct") && sessionThreadTitleRoute(result);
+  if (threadTitleFor || blankDirectTopic || result.topicNameRoute !== undefined) {
     // Even a blank view belongs to the requested route. A subsequent spread
     // must not edit the active bot's title just because this bot has none.
     return {
@@ -191,6 +193,11 @@ export function projectPluginSessionEntryPatch(
     throw new Error("Select the requested topic in delivery before editing its saved title.");
   }
   if (!editName) {
+    if (snapshot.name === undefined) {
+      // A blank view cannot change the attribution of a title created since the read.
+      delete patch.topicNameSource;
+      return { patch };
+    }
     // Keep the read identity for comparison with the row at commit time.
     return { patch, editCopiedTitleSource: true };
   }
