@@ -8,7 +8,7 @@ read_when:
 title: "Rollback and recovery"
 ---
 
-Downgrades, automatic rollback, verified pre-update backups, and triage when an update leaves you stuck. Part of the [Updating](/install/updating) guide.
+Backups, rollback, and recovery. Part of the [Updating](/install/updating) guide.
 
 ## Before you upgrade
 
@@ -507,6 +507,14 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 - For `openclaw update --channel dev` on source checkouts, the updater auto-bootstraps `pnpm` when needed. If you see a pnpm/corepack bootstrap error, install `pnpm` manually (or re-enable `corepack`) and rerun the update.
 - Check: [Troubleshooting](/gateway/troubleshooting)
 - For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/).
+
+### Recover an older Linux user service
+
+See [recovery steps](/install/updating/legacy-linux-profiles#recover-an-older-linux-user-service).
+
+#### Restore the service after a failed reinstall
+
+See [restore steps](/install/updating/legacy-linux-profiles#restore-the-service-after-a-failed-reinstall).
 
 ### Unattended repair on your own inference
 

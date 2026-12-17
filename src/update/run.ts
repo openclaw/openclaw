@@ -593,7 +593,7 @@ export async function prepareUpdate(params: {
         warn: (message) => warnings.push(message),
       });
       if (target.kind === "git" && target.checkout !== runningRoot) {
-        await markForwarding(target.checkout, launcher, prefix);
+        await markForwarding(target.checkout, launcher, env);
       }
       if (warnings.length > 0) {
         await recordStep({
@@ -616,7 +616,7 @@ export async function prepareUpdate(params: {
       }
       if (frontend) {
         try {
-          await markForwarding(frontend.root, launcher, prefix);
+          await markForwarding(frontend.root, launcher, env);
         } catch (error) {
           await recordStep({
             step: "forwarding",
