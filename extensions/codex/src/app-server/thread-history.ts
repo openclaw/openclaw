@@ -6,7 +6,7 @@ import {
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexCursorPage } from "./protocol-json.js";
-import { isJsonObject, type CodexThreadItem } from "./protocol.js";
+import { isJsonObject, type CodexThread, type CodexTurn } from "./protocol.js";
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
@@ -89,33 +89,95 @@ export function createHistoryReader(
     }
   }
 
-  async function* itemPages(turnId: string) {
-    const seen = new Set<string>();
+  async function* itemRows(turnId?: string) {
+    const seen = new Map<string, Set<string>>();
     for await (const data of pages((cursor) => {
       consumePage();
       return source.listItemPage({
         threadId,
-        turnId,
+        ...(turnId ? { turnId } : {}),
         sortDirection: "desc",
         limit: PAGE_SIZE,
         ...(cursor ? { cursor } : {}),
       });
     })) {
-      const items: CodexThreadItem[] = [];
       for (const row of data) {
-        if (row.turnId !== turnId || !isJsonObject(row.item)) {
+        if (
+          !row?.turnId ||
+          (turnId !== undefined && row.turnId !== turnId) ||
+          !isJsonObject(row.item)
+        ) {
           throw new Error("Invalid Codex turn item");
         }
         const id = typeof row.item.id === "string" ? row.item.id.trim() : "";
-        if (!id || seen.has(id)) {
+        const ids = seen.get(row.turnId) ?? new Set<string>();
+        if (!id || ids.has(id)) {
           throw new Error("Invalid or repeated Codex turn item");
         }
-        seen.add(id);
-        items.push(row.item);
+        ids.add(id);
+        seen.set(row.turnId, ids);
       }
-      yield items;
+      yield data;
     }
   }
 
-  return { turnPages, itemPages };
+  async function* itemPages(turnId: string) {
+    for await (const page of itemRows(turnId)) {
+      yield page.map((row) => row.item);
+    }
+  }
+
+  return { turnPages, itemPages, itemRows };
+}
+
+export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
+  threadId: string,
+  includeTurns: boolean,
+  source: Pick<CodexHistorySource, "listTurnPage" | "listItemPage"> & {
+    readThread: (includeTurns: boolean) => Promise<T>;
+  },
+): Promise<T> {
+  const read = async (withTurns: boolean) => {
+    const response = await source.readThread(withTurns);
+    if (response?.thread?.id !== threadId) {
+      throw new Error("Codex app-server returned a different thread than requested");
+    }
+    return response;
+  };
+  const response = await read(false);
+  if (!includeTurns) {
+    return response;
+  }
+  if (response.thread.historyMode !== "paginated") {
+    return response.thread.turns?.length ? response : read(true);
+  }
+  const { turnPages, itemRows } = createHistoryReader(source, threadId);
+  const turns = new Map<string, CodexTurn>();
+  for await (const page of turnPages()) {
+    for (const turn of page) {
+      const {
+        metadata: _metadata,
+        ...header
+      }: CodexTurn & { metadata?: unknown; itemsView?: string } = turn;
+      if (header.itemsView === "notLoaded") {
+        header.itemsView = "full";
+      }
+      turns.set(turn.id, { ...header, items: [] });
+    }
+  }
+  if (turns.size) {
+    for await (const page of itemRows()) {
+      for (const row of page) {
+        const turn = turns.get(row.turnId);
+        if (!turn) {
+          throw new Error("Codex history changed during the thread read");
+        }
+        turn.items.push(row.item);
+      }
+    }
+  }
+  for (const turn of turns.values()) {
+    turn.items = turn.items.toReversed();
+  }
+  return { ...response, thread: { ...response.thread, turns: [...turns.values()].toReversed() } };
 }

@@ -1,9 +1,12 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodexAuthProfileSelection } from "./app-server/auth-profile-selection.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./app-server/config-runtime.js";
+import { testCodexAppServerBindingStore } from "./app-server/session-binding.test-helpers.js";
 import { createRequestClientHarness } from "./app-server/test-support.js";
+import { createCodexThreadsTool } from "./native-thread-tool.js";
 import { createCodexSupervisionTools } from "./supervision-tools.js";
 
 const auth = createCodexAuthProfileSelection(providerAuth);
@@ -30,6 +33,16 @@ const writeConfig = (command = "codex-a", allowWriteControls = true) => ({
     endpoints: [{ id: "local", transport: "stdio-proxy" as const, command }],
   },
 });
+
+function selectedProfile(
+  read: () => string | undefined,
+): Pick<ToolOptions, "resolveAuthProfileId" | "withAuthProfileIdAtEffect"> {
+  return {
+    resolveAuthProfileId: async () => "synthetic:account",
+    withAuthProfileIdAtEffect: async (_params, consume) =>
+      consume({ read: async () => read(), assertCurrent() {} }),
+  };
+}
 
 function createTool(
   name: string,
@@ -66,6 +79,111 @@ describe("Codex supervision request lifetime", () => {
   });
   afterEach(() => clients.splice(0).forEach((client) => client.close()));
 
+  it.each(
+    [false, true].flatMap((native) =>
+      ["ok", "revoke", "late", "changed", ...(native ? [] : ["account"])].map((timing) => ({
+        native,
+        timing,
+      })),
+    ),
+  )(
+    "uses one client for a paginated transcript and checks access between pages (native=$native, timing=$timing)",
+    async ({ native, timing }) => {
+      let config = readConfig();
+      const methods: string[] = [];
+      const startedAt = performance.now();
+      const now = vi.spyOn(performance, "now").mockReturnValue(startedAt);
+      try {
+        const harness = respondingClient((method) => {
+          methods.push(method);
+          if (method === "thread/read") {
+            return threadResponse("idle", { historyMode: "paginated", turns: [] });
+          }
+          if (method === "thread/turns/list") {
+            if (timing === "revoke") {
+              config = {
+                ...config,
+                supervision: { ...config.supervision, allowRawTranscripts: false },
+              };
+            }
+            return {
+              data: [{ id: "turn-1", status: "completed", itemsView: "notLoaded", items: [] }],
+            };
+          }
+          if (method === "thread/items/list") {
+            if (timing === "late") {
+              now.mockReturnValue(startedAt + 86_400_000);
+            }
+            if (timing === "changed") {
+              config = {
+                ...config,
+                supervision: { ...config.supervision, allowRawTranscripts: false },
+              };
+            }
+            return {
+              data: [
+                { turnId: "turn-1", item: { id: "message", type: "agentMessage", text: "Reply" } },
+              ],
+            };
+          }
+          throw new Error(`unexpected method ${method}`);
+        });
+        sharedClientMocks.getLeasedSharedCodexAppServerClient.mockResolvedValue(harness.client);
+        const tool = native
+          ? createCodexThreadsTool({
+              context: { config: {}, senderIsOwner: true },
+              bindingStore: testCodexAppServerBindingStore,
+              runtime: createPluginRuntimeMock(),
+              getPluginConfig: () => config,
+            })!
+          : createTool(
+              "codex_session_read",
+              () => config,
+              selectedProfile(() =>
+                timing === "account" && methods.includes("thread/turns/list")
+                  ? undefined
+                  : "synthetic:account",
+              ),
+            );
+        const result = tool.execute("read", {
+          ...sessionParams,
+          action: "read",
+          include_turns: true,
+        });
+        if (timing === "late") {
+          await expect(result).rejects.toThrow("thread/read timed out");
+          expect(methods).toEqual(["thread/read", "thread/turns/list", "thread/items/list"]);
+        } else if (timing === "account") {
+          await expect(result).rejects.toThrow("endpoint local was removed or changed");
+          expect(methods).toEqual(["thread/read", "thread/turns/list"]);
+        } else if (timing === "revoke" || timing === "changed") {
+          await expect(result).rejects.toThrow(
+            native
+              ? /native thread ownership changed/
+              : /Codex (?:supervision|session reads).*disabled/,
+          );
+          expect(methods).toEqual(
+            timing === "revoke"
+              ? ["thread/read", "thread/turns/list"]
+              : ["thread/read", "thread/turns/list", "thread/items/list"],
+          );
+        } else {
+          const response = {
+            thread: { turns: [{ id: "turn-1", items: [{ id: "message", text: "Reply" }] }] },
+          };
+          await expect(result).resolves.toMatchObject({
+            details: native ? response : { response },
+          });
+          expect(methods).toEqual(["thread/read", "thread/turns/list", "thread/items/list"]);
+        }
+        expect(sharedClientMocks.getLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();
+        expect(sharedClientMocks.releaseLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
+
   it.each([
     { toolName: "codex_session_read", timing: "account" },
     ...["codex_session_read", "codex_sessions_list", "codex_endpoint_probe"].flatMap((toolName) =>
@@ -100,19 +218,16 @@ describe("Codex supervision request lifetime", () => {
           });
     });
     sharedClientMocks.getLeasedSharedCodexAppServerClient.mockResolvedValue(harness.client);
-    const tool = createTool(toolName, () => pluginConfig, {
-      resolveAuthProfileId: async () => "synthetic:account",
-      withAuthProfileIdAtEffect: async (_params, consume) =>
-        consume({
-          read: async () => {
-            if (responseReturned && timing === "final-auth") {
-              revoke();
-            }
-            return selected;
-          },
-          assertCurrent() {},
-        }),
-    });
+    const tool = createTool(
+      toolName,
+      () => pluginConfig,
+      selectedProfile(() => {
+        if (responseReturned && timing === "final-auth") {
+          revoke();
+        }
+        return selected;
+      }),
+    );
     const result = tool.execute("read", sessionParams);
     if (timing === "account") {
       await expect(result).rejects.toThrow("endpoint local was removed or changed");
