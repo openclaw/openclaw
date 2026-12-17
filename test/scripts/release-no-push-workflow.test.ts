@@ -1072,11 +1072,7 @@ describe("release validation no-push transport", () => {
       packStep: "Pack live-test image artifact",
       artifactDirectory: "live-test-shared-image",
       image: "openclaw-live-test:test",
-      consumers: [
-        "validate_live_models_docker",
-        "validate_live_models_docker_targeted",
-        "validate_live_docker_provider_suites",
-      ],
+      consumers: ["validate_live_docker_provider_suites"],
     },
   ])("$producerName owns failed image preparation without another runner", (fixture) => {
     const workflow = readWorkflow(LIVE_E2E);
@@ -1456,7 +1452,7 @@ describe("release validation no-push transport", () => {
         .filter((candidate) => candidate.name?.startsWith("Checkout trusted "))
         .map((candidate) => ({ candidate, jobName })),
     );
-    expect(trustedCheckouts).toHaveLength(11);
+    expect(trustedCheckouts).toHaveLength(9);
     const binderCheckout = trustedCheckouts.find(
       ({ jobName }) => jobName === "bind_full_release_candidate_evidence",
     );
@@ -1482,7 +1478,7 @@ describe("release validation no-push transport", () => {
     const exactRevisionCheckouts = trustedCheckouts.filter(
       ({ jobName }) => jobName !== "bind_full_release_candidate_evidence",
     );
-    expect(exactRevisionCheckouts).toHaveLength(10);
+    expect(exactRevisionCheckouts).toHaveLength(8);
     for (const { candidate, jobName } of exactRevisionCheckouts) {
       expect(candidate.with, jobName).toMatchObject({
         repository: "${{ needs.validate_selected_ref.outputs.workflow_repository }}",
@@ -1556,8 +1552,6 @@ describe("release validation no-push transport", () => {
     for (const name of [
       "prepare_docker_e2e_image",
       "prepare_live_test_image",
-      "validate_live_models_docker",
-      "validate_live_models_docker_targeted",
       "validate_live_docker_provider_suites",
     ]) {
       const checkoutSteps = job(workflow, name).steps?.filter((candidate) =>
@@ -1697,7 +1691,7 @@ describe("release validation no-push transport", () => {
         (candidate) => candidate.env?.WORKFLOW_SHA !== undefined && candidate !== binderRestore,
       ),
     );
-    expect(artifactPackAndLoadSteps).toHaveLength(6);
+    expect(artifactPackAndLoadSteps).toHaveLength(4);
     for (const artifactStep of artifactPackAndLoadSteps) {
       expect(artifactStep.env?.WORKFLOW_SHA, artifactStep.name).toBe(
         "${{ needs.validate_selected_ref.outputs.workflow_sha }}",
@@ -1761,15 +1755,7 @@ describe("release validation no-push transport", () => {
 
     for (const [producer, label, names] of [
       ["prepare_docker_e2e_image", "Docker E2E", ["validate_docker_lanes"]],
-      [
-        "prepare_live_test_image",
-        "live-test",
-        [
-          "validate_live_models_docker",
-          "validate_live_models_docker_targeted",
-          "validate_live_docker_provider_suites",
-        ],
-      ],
+      ["prepare_live_test_image", "live-test", ["validate_live_docker_provider_suites"]],
     ] as const) {
       const owner = `needs.${producer}`;
       const docker = producer === "prepare_docker_e2e_image";

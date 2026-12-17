@@ -21,7 +21,7 @@ scenario:
     - src/infra/session-event-wake.live.test.ts
   execution:
     kind: script
-    path: test/e2e/qa-lab/runtime/live-shard.ts
+    path: test/e2e/qa-lab/runtime/live-suite.ts
     summary: Runs the native-live-src-infra live shard against the selected candidate with real providers.
     timeoutMs: 2700000
     config:

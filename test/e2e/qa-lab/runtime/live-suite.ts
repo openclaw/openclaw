@@ -6,43 +6,44 @@ import { parseArgs } from "node:util";
 import { readQaScenarioById } from "../../../../extensions/qa-lab/test-api.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 
-const SOURCE_PATH = "test/e2e/qa-lab/runtime/live-shard.ts";
+const SOURCE_PATH = "test/e2e/qa-lab/runtime/live-suite.ts";
 const MAX_LOG_BYTES = 8 * 1024 * 1024;
 
-type LiveShardOptions = {
+type LiveSuiteOptions = {
   artifactBase: string;
   env: Record<string, string>;
+  requiredCredentials: string[];
   scenarioId: string;
-  shard: string;
+  script?: string;
+  shard?: string;
   sourceRoot: string;
 };
 
 type VitestReport = {
-  numFailedTests?: number;
-  numPassedTests?: number;
-  numPendingTests?: number;
   testResults?: Array<{
     assertionResults?: Array<{ fullName?: string; status?: string }>;
     name?: string;
   }>;
 };
 
-export function parseLiveShardOptions(
+export function parseLiveSuiteOptions(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
-): LiveShardOptions {
+): LiveSuiteOptions {
   const { values } = parseArgs({
     args: argv,
     options: {
       "artifact-base": { type: "string" },
       env: { type: "string", multiple: true, default: [] },
+      "require-any": { type: "string", multiple: true, default: [] },
       scenario: { type: "string" },
+      script: { type: "string" },
       shard: { type: "string" },
     },
   });
-  const { "artifact-base": artifactBase, scenario: scenarioId, shard } = values;
-  if (!artifactBase || !scenarioId || !shard) {
-    throw new Error("--scenario, --shard and --artifact-base are required");
+  const { "artifact-base": artifactBase, scenario: scenarioId, script, shard } = values;
+  if (!artifactBase || !scenarioId || Boolean(script) === Boolean(shard)) {
+    throw new Error("--scenario, --artifact-base and one of --shard or --script are required");
   }
   return {
     artifactBase: path.resolve(artifactBase),
@@ -55,30 +56,39 @@ export function parseLiveShardOptions(
         return [entry.slice(0, separator), entry.slice(separator + 1)];
       }),
     ),
+    requiredCredentials: values["require-any"],
     scenarioId,
+    script,
     shard,
     sourceRoot: path.resolve(env.OPENCLAW_QA_LIVE_SOURCE_ROOT || process.cwd()),
   };
 }
 
-export function summarizeLiveShardReport(report: VitestReport) {
-  const failed = (report.testResults ?? []).flatMap((file) =>
-    (file.assertionResults ?? [])
-      .filter((test) => test.status === "failed")
-      .map((test) => test.fullName ?? file.name ?? "unnamed test"),
-  );
-  const counts = `${report.numPassedTests ?? 0} passed, ${report.numFailedTests ?? 0} failed, ${report.numPendingTests ?? 0} skipped`;
-  return failed.length > 0 ? `${counts}: ${failed.join("; ")}` : counts;
+export function summarizeLiveReport(report: VitestReport) {
+  const named = (matches: (status: string | undefined) => boolean) =>
+    (report.testResults ?? []).flatMap((file) =>
+      (file.assertionResults ?? [])
+        .filter((test) => matches(test.status))
+        .map((test) => test.fullName ?? file.name ?? "unnamed test"),
+    );
+  const passed = named((status) => status === "passed");
+  const failed = named((status) => status === "failed");
+  const skipped = named((status) => status !== "passed" && status !== "failed");
+  return [
+    `${passed.length} passed, ${failed.length} failed, ${skipped.length} skipped`,
+    ...(failed.length > 0 ? [`failed: ${failed.join("; ")}`] : []),
+    ...(skipped.length > 0 ? [`skipped: ${skipped.join("; ")}`] : []),
+  ].join("\n");
 }
 
 async function main(argv: string[]) {
-  const options = parseLiveShardOptions(argv);
+  const options = parseLiveSuiteOptions(argv);
   const scenario = readQaScenarioById(options.scenarioId);
   const writer = createQaScriptEvidenceWriter({
     artifactBase: options.artifactBase,
-    logFileName: "live-shard.log",
+    logFileName: "live-suite.log",
     maxLogBytes: MAX_LOG_BYTES,
-    primaryModel: `live/${options.shard}`,
+    primaryModel: `live/${options.scenarioId}`,
     providerMode: "live-frontier",
     repoRoot: process.cwd(),
     target: {
@@ -90,22 +100,29 @@ async function main(argv: string[]) {
     },
   });
   const startedAt = Date.now();
+  const { requiredCredentials } = options;
+  if (requiredCredentials.length > 0 && !requiredCredentials.some((name) => process.env[name])) {
+    const details = `${scenario.title} needs one of: ${requiredCredentials.join(", ")}`;
+    process.stderr.write(`${details}\n`);
+    await writer.write({ details, durationMs: 1, status: "fail" });
+    return 1;
+  }
   await fs.mkdir(options.artifactBase, { recursive: true });
+  const [command, args] = options.script
+    ? ["bash", [path.resolve(options.script)]]
+    : [process.execPath, [path.resolve("scripts/test-live-shard.mjs"), options.shard ?? ""]];
   const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
     (resolve, reject) => {
-      const child = spawn(
-        process.execPath,
-        [path.resolve("scripts/test-live-shard.mjs"), options.shard],
-        {
-          cwd: options.sourceRoot,
-          env: {
-            ...process.env,
-            ...options.env,
-            OPENCLAW_LIVE_SHARD_REPORT_DIR: options.artifactBase,
-          },
-          stdio: ["ignore", "pipe", "pipe"],
+      const child = spawn(command, args, {
+        cwd: options.sourceRoot,
+        env: {
+          ...process.env,
+          ...options.env,
+          OPENCLAW_LIVE_DOCKER_REPO_ROOT: options.sourceRoot,
+          OPENCLAW_LIVE_SHARD_REPORT_DIR: options.artifactBase,
         },
-      );
+        stdio: ["ignore", "pipe", "pipe"],
+      });
       for (const [source, destination] of [
         [child.stdout, process.stdout],
         [child.stderr, process.stderr],
@@ -121,15 +138,22 @@ async function main(argv: string[]) {
     },
   );
   const reportPath = path.join(options.artifactBase, `${options.shard}.vitest.json`);
-  const report = await fs.readFile(reportPath, "utf8").then(
-    (text) => JSON.parse(text) as VitestReport,
-    () => undefined,
-  );
-  const passed = outcome.code === 0 && !outcome.signal && report !== undefined;
+  const report = options.shard
+    ? await fs.readFile(reportPath, "utf8").then(
+        (text) => JSON.parse(text) as VitestReport,
+        () => undefined,
+      )
+    : undefined;
+  const passed =
+    outcome.code === 0 && !outcome.signal && (options.script !== undefined || report !== undefined);
   const ending = outcome.signal ? `terminated by ${outcome.signal}` : `exited ${outcome.code}`;
+  const tests = report ? summarizeLiveReport(report) : options.shard ? "no test report" : "";
+  const details = [`${options.scenarioId} ${ending}`, tests].filter(Boolean).join(": ");
+  writer.appendLog(`${details}\n`);
+  process.stdout.write(`${details}\n`);
   await writer.write({
     ...(report ? { artifacts: [{ filePath: reportPath, kind: "vitest-report" }] } : {}),
-    details: `${options.shard} ${ending}: ${report ? summarizeLiveShardReport(report) : "no test report"}`,
+    details,
     durationMs: Math.max(1, Date.now() - startedAt),
     status: passed ? "pass" : "fail",
   });

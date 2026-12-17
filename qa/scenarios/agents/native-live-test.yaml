@@ -24,7 +24,7 @@ scenario:
     - test/e2e/qa-lab/runtime/gateway-node-mcp.live.test.ts
   execution:
     kind: script
-    path: test/e2e/qa-lab/runtime/live-shard.ts
+    path: test/e2e/qa-lab/runtime/live-suite.ts
     summary: Runs the native-live-test live shard against the selected candidate with real providers.
     timeoutMs: 3600000
     config:

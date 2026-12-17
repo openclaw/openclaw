@@ -7,6 +7,23 @@ import { fileURLToPath } from "node:url";
 const CODEX_SUITE_PREFIX = "live-codex-harness";
 const GENERIC_CODEX_SUITE = "live-codex-harness-docker";
 const GPT_56_SUITE_PREFIX = "live-codex-harness-gpt56-";
+const GPT_56_SUITE_GROUP = "live-codex-harness-gpt56-docker";
+const CODEX_SUITES = [
+  GENERIC_CODEX_SUITE,
+  ...["sol", "terra", "luna"].map((model) => `${GPT_56_SUITE_PREFIX}${model}-docker`),
+];
+
+export function selectFrozenCodexLiveSuites({ filter, releaseProfile }) {
+  if (releaseProfile !== "stable" && releaseProfile !== "full") {
+    return [];
+  }
+  return CODEX_SUITES.filter(
+    (suite) =>
+      !filter ||
+      filter === suite ||
+      (filter === GPT_56_SUITE_GROUP && suite.startsWith(GPT_56_SUITE_PREFIX)),
+  );
+}
 
 function requireEnv(name) {
   const value = process.env[name]?.trim();

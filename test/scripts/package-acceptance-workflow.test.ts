@@ -32,7 +32,6 @@ import {
   updateFirstHopCompatLaneName,
 } from "../../scripts/lib/update-first-hop-lanes.mjs";
 import { parseUpgradeSurvivorScenarios } from "../../scripts/lib/upgrade-survivor-policy.mjs";
-import { createReleaseWorkflowMatrixPlan } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { shellEscape } from "../../src/shared/shell-quote.js";
 import { withEnv } from "../../src/test-utils/env.js";
 import { createBoundedChildOutput } from "../helpers/bounded-child-output.js";
@@ -11057,6 +11056,42 @@ describe("package artifact reuse", () => {
     });
   });
 
+  it.each([
+    ["live-cli-backend-docker", {}, ["OPENCLAW_LIVE_CLI_BACKEND_AUTH=api-key"]],
+    [
+      "live-cli-backend-docker",
+      { CLAUDE_CODE_OAUTH_TOKEN: "fixture" },
+      ["OPENCLAW_LIVE_CLI_BACKEND_AUTH=subscription"],
+    ],
+    ["live-cli-cache-docker", { CLAUDE_CODE_OAUTH_TOKEN: "fixture" }, []],
+    [
+      "live-acp-bind-docker",
+      {},
+      ["OPENCLAW_LIVE_ACP_BIND_CLAUDE_AUTH=api-key", "OPENCLAW_LIVE_ACP_BIND_AGENTS=claude,codex"],
+    ],
+    [
+      "live-acp-bind-docker",
+      { GOOGLE_API_KEY: "fixture", OPENCLAW_CLAUDE_CREDENTIALS_JSON: "{}" },
+      [
+        "OPENCLAW_LIVE_ACP_BIND_CLAUDE_AUTH=subscription",
+        "OPENCLAW_LIVE_ACP_BIND_AGENTS=claude,codex,gemini",
+      ],
+    ],
+  ])("selects live Docker credentials for %s with %o", (suiteId, env, expected) => {
+    const root = tempDirs.make("live-docker-credentials-");
+    const githubEnv = join(root, "github-env");
+    writeFileSync(githubEnv, "");
+    const step = workflowStep(
+      workflowJob(LIVE_E2E_WORKFLOW, "validate_live_docker_provider_suites"),
+      "Select live suite credentials",
+    );
+    const result = runWorkflowShellScript(step.run ?? "", {
+      env: { PATH: process.env.PATH, GITHUB_ENV: githubEnv, LIVE_SUITE_ID: suiteId, ...env },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(githubEnv, "utf8").split("\n").filter(Boolean)).toEqual(expected);
+  });
+
   it("forwards the Coding Plan secret through scheduled, release, and package callers", () => {
     for (const [file, job] of [
       [".github/workflows/openclaw-scheduled-live-checks.yml", "live_and_openwebui_checks"],
@@ -11187,12 +11222,7 @@ describe("package artifact reuse", () => {
     expectTextToIncludeAll(workflow, [
       "LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}",
       "timeout --foreground --kill-after=30s 8m pnpm test:live:cache",
-      "inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id",
     ]);
-    expect(workflow).toContain("inputs.live_suite_filter == matrix.suite_group");
-    expect(workflow).toContain("OPENCLAW_LIVE_CLI_BACKEND_MODEL=claude-cli/claude-sonnet-4-6");
-    expect(workflow).toContain("OPENCLAW_LIVE_CLI_BACKEND_AUTH=api-key");
-    expect(workflow).toContain("OPENCLAW_LIVE_CLI_BACKEND_CACHE_PROBE=1");
     expect(workflow).not.toContain("OPENCLAW_LIVE_CLI_BACKEND_USE_CI_SAFE_CODEX_CONFIG=1");
     expect(workflow).not.toContain('service_tier=\\"fast\\"');
     expect(workflow).not.toContain("OPENCLAW_LIVE_CLI_BACKEND_ARGS=");
@@ -11200,7 +11230,6 @@ describe("package artifact reuse", () => {
     expect(workflow).not.toContain(
       'OPENCLAW_LIVE_CLI_BACKEND_ARGS=["exec","--json","--color","never","--sandbox","danger-full-access","--skip-git-repo-check"]',
     );
-    expect(workflow).toContain('bash -o pipefail -c "$OPENCLAW_LIVE_COMMAND"');
     expect(workflow).toContain("use_github_hosted_runners:");
     const repoE2eHarnessCheckout = workflowStep(
       workflowJob(".github/workflows/openclaw-repo-e2e-reusable.yml", "build"),
@@ -11241,13 +11270,9 @@ describe("package artifact reuse", () => {
       "ghcr.io/openclaw/openclaw-live-media-runner:${{ github.sha }}",
     );
     expect(workflow).not.toContain("needs_ffmpeg: true");
-    expect(
-      workflow.match(/moonshot\) require_any Moonshot MOONSHOT_API_KEY KIMI_API_KEY ;;/gu),
-    ).toHaveLength(2);
   });
 
   it("runs Docker live harnesses from trusted helper scripts", () => {
-    const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
     const providerSuites = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_docker_provider_suites");
     const scenarios = readFileSync("scripts/lib/docker-e2e-scenarios.mts", "utf8");
     const harness = readFileSync("scripts/test-live-codex-harness-docker.sh", "utf8");
@@ -11262,22 +11287,7 @@ describe("package artifact reuse", () => {
     ];
     const build = readFileSync("scripts/test-live-build-docker.sh", "utf8");
     const stage = readFileSync("scripts/lib/live-docker-stage.sh", "utf8");
-    const dockerRows = createReleaseWorkflowMatrixPlan({
-      releaseProfile: "full",
-      includeLiveSuites: true,
-    }).liveDocker.matrix.include;
-    const commands = dockerRows.map((row: { command: string }) => row.command).join("\n");
 
-    expect(workflow).toContain(
-      'run: OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" timeout --foreground --kill-after=30s 35m bash .release-harness/scripts/test-live-models-docker.sh',
-    );
-    expectTextToIncludeAll(commands, [
-      "OPENCLAW_LIVE_GATEWAY_THINKING=off OPENCLAW_LIVE_GATEWAY_PROVIDERS=openai OPENCLAW_LIVE_GATEWAY_MODELS=openai/gpt-5.6-luna OPENCLAW_LIVE_GATEWAY_MAX_MODELS=1",
-      "OPENCLAW_LIVE_GATEWAY_PROVIDERS=minimax,minimax-portal OPENCLAW_LIVE_GATEWAY_MODELS=minimax/MiniMax-M3,minimax-portal/MiniMax-M3 OPENCLAW_LIVE_GATEWAY_MAX_MODELS=2",
-      'OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" timeout --foreground --kill-after=30s 45m bash .release-harness/scripts/test-live-cli-backend-docker.sh',
-      'OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" timeout --foreground --kill-after=30s 45m bash .release-harness/scripts/test-live-acp-bind-docker.sh',
-      'OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" timeout --foreground --kill-after=30s 35m bash .release-harness/scripts/test-live-codex-harness-docker.sh',
-    ]);
     const codexCompatibility = workflowStep(
       providerSuites,
       "Resolve frozen Codex live compatibility",
@@ -11299,7 +11309,6 @@ describe("package artifact reuse", () => {
       "Setup Node environment",
       "Hydrate live auth/profile inputs",
       "Log in to GHCR",
-      "Configure suite-specific env",
     ]) {
       expect(workflowStep(providerSuites, stepName).if, stepName).toContain(
         "steps.codex_compat.outputs.run_lane != 'false'",
@@ -11309,21 +11318,8 @@ describe("package artifact reuse", () => {
       candidate.name?.startsWith("Run ${{ matrix.label }}"),
     );
     expect(runCodexSuite?.if).toContain("steps.codex_compat.outputs.run_lane != 'false'");
-    for (const [model, thinking] of [
-      ["sol", "ultra"],
-      ["terra", "ultra"],
-      ["luna", "max"],
-    ]) {
-      expect(commands).toContain(
-        `OPENCLAW_LIVE_CODEX_HARNESS_TARGETS=openai/gpt-5.6-${model}=${thinking}`,
-      );
-    }
-    expect(workflow.match(/live-codex-harness\*-docker\)/gu)).toHaveLength(1);
     expect(codexLiveTest).toContain("command: `/model ${modelKey} --runtime codex`");
     expect(codexLiveTest).toContain("thinkingLevel: CODEX_HARNESS_THINKING");
-    expect(commands).toContain(
-      'OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" timeout --foreground --kill-after=30s 20m bash .release-harness/scripts/test-live-subagent-announce-docker.sh',
-    );
     expect(scenarios).toContain("function liveDockerScriptCommand");
     expect(scenarios).toContain("const LIVE_DOCKER_DEFAULT_HARNESS_DIR");
     expect(scenarios).toContain("fileURLToPath(import.meta.url)");
@@ -11422,8 +11418,6 @@ describe("package artifact reuse", () => {
       '-e CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-}"',
     ]);
     expect(acpBindScript).not.toContain("    -e ANTHROPIC_API_KEY \\\n");
-    expect(workflow.match(/OPENCLAW_LIVE_ACP_BIND_CLAUDE_AUTH=subscription/g)).toHaveLength(1);
-    expect(workflow.match(/OPENCLAW_LIVE_ACP_BIND_CLAUDE_AUTH=api-key/g)).toHaveLength(1);
     expect(readFileSync("scripts/test-live-acp-bind-docker.sh", "utf8")).toContain(
       "run_setup_command bash -lc 'curl -fsSL https://app.factory.ai/cli | sh'",
     );
@@ -11637,12 +11631,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       'if [[ "$credentials" == *",opencode,"* ]]; then',
       "require_any OpenCode OPENCODE_API_KEY OPENCODE_ZEN_API_KEY",
     ]);
-    expect(reusableWorkflow.match(/OPENCLAW_LIVE_CLI_BACKEND_AUTH=subscription/g)).toHaveLength(1);
-    expect(
-      reusableWorkflow.match(
-        /if \[\[ -n "\$\{OPENCLAW_CLAUDE_CREDENTIALS_JSON:-\}" \|\| -n "\$\{CLAUDE_CODE_OAUTH_TOKEN:-\}" \]\]; then/g,
-      ),
-    ).toHaveLength(2);
   });
 
   it("finalizes dispatched Testbox delegation even when setup or the remote command fails", () => {
@@ -12718,15 +12706,17 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(hydrateScript).toContain(
       'printf \'ANTHROPIC_OAUTH_TOKEN=%s\\n\' "$access_token" >>"$GITHUB_ENV"',
     );
-    for (const jobName of [
-      "validate_live_models_docker",
-      "validate_live_models_docker_targeted",
-      "validate_live_provider_suites",
-    ]) {
+    for (const jobName of ["validate_live_provider_suites"]) {
       expect(workflowJob(LIVE_E2E_WORKFLOW, jobName).env?.ANTHROPIC_OAUTH_TOKEN).toBe(
         "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
       );
     }
+    expect(
+      workflowJob(LIVE_E2E_WORKFLOW, "validate_live_docker_provider_suites").env
+        ?.ANTHROPIC_OAUTH_TOKEN,
+    ).toBe(
+      "${{ startsWith(matrix.suite_id, 'live-models-') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}",
+    );
   });
 
   it("binds Windows-node release and main E2E calls to immutable source tuples", () => {

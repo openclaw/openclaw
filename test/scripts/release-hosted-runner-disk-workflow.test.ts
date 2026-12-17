@@ -18,25 +18,12 @@ it.each([
   const cleanup = steps[cleanupIndex]!;
   const setupIndex = steps.findIndex((step) => step.uses?.includes("setup-"));
   expect(cleanupIndex).toBeLessThan(setupIndex);
-  const admitted = (environment: string, os: string, selected = true, filter = "") =>
+  const admitted = (environment: string, os: string) =>
     runInNewContext(cleanup.if!, {
       runner: { environment, os },
-      inputs: { release_test_profile: "stable", live_suite_filter: filter },
-      matrix: {
-        profiles: selected ? "stable full" : "full",
-        suite_id: "selected-suite",
-        suite_group: "selected-group",
-      },
-      contains: (value: string, search: string) => value.includes(search),
     });
   expect(admitted("github-hosted", "Linux")).toBe(true);
   expect(admitted("self-hosted", "Linux")).toBe(false);
   expect(admitted("github-hosted", "Windows")).toBe(false);
   expect(admitted("github-hosted", "macOS")).toBe(false);
-  if (job === "validate_live_docker_provider_suites") {
-    expect(admitted("github-hosted", "Linux", false)).toBe(false);
-    expect(admitted("github-hosted", "Linux", true, "unrelated-suite")).toBe(false);
-    expect(admitted("github-hosted", "Linux", true, "selected-suite")).toBe(true);
-    expect(admitted("github-hosted", "Linux", true, "selected-group")).toBe(true);
-  }
 });

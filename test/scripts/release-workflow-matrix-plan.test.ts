@@ -11,6 +11,7 @@ import {
   releasePathChunkLanes,
 } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
+import { createLiveSuitePlan } from "../../scripts/plan-live-suites.mts";
 import {
   createReleaseCheckSelection,
   createReleaseSourceSelection,
@@ -20,6 +21,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
 import { readWorkflow, requiredWorkflowStep as requiredStep } from "./ci-workflow.test-support.js";
+import { liveSuiteOptions } from "./live-suite-options.test-support.ts";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -117,13 +119,6 @@ const FULL_DOCKER_CHUNKS = [
   ..."abcdefgh".split("").map((shard) => `plugins-runtime-install-${shard}`),
 ];
 
-const STABLE_PROVIDERS = ["anthropic", "google", "minimax", "openai"];
-
-function expectStableMatrices(docker: MatrixEntry[], live: MatrixEntry[]) {
-  expect(docker.map((row) => row.label)).toEqual(FULL_DOCKER_CHUNKS);
-  expect(live.map((row) => row.providers)).toEqual(STABLE_PROVIDERS);
-}
-
 describe("Windows node release-check selection", () => {
   it.each([
     ["all", "all", true],
@@ -161,22 +156,18 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
       ...process.env,
       RELEASE_TEST_PROFILE: "",
       INCLUDE_RELEASE_PATH_SUITES: "true",
-      INCLUDE_LIVE_SUITES: "true",
       DOCKER_LANES: "",
-      LIVE_MODEL_PROVIDERS: "",
-      LIVE_SUITE_FILTER: "",
-      LIVE_MODELS_ONLY: "false",
       PREPARE_ONLY: "false",
       GITHUB_STEP_SUMMARY: "",
     });
     const outputs = parseOutputs(stdout);
-    expectStableMatrices(
-      JSON.parse(expectDefined(outputs.docker_e2e_groups, "Docker E2E groups output")),
-      JSON.parse(expectDefined(outputs.live_models_matrix, "live models matrix output")).include,
-    );
+    expect(
+      JSON.parse(expectDefined(outputs.docker_e2e_groups, "Docker E2E groups output")).map(
+        (row: MatrixEntry) => row.label,
+      ),
+    ).toEqual(FULL_DOCKER_CHUNKS);
     expect(outputs).toMatchObject({
       docker_e2e_count: String(FULL_DOCKER_CHUNKS.length),
-      live_models_count: String(STABLE_PROVIDERS.length),
     });
   });
 
@@ -224,7 +215,12 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
           needs: {
             plan_docker_lane_groups: { outputs: { groups_json: "[{}]" } },
             plan_release_workflow_matrices: {
-              outputs: { live_docker_count: "1", docker_e2e_count: "1", live_models_count: "1" },
+              outputs: {
+                docker_e2e_count: "1",
+                live_docker_suites: "[{}]",
+                live_media_suites: "[{}]",
+                live_native_suites: "[{}]",
+              },
             },
           },
           startsWith: (value: string, prefix: string) => value.startsWith(prefix),
@@ -454,22 +450,27 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
         env: { OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: outputs.live_image_extensions },
       }).map((entry: { id: string }) => entry.id),
     );
-    const plan = createReleaseWorkflowMatrixPlan({
-      releaseProfile: "full",
+    const providers = new Set<string>();
+    for (const { suite_id: id } of createLiveSuitePlan({
       includeLiveSuites: true,
-    });
-    const providers = new Set(
-      plan.liveModels.matrix.include.map((entry: MatrixEntry) => entry.providers),
-    );
-    for (const entry of plan.liveDocker.matrix.include) {
-      for (const match of JSON.stringify(entry).matchAll(
-        /OPENCLAW_LIVE_GATEWAY_PROVIDERS=([^\s"]+)/gu,
-      )) {
-        for (const provider of expectDefined(match[1], "Gateway provider selection").split(",")) {
-          providers.add(provider);
-        }
+      includeRepoE2e: false,
+      liveModelProviders: "",
+      liveModelsOnly: false,
+      liveSuiteFilter: "",
+      prepareOnly: false,
+      releaseProfile: "full",
+    }).docker) {
+      const settings = liveSuiteOptions(id).env;
+      for (const provider of [
+        settings.OPENCLAW_LIVE_PROVIDERS,
+        settings.OPENCLAW_LIVE_GATEWAY_PROVIDERS,
+      ]
+        .filter((value) => value !== undefined)
+        .flatMap((value) => value.split(","))) {
+        providers.add(provider);
       }
     }
+    expect(providers.size).toBeGreaterThanOrEqual(10);
     const manifests = readdirSync("extensions").flatMap((id) => {
       const manifestPath = path.join("extensions", id, "openclaw.plugin.json");
       return existsSync(manifestPath)
@@ -480,7 +481,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       const owners = manifests.filter(({ manifest }) => manifest.providers?.includes(provider));
       expect(
         owners.some(({ id }) => builtIds.has(id)),
-        `compiled owner for ${String(provider)}`,
+        `compiled owner for ${provider}`,
       ).toBe(true);
     }
   });
@@ -529,7 +530,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     expect(requiredPackageStep.run).toContain("grep -Fq");
   });
 
-  it("keeps stable release jobs to enabled Docker chunks and live providers", () => {
+  it("keeps stable release jobs to enabled Docker chunks", () => {
     const options = {
       includeLiveSuites: true,
       includeReleasePathSuites: true,
@@ -546,11 +547,6 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       FULL_DOCKER_CHUNKS.map((chunk) =>
         releasePathChunkLanes(chunk, { releaseProfile: "stable" }).map(({ name }) => name),
       ),
-    );
-    expect(admission.codexSuites).toEqual(
-      plan.liveDocker.matrix.include
-        .filter((entry: MatrixEntry) => entry.suite_id?.startsWith("live-codex-harness"))
-        .map((entry: MatrixEntry) => entry.suite_id),
     );
   });
 
@@ -667,51 +663,5 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       }),
     );
     expect(planned.credentials).toContain("anthropic-api-key");
-  });
-
-  it("keeps stable and full Anthropic Docker proof blocking", () => {
-    const jobs = workflow().jobs;
-    const dockerLiveJob = expectDefined(
-      jobs.validate_live_docker_provider_suites,
-      "live Docker provider suites job",
-    );
-    const anthropicEntries = ["stable", "full"]
-      .flatMap(
-        (releaseProfile) =>
-          createReleaseWorkflowMatrixPlan({ releaseProfile, includeLiveSuites: true }).liveDocker
-            .matrix.include,
-      )
-      .filter((entry: MatrixEntry) => entry.suite_group === "live-gateway-anthropic-docker")
-      .map((entry: MatrixEntry) => [entry.advisory, entry.label, entry.profiles, entry.suite_id]);
-
-    expect(anthropicEntries).toEqual([
-      [undefined, "Docker live gateway Anthropic", "stable", "live-gateway-anthropic-docker"],
-      [
-        undefined,
-        "Docker live gateway Anthropic (full)",
-        "full",
-        "live-gateway-anthropic-docker-full",
-      ],
-    ]);
-    const conditionalSteps = dockerLiveJob.steps.filter((step: WorkflowStep) => step.if);
-    expect(conditionalSteps.length).toBeGreaterThan(0);
-    for (const step of conditionalSteps) {
-      expect(step.if).toContain("inputs.live_suite_filter == matrix.suite_group");
-    }
-  });
-
-  it("disables live model planning when focused recovery targets another live suite", () => {
-    const plan = createReleaseWorkflowMatrixPlan({
-      includeLiveSuites: true,
-      includeReleasePathSuites: true,
-      liveSuiteFilter: "live-cache",
-      releaseProfile: "full",
-    });
-
-    expect(plan.liveModels.count).toBe(0);
-    expect(plan.liveModels.omitted).toHaveLength(10);
-    expect(plan.liveModels.omitted[0]?.reason).toBe(
-      "Docker live model matrix disabled by input selection",
-    );
   });
 });

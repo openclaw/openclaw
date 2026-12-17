@@ -19,7 +19,7 @@ scenario:
     - src/gateway/gateway-models.profiles.live.test.ts
   execution:
     kind: script
-    path: test/e2e/qa-lab/runtime/live-shard.ts
+    path: test/e2e/qa-lab/runtime/live-suite.ts
     summary: Runs the native-live-src-gateway-profiles live shard against the selected candidate with real providers.
     timeoutMs: 3600000
     config:
