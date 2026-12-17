@@ -78,18 +78,34 @@ function holdComposerDraftLookup() {
   });
 }
 
-function holdNextAttachmentPreview() {
-  const held = createDeferred<() => void>();
+function holdOriginalAttachmentPreviews() {
+  const started = createDeferred();
+  const releases: Array<() => void> = [];
   const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
     ?.value as FileReader["readAsDataURL"];
-  const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (
+  const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
     this: FileReader,
     blob: Blob,
   ) {
-    held.resolve(() => read.call(this, blob));
+    if (
+      !(blob instanceof File) &&
+      blob.type === "image/png" &&
+      blob.size === "original bytes".length
+    ) {
+      releases.push(() => read.call(this, blob));
+      started.resolve();
+      return;
+    }
+    read.call(this, blob);
   });
-  onTestFinished(() => reader.mockRestore());
-  return held.promise;
+  const release = () => {
+    reader.mockRestore();
+    for (const finish of releases.splice(0)) {
+      finish();
+    }
+  };
+  onTestFinished(release);
+  return { started: started.promise, allowNewReaders: () => reader.mockRestore(), release };
 }
 
 it.each(["rewind", "retry", "retry without tab"] as const)(
@@ -323,9 +339,9 @@ it.each(pendingRecoveryCases)(
           reader.mockRestore();
         }
       }
-      const preview = holdNextAttachmentPreview();
+      const preview = holdOriginalAttachmentPreviews();
       releaseLookup();
-      const releasePreview = await preview;
+      await preview.started;
       try {
         if (flow === "reserved original before preview") {
           expect(add("individually fits", "too-big.png")).toBe(0);
@@ -337,6 +353,7 @@ it.each(pendingRecoveryCases)(
           view.persistence.persistNow();
         }
         view.persistence.stop();
+        preview.allowNewReaders();
         let reopened = open();
         await reopened.persistence.restoring;
         if (flow === "file completed before metadata") {
@@ -367,7 +384,7 @@ it.each(pendingRecoveryCases)(
           added,
         ]);
       } finally {
-        releasePreview();
+        preview.release();
       }
       return;
     }

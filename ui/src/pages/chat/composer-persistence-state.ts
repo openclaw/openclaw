@@ -69,6 +69,7 @@ export type ChatComposerPersistenceState = ChatComposerScope &
 
 export type DurableChatComposerPersistenceState = ChatComposerPersistenceState & {
   selectedChatSessionIncognito: boolean;
+  connectionEpoch?: number;
 };
 
 export type ChatComposerDraftSnapshot = {
