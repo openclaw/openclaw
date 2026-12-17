@@ -298,14 +298,14 @@ export async function browserLoginForm(
       return fallback;
     }
     const controls = 'a, button, h1, h2, h3, h4, h5, h6, [role="heading"]';
-    const hasContent = await page
+    const contentBlocks = await page
       .locator('main:visible, [role="main"]:visible, article:visible')
       .filter({ has: page.getByRole("heading") })
       .getByText(/\S/)
       .and(page.locator(`:visible:not(${controls}, :is(${controls}) *)`))
       .count();
     check();
-    return hasContent ? { id, origin, submitted: true } : fallback;
+    return contentBlocks > 1 ? { id, origin, submitted: true } : fallback;
   } catch (error) {
     check();
     if (submit) {

@@ -5,7 +5,10 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ConsoleMessage, Dialog, Frame, Page } from "playwright-core";
 import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
-import { currentBrowserObservationSource } from "./cdp-observation-source.js";
+import {
+  currentBrowserObservationSource,
+  currentBrowserObservationTargetId,
+} from "./cdp-observation-source.js";
 import { saveBrowserDownload } from "./pw-download-capture.js";
 import {
   MAX_CONSOLE_MESSAGES,
@@ -153,7 +156,7 @@ export function ensurePageState(page: Page): PageState {
     if (!requests?.size) {
       return false;
     }
-    const targetId = cachedPageTargetId(page);
+    const targetId = cachedPageTargetId(page) ?? currentBrowserObservationTargetId();
     return !targetId || requests.has(targetId);
   };
   page.on("console", (msg: ConsoleMessage) => {

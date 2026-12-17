@@ -144,13 +144,15 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           };
           for (const ambiguous of [
             "<p>Approve on your phone</p>",
+            "<main><h1>Verify your identity</h1><p>Approve on your phone</p></main>",
+            "<main><h1>Account</h1><p>Order 47</p></main>",
             '<div role="alert">Try again</div><form method="post"><input type="password" name="pass"></form>',
             '<footer><form method="post"><input type="email" name="subscribe"></form></footer>',
           ]) {
             expect.soft(await submitTo(ambiguous)).toEqual({ id });
           }
           await expect(
-            submitTo("<main><h1>Account</h1><p>Order 47</p></main>"),
+            submitTo("<main><h1>Account</h1><p>Current order</p><strong>47</strong></main>"),
           ).resolves.toMatchObject({ submitted: true });
           await page.goto(`http://127.0.0.1:${port}/`);
           const beforeTrace = posts;
@@ -188,10 +190,10 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           const profile = "openclaw";
           const page = await getPageForTargetId({ cdpUrl, cdpPolicy: {}, targetId });
           const observed = ensurePageState(page);
-          const visit = async (marker: string) => {
-            await page.goto(`http://127.0.0.1:${port}/${marker}`);
-            const error = page.waitForEvent("pageerror");
-            await page.evaluate((name) => {
+          const visit = async (marker: string, tab = page) => {
+            await tab.goto(`http://127.0.0.1:${port}/${marker}`);
+            const error = tab.waitForEvent("pageerror");
+            await tab.evaluate((name) => {
               console.info(name);
               setTimeout(() => {
                 throw new Error(name);
@@ -216,6 +218,12 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             ],
           ]);
           await visit("during-entry");
+          const other = await page.context().newPage();
+          await visit("other-tab", other);
+          const activity = ensurePageState(other);
+          expect.soft(activity.console.at(-1)?.text).toBe("other-tab");
+          expect.soft(activity.errors.at(-1)?.message).toBe("other-tab");
+          await other.close();
           const routes = createBrowserRouteApp();
           const browser = {
             port: 0,
