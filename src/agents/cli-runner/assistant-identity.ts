@@ -86,7 +86,7 @@ export function resolveCliAssistantRows(params: {
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
   const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
-  const terminal =
+  const completed =
     !output.yielded &&
     !output.terminalInterruption &&
     checkpointId &&
@@ -97,9 +97,13 @@ export function resolveCliAssistantRows(params: {
           cliSessionId: params.cliSessionId,
           externalId: checkpointId,
         }
-      : !params.sourceReplyWasDelivered && !output.pendingNativeText
-        ? replies.at(-1)
-        : undefined;
+      : undefined;
+  if (completed) {
+    replies = markProgressReplies(replies, output, completed);
+  }
+  const terminal =
+    completed ??
+    (!params.sourceReplyWasDelivered && !output.pendingNativeText ? replies.at(-1) : undefined);
   return {
     text: params.sourceReplyWasDelivered
       ? ""
@@ -118,4 +122,20 @@ export function resolveCliAssistantRows(params: {
         ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
         : replies,
   };
+}
+
+function markProgressReplies(
+  replies: CliNativeReply[],
+  output: CliOutput,
+  terminal: Pick<CliNativeReply, "cliSessionId" | "externalId">,
+): CliNativeReply[] {
+  const answerTexts = new Set(
+    (output.answerTextParts ?? []).flatMap((index) => output.textParts?.[index]?.trim() ?? []),
+  );
+  const terminalKey = cliNativeReplyKey(terminal);
+  return replies.map((reply) =>
+    cliNativeReplyKey(reply) === terminalKey || answerTexts.has(reply.text.trim())
+      ? reply
+      : { ...reply, progress: true },
+  );
 }

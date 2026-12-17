@@ -326,3 +326,46 @@ it("leaves non-stop interim pre-tool notes unmarked", async () => {
   expect(isIntermediateAssistantTranscriptMessage(messages[0])).toBe(false);
   expect(messages[0]).not.toHaveProperty("openclawStreamFallback");
 });
+
+it("keeps a completed turn's held answer ordinary while keying only pre-tool notes", async () => {
+  const { persist, target } = await transcriptFixture("held-answer-commentary");
+  const heldText = "Held answer.";
+  const progressText = "Let me check the prices.";
+  const finalText = "Done.";
+  await persist(
+    resolveCliAssistantRows({
+      output: {
+        text: finalText,
+        rawFinalText: finalText,
+        sessionId: "native",
+        resumeCheckpointId: "final-uuid",
+        textParts: [heldText, progressText],
+        answerTextParts: [0],
+      },
+      finalMessageText: finalText,
+      cliSessionId: "native",
+      nativeReplies: [
+        { cliSessionId: "native", externalId: "held-uuid", text: heldText, timestamp: 1 },
+        { cliSessionId: "native", externalId: "progress-uuid", text: progressText, timestamp: 2 },
+        { cliSessionId: "native", externalId: "final-uuid", text: finalText, timestamp: 3 },
+      ],
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const messages = await transcriptMessages(target);
+  expect(messages).toHaveLength(3);
+  const byText = (text: string) =>
+    messages.find((message) => message.content[0]?.type === "text" && message.content[0].text === text);
+  expect(byText(heldText)).toMatchObject({
+    __openclaw: { importedFrom: "claude-cli", externalId: "held-uuid" },
+  });
+  expect(byText(heldText)).not.toHaveProperty("openclawStreamFallback");
+  expect(isIntermediateAssistantTranscriptMessage(byText(heldText)!)).toBe(false);
+  expect(byText(progressText)).toHaveProperty("openclawStreamFallback", {
+    source: "segment",
+    replacementText: progressText,
+    itemId: `cli-assistant:cli-held-answer-commentary-run:interim:native:progress-uuid`,
+  });
+  expect(isIntermediateAssistantTranscriptMessage(byText(progressText)!)).toBe(true);
+  expect(byText(finalText)).not.toHaveProperty("openclawStreamFallback");
+});

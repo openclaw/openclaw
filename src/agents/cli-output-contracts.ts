@@ -37,6 +37,7 @@ export type CliNativeReply = {
   cliSessionId: string;
   externalId: string;
   timestamp: number;
+  progress?: true;
 };
 
 export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
