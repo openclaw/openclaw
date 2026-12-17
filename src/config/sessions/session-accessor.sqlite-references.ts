@@ -270,7 +270,23 @@ export function readReferencedSessionIds(
   const budgetWindowOwners = diskBudget ? new Map<string, string>() : undefined;
   if (budgetWindowOwners) {
     const db = getSessionKysely(database.db);
-    let query = db.selectFrom("session_windows").select(["session_id", "session_key"]);
+    let query = db
+      .selectFrom("session_windows")
+      .select(["session_id", "session_key"])
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives")
+              .select("session_id")
+              .whereRef(
+                "session_transcript_cold_archives.session_id",
+                "=",
+                "session_windows.session_id",
+              ),
+          ),
+        ),
+      );
     if (candidateSessionIds) {
       query = query.where("session_id", "in", sqliteStringSet(candidateSessionIds));
     }

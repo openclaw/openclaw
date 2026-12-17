@@ -56,6 +56,14 @@ import {
 } from "./session-accessor.js";
 import { loadSessionEntryReadOnly } from "./session-accessor.sqlite-entry.js";
 import * as sessionReferences from "./session-accessor.sqlite-references.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
+import {
+  maintenanceConfig as coldStorageMaintenanceConfig,
+  setTranscriptActivity,
+} from "./session-cold-storage.test-support.js";
 import * as archivePruning from "./session-history-archive-pruning.js";
 import { installHistoryBudgetState } from "./session-history-budget-state.test-support.js";
 import { createSessionHistoryBudgetFixture } from "./session-history-budget.test-support.js";
@@ -225,6 +233,14 @@ describe("SQLite historical session disk budget", () => {
       generations,
     );
     await entry("agent:main:shared-cron-generation", { sessionId: shared, updatedAt: Date.now() });
+    setTranscriptActivity({ agentId: "main", path: database().path }, oldest, 1);
+    await expect(
+      runSessionColdStorageMaintenance({ config: coldStorageMaintenanceConfig(storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    await expect(inspectSqliteSessionHistoryDiskBudget(budget())).resolves.toMatchObject({
+      wouldMutate: false,
+    });
+    await restoreSessionColdTranscript({ storePath, sessionKey, sessionId: oldest });
     expect(sessionReferences.readReferencedSessionIds(database(), undefined, generations)).toEqual(
       new Set(generations),
     );
