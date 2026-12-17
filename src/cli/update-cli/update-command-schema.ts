@@ -38,6 +38,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   gitPinDowngradeRisk,
@@ -671,6 +672,7 @@ export async function captureUpdateActivationSchemas(params: {
           env: params.env,
           timeoutMs: params.timeoutMs,
           includeRetainedAgentPaths: true,
+          preserveSourceArtifacts: isArtifactPreservingStateRead(),
           onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
         })
       : undefined;

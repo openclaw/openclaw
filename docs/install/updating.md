@@ -771,10 +771,11 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
 
-The Mac app's node worker releases its SQLite reader after each read. An older
-app can keep the reader open. If an in-place update names that worker during
-candidate admission, the Gateway is still serving its previous version. Quit
-OpenClaw.app, rerun `openclaw update`, and reopen the app.
+Candidate admission refuses an in-place update, leaving the old Gateway
+serving, when an older Mac app's node worker keeps the state open (quit
+OpenClaw.app, rerun `openclaw update`, reopen the app), or when a foreground
+Gateway that the update cannot stop owns state needing migration
+(`database-migration-owner-live`; stop it with Ctrl+C, rerun, restart it).
 
 A node-only package install can keep a Gateway update that was prepared before
 its node service existed and never started. Earlier updaters then report the
